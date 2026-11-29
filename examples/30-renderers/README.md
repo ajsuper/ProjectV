@@ -7,6 +7,10 @@ identical conditions.
 The bundled scene is the **Sponza atrium** (`SponzaScene/`), voxelized with
 [MeshVoxelizer](../20-mesh-voxelizer/).
 
+Two scenes are built in code instead: `--scene material-room` (a room to compare materials in: glossy floor,
+metal, mirror, a skylight) and `--scene light-room` (a closed dark room with 24 coloured lamps moving through it,
+each a chunk the gallery moves every frame: moving emitters, for the film renderer's ReSTIR DI).
+
 ## A renderer here is data
 
 A renderer is a folder under `renderers/` holding three things:

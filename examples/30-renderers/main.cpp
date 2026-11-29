@@ -26,6 +26,7 @@
 //   --renderer   which renderer to start on (default: restir-pt)
 //   --scene      a folder holding a compose.json (default: SanMiguel, from the scene previewer), or
 //                material-room: a room built here, to compare materials in (glossy floor, metal, mirror)
+//                light-room: a closed dark room built here, 24 coloured lamps moving through it (moving emitters)
 //   --list       print the available renderers and exit
 //
 // Measuring (unattended; the window opens and closes by itself, the panel hidden):
@@ -704,6 +705,114 @@ static void frameMaterialRoom(CameraFraming& framing) {
 }
 
 // =============================================================================
+// The light room (--scene light-room)
+// =============================================================================
+//
+// A test of moving emitters in the dark (the film renderer's ReSTIR DI, docs/plans/film-renderer.md D13): a
+// closed room, 16 m across and 8 m high, no window -- the sun never reaches it -- with a glossy floor and four
+// pillars to throw moving shadows, and LIGHT_ROOM_LAMPS small lamps in six colours, each a chunk of its own
+// that the gallery moves every frame along its own orbit (updateLightRoom). The emitter list keeps a lamp
+// relative to its chunk, so the light follows the chunk's pose without being rebuilt.
+
+static constexpr int LIGHT_ROOM_LAMPS = 24;
+static constexpr int LAMP_RESOLUTION = 16;
+static constexpr float LAMP_VOXEL = 0.125f;   // a lamp's core is 3 of these: 0.375 m
+
+static projv::Scene buildLightRoom() {
+    using projv::packColor;
+    constexpr int N = 64;
+    projv::Scene scene;
+    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/light-room", false, {}, -1});
+    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/light-room-lamps", false, {}, -1});
+    auto material = [&](uint32_t component, const char* name, projv::Color colour, float glossiness, float emission = 0.0f) {
+        uint8_t slot = projv::utils::addMaterial(scene, component, name, packColor(colour));
+        projv::utils::setMaterialProperties(scene, component, slot, 0u, projv::packSurfaceWord(glossiness, 0.0f, 0.0f, 1.0f),
+                                            projv::packExtraWord(emission, 0.0f, 0u));
+        return slot;
+    };
+    auto addChunk = [&](uint32_t component, int resolution, float voxel, projv::core::vec3 position,
+                        const std::function<void(projv::VoxelBrickMap&)>& fill) {
+        projv::Chunk chunk;
+        chunk.header.chunkID = uint32_t(scene.chunks.size() + 1);
+        chunk.header.position = position;
+        chunk.header.scale = float(resolution) * voxel;
+        chunk.header.voxelScale = voxel;
+        chunk.header.resolution = uint32_t(resolution);
+        chunk.header.rotation = projv::core::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        chunk.alive = true;
+        chunk.componentHandle = component;
+        auto map = projv::utils::createVoxelBrickMap(projv::utils::computeBrickDims(uint32_t(resolution)));
+        fill(*map);
+        projv::utils::updateChunkFromBrickMap(chunk, *map);
+        std::vector<uint8_t> materialIDs;
+        projv::utils::bakeMaterialsFromBrickMap(chunk.geometryData, materialIDs, *map);
+        const int32_t blob = projv::internChunkGeometry(scene, chunk, std::move(map));
+        if (blob >= 0 && size_t(blob) < scene.geometryPool.size()) projv::utils::setBlobTreeMaterials(scene.geometryPool[blob], std::move(materialIDs));
+        const uint32_t handle = uint32_t(scene.chunks.size());
+        scene.chunks.push_back(std::move(chunk));
+        scene.looseChunks.push_back(handle);
+        scene.looseChunkCount = uint32_t(scene.looseChunks.size());
+    };
+
+    const uint8_t floor  = material(0, "floor", {70, 70, 76}, 0.8f);
+    const uint8_t wall   = material(0, "wall", {150, 145, 138}, 0.1f);
+    const uint8_t pillar = material(0, "pillar", {180, 175, 165}, 0.3f);
+    addChunk(0, N, ROOM_VOXEL, projv::core::vec3(0.0f), [&](projv::VoxelBrickMap& map) {
+        auto box = [&](int x0, int y0, int z0, int x1, int y1, int z1, uint8_t slot) {
+            for (int z = z0; z < z1; ++z)
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x) projv::utils::brickMapSetVoxel(map, x, y, z, slot);
+        };
+        box(0, 0, 0, N, 2, N, floor);
+        box(0, 34, 0, N, 36, N, wall);     // the ceiling: 8 m up, closed
+        box(0, 2, 0, 2, 34, N, wall);
+        box(62, 2, 0, N, 34, N, wall);
+        box(2, 2, 0, 62, 34, 2, wall);
+        box(2, 2, 62, 62, 34, N, wall);
+        for (int px : {20, 42})            // four pillars
+            for (int pz : {20, 42}) box(px, 2, pz, px + 3, 34, pz + 3, pillar);
+    });
+    const projv::Color colours[6] = {{255, 90, 60}, {255, 190, 80}, {120, 255, 120}, {80, 170, 255}, {200, 110, 255}, {255, 255, 255}};
+    uint8_t lamps[6];
+    for (int c = 0; c < 6; c++) lamps[c] = material(1, "lamp", colours[c], 0.0f, 24.0f);
+    for (int i = 0; i < LIGHT_ROOM_LAMPS; i++) {
+        const uint8_t slot = lamps[i % 6];
+        addChunk(1, LAMP_RESOLUTION, LAMP_VOXEL, projv::core::vec3(8.0f, 2.0f, 8.0f), [&](projv::VoxelBrickMap& map) {
+            for (int z = 0; z < 3; ++z)
+                for (int y = 0; y < 3; ++y)
+                    for (int x = 0; x < 3; ++x) projv::utils::brickMapSetVoxel(map, x, y, z, slot);
+        });
+    }
+    return scene;
+}
+
+// Every lamp along its own orbit round the room's middle: radius, height, speed and phase from its index, so
+// they cross, rise and fall, and pass behind the pillars. Marks their headers for the next upload.
+static void updateLightRoom(projv::Scene& scene, double seconds) {
+    const float centre = 8.0f;   // the room's middle, metres
+    for (int i = 0; i < LIGHT_ROOM_LAMPS && size_t(i + 1) < scene.chunks.size(); i++) {
+        projv::Chunk& lamp = scene.chunks[size_t(i + 1)];
+        const float k = float(i);
+        const float radius = 2.0f + std::fmod(k * 1.37f, 5.0f);
+        const float speed = (0.15f + std::fmod(k * 0.11f, 0.35f)) * (i % 2 ? 1.0f : -1.0f);
+        const float angle = float(seconds) * speed + k * 2.39996f;
+        const float height = 1.0f + std::fmod(k * 0.83f, 5.5f) + 0.6f * std::sin(float(seconds) * (0.5f + 0.07f * k) + k);
+        const float core = 1.5f * LAMP_VOXEL;   // the 3-voxel core's middle, from the chunk's corner
+        lamp.header.position = projv::core::vec3(centre + radius * std::cos(angle) - core, height - core,
+                                                 centre + radius * std::sin(angle) - core);
+        lamp.headerDirty = true;
+    }
+}
+
+// Standing in a corner, looking across the room past the pillars.
+static void frameLightRoom(CameraFraming& framing) {
+    framing.position = projv::core::vec3(1.5f, 1.7f, 1.5f);
+    framing.yaw = 3.14159265f * 0.25f;
+    framing.pitch = -0.05f;
+    framing.moveSpeed = 3.0f;
+}
+
+// =============================================================================
 // Application stages
 // =============================================================================
 
@@ -1032,8 +1141,9 @@ void startup(projv::Application& app) {
 
     // Eager load: loads all scene geometry up front.
     const bool materialRoom = g_scenePath == "material-room/";
+    const bool lightRoom = g_scenePath == "light-room/";
     projv::core::info("Loading scene: {}", g_scenePath);
-    scene = materialRoom ? buildMaterialRoom() : projv::utils::loadComposeFromDisk(g_scenePath);
+    scene = materialRoom ? buildMaterialRoom() : lightRoom ? buildLightRoom() : projv::utils::loadComposeFromDisk(g_scenePath);
 
     // A scene can parse and still hold no geometry -- most often because its .data containers are
     // a version the loader rejects, which it reports above. Say so here rather than presenting an
@@ -1047,6 +1157,10 @@ void startup(projv::Application& app) {
     // pointed anywhere else opened inside the geometry or in the void.
     framing = frameScene(scene);
     if (materialRoom) frameMaterialRoom(framing);
+    if (lightRoom) {
+        frameLightRoom(framing);
+        updateLightRoom(scene, 0.0);
+    }
     cameraPhi = framing.yaw;
 
     activateRenderer(app, renderInstance, gallery, g_startRenderer);
@@ -1319,6 +1433,13 @@ void render(projv::Application& app) {
     selectedRenderer.uploadUniforms(renderInstance.getActiveRenderer(), ctx);
     gallery.switched = false;
 
+    // The light room's lamps move every frame: their new poses go to the GPU before the frame is drawn.
+    if (g_scenePath == "light-room/") {
+        static const auto start = std::chrono::steady_clock::now();
+        projv::Scene& scene = app.world.ctx().get<projv::Scene>();
+        updateLightRoom(scene, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        projv::graphics::flushSceneUpdates(scene, gpuData);
+    }
     projv::graphics::renderConstructedRenderer(renderInstance, renderInstance.getActiveRenderer(), &gpuData);
 
     // --bench: each pass's GPU time, frames 120..360, by the shader each view ran.
