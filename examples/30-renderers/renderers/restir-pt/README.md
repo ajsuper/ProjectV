@@ -40,9 +40,9 @@ of. Plan and delivery log: `docs/plans/restir-pt.md`. Its reference is [pt-refer
 | 10e | `reflect_temporal` | ½ × ½ | The glossy reflection's history, reprojected by the motion vectors, the same surface only, clamped to the 3×3 (YCoCg, ±1.25σ): 32 frames at the cap down to 4 just under the mirrors. Mirrors and water pass through both |
 | 11 | `composite` | ½ × ½ | Edge-aware upsample of both lobes, the specular from GI pixels of this texel's glossiness only; the diffuse times the texel's diffuse albedo, the specular times its specular albedo: the demodulation put back at full resolution |
 | 12 | `ao_apply` | ½ × ½ | The SSAO on the indirect light, the sun's light added, the distance fog, the views (G) |
-| 13 | `reconstruct` | window | The voxel renderer's reconstruction, copied: voxel by voxel, antialiased |
+| 13 | `reconstruct` | window | The voxel renderer's reconstruction, copied: voxel by voxel, antialiased -- over a pixel 1.4 wide (`SOFTNESS`; below) |
 | 14 | `resolve` | window | Temporal accumulation (TAA): the jitter's samples and what noise is left, reprojected by the G-buffer's motion vectors |
-| 15–17 | `meter`, `exposure`, `dof`, `display` | | The post (P) and the engine's display transform, as restir had them |
+| 15–17 | `meter`, `exposure`, `dof`, `display` | | The post (P) and the engine's display transform, as restir had them; `display` adds the film (below) |
 | | `motion_blur` | window | After the depth of field: a very subtle blur along each pixel's motion (M; part of P) |
 
 Every ray goes through the engine's `pjvRaySceneIntersectFrom` from one call site per pass, in a loop whose
@@ -96,6 +96,19 @@ taps) and octaves shorter than 8 footprints fade out (whole at 20); the footprin
 in `gSoftNormal.w` and widens the sun's glint lobe (`shadow_soft`), so the distant sea is a soft glitter
 path rather than sparks. The paths keep the flat face (the waves would break
 their history), and the resolve keeps 8 frames. Still drawn solid.
+
+## The film: softness, grain, aberration
+
+Three parts of the final render (`restirFilm`; `SOFTNESS`, `GRAIN`, `GRAIN_PIXELS`, `ABERRATION_PIXELS` in
+`examples/shared/restir_pt.h`; each a slider or switch in the gallery's panel):
+
+| | Where | What |
+|---|---|---|
+| **Softness** (1.4 px) | `reconstruct` | The footprint the reconstruction measures each voxel face's coverage over is 1.4 pixels wide rather than one. Coverage over a wider box is a wider antialiasing filter: an edge ramps over about that width and a voxel thinner than a pixel is averaged with its surroundings, while a pixel inside a face still reads 1. Edges soften; faces and their colours do not blur. 1 is the voxel renderer's one pixel. `RESTIR_SOFTNESS=x` |
+| **Grain** (0.02) | `display`, last | Value noise in clumps of 1.3 pixels at 1080 lines, new each frame, added to the displayed colour: mostly luminance, a quarter per channel, strongest at mid-grey and nothing at black or white (`4y(1-y)`). After the tone curve, so it reads the same at any exposure. `RESTIR_GRAIN=0` |
+| **Chromatic aberration** (1.5 px) | `display`, first | Lateral: red read further out from the centre and blue further in, by the square of the distance -- nothing in the middle, 1.5 pixels at 1080 lines at the corners. Before the bloom and the grade: it is the lens's, on the light reaching the film. `RESTIR_ABERRATION=0` |
+
+Off with the final render, and only on the image view (G's others are for reading the light).
 
 ## Final render, and light shafts
 

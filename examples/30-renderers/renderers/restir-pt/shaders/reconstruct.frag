@@ -48,6 +48,11 @@ $input v_texcoord0
 // in the voxel's own frame. With world axes a 45-degree crate's neighbouring voxels read as one, and
 // its faces' footprints were measured along the wrong edges.
 //
+// One change of restir-pt's own beyond that: the pixel's footprint is restirFilm.x pixels wide, not one.
+// Coverage measured over a wider box is a wider antialiasing filter -- an edge ramps over about that many
+// pixels and a voxel thinner than a pixel is averaged with what is round it, while a pixel inside a face
+// still reads 1 and stays crisp. Softer edges, not a blur: the faces and their colours are untouched.
+//
 // The G-buffer is jittered (jitterParams): texel i was traced through i + 0.5 + jitter, and the colour
 // weights are measured from there. The voxels themselves are where they are, whichever ray found them.
 //
@@ -70,6 +75,7 @@ SAMPLER2D(gRot,        6);   // the chunk's rotation, xyzw
 // w: debug -- green where reconstructed geometry claimed the pixel, red where it fell back.
 uniform vec4 renderParams;
 uniform vec4 jitterParams;   // xy: where this frame's texels were traced, off their centres, in texels
+uniform vec4 restirFilm;     // x the pixel's footprint, in pixels (1: one; restir_pt.h's SOFTNESS)
 
 #define SEARCH_RADIUS 1
 #define MAX_FOOTPRINT_PIXELS 8.0
@@ -162,7 +168,8 @@ void main() {
     vec3 rayDir = rayDirection(v_texcoord0, passTargetRes.xy);
     PjvCameraBasis basis = pjvCameraBasis(pjvViewDirection());
     vec3 forward = basis.forward, camRight = basis.right, camUp = basis.up;
-    float theta = (2.0 * pjvViewTanHalfFov()) / passTargetRes.y;   // one output pixel, in radians
+    // The footprint's width, in radians: one output pixel, widened by restirFilm.x (at least one).
+    float theta = (2.0 * pjvViewTanHalfFov()) / passTargetRes.y * max(restirFilm.x, 1.0);
 
     // Three layers, nearest first: depth t, coverage a, colour sum c and its weight w, the voxel's
     // centre v, size s and rotation q, and which of its faces f (a bit each) are counted in a.

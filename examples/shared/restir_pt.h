@@ -37,6 +37,15 @@ namespace restir_pt {
     constexpr float BLOOM = 0.04f;          // the bloom's share of the image: a glow, not a haze
     constexpr float SHUTTER = 0.5f;         // the motion blur: the share of a frame's motion blurred over (film's 180 degrees)
     constexpr float BLUR_PIXELS = 12.0f;    // ...and its longest streak at 1080 lines: very subtle
+    // The film (display.frag, reconstruct.frag): how wide the reconstruction's pixel is, in pixels -- its
+    // edges' coverage measured over that box instead of one pixel's, so an edge's ramp is wider and smoother
+    // while a face's inside stays crisp (1: one pixel, as the voxel renderer has it); the grain's strength
+    // (in display values, at mid-grey) and its clumps' size in pixels at 1080 lines; and the lens's lateral
+    // chromatic aberration, red out and blue in by this many pixels at the corners at 1080 lines.
+    constexpr float SOFTNESS = 1.4f;
+    constexpr float GRAIN = 0.02f;
+    constexpr float GRAIN_PIXELS = 1.3f;
+    constexpr float ABERRATION_PIXELS = 1.5f;
     constexpr float SSAO = 0.85f;           // how far the obscurance darkens the indirect light
     constexpr float SUN_HALF_ANGLE = 0.02f; // radians, ~4x the real sun's: penumbrae a little soft
                                             // (pjv_path_light.sc's PATH_SUN_CLEAR_ANGLE: the same disc)
@@ -85,7 +94,7 @@ namespace restir_pt {
         bool  raw = false;          // no GI accumulation and no image history: each frame's estimate alone
         bool  bypass = false;       // the reconstruction bypassed: the render resolution point-sampled
         bool  halton16 = true;      // the TAA jitter over 16 Halton phases (false: the four window-pixel centres)
-        struct Post { bool on = true, vignette = true, grade = true, exposure = true, dof = true, bloom = true, motionBlur = true; } post;
+        struct Post { bool on = true, vignette = true, grade = true, exposure = true, dof = true, bloom = true, motionBlur = true, grain = true, aberration = true; } post;
         bool  fog = true, shafts = true, softShadow = true, air = true, farAO = true;
         float ssao = SSAO;          // 0: no SSAO
         float normalBlur = NORMAL_BLUR;   // 0: the voxels' own hard normals
@@ -99,6 +108,9 @@ namespace restir_pt {
         bool  screenReflections = false;   // mirrors and water reflected in screen space, not by a traced ray
         bool  simpleLighting = false;      // no paths: the sky and a ground bounce, clean (their passes skipped)
         float sharpen = 0.35f;             // how much an image drawn below the window's size is sharpened
+        float softness = SOFTNESS;         // the reconstruction's pixel width (1: one pixel)
+        float grain = GRAIN;               // the film grain's strength (post.grain gates it)
+        float aberration = ABERRATION_PIXELS;   // the chromatic aberration at the corners (post.aberration gates it)
     };
 
     // Two configurations, for the program to offer. Quality: the renderer as tuned on a desktop GPU. Performance:
@@ -292,6 +304,12 @@ namespace restir_pt {
                  post.on && post.motionBlur ? SHUTTER : 0.0f,         // zw: motion_blur.frag's
                  BLUR_PIXELS * frame.window.y / 1080.0f};
         setUniformToValue(renderer, "restirDof", dof);
+        // The film: the reconstruction's pixel width (the final render's only: the raw output keeps one pixel),
+        // the grain and its clump size, the aberration at the corners -- those two in pixels at 1080 lines,
+        // scaled to the window by display.frag, so a render scale changes neither.
+        vec4 film{post.on ? std::max(s.softness, 1.0f) : 1.0f, post.on && post.grain ? s.grain : 0.0f, GRAIN_PIXELS,
+                  post.on && post.aberration ? s.aberration : 0.0f};
+        setUniformToValue(renderer, "restirFilm", film);
         if (world) voxel_renderer::uploadPoses(*world, renderer, 99);
         setUniformToValue(renderer, "restirShafts", shafts);
         setUniformToValue(renderer, "jitterParams", jitterParams);

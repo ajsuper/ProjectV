@@ -229,7 +229,7 @@ static int  g_restirStride = 4;   // --restir-gi: GI for one window pixel in str
 static constexpr float RESTIR_RENDER_SCALE = restir_pt::RENDER_SCALE;   // its G-buffer, each way
 
 // The environment's starting values: RESTIR_VIEW the view; RESTIR_POST=0 (the raw ReSTIR PT output),
-// RESTIR_FOG=0, RESTIR_SHAFTS=0, RESTIR_AIR=0, RESTIR_FAR_AO=0, RESTIR_BLOOM=0, RESTIR_MBLUR=0,
+// RESTIR_FOG=0, RESTIR_SHAFTS=0, RESTIR_AIR=0, RESTIR_FAR_AO=0, RESTIR_BLOOM=0, RESTIR_MBLUR=0, RESTIR_GRAIN=0, RESTIR_ABERRATION=0, RESTIR_SOFTNESS=x,
 // RESTIR_EXPOSURE=0 and RESTIR_SOFT=0 start with that part off; RESTIR_VALIDATE=1 the paths' validation on;
 // RESTIR_REUSE=0 the reuse off, RESTIR_TEMPORAL=0 / RESTIR_SPATIAL=0 / RESTIR_VISIBILITY=0 one part of it;
 // RESTIR_SSAO=0 the SSAO (for comparing with pt-reference, which has none); RESTIR_ATROUS=0 the a-trous;
@@ -257,6 +257,9 @@ static void readRestirEnvironment() {
     flag("RESTIR_POST", g_restir.post.on);
     flag("RESTIR_BLOOM", g_restir.post.bloom);
     flag("RESTIR_MBLUR", g_restir.post.motionBlur);
+    flag("RESTIR_GRAIN", g_restir.post.grain);
+    flag("RESTIR_ABERRATION", g_restir.post.aberration);
+    if (const char* v = std::getenv("RESTIR_SOFTNESS")) g_restir.softness = std::max(1.0f, float(std::atof(v)));
     flag("RESTIR_EXPOSURE", g_restir.post.exposure);
     flag("RESTIR_FOG", g_restir.fog);
     flag("RESTIR_SHAFTS", g_restir.shafts);
@@ -753,6 +756,17 @@ static void restirSettings(Gallery&) {
     ImGui::Checkbox("depth of field", &r.post.dof);
     ImGui::Checkbox("bloom", &r.post.bloom);            ImGui::SameLine(160.0f);
     ImGui::Checkbox("motion blur", &r.post.motionBlur);
+    ImGui::Checkbox("film grain", &r.post.grain);       ImGui::SameLine(160.0f);
+    ImGui::Checkbox("chromatic aberration", &r.post.aberration);
+    ImGui::SliderFloat("softness", &r.softness, 1.0f, 2.5f, "%.2f px");
+    ImGui::SetItemTooltip("How wide a pixel the reconstruction measures edges over: wider is smoother\n"
+                          "anti-aliasing, the faces' insides still crisp (1: one pixel)");
+    ImGui::BeginDisabled(!r.post.grain);
+    ImGui::SliderFloat("grain", &r.grain, 0.0f, 0.1f, "%.3f");
+    ImGui::EndDisabled();
+    ImGui::BeginDisabled(!r.post.aberration);
+    ImGui::SliderFloat("aberration", &r.aberration, 0.0f, 6.0f, "%.1f px");
+    ImGui::EndDisabled();
     ImGui::Checkbox("distance fog", &r.fog);            ImGui::SameLine(160.0f);
     ImGui::Checkbox("aerial haze", &r.air);
     ImGui::Checkbox("light shafts", &r.shafts);
