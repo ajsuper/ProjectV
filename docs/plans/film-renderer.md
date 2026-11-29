@@ -386,3 +386,21 @@ sky's history is now 64 frames (32), the emitters' 32 (16; 12 while they move), 
 move (16); the sky_filter levels count a history under 16 frames (8) as young, weigh its own value a tenth
 (a quarter), and the widest level reaches up to twice its stride for it.
 
+**Performance without quality changes (2026-11-29).** The user asked for speed at no cost to the image. Each
+change was checked by a capture diffed against the one before (the mall interior, static): kept only where the
+difference was under two runs' own (0.02-0.06 of 255).
+
+- **Kept: the emitters' denoising shares the sky's passes.** di_accumulate is folded into sky_accumulate (the
+  same reprojection and surface test; each light its own history, clamp and restarts), and sky_filter levels 1-3
+  filter both lights (the same taps and edge tests; each its own young-history weights): four passes fewer. The
+  mall interior 17.34 -> 16.74 ms, the lamp room 18.47 -> 17.92, at 2560x1440; the image 0.01 of 255 from before.
+- **Tried, no gain, reverted:** projecting the surface-plane taps' frame once a pixel instead of once a tap
+  (shadow_soft, shadow_blur, reflect_spatial: their cost is the reads, not the projections); reading the
+  visibility first in shadow_soft's blocker search.
+- **Where the rest goes**: rays. Without the camera hit's sun ray the G-buffer is 2.61 ms (3.92); without its two
+  rays gi_spatial is 0.28 (1.76); gi_candidate, sky_probes and reflect_trace are rays. None is waste. What would
+  cut them without touching the image is a faster traversal -- the ray lab's occupancy volume traced the same
+  image 3.3-3.6x faster than the engine's query (memory: the ray lab, ~/Development/ProjectV-raylab) -- engine work,
+  not this renderer's.
+- Still over the 16.6 budget on these two heavy views.
+
