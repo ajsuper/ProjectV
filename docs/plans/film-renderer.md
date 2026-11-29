@@ -229,3 +229,7 @@ little more blurring."
 - Measured 10 frames after a sidestep in the material room: F5's floor speckled round the sunlit patch,
   now nearly clean. 1920x1080: the two new sky levels 0.3 ms, the reflection filters 0.37 ms on the
   room (0.08 on Cave).
+
+**Defaults by the user (2026-11-29):** grain 0.015 (0.03 was too strong), bloom 0.3 (the slider's top). A
+**specular blur** slider scales reflect_spatial's footprint (0 none, 1 the lobe's own spread, up to 4);
+mirrors and water stay sharp.

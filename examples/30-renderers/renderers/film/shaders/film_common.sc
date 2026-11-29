@@ -44,7 +44,8 @@ uniform vec4 filmLook;      // x SSAO radius (world units), y its strength on th
 uniform vec4 filmHaze;      // the height fog: x density at the ground per world unit (0: off), y the ground's
                               // height, z the height it thins over (e-folding), w the most it hides
 uniform vec4 filmAir;       // the aerial haze: x, y, z as filmHaze's, w the distance its onset grows over
-uniform vec4 filmPreset;    // x screen-space specular on (reflect.frag), z the camera hit's sun traced coarse past this many voxels (0: exact)
+uniform vec4 filmPreset;    // x screen-space specular on (reflect.frag), y the specular blur (reflect_spatial.frag: 1 the lobe's own),
+                              // z the camera hit's sun traced coarse past this many voxels (0: exact)
 uniform vec4 filmSky;       // the sky light (sky_trace, sky_accumulate): x the rays' reach (world units), y its
                               // history (frames, still), z the ground bounce's strength (0: off), w the traced
                               // occlusion on (0: the open sky, unoccluded)

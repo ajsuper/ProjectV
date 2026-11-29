@@ -46,8 +46,10 @@ void main() {
     vec3 n = normalize(texelFetch(gNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
     float t = surface.w;
     float alpha = pjvBsdfAlpha(material.x);
-    float reach = texelFetch(reflectHit, p, 0).x * alpha / max(t * filmSettings.w, 1e-6);
-    float radius = clamp(reach, 0.0, FILM_REFLECT_RADIUS);
+    // The specular blur (filmPreset.y; the panel's): the lobe's footprint scaled, and its cap with it -- 0 no
+    // sharing (each texel's own ray), 1 the lobe's own spread, more a softer reflection than the surface has.
+    float reach = texelFetch(reflectHit, p, 0).x * alpha / max(t * filmSettings.w, 1e-6) * filmPreset.y;
+    float radius = clamp(reach, 0.0, FILM_REFLECT_RADIUS * max(filmPreset.y, 1.0));
     float plane = 0.004 * t + 20.0 * filmSettings.y + 2.0 * t * filmSettings.w;
 
     float wc = 1.0 / (1.0 + filmLum(centre.rgb));

@@ -24,7 +24,7 @@ The sky's three passes are its own.
 | 5 | `ssao` | ½ × ½ | **Contact AO**: restir-pt's, its scales at 2 and 8 finest voxels, no far scale (the traced sky is the large-scale occlusion) |
 | 5b | `shadow_soft`, `shadow_blur` | ½ × ½ | The sun through the BSDF, its shadow softened PCSS-style; the disc's half-angle 0.04 rad, twice restir-pt's |
 | 5d | `reflect` | ½ × ½ | **Screen-space specular** for glossiness 0.3 and up (mirrors and water exact, glossy surfaces a GGX lobe sample turned each frame): restir-pt's 24-step march into last frame's image. Off the screen, one ray along the reflection (64 voxels): a hit shows that surface's albedo lit as this texel is; a miss the sky times the far visibility |
-| 5e | `reflect_spatial`, `reflect_temporal` | ½ × ½ | restir-pt's: a glossy lobe's one ray shared with the neighbours its blur covers (12 taps, up to 24 texels), then averaged over frames on the surface (32 frames for the roughest, 4 just under the mirrors; clamped to the 3×3). Mirrors and water pass through |
+| 5e | `reflect_spatial`, `reflect_temporal` | ½ × ½ | restir-pt's: a glossy lobe's one ray shared with the neighbours its blur covers (12 taps, up to 24 texels), then averaged over frames on the surface (32 frames for the roughest, 4 just under the mirrors; clamped to the 3×3). Mirrors and water pass through. **Specular blur** (panel, `SPECULAR_BLUR` 1) scales the spatial footprint: 0 none, 1 the lobe's own spread, up to 4 |
 | 6 | `composite` | ½ × ½ | Emission; the sky's light times the diffuse albedo; the specular -- the sky as a rough reflection, giving way to `reflect` on glossy surfaces |
 | 7 | `ao_apply` | ½ × ½ | The contact AO on the sky light, the sun added, the fog and the light shafts; the views (G) |
 | 8 | `reconstruct` | window | The voxel renderer's reconstruction, its pixel 1.6 wide (`SOFTNESS`): softer edges than restir-pt's 1.4 |
@@ -42,11 +42,11 @@ The sky's three passes are its own.
 |---|---|---|---|
 | 1 | Lens (`LENS`) | distortion 0.03, aberration 2.5 px | Barrel distortion (the image read further out towards the corners, zoomed so they stay inside) and lateral chromatic aberration (red out, blue in, by r²). Read bilinearly once distorted |
 | 2 | Halation (`HALATION`) | 0.5 | The bright parts of the half- and quarter-resolution blurs, less the image's own there, so the glow lies round a highlight; red-orange |
-| 3 | Bloom (`BLOOM`) | 0.08 | restir-pt's: a share of the light moved into the five-level glow (twice restir-pt's) |
+| 3 | Bloom (`BLOOM`) | 0.3 | restir-pt's: a share of the light moved into the five-level glow (the slider's top: the user's pick) |
 | 4 | Vignette (`VIGNETTE`) | 0.3 | Darker and a little warmer towards the corners |
 | 5 | Exposure | auto | |
 | 6 | Print stock (`PRINT`) | contrast 1.3, split tone 0.5 | A cinema print: a logistic in log2 exposure about mid-grey (0.18 → 0.17), symmetric in stops -- a soft toe to a deep, slightly cool black (0.010, 0.013, 0.016), a long shoulder. 60% per channel (bright saturated light slides to white), 40% on the luminance (the hue kept: per channel alone turned mid-toned greens neon). Then a split tone: shadows towards teal, highlights towards amber. Off: the engine's neutral curve |
-| 7 | Grain (`GRAIN`) | 0.03, 1.6 px clumps | restir-pt's, stronger and coarser |
+| 7 | Grain (`GRAIN`) | 0.015, 1.6 px clumps | restir-pt's, coarser (0.03 was too strong: the user's pick) |
 
 Edge softness (the reconstruction's pixel) is 1.6 px. All of it is skipped by the views (G) other than the image.
 

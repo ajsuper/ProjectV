@@ -914,6 +914,10 @@ static void filmSettings(Gallery&) {
     ImGui::SliderFloat("far reach", &f.farReach, 64.0f, 2048.0f, "%.0f voxels");
     ImGui::EndDisabled();
     ImGui::Checkbox("screen-space specular", &f.specular);
+    ImGui::BeginDisabled(!f.specular);
+    ImGui::SliderFloat("specular blur", &f.specularBlur, 0.0f, 4.0f, "%.2f");
+    ImGui::SetItemTooltip("How far a glossy reflection is spread: 0 each pixel's own ray, 1 the surface's\nroughness, more a softer reflection than the surface has. Mirrors stay sharp");
+    ImGui::EndDisabled();
     ImGui::SeparatorText("ReSTIR GI");
     ImGui::Checkbox("temporal reuse", &f.restirTemporal);
     ImGui::SliderInt("spatial neighbours", &f.restirNeighbours, 0, 8);

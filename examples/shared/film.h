@@ -48,6 +48,7 @@ namespace film {
     // The sky probes (D11; sky_probes): how far past the near rays they look, in the finest voxels, and the
     // frames their far visibility is averaged over.
     constexpr float FAR_REACH_VOXELS = 512.0f;
+    constexpr float SPECULAR_BLUR = 1.0f;            // the glossy reflection's spread, times the lobe's own
     constexpr float PROBE_HISTORY = 16.0f;
     // The film chain (D7; display.frag), in its order. Lens: the barrel distortion (the corners' extra
     // magnification) and the chromatic aberration at the corners, pixels at 1080 lines. The film's scatter:
@@ -58,11 +59,11 @@ namespace film {
     constexpr float DISTORTION = 0.03f;
     constexpr float ABERRATION_PIXELS = 2.5f;
     constexpr float HALATION = 0.5f;
-    constexpr float BLOOM = 0.08f;
+    constexpr float BLOOM = 0.3f;
     constexpr float VIGNETTE = 0.3f;
     constexpr float PRINT_CONTRAST = 1.3f;
     constexpr float SPLIT_TONE = 0.5f;
-    constexpr float GRAIN = 0.03f;
+    constexpr float GRAIN = 0.015f;
     constexpr float GRAIN_PIXELS = 1.6f;
     constexpr float DOF_PIXELS = 2.5f;
     constexpr float SOFTNESS = 1.6f;
@@ -93,6 +94,7 @@ namespace film {
         bool  probes = true;                  // the far sky occlusion (D11); off: open past the near reach
         float farReach = FAR_REACH_VOXELS;
         bool  specular = true;                // screen-space specular (D12); off: the sky as a rough reflection
+        float specularBlur = SPECULAR_BLUR;   // how far a glossy reflection is spread (reflect_spatial): 1 the lobe's own
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
@@ -201,7 +203,7 @@ namespace film {
         setUniformToValue(renderer, "frameCount", frameCount);
         set("filmDenoise", vec4{0.0f, 0.0f, float(s.view), 0.0f});
         set("filmJitter", vec4{0.0f, 0.0f, 2.0f, frame.first ? 1.0f : 0.0f});   // z: the shafts' stride
-        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f});
+        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, std::max(s.specularBlur, 0.0f), 0.0f, 0.0f});
         set("filmUpscale", vec4{0.0f, 0.0f, 0.0f, 0.0f});
 
         // TAA: a 16-phase Halton sequence over each render texel (restir_pt.h's).
