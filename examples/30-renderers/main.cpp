@@ -322,6 +322,8 @@ static void readFilmEnvironment() {
     flag("FILM_SKY", g_film.skyTraced);
     flag("FILM_SOFT", g_film.softShadow);
     flag("FILM_TEMPORAL", g_film.restirTemporal);
+    flag("FILM_PROBES", g_film.probes);
+    flag("FILM_SPECULAR", g_film.specular);
     if (const char* v = std::getenv("FILM_NEIGHBOURS")) g_film.restirNeighbours = std::clamp(std::atoi(v), 0, 8);
     flag("FILM_POST", g_film.post.on);
     // The film chain's steps, each off with =0 (D7).
@@ -906,6 +908,12 @@ static void filmSettings(Gallery&) {
     ImGui::EndDisabled();
     ImGui::SliderFloat("sky history", &f.skyHistory, 4.0f, 64.0f, "%.0f frames");
     ImGui::SliderFloat("contact AO", &f.contactAO, 0.0f, 1.0f, "%.2f");
+    ImGui::Checkbox("far sky probes", &f.probes);
+    ImGui::SetItemTooltip("Probes placed from the screen that look past the near rays: is there a roof out there?");
+    ImGui::BeginDisabled(!f.probes);
+    ImGui::SliderFloat("far reach", &f.farReach, 64.0f, 2048.0f, "%.0f voxels");
+    ImGui::EndDisabled();
+    ImGui::Checkbox("screen-space specular", &f.specular);
     ImGui::SeparatorText("ReSTIR GI");
     ImGui::Checkbox("temporal reuse", &f.restirTemporal);
     ImGui::SliderInt("spatial neighbours", &f.restirNeighbours, 0, 8);

@@ -18,6 +18,8 @@
 #define FILM_KIND_SKY 5      // the sky's rays (sky_trace): nearest surface and its material, within filmTrace's
                              // maxDistance, coarse past FILM_SKY_LOD voxels -- it asks how open the sky is, not
                              // what the far scene looks like
+#define FILM_KIND_FAR 6      // the sky probes' rays (sky_probes): is anything in the way between the near rays'
+                             // reach (filmSky.x, the query's tMin) and maxDistance? Coarse past FILM_SKY_LOD
 #define FILM_STEPS 512u
 #ifndef FILM_SKY_LOD
 #define FILM_SKY_LOD 16
@@ -78,9 +80,9 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     PjvRay ray;
     ray.origin = origin;
     ray.direction = direction;
-    bool shadow = kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_INDIRECT;
+    bool shadow = kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_INDIRECT || kind == FILM_KIND_FAR;
     PjvRayQuery query = shadow ? pjvShadowQuery(FILM_STEPS, maxDistance) : pjvPrimaryQuery(FILM_STEPS);
-    if (kind == FILM_KIND_SKY) {
+    if (kind == FILM_KIND_SKY || kind == FILM_KIND_FAR) {
         query.maxDistance = maxDistance;
         pjvQueryLinearLOD(query, 1u, uint(FILM_SKY_LOD));
     }
@@ -99,7 +101,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     // Where one voxel covers one pixel: the target's height over the view's tangent span.
     if (kind == FILM_KIND_CAMERA) pjvQueryLODFootprint(query, uint(passTargetRes.y / (2.0 * pjvViewTanHalfFov())), 2u);
 #endif
-    PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, 0.0);
+    PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, kind == FILM_KIND_FAR ? filmSky.x : 0.0);
     FilmHit h;
     h.hit = false;
     h.t = -1.0;

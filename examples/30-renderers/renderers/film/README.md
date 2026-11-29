@@ -16,13 +16,15 @@ The sky's three passes are its own.
 |---|---|---|---|
 | 1 | `gbuffer` | ½ × ½ | Camera ray and one sun shadow ray (restir-pt's): the hit, its material, the sun's visibility and blocker distance, the face and rotation for the reconstruction, motion vectors |
 | 1b | `normal_blur` | ½ × ½ | The shading normal: outside voxel edges bevelled, water's waves (restir-pt's) |
-| 2 | `gi_sample` | ½ × ½ | **ReSTIR GI**, a candidate and temporal reuse. The candidate, on a checkerboard: one cosine-weighted ray up to 64 finest voxels, coarse past 16. A miss brings the sky's radiance in that direction; a hit its emission and the **ground bounce** -- its albedo under the sun through a shadow ray from the hit. One bounce, never more. Then last frame's reservoir on this surface (M at most 20; 4 while the sun moves) |
+| 1c | `sky_probes` | ⅛ of that | **Far sky occlusion.** A probe per 8×8 render texels, at the surface at the tile's centre: 8 rays a frame over its hemisphere from 64 finest voxels out to 512 (past what the per-texel rays reach), coarse past 16. Their visibility kept as L1 spherical harmonics, 16 frames, on the same surface |
+| 2 | `gi_sample` | ½ × ½ | **ReSTIR GI**, a candidate and temporal reuse. The candidate, on a checkerboard: one cosine-weighted ray up to 64 finest voxels, coarse past 16. A miss brings the sky's radiance in that direction, times the probes' far visibility that way (a roof past 64 voxels); a hit its emission and the **ground bounce** -- its albedo under the sun through a shadow ray from the hit. One bounce, never more. Then last frame's reservoir on this surface (M at most 20; 4 while the sun moves) |
 | 2b | `gi_spatial` | ½ × ½ | Spatial reuse: 4 neighbours in a 16-texel disc on this plane, a hit reconnected with its Jacobian; the sample chosen, if borrowed, checked by one visibility ray. Resolved to the sky's light (L cos / π W) |
 | 3 | `sky_accumulate` | ½ × ½ | That, averaged on the surface: reprojected by the motion vectors, kept where the history's point is on this texel's plane, 32 frames (8 while the sun moves; none after it jumps) |
 | 4 | `sky_filter1/2` | ½ × ½ | Two à-trous steps (strides 1 and 2) of a 5×5 B3 spline, stopped at normal and plane changes; a young history leans on its neighbours |
 | 5 | `ssao` | ½ × ½ | **Contact AO**: restir-pt's, its scales at 2 and 8 finest voxels, no far scale (the traced sky is the large-scale occlusion) |
 | 5b | `shadow_soft`, `shadow_blur` | ½ × ½ | The sun through the BSDF, its shadow softened PCSS-style; the disc's half-angle 0.04 rad, twice restir-pt's |
-| 6 | `composite` | ½ × ½ | Emission; the sky's light times the diffuse albedo, plus times the specular lobe's albedo (the sky as a rough reflection) |
+| 5d | `reflect` | ½ × ½ | **Screen-space specular** for glossiness 0.3 and up (mirrors and water exact, glossy surfaces a GGX lobe sample turned each frame): restir-pt's 24-step march into last frame's image. Off the screen, one ray along the reflection (64 voxels): a hit shows that surface's albedo lit as this texel is; a miss the sky times the far visibility |
+| 6 | `composite` | ½ × ½ | Emission; the sky's light times the diffuse albedo; the specular -- the sky as a rough reflection, giving way to `reflect` on glossy surfaces |
 | 7 | `ao_apply` | ½ × ½ | The contact AO on the sky light, the sun added, the fog and the light shafts; the views (G) |
 | 8 | `reconstruct` | window | The voxel renderer's reconstruction, its pixel 1.6 wide (`SOFTNESS`): softer edges than restir-pt's 1.4 |
 | 9 | `resolve` | window | TAA |
@@ -70,7 +72,7 @@ albedo, the bounce's share, the shafts); soft sun; traced sky occlusion (off: th
 rays); the sky's reach and history; the ground bounce's strength; the contact AO's; ReSTIR GI's temporal
 reuse, spatial neighbours and radius (`FILM_TEMPORAL=0`, `FILM_NEIGHBOURS=n`); each step of the film
 chain and its amount. `FILM_VIEW=n`, `FILM_SKY=0`, `FILM_BOUNCE=0`, `FILM_CONTACT=0`, `FILM_SOFT=0`,
-`FILM_POST=0` and the chain's `FILM_LENS`, `FILM_HALATION`, `FILM_BLOOM`, `FILM_VIGNETTE`, `FILM_PRINT`,
+`FILM_POST=0`, `FILM_PROBES=0`, `FILM_SPECULAR=0` and the chain's `FILM_LENS`, `FILM_HALATION`, `FILM_BLOOM`, `FILM_VIGNETTE`, `FILM_PRINT`,
 `FILM_GRAIN`, `FILM_DOF` start them.
 Constants: `examples/shared/film.h`.
 
@@ -78,10 +80,9 @@ Constants: `examples/shared/film.h`.
 
 - **One bounce.** A sky ray's hit is lit by the sun (its own shadow ray) and its emission, not by the sky:
   a room lit only by skylight bouncing off its walls is darker than it should be.
-- **No reflections.** Mirrors, water and polish show the sky as a rough reflection and the sun's
-  highlight, nothing else. Glass and water draw solid.
-- **The sky's reach.** Past 64 finest voxels nothing occludes: a deep canyon's floor sees a sky its walls
-  should hide.
+- **Reflections are the screen's.** What a reflection shows off the screen is a guess: a surface's albedo
+  lit as the reflecting texel is, or the sky. Glass and water draw solid.
+- **The sky's reach.** Past 512 finest voxels (51 m on a Teardown map) nothing occludes.
 
 ## Files
 

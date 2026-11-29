@@ -45,6 +45,10 @@ namespace film {
     constexpr float RESTIR_M_CAP = 20.0f;
     constexpr int   RESTIR_NEIGHBOURS = 4;
     constexpr float RESTIR_RADIUS = 16.0f;
+    // The sky probes (D11; sky_probes): how far past the near rays they look, in the finest voxels, and the
+    // frames their far visibility is averaged over.
+    constexpr float FAR_REACH_VOXELS = 512.0f;
+    constexpr float PROBE_HISTORY = 16.0f;
     // The film chain (D7; display.frag), in its order. Lens: the barrel distortion (the corners' extra
     // magnification) and the chromatic aberration at the corners, pixels at 1080 lines. The film's scatter:
     // halation (its glow against the highlight's own brightness) and the bloom's share. The vignette. The
@@ -86,6 +90,9 @@ namespace film {
         bool  restirTemporal = true;          // ReSTIR GI's temporal reuse (D10)
         int   restirNeighbours = RESTIR_NEIGHBOURS;   // its spatial reuse; 0: none
         float restirRadius = RESTIR_RADIUS;
+        bool  probes = true;                  // the far sky occlusion (D11); off: open past the near reach
+        float farReach = FAR_REACH_VOXELS;
+        bool  specular = true;                // screen-space specular (D12); off: the sky as a rough reflection
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
@@ -157,6 +164,7 @@ namespace film {
         // The sky: its reach in world units, its history, the bounce, the tracing.
         vec4 sky{s.skyReach * finest, s.skyHistory, s.groundBounce, s.skyTraced ? 1.0f : 0.0f};
         setUniformToValue(renderer, "filmSky", sky);
+        set("filmProbes", vec4{s.probes && s.skyTraced ? 1.0f : 0.0f, std::max(s.farReach, s.skyReach) * finest, PROBE_HISTORY, 0.0f});
         set("filmRestir", vec4{s.restirTemporal ? 1.0f : 0.0f, float(std::clamp(s.restirNeighbours, 0, 8)), RESTIR_M_CAP, s.restirRadius});
         // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; no far
         // scale (the traced sky is the large-scale occlusion).
@@ -193,7 +201,7 @@ namespace film {
         setUniformToValue(renderer, "frameCount", frameCount);
         set("filmDenoise", vec4{0.0f, 0.0f, float(s.view), 0.0f});
         set("filmJitter", vec4{0.0f, 0.0f, 2.0f, frame.first ? 1.0f : 0.0f});   // z: the shafts' stride
-        set("filmPreset", vec4{0.0f, 0.0f, 0.0f, 0.0f});
+        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f});
         set("filmUpscale", vec4{0.0f, 0.0f, 0.0f, 0.0f});
 
         // TAA: a 16-phase Halton sequence over each render texel (restir_pt.h's).

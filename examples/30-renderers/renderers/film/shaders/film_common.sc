@@ -6,14 +6,16 @@
 //    1 gbuffer         render   camera ray + sun shadow ray: position, normal, albedo, material, emission,
 //                               the sun's visibility and blocker, the face and rotation for the reconstruction
 //    1b normal_blur    render   the shading normal: outside edges bevelled, water's waves
-//    2 sky_trace       render   one cosine ray: the sky it sees (its colour from that direction), or the
-//                               ground's bounce where it hits something
+//    1c sky_probes     1/8      far sky visibility: probes placed from the screen, tracing past the near reach
+//    2 gi_sample       render   ReSTIR GI: a cosine ray (the sky, or a hit's emission and sun), temporal reuse
+//    2b gi_spatial     render   ReSTIR GI: neighbours' samples, a visibility ray; resolved to the sky's light
 //    3 sky_accumulate  render   that, accumulated on the surface over frames
 //    4 sky_filter1/2   render   two edge-stopped blurs of it
 //    5 ssao            render   contact occlusion: screen-space, short
 //    5b shadow_soft    render   the sun through the BSDF (highlight included), its shadow softened
 //    5c shadow_blur    render   the penumbra smoothed
-//    6 composite       render   direct; the sky light x albedo (diffuse) and x the lobe's albedo (specular)
+//    5d reflect        render   screen-space specular; where it finds nothing, the sky as occluded as here
+//    6 composite       render   direct; the sky light x albedo (diffuse), the specular
 //    7 ao_apply        render   the contact AO on the sky light, the sun, the fog, the shafts; the views (G)
 //    8 reconstruct     window   the voxel renderer's reconstruction: voxel by voxel, antialiased
 //    9 resolve         window   temporal accumulation of the image
@@ -42,7 +44,7 @@ uniform vec4 filmLook;      // x SSAO radius (world units), y its strength on th
 uniform vec4 filmHaze;      // the height fog: x density at the ground per world unit (0: off), y the ground's
                               // height, z the height it thins over (e-folding), w the most it hides
 uniform vec4 filmAir;       // the aerial haze: x, y, z as filmHaze's, w the distance its onset grows over
-uniform vec4 filmPreset;    // z the camera hit's sun traced coarse past this many voxels (0: exact)
+uniform vec4 filmPreset;    // x screen-space specular on (reflect.frag), z the camera hit's sun traced coarse past this many voxels (0: exact)
 uniform vec4 filmSky;       // the sky light (sky_trace, sky_accumulate): x the rays' reach (world units), y its
                               // history (frames, still), z the ground bounce's strength (0: off), w the traced
                               // occlusion on (0: the open sky, unoccluded)

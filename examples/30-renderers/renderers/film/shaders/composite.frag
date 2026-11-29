@@ -6,13 +6,14 @@ $input v_texcoord0
 // softened. The indirect is the sky's light (sky_filter2: occluded, coloured by direction, the ground
 // bounce in it), times the diffuse albedo, plus the same light times the specular lobe's directional albedo
 // (pjvSpecularAlbedo): the sky as a glossy surface's rough reflection, so metal and polish are not black
-// where the sun is not. No traced reflections (plan D6).
+// where the sun is not. On glossier surfaces reflect.frag's screen-space reflection takes over from it
+// (its alpha: how far; plan D12).
 //
 // The views (G): 4 hands on the sky's light before the albedo, 5 the ground bounce's share of it (grey), as
 // the indirect light.
 //
 // Inputs, each bound by itself (resourceTexturesIDs): 0 skyFinal (sky_filter2), 1 skyAccPos (w: the
-// bounce's share), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect.
+// bounce's share), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect, 6 reflection (reflect.frag).
 // Outputs: litDirect, litIndirect.
 
 #include <bgfx_shader.sh>
@@ -25,6 +26,7 @@ SAMPLER2D(gPos, 2);
 SAMPLER2D(gNormal, 3);
 SAMPLER2D(gAlbedo, 4);
 SAMPLER2D(gDirect, 5);
+SAMPLER2D(reflection, 6);
 
 void main() {
     ivec2 q = ivec2(gl_FragCoord.xy);
@@ -41,7 +43,9 @@ void main() {
     vec3 V = normalize(pjvViewPosition() - surface.xyz);
     vec3 sky = texelFetch(skyFinal, q, 0).rgb;
     PjvBsdf bsdf = pjvBsdf(albedo, mat.x, mat.y);
-    vec3 indirect = bsdf.diffuseAlbedo * sky + pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * sky;
+    vec4 reflected = texelFetch(reflection, q, 0);
+    vec3 specular = mix(pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * sky, reflected.rgb, reflected.a);
+    vec3 indirect = bsdf.diffuseAlbedo * sky + specular;
     if (filmView(FILM_VIEW_SKY)) indirect = sky;
     else if (filmView(FILM_VIEW_BOUNCE)) {
         float share = texelFetch(skyAccPos, q, 0).w;

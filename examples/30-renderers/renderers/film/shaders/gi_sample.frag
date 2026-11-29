@@ -18,7 +18,11 @@ $input v_texcoord0
 //
 // filmSky.w off: no ray, the open sky in the candidate's direction. filmRestir.x off: no temporal reuse.
 //
-// Inputs: 0-3 the temporal reservoirs (last frame: this pass's own framebuffer), 4 gPos, 5 gNormal, 6 gMotion.
+// A ray that escapes its reach brings the sky times the far visibility in its direction (sky_probe.sc, plan
+// D11): past 64 voxels the probes say whether a roof is there.
+//
+// Inputs: 0-3 the temporal reservoirs (last frame: this pass's own framebuffer), 4 gPos, 5 gNormal, 6 gMotion,
+// 7 probeSH, 8 probePos.
 // Outputs: the temporal reservoirs (gi_reservoir.sc's layout), for gi_spatial and the next frame.
 
 #include <bgfx_shader.sh>
@@ -34,6 +38,9 @@ SAMPLER2D(res3, 3);
 SAMPLER2D(gPos, 4);
 SAMPLER2D(gNormal, 5);
 SAMPLER2D(gMotion, 6);
+SAMPLER2D(probeSH, 7);
+SAMPLER2D(probePos, 8);
+#include "sky_probe.sc"
 
 uniform vec4 filmRestir;   // x temporal reuse on, y spatial neighbours (0: none), z M's cap, w the spatial radius (texels)
 
@@ -77,7 +84,10 @@ void main() {
             for (int i = 0; i < rays; i++) {
                 FilmHit hit = filmTrace(rayOrigin, rayDir, kind, reach);
                 if (kind == FILM_KIND_SKY) {
-                    if (!hit.hit) break;
+                    if (!hit.hit) {
+                        c.L *= filmFarVisibility(p, P, N, t, dir);
+                        break;
+                    }
                     vec3 n = dot(hit.normal, hit.normal) > 0.5 ? normalize(hit.normal) : -dir;
                     c.xs = origin + dir * hit.t;
                     c.ns = n;

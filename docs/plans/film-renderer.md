@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **in progress** (2026-11-29). F1, F2 and F4 built, the look signed off by the user. Approved with a ground bounce (D6b) and a cinema print stock (D7).
+Status: **in progress** (2026-11-29). F1, F2, F4 and F5 built, the look signed off by the user; F5's probes not yet seen on a large interior. Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -106,6 +106,31 @@ finds is shared with the texels round it and the frames after.
 - **Proven by**: captures of an interior lit through a window and of emissive voxels, against F2 (leak
   gone, emitters' noise down at equal frames) and against pt-reference's one bounce; `--bench`.
 
+**D11. F5: the sky's occlusion at two scales.** Asked for after F4 (2026-11-29): "screen space based probes to
+detect the broader 'is this area indoor', then the ray AO for the higher frequency on top." The leak F4 left:
+a per-texel sky ray looks 64 finest voxels out (6.4 m on a Teardown map), and one that gets that far counts
+as open sky, so a hall's floor under a roof 10 m up is lit by the whole sky.
+
+- **Probes placed from the screen, tracing the world.** One probe per 8 x 8 render texels (16 x 16 window
+  pixels), at the G-buffer's surface at the tile's centre. *Why not screen-space occlusion:* a roof is
+  usually off the top of the screen or behind the camera, and the screen cannot see it; placed from the
+  screen, the probes cost what the view needs, but their rays are the scene's.
+- **They see only far.** Each probe traces 8 rays a frame over the hemisphere (uniform), from 64 finest
+  voxels out (the ray query's tMin) to 512, coarse past 16: what the per-texel rays cannot reach. Their
+  visibility is kept as L1 spherical harmonics (four numbers: how open, and towards where), accumulated
+  on the probe over 16 frames as the sky is (reprojected; the same surface).
+- **The near rays use them.** A per-texel ray that escapes its 64 voxels brings the sky in its direction
+  times the far visibility there, interpolated from the four probes round the texel (bilinear, each
+  weighted by being on this texel's plane). Near detail from the texel's rays, the "is this indoors" from
+  the probes.
+
+**D12. F5: specular from the screen.** Asked for at the same time ("probably just screen space is fine").
+restir-pt's screen-space march (its performance preset's: 24 steps growing 1.2x, last frame's image where the
+ray meets what the screen shows), for surfaces of glossiness 0.3 and up, the ray drawn from the surface's GGX
+lobe and turned each frame so the resolve averages it into the lobe's blur. Where it finds nothing: the sky
+in the reflected direction times the far visibility (D11) times the texel's own sky occlusion -- so an
+interior's floor does not mirror an open sky. Rougher surfaces keep the sky term (F1), occluded the same way.
+
 ## Milestones
 
 | | What | Proven by |
@@ -114,6 +139,7 @@ finds is shared with the texels round it and the frames after.
 | **F2** | The look: D7's chain, each step a switch; the reconstruction's softness | captures with each step on and off; the user's eye (AGENTS: ask how it looks) |
 | **F3** | Tuning with the user: the curve's toe and shoulder, the split tone, halation and bloom shares, grain. Defaults written down here | the user's sign-off |
 | **F4** | The sky's light resampled: ReSTIR GI, the hit's own shadow ray, a visibility ray on spatial reuse (D10) | leak and emitter captures against F2 and pt-reference; `--bench` |
+| **F5** | Far sky occlusion from screen-placed probes (D11); screen-space specular (D12) | an interior larger than 6.4 m against F4 (the floor no longer sky-lit); a glossy floor; `--bench` |
 
 ## Cost
 
@@ -177,3 +203,17 @@ Cave: the image unchanged on average (mean 79.6 against F2's 79.1), the deepest 
 (the guessed half-lit hits gone); 1920x1080, `gi_sample` 2.17 + `gi_spatial` 1.08 ms, the frame 9.1 ms.
 **Not fixed:** the sky still leaks into large interiors -- a ray that escapes its 64 voxels (6.4 m on a
 Teardown map) counts as open sky, however close a roof is beyond it. F5.
+
+**F5 (2026-11-29): far sky probes and screen-space specular** (D11, D12). `sky_probes` (8 rays a probe a
+frame, 64 to 512 finest voxels through the query's tMin, L1 SH over 16 frames; `sky_probe.sc` interpolates
+them) and `reflect`. Where it differs:
+
+- **A reflection off the screen traces one ray** (D12 said the sky, occluded). In the gallery's material room
+  the mirror reflects the wall behind the camera; the screen cannot show it, and the sky -- even occluded by
+  the texel's own sky light -- put clouds in a closed room. Now one ray along the reflection, 64 voxels:
+  a hit is that surface's albedo lit as the texel is; a miss the sky times the far visibility.
+- Cave is unchanged (mean 80.2 against F4's 79.6): open air is not darkened by the probes.
+- 1920x1080: `sky_probes` 0.37 ms on Cave; `reflect` 0.71 ms on the material room (glossy floor, mirror,
+  metal), 0.03 on Cave; frames 9.6 and 8.4 ms.
+- **Not yet proven**: a Teardown interior larger than 6.4 m, the leak D11 is for. The material room is 16 m
+  but its sky is within the near rays' reach; the user's eye on Quilez Security is next.
