@@ -58,6 +58,8 @@ struct FilmHit {
     float glossiness;
     float metallic;
     float transparency;
+    float transmission;   // camera rays and the sun's (FILM_KIND_SHADOW): light through it (foliage, D14)
+    bool  inside;     // the ray started inside a voxel (the engine reads that as a miss: hit stays false)
     vec4  face;       // camera rays only: the hit face's centre, w = the voxel's edge (0: no hit)
     vec4  rotation;   // camera rays only: the chunk's rotation (the voxel's own axes)
     vec3  previous;   // camera rays, with FILM_MOTION: where the hit point was last frame (its chunk's motion)
@@ -117,9 +119,13 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     h.glossiness = 0.0;
     h.metallic = 0.0;
     h.transparency = 0.0;
+    h.transmission = 0.0;
+    h.inside = found.foundBox.size >= 0.0 && found.rayT <= 0.0;
     h.face = vec4(0.0, 0.0, 0.0, 0.0);
     h.rotation = vec4(0.0, 0.0, 0.0, 1.0);
     h.previous = origin + direction * 1.0e4;   // a miss: a point far along the ray (moves with the camera only)
+    // The sun's ray from a leaf (D14) asks what stopped it, or what it started in: foliage lets some through.
+    if (kind == FILM_KIND_SHADOW && found.foundBox.size >= 0.0) h.transmission = pjvFetchVoxelMaterialFromHit(found).transmission;
     // The engine's own miss test, as every renderer writes it.
     if (found.foundBox.size < 0.0 || found.rayT <= 0.0 || dot(found.normal, found.normal) < 0.5) return h;
     h.hit = true;
@@ -134,6 +140,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
         h.glossiness = kind == FILM_KIND_CAMERA ? material.glossiness : material.glossiness;
         h.metallic = material.metallic;
         h.transparency = material.transparency;
+        h.transmission = material.transmission;
     }
     if (kind == FILM_KIND_CAMERA) {
         // What the reconstruction needs to know the whole voxel: its face's centre, its edge, and its

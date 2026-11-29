@@ -156,6 +156,23 @@ hits happen. Sampling the emitters themselves does (Bitterli et al. 2020, ReSTIR
 - **Proven by**: emitter captures on Evertides Mall and Quilez Security against F5 (noise, reach); the light
   count and the list's build time per map; `--bench` at 2560x1440 within the 16.6 ms budget.
 
+**D14. Foliage light, Santa Fe's leaf light in this look.** Asked for on the island (2026-11-29): Santa Fe's
+foliage SSS (santa-fe-reference.md S16-S18), adapted. Foliage is a material with **transmission**: from
+`FILM_LEAF_FROM` (0.25) a leaf, under it something thin (a grass blade). The G-buffer packs it in the material's
+spare bits (`filmPackTransmission`); `filmLook.w` is the glow's strength (0: all of it off).
+- **A leaf's sun ray leaves from its voxel's centre**, 0.95 of an edge along the sun, whichever way the face
+  points: a leaf seen from its shaded side knows whether the sun strikes its far side.
+- **Foliage lets some sun through**: a blade within 25 finest voxels, 55% (soft grass shadows); a leaf's ray
+  stopped in its own crown, 0.3 x exp(-depth / 18 voxels); anything else under leaves, 0.18 x exp(-depth / 54).
+  Then a **third ray, from the same call site**, goes on past that voxel: open, the light stands; more foliage,
+  half; anything else, shadow -- a bush in a hill's shade casts no bright shadow.
+- **Shading** (`shadow_soft`): leaves wrap the sun round their terminator (0.5); and glow -- albedo x a warm tint
+  (1.3, 1.08, 0.55) x the sun x (cos^3 of the view toward the sun + 0.22) x the rim of the voxel face (0.7 to 1,
+  the sun's side brighter) x strength (0.6). The glow's visibility is its own, or 0.6 of the best lit leaf's
+  within 15 finest voxels at about its depth (12 screen taps, the nearer counting more): light the crown's edge
+  finds carries into it. Out as one visibility and one light, so the penumbra blur takes both.
+- **Not ported**: Santa Fe's far-field crowns (film has no far field) and its smoothed leaf normals.
+
 ## Milestones
 
 | | What | Proven by |
@@ -406,4 +423,11 @@ difference was under two runs' own (0.02-0.06 of 255).
   (2026-11-29, `voxel-storage-tiles.md`, "the march's half steps"): the mall interior 16.82 -> 15.2 ms, the lamp
   room 17.95 -> 15.55, the same image once exposure settles (0.002 of 255 at frame 1500; at frame 300 a faster
   frame has adapted less, which reads as 0.1).
+
+**D14 (2026-11-29): foliage light.** As decided. The island's leaves, needles and vines carry transmission 0.5,
+its flowers 0.35, its blades and reeds 0.15 (`island::transmissionOf`; patched into saved worlds on load). Cost
+at 2560x1440 (`FILM_LEAF=0|1`): the island's forest view 15.30 -> 16.53 ms (G-buffer +0.8, the leaves' own sun
+rays and the third; shadow_soft +0.4, the spread); a scene with no foliage (Evertides Mall) 15.70 / 15.68, the
+same. Gallery: the panel's "leaf light" slider; island: the Graphics menu's Leaf light; `ISLAND_VIEW=backlit` a
+crown against the sun for judging it.
 

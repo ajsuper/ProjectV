@@ -37,6 +37,7 @@ SAMPLER2D(gPos, 0);
 SAMPLER2D(gNormal, 1);
 SAMPLER2D(gAlbedo, 2);
 SAMPLER2D(gDirect, 3);
+SAMPLER2D(gFace, 4);
 SAMPLER2D(gSoftNormal, 7);
 
 #define SOFT_SEARCH_TAPS 16
@@ -46,6 +47,32 @@ SAMPLER2D(gSoftNormal, 7);
 // that the same shadow seen from further off kept whole (16: a 20 cm half-penumbra, 5 m from its blocker, was
 // cut to 15 cm seen from 5 m). The taps are as many however wide the disc; only their reads spread out.
 #define SOFT_MAX_RADIUS 48.0
+
+// Foliage (plan D14, filmLook.w its glow's strength; 0: off) -- Santa Fe's leaf light, for this look. A leaf wraps
+// the sun round its terminator (FILM_LEAF_WRAP), and glows with the light through it: its colour, warmed
+// (FILM_LEAF_TINT), most looking toward the sun through it, a little from anywhere, brighter at its voxel face's rim
+// on the sun's side (light in at the far side reaches the near face's edge first). The glow's visibility is the
+// G-buffer's (from the voxel's centre: its far side's sun), or that of the lit leaves within FILM_LEAF_SPREAD at
+// about its depth, if better: light the crown's edge finds carries on into it.
+#define FILM_LEAF_WRAP 0.5
+#define FILM_LEAF_TINT vec3(1.3, 1.08, 0.55)
+#define FILM_LEAF_SPREAD 15.0        // finest voxels
+#define FILM_LEAF_SPREAD_SHARE 0.6   // of the best neighbour's visibility
+#define FILM_LEAF_SPREAD_TAPS 12
+
+// Where P sits on its voxel face, as a glow multiplier: 0.7 in the middle to 1 at the rim, the sun's side brighter.
+float filmLeafRim(vec3 P, vec3 N, vec3 faceCentre, float edge, vec3 toSun) {
+    vec3 d = P - faceCentre;
+    d -= N * dot(d, N);
+    float halfEdge = max(edge * 0.5, 1e-6);
+    vec3 an = abs(N);
+    vec3 t = abs(d) / halfEdge;
+    float rim = clamp(max(max(t.x * (1.0 - an.x), t.y * (1.0 - an.y)), t.z * (1.0 - an.z)), 0.0, 1.0);
+    vec3 Lt = toSun - N * dot(toSun, N);
+    float along = dot(d, Lt) / max(halfEdge * length(Lt), 1e-6);
+    float ramp = rim * rim * mix(0.45, 1.0, clamp(0.5 + 0.5 * along, 0.0, 1.0));
+    return mix(0.7, 1.0, clamp(ramp, 0.0, 1.0));
+}
 
 // The i-th of n points of a golden-angle spiral filling the unit disc, turned by `turn`.
 vec2 softDisc(int i, int n, float turn) {
@@ -65,7 +92,8 @@ void main() {
     vec3 toSun = normalize(SUN_DIR);
     vec3 shadingN = normalize(texelFetch(gSoftNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
     float facing = max(dot(shadingN, toSun), 0.0);
-    vec2 material = filmUnpackMaterial(texelFetch(gDirect, p, 0).a);
+    float packed = texelFetch(gDirect, p, 0).a;
+    vec2 material = filmUnpackMaterial(packed);
     PjvBsdf bsdf = pjvBsdf(ab.rgb, material.x, material.y);
     // Water's waves too short for a texel to hold (gSoftNormal.w) roughen the lobe: slope variance s2 is a GGX alpha^2 of 2 s2.
     float lostSlope = texelFetch(gSoftNormal, p, 0).w;
@@ -73,46 +101,90 @@ void main() {
     vec3 f;
     float pdf;
     pjvBsdfEvaluate(bsdf, shadingN, normalize(pjvViewPosition() - P), toSun, f, pdf);
-    vec3 sunLit = f * SUN_COLOR * facing;
-    gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-    if (facing <= 0.0 || filmLook.z <= 0.0) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
-
-    ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
+    vec3 sunLit = facing > 0.0 ? f * SUN_COLOR * facing : vec3(0.0, 0.0, 0.0);
     float texel = max(filmSettings.w * surface.w, 1.0e-4);           // a render texel's width here
     float finest = filmSettings.y * 20.0;                             // the finest voxel's edge
-    float plane = finest * 1.5 + texel;                                 // "the same surface", along N
-    float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p)) + frameCount.x * 0.618034);
-    // Taps on the surface's plane (filmSurfaceTap): a penumbra is round on the ground, not on the screen.
-    vec3 T, B;
-    filmBasis(N, T, B);
-    float reach = SOFT_MAX_RADIUS * texel;   // world units
 
-    // 1. The blockers within reach.
-    float blockers = ab.a < 0.5 && nb.w > 0.0 ? nb.w : 0.0;
-    float found = ab.a < 0.5 && nb.w > 0.0 ? 1.0 : 0.0;
-    for (int i = 0; i < SOFT_SEARCH_TAPS; i++) {
-        ivec2 q;
-        if (!filmSurfaceTap(P, T, B, softDisc(i, SOFT_SEARCH_TAPS, turn), reach, q)) continue;
-        vec4 qs = texelFetch(gPos, q, 0);
-        vec4 qn = texelFetch(gNormal, q, 0);
-        if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(qn.xyz, N) < 0.9) continue;
-        if (texelFetch(gAlbedo, q, 0).a < 0.5 && qn.w > 0.0) { blockers += qn.w; found += 1.0; }
+    // Foliage: the wrap's extra light, and the glow (its own visibility below).
+    bool leaf = filmLook.w > 0.0 && filmTransmission(packed) >= FILM_LEAF_FROM;
+    vec3 glow = vec3(0.0, 0.0, 0.0);
+    if (leaf) {
+        float raw = dot(shadingN, toSun);
+        float wrapped = max((raw + FILM_LEAF_WRAP) / (1.0 + FILM_LEAF_WRAP), 0.0);
+        sunLit += ab.rgb / 3.14159265 * SUN_COLOR * max(wrapped - max(raw, 0.0), 0.0);
+        vec4 face = texelFetch(gFace, p, 0);
+        float rim = face.w > 0.0 ? filmLeafRim(P, N, face.xyz, face.w, toSun) : 1.0;
+        float toward = max(dot(normalize(P - pjvViewPosition()), toSun), 0.0);
+        glow = ab.rgb * FILM_LEAF_TINT * SUN_COLOR * (toward * toward * toward + 0.22) * rim * filmLook.w;
     }
-    float radius = found > 0.0 ? min(0.5 * (blockers / found) * filmLook.z / texel, SOFT_MAX_RADIUS) : 0.0;   // texels' widths
-    if (radius < 0.5) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
-    float worldRadius = radius * texel;
 
-    // 2. The visibility over the penumbra's disc, on this surface.
-    float sum = ab.a;
-    float weight = 1.0;
-    for (int i = 0; i < SOFT_FILTER_TAPS; i++) {
-        ivec2 q;
-        if (!filmSurfaceTap(P, T, B, softDisc(i, SOFT_FILTER_TAPS, turn), worldRadius, q)) continue;
-        vec4 qs = texelFetch(gPos, q, 0);
-        if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(texelFetch(gNormal, q, 0).xyz, N) < 0.9) continue;
-        sum += texelFetch(gAlbedo, q, 0).a;
-        weight += 1.0;
+    // The sun's visibility: the G-buffer's, softened over the penumbra (below).
+    float vis = ab.a;
+    float radius = 0.0;
+    if ((facing > 0.0 || leaf) && filmLook.z > 0.0) {
+        ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
+        float plane = finest * 1.5 + texel;                                 // "the same surface", along N
+        float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p)) + frameCount.x * 0.618034);
+        // Taps on the surface's plane (filmSurfaceTap): a penumbra is round on the ground, not on the screen.
+        vec3 T, B;
+        filmBasis(N, T, B);
+        float reach = SOFT_MAX_RADIUS * texel;   // world units
+
+        // 1. The blockers within reach.
+        float blockers = ab.a < 0.5 && nb.w > 0.0 ? nb.w : 0.0;
+        float found = ab.a < 0.5 && nb.w > 0.0 ? 1.0 : 0.0;
+        for (int i = 0; i < SOFT_SEARCH_TAPS; i++) {
+            ivec2 q;
+            if (!filmSurfaceTap(P, T, B, softDisc(i, SOFT_SEARCH_TAPS, turn), reach, q)) continue;
+            vec4 qs = texelFetch(gPos, q, 0);
+            vec4 qn = texelFetch(gNormal, q, 0);
+            if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(qn.xyz, N) < 0.9) continue;
+            if (texelFetch(gAlbedo, q, 0).a < 0.5 && qn.w > 0.0) { blockers += qn.w; found += 1.0; }
+        }
+        radius = found > 0.0 ? min(0.5 * (blockers / found) * filmLook.z / texel, SOFT_MAX_RADIUS) : 0.0;   // texels' widths
+        if (radius >= 0.5) {
+            // 2. The visibility over the penumbra's disc, on this surface.
+            float worldRadius = radius * texel;
+            float sum = ab.a;
+            float weight = 1.0;
+            for (int i = 0; i < SOFT_FILTER_TAPS; i++) {
+                ivec2 q;
+                if (!filmSurfaceTap(P, T, B, softDisc(i, SOFT_FILTER_TAPS, turn), worldRadius, q)) continue;
+                vec4 qs = texelFetch(gPos, q, 0);
+                if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(texelFetch(gNormal, q, 0).xyz, N) < 0.9) continue;
+                sum += texelFetch(gAlbedo, q, 0).a;
+                weight += 1.0;
+            }
+            vis = sum / weight;
+        } else {
+            radius = 0.0;
+        }
     }
-    gl_FragData[0] = vec4(sunLit, sum / weight);
+
+    // The glow's visibility: its own, or carried in from the lit leaves round it at about its depth (screen
+    // taps: a crown is a volume, not a plane), the nearer counting more.
+    float glowVis = vis;
+    if (leaf) {
+        float spread = FILM_LEAF_SPREAD * finest;
+        float pixels = min(spread / texel, 32.0);
+        float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p) + 17.0) + frameCount.x * 0.618034);
+        ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
+        float best = 0.0;
+        for (int i = 0; i < FILM_LEAF_SPREAD_TAPS; i++) {
+            vec2 d = softDisc(i, FILM_LEAF_SPREAD_TAPS, turn);
+            ivec2 q = clamp(p + ivec2(d * pixels), ivec2(0, 0), last);
+            vec4 qs = texelFetch(gPos, q, 0);
+            if (qs.w < 0.0 || abs(qs.w - surface.w) > spread) continue;
+            if (filmTransmission(texelFetch(gDirect, q, 0).a) < FILM_LEAF_FROM) continue;
+            best = max(best, texelFetch(gAlbedo, q, 0).a * (1.0 - 0.5 * length(d)));
+        }
+        glowVis = max(vis, FILM_LEAF_SPREAD_SHARE * best);
+    }
+
+    // Out: the light unshadowed and one visibility, so that their product is the direct's and the glow's,
+    // each under its own (shadow_blur averages the visibility).
+    float shown = max(vis, glowVis);
+    vec3 light = shown > 1e-4 ? (sunLit * vis + glow * glowVis) / shown : sunLit;
+    gl_FragData[0] = vec4(light, shown);
     gl_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
 }

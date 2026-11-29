@@ -345,3 +345,8 @@ upload no longer fits (`kFirstBuildHeadroom`, gpu_interface.cpp): the island's w
 0.3 GB, peak use 3.1 GB of 8 with the desktop. The growth path, forced (no headroom), passes Voxel Mayhem's
 self-test; the island's self-test passes on the 3070.
 
+**Leaf light** (2026-11-29). Film's foliage light (film-renderer.md D14) on the island: leaves, needles and vines
+have transmission 0.5, flowers 0.35, grass blades and reeds 0.15 (`island::transmissionOf`, written in a new
+world's palette and patched into a saved one on load). The Graphics menu's Leaf light turns it off and on
+(`settings.json`: `film.leafLight`). `ISLAND_VIEW=backlit` stands on a crown's far side from the sun.
+

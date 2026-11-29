@@ -312,7 +312,8 @@ static void uploadRestirUniforms(std::shared_ptr<projv::ConstructedRenderer> ren
 
 // The film renderer's settings: film::Settings (examples/shared/film.h, where its uniforms are worked out).
 // FILM_VIEW the view; FILM_SKY=0 the open sky (no traced occlusion); FILM_BOUNCE=0 no ground bounce;
-// FILM_CONTACT=0 no contact AO; FILM_SOFT=0 a hard sun; FILM_POST=0 no post; FILM_FRAMEGEN=1 frame generation.
+// FILM_CONTACT=0 no contact AO; FILM_SOFT=0 a hard sun; FILM_POST=0 no post; FILM_FRAMEGEN=1 frame generation;
+// FILM_LEAF=0 no foliage light.
 static film::Settings g_film;
 static bool g_filmRestart = false;
 
@@ -338,6 +339,7 @@ static void readFilmEnvironment() {
     flag("FILM_GRAIN", g_film.post.grain);
     flag("FILM_DOF", g_film.post.dof);
     flag("FILM_FRAMEGEN", g_film.frameGen);   // frame generation (docs/plans/frame-generation.md)
+    if (const char* v = std::getenv("FILM_LEAF")) g_film.leafGlow = std::atoi(v) != 0 ? film::LEAF_GLOW : 0.0f;   // foliage light (D14)
     if (const char* v = std::getenv("FILM_BOUNCE")) g_film.groundBounce = std::atoi(v) != 0 ? film::GROUND_BOUNCE : 0.0f;
     if (const char* v = std::getenv("FILM_CONTACT")) g_film.contactAO = std::atoi(v) != 0 ? film::CONTACT_AO : 0.0f;
 }
@@ -1179,6 +1181,10 @@ static void filmSettings(Gallery&) {
     ImGui::SeparatorText("Light");
     ImGui::Checkbox("soft sun", &f.softShadow);
     ImGui::SetItemTooltip("The sun's penumbra, widening with the blocker's height; off: hard shadows");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##leafglow", &f.leafGlow, 0.0f, 1.5f, "leaf light %.2f");
+    ImGui::SetItemTooltip("Light through leaves (materials with transmission): a glow toward the sun, wrapped light, "
+                          "dappled shadows; 0: off");
     if (ImGui::Checkbox("traced sky occlusion", &f.skyTraced)) g_filmRestart = true;
     ImGui::SetItemTooltip("Off: the open sky everywhere, no rays -- what the tracing buys");
     ImGui::BeginDisabled(!f.skyTraced);

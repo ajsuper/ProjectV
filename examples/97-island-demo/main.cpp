@@ -13,7 +13,8 @@
 //                                  the Esc menu switches it and keeps the choice)
 //   ISLAND_CAPTURE=/tmp/i ./island_demo --seed 42   240 frames into play saved as /tmp/i.tga, then it exits (no save)
 //                                  (ISLAND_VIEW=overview: from high above the shore; =butterflies: by the
-//                                  busiest meadow, following a butterfly, no HUD)
+//                                  busiest meadow, following a butterfly, no HUD; =backlit: a tree's crown
+//                                  with the sun behind it, no HUD)
 //   ISLAND_RECORD=/tmp/r ./island_demo --seed 42   every frame from the 120th of play saved as /tmp/r-00000.tga..,
 //                                  ISLAND_RECORD_FRAMES of them (600), their times in /tmp/r.times; then it exits
 //                                  (ISLAND_MENU=pause|graphics: that menu open)
@@ -347,6 +348,7 @@ namespace {
         nlohmann::json j;
         j["frameGeneration"] = s.frameGen;
         j["softShadows"] = s.softShadow;
+        j["leafLight"] = s.leafGlow > 0.0f;
         j["bloom"] = s.post.bloom;
         j["lightShafts"] = s.shafts;
         j["depthOfField"] = s.post.dof;
@@ -363,6 +365,9 @@ namespace {
         flag("depthOfField", s.post.dof);
         flag("motionBlur", s.post.motionBlur);
         flag("filmGrain", s.post.grain);
+        bool leaves = s.leafGlow > 0.0f;
+        flag("leafLight", leaves);
+        s.leafGlow = leaves ? film::LEAF_GLOW : 0.0f;
     }
 
     void readGraphics(Graphics& g, Drawing& d) {
@@ -404,6 +409,7 @@ namespace {
                 {"Renderer", "Film", "renderer", "preset"},
                 {"Frame generation", onOff(f.frameGen), "framegen", ""},
                 {"Shadows", f.softShadow ? "Soft" : "Hard", "shadows", ""},
+                {"Leaf light", onOff(f.leafGlow > 0.0f), "leaves", ""},
                 {"Bloom", onOff(f.post.bloom), "bloom", ""},
                 {"Light shafts", onOff(f.shafts), "shafts", ""},
                 {"Depth of field", onOff(f.post.dof), "dof", ""},
@@ -482,6 +488,7 @@ namespace {
             film::Settings& f = d.filmSettings;
             if (key == "framegen") f.frameGen = !f.frameGen;
             else if (key == "shadows") f.softShadow = !f.softShadow;
+            else if (key == "leaves") f.leafGlow = f.leafGlow > 0.0f ? 0.0f : film::LEAF_GLOW;
             else if (key == "bloom") f.post.bloom = !f.post.bloom;
             else if (key == "shafts") f.shafts = !f.shafts;
             else if (key == "dof") f.post.dof = !f.post.dof;
@@ -547,6 +554,13 @@ namespace {
             projv::core::error("island: '{}' has no island in it", island.folder.string());
             return false;
         }
+        // Light through leaves, petals and blades (island::transmissionOf), in worlds saved before it too.
+        projv::Scene& own = world.ctx().get<projv::Scene>();
+        for (projv::ComponentHandle c : {island.component, island.plants})
+            if (c != projv::INVALID_COMPONENT_HANDLE && size_t(c) < own.components.size()) {
+                island::applyTransmission(own.components[size_t(c)].materialPalette);
+                own.components[size_t(c)].paletteVersion++;
+            }
         return true;
     }
 
@@ -1259,6 +1273,36 @@ namespace {
             eye = vec3(island::CENTRE - 30.0f, 85.0f, -55.0f);
             look = glm::normalize(vec3(island::CENTRE, 10.0f, island::CENTRE * 0.9f) - eye);
         }
+        // ISLAND_VIEW=backlit: a tree's crown with the sun behind it (for judging the leaf light): stood 9 m from
+        // the first crown near the start whose middle the eye sees, on its far side from the sun.
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "backlit" && playing(world)) {
+            static bool chosen = false;
+            static vec3 standAt{0.0f}, crown{0.0f};
+            if (!chosen) {
+                chosen = true;
+                const float sunAngle = world.ctx().get<Drawing>().sun;
+                const vec3 toSun = glm::normalize(vec3(std::cos(sunAngle) * -0.6402f, std::sin(sunAngle), std::cos(sunAngle) * 0.7682f));
+                const vec3 flat = glm::normalize(vec3(toSun.x, 0.0f, toSun.z));
+                const uint32_t seed = world.ctx().get<Island>().seed;
+                const vec3 start = world.ctx().get<Player>().eye;
+                const projv::Scene& scene = world.ctx().get<projv::Scene>();
+                standAt = start;
+                crown = start + vec3(1.0f, 0.0f, 0.0f);
+                for (const island::Tree& t : island::treesNear(start - vec3(40.0f, 40.0f, 40.0f), start + vec3(40.0f, 40.0f, 40.0f), seed)) {
+                    const float x = t.crownCentre.x - flat.x * 9.0f, z = t.crownCentre.z - flat.z * 9.0f;
+                    const vec3 at(x, island::surfaceAt(x, z, seed) + 1.7f, z);
+                    const vec3 toCrown = t.crownCentre - at;
+                    const projv::utils::VoxelPick pick = projv::utils::pickVoxel(scene, at, glm::normalize(toCrown), glm::length(toCrown));
+                    if (pick.hit && glm::length(pick.worldPosition - t.crownCentre) > 3.0f) continue;   // something else in the way
+                    standAt = at;
+                    crown = t.crownCentre;
+                    break;
+                }
+                projv::core::info("island: backlit view of the crown at {:.1f}, {:.1f}, {:.1f}", crown.x, crown.y, crown.z);
+            }
+            eye = standAt;
+            look = glm::normalize(crown - standAt);
+        }
         // ISLAND_VIEW=butterflies: stood by the meadow with the most butterflies, the sun behind, the view
         // following one of them, eased (for a video of them: ISLAND_RECORD).
         if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "butterflies" && playing(world)) {
@@ -1457,7 +1501,7 @@ namespace {
 
     // The HUD (ui/hud.rml, D9): the compass, the crosshair, the prompt, the hotbar.
     void openHud(projv::Application& app) {
-        if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "butterflies") return;   // a clean view
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && (std::string(view) == "butterflies" || std::string(view) == "backlit")) return;   // a clean view
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
     }
 

@@ -99,7 +99,13 @@ void main() {
     float visible = 0.0;
     float blocker = -1.0;
     vec3 previous = pjvPrevViewPosition() + direction * 1.0e4;   // the sky: moves with the camera's turn only
-    int rays = min(int(filmSettings.x), 2);
+    // Foliage (D14, filmLook.w > 0): a leaf's sun ray leaves from its voxel's centre, past its own body, so a leaf
+    // seen from its shaded side knows whether the sun strikes its far side; a ray stopped by foliage lets some
+    // through; and then a third ray, from the same call site, goes on past that foliage to see what is beyond.
+    float finest = 20.0 * filmSettings.y;
+    bool leaf = false;
+    bool beyond = false;
+    int rays = min(int(filmSettings.x), 3);
     for (int i = 0; i < rays; i++) {
         FilmHit hit = filmTrace(origin, rayDir, kind, 1e30);
         if (kind == FILM_KIND_CAMERA) {
@@ -115,18 +121,43 @@ void main() {
             // Every material at least filmPreset.w glossy (the panel's base glossiness): a little specular
             // everywhere -- the sun's highlight, the sky's sheen, and from 0.3 the screen's reflections.
             if (!water) glossiness = max(glossiness, filmPreset.w);
-            material = filmPackMaterial(glossiness, metallic) + (water ? FILM_WATER_BIT : 0.0);
+            float transmission = filmLook.w > 0.0 ? hit.transmission : 0.0;
+            leaf = transmission >= FILM_LEAF_FROM;
+            material = filmPackMaterial(glossiness, metallic) + (water ? FILM_WATER_BIT : 0.0) + filmPackTransmission(transmission);
             face = hit.face;
             rotation = hit.rotation;
             previous = hit.previous;
             facing = dot(normal, toSun);
-            if (facing <= 0.0) break;
+            if (facing <= 0.0 && !leaf) break;
             origin = position.xyz + normal * filmSettings.y;
+            // A leaf: from its voxel's centre, out past its body (half a diagonal is 0.87 of an edge) along the sun.
+            if (leaf && face.w > 0.0) origin = face.xyz - normal * (face.w * 0.5) + toSun * (face.w * 0.95);
             rayDir = toSun;
             kind = FILM_KIND_SHADOW;
-        } else {
-            visible = hit.hit ? 0.0 : 1.0;
+        } else if (!beyond) {
+            // Starting inside a voxel reads as open for a surface's ray (its origin is off the face); a leaf's
+            // starts in its crown, and that is foliage in the way.
+            bool stopped = hit.hit || (leaf && hit.inside);
+            visible = stopped ? 0.0 : 1.0;
             blocker = hit.hit ? hit.t : -1.0;
+            if (stopped && filmLook.w > 0.0 && hit.transmission > 0.0) {
+                float t = hit.hit ? hit.t : 0.0;
+                float through = 0.0;
+                if (hit.transmission < FILM_LEAF_FROM) through = t < FILM_GRASS_REACH * finest ? 0.55 : 0.0;   // a blade near by
+                else if (leaf) through = 0.3 * exp(-t / (FILM_CROWN_DEPTH * finest));    // into its own crown
+                else through = 0.18 * exp(-t / (3.0 * FILM_CROWN_DEPTH * finest));      // dappled under a crown
+                if (through > 0.0) {
+                    visible = through;
+                    beyond = true;
+                    origin += toSun * (t + 1.8 * finest);   // on, from just past that voxel
+                    continue;
+                }
+            }
+            break;
+        } else {
+            // Past the first foliage: open, the light stands; more foliage, half of it; anything else, shadow.
+            if (hit.hit || hit.inside) visible *= hit.transmission > 0.0 ? 0.5 : 0.0;
+            break;
         }
     }
     gl_FragData[0] = position;

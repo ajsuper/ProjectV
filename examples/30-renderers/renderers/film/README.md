@@ -94,6 +94,10 @@ chain and its amount. `FILM_VIEW=n`, `FILM_SKY=0`, `FILM_BOUNCE=0`, `FILM_CONTAC
 `FILM_GRAIN`, `FILM_DOF` start them.
 Constants: `examples/shared/film.h`.
 
+**Foliage light** (plan D14; the panel's "leaf light", `FILM_LEAF=0` off): materials with transmission
+0.25 and up are leaves -- they wrap the sun and glow with the light through them, their sun ray leaving from the
+voxel's centre; under 0.25 (grass blades) they only let some sun through, softening their shadows.
+
 **Frame generation** (a prototype; `FILM_FRAMEGEN=1` or the panel's checkbox; plan:
 [frame-generation.md](../../../../docs/plans/frame-generation.md)): every other frame is the last real one warped to
 the camera's newest pose -- `framegen.frag` (a backward search over the G-buffer's depth and motion), then

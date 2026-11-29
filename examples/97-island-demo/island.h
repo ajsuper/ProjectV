@@ -989,6 +989,31 @@ namespace island {
         bake(plants, plantBlocks, plantFilled);
     }
 
+    // Light through a slot's voxels (the material's transmission; film's foliage light, plan film-renderer D14):
+    // leaves, needles and vines glow with the sun through them (0.5), flower petals a little less; grass blades
+    // and reeds only let some sun through, softening their shadows (under film's 0.25 leaf threshold).
+    inline float transmissionOf(int slot) {
+        switch (slot) {
+            case Leaves0: case Leaves1: case Leaves2: case LeafPink0: case LeafPink1: case LeafOrange: case LeafYellow:
+            case Needle0: case Needle1: case Vine0: case Vine1:
+                return 0.5f;
+            case FlowerRed: case FlowerYellow: case FlowerWhite: case FlowerPurple: case FlowerBlue:
+                return 0.35f;
+            case Blade0: case Blade1: case BladeDry: case Reed: case Cattail:
+                return 0.15f;
+            default:
+                return 0.0f;
+        }
+    }
+
+    // A palette's transmissions set as transmissionOf says: worlds made before they were written keep up to date.
+    inline void applyTransmission(std::vector<projv::Material>& palette) {
+        for (int i = 0; i < SLOTS && i < int(palette.size()); i++) {
+            const uint32_t byte = uint32_t(std::lround(std::clamp(transmissionOf(i), 0.0f, 1.0f) * 255.0f));
+            palette[size_t(i)].packedExtra = (palette[size_t(i)].packedExtra & ~(0xFFu << 16)) | (byte << 16);
+        }
+    }
+
     inline std::string paletteJson() {
         std::string out;
         for (int i = 0; i < SLOTS; i++) {
@@ -996,7 +1021,8 @@ namespace island {
             out += std::string(i ? ",\n" : "") + "        { \"name\": \"" + s.name + "\", \"color\": [" + std::to_string(s.r) + ", " +
                    std::to_string(s.g) + ", " + std::to_string(s.b) + "], \"physics\": \"" + s.physics + "\"" +
                    (i == Water ? ", \"glossiness\": 0.9" : "") +
-                   (i == GlowCap ? ", \"emission\": [300, 900, 1023], \"emissiveStrength\": 2.5" : "") + " }";
+                   (i == GlowCap ? ", \"emission\": [300, 900, 1023], \"emissiveStrength\": 2.5" : "") +
+                   (transmissionOf(i) > 0.0f ? ", \"transmission\": " + std::to_string(transmissionOf(i)) : std::string()) + " }";
         }
         return out;
     }

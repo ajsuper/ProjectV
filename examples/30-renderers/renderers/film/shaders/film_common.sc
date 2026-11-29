@@ -44,7 +44,8 @@ uniform vec4 filmDenoise;   // z the view (G)
 uniform vec4 filmJitter;    // z the light shafts' stride in render texels (2), w 1 = start every history over
 uniform vec4 jitterParams;    // xy: where this frame's render texels are traced, off their centres, in texels
 uniform vec4 filmLook;      // x SSAO radius (world units), y its strength on the indirect light, z the sun's
-                              // penumbra width per unit of blocker distance (0: hard shadows), w 1: the far SSAO scale
+                              // penumbra width per unit of blocker distance (0: hard shadows), w the leaves' glow (D14;
+                              // 0: no foliage light -- leaves shade as anything else, and stop the sun outright)
 uniform vec4 filmHaze;      // the height fog: x density at the ground per world unit (0: off), y the ground's
                               // height, z the height it thins over (e-folding), w the most it hides
 uniform vec4 filmAir;       // the aerial haze: x, y, z as filmHaze's, w the distance its onset grows over
@@ -123,6 +124,16 @@ vec2 filmUnpackMaterial(float f) {
 #define FILM_WATER_BIT 65536.0
 bool filmIsWaterMaterial(float transparency, float glossiness) { return transparency > 0.3 && glossiness >= 0.85; }
 bool filmIsWater(float packed) { return ((uint(packed) >> 16u) & 1u) != 0u; }
+
+// Foliage (plan D14): the material's transmission, in the six bits above the water bit (sixty-fourths). A leaf
+// (FILM_LEAF_FROM and up) wraps the sun round its terminator and glows with the light through it; something thin
+// under that (a grass blade) only lets some sun through, softening its shadow.
+#define FILM_TRANSMISSION_UNIT 131072.0
+#define FILM_LEAF_FROM 0.25
+#define FILM_GRASS_REACH 25.0   // finest voxels: a blade this near lets 55% of the sun through (soft grass shadows)
+#define FILM_CROWN_DEPTH 18.0   // finest voxels: how far light gets into a crown (it falls as exp(-depth / this))
+float filmPackTransmission(float transmission) { return floor(clamp(transmission, 0.0, 1.0) * 63.0 + 0.5) * FILM_TRANSMISSION_UNIT; }
+float filmTransmission(float packed) { return float((uint(packed) >> 17u) & 63u) / 63.0; }
 
 float filmLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 

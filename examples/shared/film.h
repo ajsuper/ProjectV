@@ -58,6 +58,9 @@ namespace film {
     // sheen. Under reflect.frag's 0.3, so it adds no screen-space reflections (from 0.3 every texel reflects,
     // and pays for it).
     constexpr float BASE_GLOSS = 0.25f;
+    // Foliage (D14): the glow of light through leaves (materials with transmission 0.25 and up), Santa Fe's
+    // leaf light in this look. 0 turns all of it off: no wrap, no glow, no light through leaves or grass.
+    constexpr float LEAF_GLOW = 0.6f;
     // The camera hit's sun ray is traced coarse past this many finest voxels (gbuffer; film_trace.sc's
     // filmPreset.z): far penumbrae are wide and soft anyway, and the exact march cost most of the G-buffer.
     constexpr float CAMERA_SHADOW_LOD_VOXELS = 64.0f;
@@ -109,6 +112,7 @@ namespace film {
         float specularBlur = SPECULAR_BLUR;   // how far a glossy reflection is spread (reflect_spatial): 1 the lobe's own
         bool  emitters = true;                // ReSTIR DI on the emissive voxels (D13); off: the sky rays find them
         float baseGloss = BASE_GLOSS;         // every material's least glossiness (gbuffer.frag)
+        float leafGlow = LEAF_GLOW;           // foliage light (D14); 0: off
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
@@ -268,9 +272,10 @@ namespace film {
         setUniformToValue(renderer, "filmSky", sky);
         set("filmProbes", vec4{s.probes && s.skyTraced ? 1.0f : 0.0f, std::max(s.farReach, s.skyReach) * finest, PROBE_HISTORY, 0.0f});
         set("filmRestir", vec4{s.restirTemporal ? 1.0f : 0.0f, float(std::clamp(s.restirNeighbours, 0, 8)), RESTIR_M_CAP, s.restirRadius});
-        // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; no far
-        // scale (the traced sky is the large-scale occlusion).
-        vec4 look{CONTACT_AO_VOXELS * finest, finalRender ? s.contactAO : 0.0f, s.softShadow ? 2.0f * std::tan(sunHalfAngle) : 0.0f, 0.0f};
+        // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; the
+        // leaves' glow (D14).
+        vec4 look{CONTACT_AO_VOXELS * finest, finalRender ? s.contactAO : 0.0f, s.softShadow ? 2.0f * std::tan(sunHalfAngle) : 0.0f,
+                  std::max(s.leafGlow, 0.0f)};
         setUniformToValue(renderer, "filmLook", look);
 
         vec4 haze{finalRender && s.fog ? 0.6f / fogLength : 0.0f, scene.ground, 0.15f * fogLength, 0.9f};
