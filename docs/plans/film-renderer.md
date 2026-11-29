@@ -380,3 +380,9 @@ lighting-test` (gallery, `light-room` the same): six rooms on a yard, each a con
 coloured floor, a window room, the moving lamps, a lamp-lit corridor, a courtyard, a mirror hall. 66 lights
 from 1268 emissive voxels.
 
+**Walls, and heavier denoising (2026-11-29).** Each lighting-test room has a concrete wall (greys in metre-wide
+blotches and a speckle) and a wooden one (planks, seams, grain). The user found the noise "too noticeable": the
+sky's history is now 64 frames (32), the emitters' 32 (16; 12 while they move), the image's 24 while emitters
+move (16); the sky_filter levels count a history under 16 frames (8) as young, weigh its own value a tenth
+(a quarter), and the widest level reaches up to twice its stride for it.
+

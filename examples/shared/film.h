@@ -38,7 +38,7 @@ namespace film {
     constexpr float SUN_HALF_ANGLE = 0.04f;          // radians: twice restir-pt's disc, so penumbrae are wide (D3)
     constexpr float SUN_OVERCAST_HALF_ANGLE = 0.15f; // ...widened by cloud to this under a closed deck
     constexpr float SKY_REACH_VOXELS = 64.0f;        // how far a sky ray looks, in the finest voxels (D4)
-    constexpr float SKY_HISTORY = 32.0f;             // frames the sky's light is averaged over, at most
+    constexpr float SKY_HISTORY = 64.0f;             // frames the sky's light is averaged over, at most
     constexpr float GROUND_BOUNCE = 1.0f;            // the ground bounce's strength: 1 the sun's light as it is (D6b)
     constexpr float CONTACT_AO_VOXELS = 4.0f;        // the contact AO's radius scale, finest voxels: ssao.frag's
                                                      // two scales are half and twice it (2 and 8 voxels) (D5)
@@ -237,7 +237,7 @@ namespace film {
         const float pixelWidth = 2.0f * std::tan(camera.verticalFovDegrees * 0.5f * 3.14159265f / 180.0f) / renderHeight;
         // The image's history (the resolve): none after a jump, short while the sun or the camera moves, 64 still.
         const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 16.0f
-                                 : emittersMoving ? 16.0f : 64.0f;
+                                 : emittersMoving ? 24.0f : 64.0f;
         set("filmSettings", vec4{6.0f, finest * 0.05f, imageHistory, pixelWidth});
 
         const Settings::Post& post = s.post;

@@ -19,7 +19,7 @@ $input v_texcoord0
 //     a pixel that moved) is what a moving thing just uncovered: its history is the thing, so it is clamped
 //     too, and cut to 4 frames. Without this a body crossing a still view left a trail behind it.
 //   * emitters moving (frameCount.w: a chunk that carries emissive voxels moved -- film.h): the light on what
-//     stands still changes too, so every pixel's history is clamped to this frame's 3x3 and held to 8 frames;
+//     stands still changes too, so every pixel's history is clamped to this frame's 3x3 and held to 24 frames;
 //     kept whole, a lamp passing a wall left its light there.
 //   * water and mirrors: what they show moves with neither the camera nor the surface (the waves move under
 //     a still view; a reflection slides across its mirror as the camera does), so their history follows
@@ -79,7 +79,7 @@ void main() {
         uncovered = h.a < 0.0 || water || frameCount.w > 0.5;   // emitters moving: the light on still things changes
     }
     if (uncovered) {
-        historyLength = min(historyLength, water ? 8.0 : frameCount.w > 0.5 ? 16.0 : 4.0);
+        historyLength = min(historyLength, water ? 8.0 : frameCount.w > 0.5 ? 24.0 : 4.0);
         vec3 lo = current;
         vec3 hi = current;
         for (int y = -1; y <= 1; y++)

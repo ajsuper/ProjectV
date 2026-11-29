@@ -23,8 +23,8 @@ SAMPLER2D(gPos, 3);
 SAMPLER2D(gNormal, 4);
 SAMPLER2D(gMotion, 5);
 
-#define FILM_DI_HISTORY        16.0
-#define FILM_DI_HISTORY_MOVING 8.0   // the clamp keeps it from trailing
+#define FILM_DI_HISTORY        32.0
+#define FILM_DI_HISTORY_MOVING 12.0  // the clamp keeps it from trailing
 #define FILM_DI_CLAMP_SLACK    0.25   // the clamp's range widened by this share of the neighbourhood's mean
 
 void main() {

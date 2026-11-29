@@ -724,6 +724,9 @@ static void frameMaterialRoom(CameraFraming& framing) {
 //   hall       a glossy coloured floor, a metal wall, a mirror, a big cyan emissive panel, a skylight strip:
 //              reflections and mixed light
 //
+// Every room has one concrete wall (greys in metre-wide blotches and a fine speckle) and one wooden one
+// (horizontal planks, each its own brown, with seams and grain): colour and texture for the light to work on.
+//
 // Every room is a 64^3 chunk of quarter-metre voxels; the yard one 256^3 chunk, two voxels deep.
 
 static constexpr int LIGHT_ROOM_LAMPS = 24;
@@ -787,6 +790,40 @@ static projv::Scene buildLightRoom() {
     const uint8_t teal    = material(0, "glossy teal", {30, 110, 110}, 0.85f);
     const uint8_t warm    = material(0, "warm lamp", {255, 200, 140}, 0.0f, 12.0f);
     const uint8_t cyan    = material(0, "cyan panel", {80, 230, 255}, 0.0f, 6.0f);
+    // Concrete: four greys, a little rough; wood: four browns, a touch of sheen. Voxel colours, not textures:
+    // the patterns are the voxels' own (concreteAt, woodAt).
+    const uint8_t concrete[4] = {material(0, "concrete 0", {122, 120, 116}, 0.15f), material(0, "concrete 1", {129, 127, 122}, 0.15f),
+                                 material(0, "concrete 2", {136, 133, 128}, 0.15f), material(0, "concrete 3", {114, 112, 108}, 0.15f)};
+    const uint8_t wood[4] = {material(0, "wood 0", {120, 78, 44}, 0.35f), material(0, "wood 1", {140, 92, 52}, 0.35f),
+                             material(0, "wood 2", {158, 108, 62}, 0.35f), material(0, "wood 3", {96, 62, 36}, 0.35f)};
+    auto hash = [](int a, int b, int c) {
+        uint32_t h = uint32_t(a) * 73856093u ^ uint32_t(b) * 19349663u ^ uint32_t(c) * 83492791u;
+        h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+        return h;
+    };
+    // Concrete: blotches a metre or so across (a coarse lattice, bilinear), and a fine speckle over them.
+    auto concreteAt = [&](int x, int y, int z) {
+        auto lattice = [&](int i, int j, int k) { return float(hash(i, j, k) & 1023u) / 1023.0f; };
+        const float fx = float(x) / 5.0f, fy = float(y) / 5.0f, fz = float(z) / 5.0f;
+        const int ix = int(std::floor(fx)), iy = int(std::floor(fy)), iz = int(std::floor(fz));
+        const float tx = fx - float(ix), ty = fy - float(iy), tz = fz - float(iz);
+        float n = 0.0f;
+        for (int c = 0; c < 8; c++) {
+            const int dx = c & 1, dy = (c >> 1) & 1, dz = c >> 2;
+            n += lattice(ix + dx, iy + dy, iz + dz) * (dx ? tx : 1.0f - tx) * (dy ? ty : 1.0f - ty) * (dz ? tz : 1.0f - tz);
+        }
+        n += (float(hash(x, y, z) & 255u) / 255.0f - 0.5f) * 0.35f;
+        return concrete[std::clamp(int(n * 4.0f), 0, 3)];
+    };
+    // Wood: horizontal planks three voxels (0.75 m) tall, each its own brown, its lowest row a dark seam, and
+    // grain streaks a couple of metres long along it (`u`: the coordinate along the wall).
+    auto woodAt = [&](int u, int y, int wallId) {
+        const int plank = y / 3;
+        if (y % 3 == 0) return wood[3];
+        const uint32_t base = hash(plank, wallId, 7) % 3u;
+        const uint32_t grain = hash(plank, u / 9 + (int(hash(plank, wallId, 3)) & 7), wallId) % 4u;
+        return wood[(base + (grain == 0 ? 1u : 0u)) % 3u];
+    };
 
     // The yard.
     addChunk(0, 256, ROOM_VOXEL, projv::core::vec3(0.0f), [&](projv::VoxelBrickMap& map) {
@@ -798,7 +835,9 @@ static projv::Scene buildLightRoom() {
     // A room: its own floor, walls and (unless open) roof, then what makes it the room it is.
     using Box = std::function<void(int, int, int, int, int, int, uint8_t)>;
     using Hole = std::function<void(int, int, int, int, int, int)>;
-    auto room = [&](int index, uint8_t floorSlot, uint8_t wallSlot, bool roof, int wallHeight,
+    // Walls: 0 west (x 0..2), 1 east (x 62..64), 2 south (z 0..2), 3 north (z 62..64). One concrete, one wood
+    // (-1: none -- the corridor dresses its own).
+    auto room = [&](int index, uint8_t floorSlot, uint8_t wallSlot, bool roof, int wallHeight, int concreteWall, int woodWall,
                     const std::function<void(const Box&, const Hole&)>& detail) {
         const projv::core::vec3 origin(LIGHT_ROOM_ORIGINS[index][0], 0.0f, LIGHT_ROOM_ORIGINS[index][1]);
         addChunk(0, N, ROOM_VOXEL, origin, [&](projv::VoxelBrickMap& map) {
@@ -818,6 +857,18 @@ static projv::Scene buildLightRoom() {
             box(62, 2, 0, N, wallHeight, N, wallSlot);
             box(2, 2, 0, 62, wallHeight, 2, wallSlot);
             box(2, 2, 62, 62, wallHeight, N, wallSlot);
+            auto dress = [&](int side, bool isConcrete) {
+                const int x0 = side == 1 ? 62 : 0, x1 = side == 0 ? 2 : N;
+                const int z0 = side == 3 ? 62 : 0, z1 = side == 2 ? 2 : N;
+                for (int z = (side < 2 ? 0 : z0); z < (side < 2 ? N : z1); ++z)
+                    for (int y = 2; y < wallHeight; ++y)
+                        for (int x = (side < 2 ? x0 : 0); x < (side < 2 ? x1 : N); ++x) {
+                            const int u = side < 2 ? z : x;
+                            projv::utils::brickMapSetVoxel(map, x, y, z, isConcrete ? concreteAt(x, y, z) : woodAt(u, y, index * 4 + side));
+                        }
+            };
+            if (concreteWall >= 0) dress(concreteWall, true);
+            if (woodWall >= 0) dress(woodWall, false);
             // The doorway, onto the street between the rows: 2 m wide, 3 m high.
             if (index < 3) hole(28, 2, 62, 36, 14, N);
             else hole(28, 2, 0, 36, 14, 2);
@@ -826,7 +877,7 @@ static projv::Scene buildLightRoom() {
     };
 
     // 0 skylight: four 8 m tiles of colour under an 8 m opening.
-    room(0, white, white, true, 34, [&](const Box& box, const Hole& hole) {
+    room(0, white, white, true, 34, 0, 1, [&](const Box& box, const Hole& hole) {
         box(2, 0, 2, 32, 2, 32, red);
         box(32, 0, 2, 62, 2, 32, green);
         box(2, 0, 32, 32, 2, 62, blue);
@@ -834,24 +885,30 @@ static projv::Scene buildLightRoom() {
         hole(16, 34, 16, 48, 36, 48);
     });
     // 1 window: white and closed but for one window (east) and the door; a sofa.
-    room(1, white, white, true, 34, [&](const Box& box, const Hole& hole) {
+    room(1, white, white, true, 34, 0, 1, [&](const Box& box, const Hole& hole) {
         hole(62, 8, 20, 64, 24, 44);
         box(10, 2, 20, 18, 6, 44, sofa);
     });
     // 2 lamps: dark, four pillars; the lamps are chunks of their own (below).
-    room(2, floorD, wall, true, 34, [&](const Box& box, const Hole&) {
+    room(2, floorD, wall, true, 34, 0, 1, [&](const Box& box, const Hole&) {
         for (int px : {20, 42})
             for (int pz : {20, 42}) box(px, 2, pz, px + 3, 34, pz + 3, pillar);
     });
     // 3 corridor: a 4 m wide corridor down the middle, the rest walled off; lamps on its ceiling every 3 m.
-    room(3, floorD, wall, true, 34, [&](const Box& box, const Hole&) {
+    room(3, floorD, wall, true, 34, -1, -1, [&](const Box& box, const Hole&) {
         box(2, 2, 2, 24, 34, 62, wall);
         box(40, 2, 2, 62, 34, 62, wall);
+        // Its two long walls, the faces of the blocks either side: concrete (west) and wood (east).
+        for (int z = 2; z < 62; ++z)
+            for (int y = 2; y < 18; ++y) {
+                box(22, y, z, 24, y + 1, z + 1, concreteAt(22, y, z));
+                box(40, y, z, 42, y + 1, z + 1, woodAt(z, y, 14));
+            }
         box(24, 18, 2, 40, 34, 62, wall);   // a 4 m ceiling
         for (int z = 6; z < 60; z += 12) box(30, 17, z, 34, 18, z + 2, warm);
     });
     // 4 courtyard: open, 3 m walls with arches, a statue, grass.
-    room(4, grass, stone, false, 14, [&](const Box& box, const Hole& hole) {
+    room(4, grass, stone, false, 14, 0, 1, [&](const Box& box, const Hole& hole) {
         for (int x = 8; x < 56; x += 12) hole(x, 2, 0, x + 6, 10, 2);   // arches on the street side
         for (int x = 8; x < 56; x += 12) hole(x, 2, 62, x + 6, 10, 64);
         box(28, 2, 28, 36, 20, 36, white);    // the statue: a white column on a plinth
@@ -860,7 +917,7 @@ static projv::Scene buildLightRoom() {
             for (int pz : {10, 50}) box(px, 2, pz, px + 3, 18, pz + 3, stone);
     });
     // 5 hall: glossy teal floor, metal wall (west), a mirror (north), a cyan panel (east), a skylight strip.
-    room(5, teal, white, true, 34, [&](const Box& box, const Hole& hole) {
+    room(5, teal, white, true, 34, 2, 1, [&](const Box& box, const Hole& hole) {
         box(2, 2, 2, 4, 34, 62, metal);
         box(16, 6, 60, 48, 28, 62, mirror);
         box(60, 8, 16, 62, 24, 48, cyan);
