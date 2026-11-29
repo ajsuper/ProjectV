@@ -1,0 +1,197 @@
+// The renderer gallery's film renderer (examples/30-renderers/renderers/film/): its per-frame uniforms, for
+// every program that draws with it, so they draw it the same way. Direct light only -- a soft sun and the
+// sky, the sky's occlusion traced -- and a film's look on top. Plan: docs/plans/film-renderer.md.
+//
+//     film::install(renderInstance, slot);            // at startup, from the binary's directory
+//     film::upload(renderer, frame, scene, settings, &world);   // each frame
+//
+// The folder is the gallery's, staged beside each binary that uses it as renderers/film/ (its resources.json
+// names its shaders there); the gallery compiles its shaders. Much of it is restir_pt.h's, copied: the
+// gallery's renderers each read alone.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <memory>
+
+#include "core/log.h"
+#include "core/math.h"
+#include "core/world.h"
+#include "graphics/disk_io.h"
+#include "graphics/engine_shaders.h"
+#include "graphics/camera.h"
+#include "graphics/manage_resources.h"
+#include "graphics/perform_renderer.h"
+#include "graphics/render_instance.h"
+#include "voxel_renderer.h"
+
+namespace film {
+    using projv::core::vec2;
+    using projv::core::vec3;
+    using projv::core::vec4;
+
+    // The light (plan D3-D6b).
+    constexpr float SUN_HALF_ANGLE = 0.04f;          // radians: twice restir-pt's disc, so penumbrae are wide (D3)
+    constexpr float SUN_OVERCAST_HALF_ANGLE = 0.15f; // ...widened by cloud to this under a closed deck
+    constexpr float SKY_REACH_VOXELS = 64.0f;        // how far a sky ray looks, in the finest voxels (D4)
+    constexpr float SKY_HISTORY = 32.0f;             // frames the sky's light is averaged over, at most
+    constexpr float GROUND_BOUNCE = 1.0f;            // the ground bounce's strength: 1 the sun's light as it is (D6b)
+    constexpr float CONTACT_AO_VOXELS = 4.0f;        // the contact AO's radius scale, finest voxels: ssao.frag's
+                                                     // two scales are half and twice it (2 and 8 voxels) (D5)
+    constexpr float CONTACT_AO = 0.8f;               // how far it darkens the sky light
+    // The post, as restir-pt's for now (F2 replaces it with the film chain).
+    constexpr float VIGNETTE = 0.15f;
+    constexpr float DOF_PIXELS = 1.5f;
+    constexpr float BLOOM = 0.04f;
+    constexpr float SHUTTER = 0.5f;
+    constexpr float BLUR_PIXELS = 12.0f;
+    constexpr float SOFTNESS = 1.6f;                 // the reconstruction's pixel, in pixels (D7: softer than restir-pt's 1.4)
+    constexpr float GRAIN = 0.02f;
+    constexpr float GRAIN_PIXELS = 1.3f;
+    constexpr float ABERRATION_PIXELS = 1.5f;
+    // The fog, the haze and the shafts: restir-pt's.
+    constexpr float SHAFT_STRENGTH = 0.2f;
+    constexpr float SHAFT_FALLOFF_VOXELS = 48.0f;
+    constexpr float SHAFT_PHASE_G = 0.6f;
+    constexpr float SHAFT_HISTORY = 4.0f;
+    constexpr float SUN_JUMP_DEGREES = 2.0f;
+    constexpr float AIR_DEPTH = 2.0f;
+    constexpr float AIR_HEIGHT = 0.5f;
+    constexpr float AIR_SHAFT_STRENGTH = 0.12f;
+    constexpr float NORMAL_BLUR = 0.1f;
+    constexpr int   VIEWS = 7;
+    constexpr float RENDER_SCALE = 0.5f;             // its G-buffer, each way; resources.json's 0.5 targets
+
+    struct Settings {
+        int   view = 0;             // the image, the sky light, the direct, the contact AO, the sky before albedo, the bounce, the shafts
+        bool  softShadow = true;    // the sun's penumbra (D3); off: hard
+        bool  skyTraced = true;     // the sky's occlusion traced (D4); off: the open sky everywhere
+        float groundBounce = GROUND_BOUNCE;   // 0: off (D6b)
+        float contactAO = CONTACT_AO;         // 0: off (D5)
+        float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
+        float skyHistory = SKY_HISTORY;
+        float normalBlur = NORMAL_BLUR;
+        float softness = SOFTNESS;
+        float grain = GRAIN;
+        float aberration = ABERRATION_PIXELS;
+        struct Post { bool on = true, vignette = true, grade = true, exposure = true, dof = true, bloom = true,
+                      motionBlur = true, grain = true, aberration = true; } post;
+        bool  fog = true, shafts = true, air = true;
+    };
+
+    // The scene's scale: the finest voxel (what surfaces are offset by, and the sky's reach is counted in),
+    // and its size, lowest point and height (the fog's and the haze's). As restir_pt::SceneScale.
+    struct SceneScale {
+        float finest = 1.0f, radius = 100.0f, ground = 0.0f, height = 0.0f, fogLength = 0.0f;
+    };
+
+    struct Frame {
+        vec3  position{0.0f}, direction{0.0f, 0.0f, 1.0f};
+        vec3  sunDirection{0.0f, 1.0f, 0.0f};   // normalized
+        float overcast = 0.0f;
+        bool  moved = false;      // the camera
+        bool  sunMoved = false;
+        bool  first = false;      // the first frame drawn, or a restart: every history starts over
+        int   count = 0;
+        vec2  window{1.0f};
+        float seconds = 0.0f;
+    };
+
+    // Loads it as renderer `slot` and makes it the active one; false (logged) when it is not staged beside
+    // the binary. Run from the binary's directory: its folders are named relative to it.
+    inline bool install(projv::graphics::RenderInstance& renderInstance, int slot = 1) {
+        if (!std::filesystem::exists("renderers/film/render.json")) {
+            projv::core::error("film: no renderers/film beside the binary (the build stages it there)");
+            return false;
+        }
+        renderInstance.addRendererSpecification(slot, projv::graphics::loadRendererSpecification("./renderers/film/"));
+        bgfx::ShaderHandle vs = projv::graphics::loadEngineShader("vs_quad");
+        renderInstance.setActiveRenderer(projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(slot), vs));
+        return true;
+    }
+
+    inline void upload(std::shared_ptr<projv::ConstructedRenderer> renderer, const Frame& frame, const SceneScale& scene,
+                       const Settings& s, projv::World* world) {
+        using projv::graphics::setUniformToValue;
+        auto set = [&](const char* name, vec4 value) { setUniformToValue(renderer, name, value); };   // takes a reference
+        const bool bloom = s.post.on && s.post.bloom, shaftsOn = s.post.on && s.shafts;
+        for (const char* pass : {"bloom_down1", "bloom_down2", "bloom_down3", "bloom_down4", "bloom_down5",
+                                 "bloom_up4", "bloom_up3", "bloom_up2", "bloom_up1"})
+            projv::graphics::setPassEnabled(*renderer, pass, bloom);
+        projv::graphics::setPassEnabled(*renderer, "shafts", shaftsOn);
+
+        const float finest = scene.finest;
+        const bool finalRender = s.post.on;
+        const float overcast = std::clamp(frame.overcast, 0.0f, 1.0f);
+        const float sunHalfAngle = SUN_HALF_ANGLE + (SUN_OVERCAST_HALF_ANGLE - SUN_HALF_ANGLE) * overcast;
+        const float fogLength = scene.fogLength > 0.0f ? scene.fogLength : std::clamp(1.6f * scene.radius, 300.0f, 3000.0f);
+
+        // The sky: its reach in world units, its history, the bounce, the tracing.
+        vec4 sky{s.skyReach * finest, s.skyHistory, s.groundBounce, s.skyTraced ? 1.0f : 0.0f};
+        setUniformToValue(renderer, "filmSky", sky);
+        // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; no far
+        // scale (the traced sky is the large-scale occlusion).
+        vec4 look{CONTACT_AO_VOXELS * finest, finalRender ? s.contactAO : 0.0f, s.softShadow ? 2.0f * std::tan(sunHalfAngle) : 0.0f, 0.0f};
+        setUniformToValue(renderer, "filmLook", look);
+
+        vec4 haze{finalRender && s.fog ? 0.6f / fogLength : 0.0f, scene.ground, 0.15f * fogLength, 0.9f};
+        setUniformToValue(renderer, "filmHaze", haze);
+        const float airHeight = std::max(scene.height, AIR_HEIGHT * fogLength);
+        const float airDensity = finalRender && s.fog && s.air ? AIR_DEPTH / fogLength : 0.0f;
+        vec4 air{airDensity, scene.ground, airHeight, fogLength};
+        setUniformToValue(renderer, "filmAir", air);
+        vec4 shafts{shaftsOn ? SHAFT_STRENGTH : 0.0f, 1.0f / (SHAFT_FALLOFF_VOXELS * finest), SHAFT_PHASE_G, SHAFT_HISTORY};
+        setUniformToValue(renderer, "filmShafts", shafts);
+        const float airAtCamera = airDensity * std::exp(-std::max(frame.position.y - scene.ground, 0.0f) / airHeight);
+        vec4 shaftsAir{AIR_SHAFT_STRENGTH, airAtCamera, fogLength, 0.0f};
+        setUniformToValue(renderer, "filmShaftsAir", shaftsAir);
+        static float clock = 0.0f;
+        clock = std::fmod(clock + frame.seconds, 3600.0f);
+        vec4 normals{s.normalBlur, clock, 0.0f, 0.0f};
+        setUniformToValue(renderer, "filmNormals", normals);
+
+        projv::CameraView camera;
+        camera.position = frame.position;
+        camera.forward = frame.direction;
+        projv::graphics::setCamera(*renderer, camera);
+        vec4 sunDir{frame.sunDirection, overcast};
+        static vec3 lastSun = frame.sunDirection;
+        const float sunStep = std::acos(std::clamp(dot(lastSun, frame.sunDirection), -1.0f, 1.0f)) * 180.0f / 3.14159265f;
+        lastSun = frame.sunDirection;
+        const bool sunJumped = frame.sunMoved && sunStep > SUN_JUMP_DEGREES;
+        vec4 frameCount{float(frame.count), frame.moved ? 1.0f : 0.0f, sunJumped ? 2.0f : frame.sunMoved ? 1.0f : 0.0f, 0.0f};
+        setUniformToValue(renderer, "sunDir", sunDir);
+        setUniformToValue(renderer, "frameCount", frameCount);
+        set("filmDenoise", vec4{0.0f, 0.0f, float(s.view), 0.0f});
+        set("filmJitter", vec4{0.0f, 0.0f, 2.0f, frame.first ? 1.0f : 0.0f});   // z: the shafts' stride
+        set("filmPreset", vec4{0.0f, 0.0f, 0.0f, 0.0f});
+        set("filmUpscale", vec4{0.0f, 0.0f, 0.0f, 0.0f});
+
+        // TAA: a 16-phase Halton sequence over each render texel (restir_pt.h's).
+        auto halton = [](int index, int base) {
+            float f = 1.0f, r = 0.0f;
+            for (; index > 0; index /= base) { f /= float(base); r += f * float(index % base); }
+            return r;
+        };
+        const int phase = frame.count % 16 + 1;
+        set("jitterParams", vec4{halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f, 0.0f, 0.0f});
+        set("renderParams", vec4{0.0f, 0.0f, 0.0f, 0.0f});
+
+        const float renderHeight = std::max(frame.window.y * RENDER_SCALE, 1.0f);
+        const float pixelWidth = 2.0f * std::tan(camera.verticalFovDegrees * 0.5f * 3.14159265f / 180.0f) / renderHeight;
+        // The image's history (the resolve): none after a jump, short while the sun or the camera moves, 64 still.
+        const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 16.0f : 64.0f;
+        set("filmSettings", vec4{6.0f, finest * 0.05f, imageHistory, pixelWidth});
+
+        const Settings::Post& post = s.post;
+        set("filmPost", vec4{post.on && post.vignette ? VIGNETTE : 0.0f, post.on && post.grade ? 1.0f : 0.0f,
+                                                     post.on && post.exposure ? 1.0f : 0.0f, frame.seconds});
+        set("filmDof", vec4{post.on && post.dof ? DOF_PIXELS * frame.window.y / 1080.0f : 0.0f,
+                                                    post.on && post.bloom ? BLOOM : 0.0f, post.on && post.motionBlur ? SHUTTER : 0.0f,
+                                                    BLUR_PIXELS * frame.window.y / 1080.0f});
+        set("filmLens", vec4{post.on ? std::max(s.softness, 1.0f) : 1.0f, post.on && post.grain ? s.grain : 0.0f,
+                                                     GRAIN_PIXELS, post.on && post.aberration ? s.aberration : 0.0f});
+        if (world) voxel_renderer::uploadPoses(*world, renderer, 99);
+    }
+}

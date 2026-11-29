@@ -1,0 +1,106 @@
+$input v_color0
+$input v_texcoord0
+
+// shadow_soft.frag -- render resolution, after the SSAO: the sun's light through the surface's BSDF
+// (pjv_bsdf.sc: the diffuse lobe and the specular highlight), with a soft-edged shadow.
+//
+// The sun is a disc (PATH_SUN_HALF_ANGLE), and a glossy surface mirrors the whole of it: its lobe is
+// widened by the disc's half-width before it is evaluated at the disc's centre, so a mirror shows a sun
+// the disc's size rather than a point, and a rough surface is unchanged.
+//
+// The G-buffer traces one shadow ray at the sun's centre: a hard edge, noise-free. A real sun is a disc,
+// so its shadow's edge is a penumbra as wide as the blocker's distance times the disc's angle
+// (filmLook.z, the width per unit of distance). Here, as in PCSS, in screen space:
+//   1. look for shadowed texels of this surface within reach; their blockers' mean distance sizes the
+//      penumbra (none found: nothing to soften -- a lit texel far from a shadow, or a shadow's interior);
+//   2. average the sun's visibility over a disc of that width, on this surface only (plane and normal),
+//      so a shadow does not soften across a step onto another face.
+// The taps turn each frame and per pixel; shadow_blur.frag then averages what is left of the pattern over a
+// share of the penumbra's width, on the surface, so the penumbra is smooth in each frame alone -- not only
+// once the resolve has accumulated it, which it cannot while the sun moves (the direct light keeps no
+// history that could lag the sun).
+//
+// Outputs: sunRaw -- rgb the sun's light leaving the surface towards the camera unshadowed (BSDF x sun x
+// cosine), a the visibility; sunPenumbra -- r the penumbra's half-width in render texels (0: a hard edge or
+// none, nothing for the blur to do).
+// Inputs: 0-5 the G-buffer (gPos 0, gNormal 1 -- w the blocker distance, gAlbedo 2 -- a the visibility,
+// gDirect 3 -- a the material); 7 gSoftNormal (resource): the blurred normal the light is shaded with
+// (normal_blur.frag) -- the shadow's plane and normal tests keep the G-buffer's.
+
+#include <bgfx_shader.sh>
+#include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
+#include <pjv_random.sc>     // pjvInterleavedGradientNoise
+#include "film_common.sc"
+
+SAMPLER2D(gPos, 0);
+SAMPLER2D(gNormal, 1);
+SAMPLER2D(gAlbedo, 2);
+SAMPLER2D(gDirect, 3);
+SAMPLER2D(gSoftNormal, 7);
+
+#define SOFT_SEARCH_TAPS 16
+#define SOFT_FILTER_TAPS 32
+#define SOFT_MAX_RADIUS 16.0   // render texels: the widest half-penumbra, and how far step 1 looks
+
+// The i-th of n points of a golden-angle spiral filling the unit disc, turned by `turn`.
+vec2 softDisc(int i, int n, float turn) {
+    float r = sqrt((float(i) + 0.5) / float(n));
+    float a = float(i) * 2.39996323 + turn;
+    return vec2(cos(a), sin(a)) * r;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 surface = texelFetch(gPos, p, 0);
+    if (surface.w < 0.0) { gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0); gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    vec4 nb = texelFetch(gNormal, p, 0);
+    vec4 ab = texelFetch(gAlbedo, p, 0);
+    vec3 P = surface.xyz;
+    vec3 N = normalize(nb.xyz);
+    vec3 toSun = normalize(SUN_DIR);
+    vec3 shadingN = normalize(texelFetch(gSoftNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
+    float facing = max(dot(shadingN, toSun), 0.0);
+    vec2 material = filmUnpackMaterial(texelFetch(gDirect, p, 0).a);
+    PjvBsdf bsdf = pjvBsdf(ab.rgb, material.x, material.y);
+    // Water's waves too short for a texel to hold (gSoftNormal.w) roughen the lobe: slope variance s2 is a GGX alpha^2 of 2 s2.
+    float lostSlope = texelFetch(gSoftNormal, p, 0).w;
+    bsdf.alpha = sqrt(bsdf.alpha * bsdf.alpha + 0.25 * PATH_SUN_HALF_ANGLE * PATH_SUN_HALF_ANGLE + 2.0 * lostSlope);
+    vec3 f;
+    float pdf;
+    pjvBsdfEvaluate(bsdf, shadingN, normalize(pjvViewPosition() - P), toSun, f, pdf);
+    vec3 sunLit = f * SUN_COLOR * facing;
+    gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+    if (facing <= 0.0 || filmLook.z <= 0.0) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
+
+    ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
+    float texel = max(filmSettings.w * surface.w, 1.0e-4);           // a render texel's width here
+    float finest = filmSettings.y * 20.0;                             // the finest voxel's edge
+    float plane = finest * 1.5 + texel;                                 // "the same surface", along N
+    float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p)) + frameCount.x * 0.618034);
+
+    // 1. The blockers within reach.
+    float blockers = ab.a < 0.5 && nb.w > 0.0 ? nb.w : 0.0;
+    float found = ab.a < 0.5 && nb.w > 0.0 ? 1.0 : 0.0;
+    for (int i = 0; i < SOFT_SEARCH_TAPS; i++) {
+        ivec2 q = clamp(p + ivec2(round(softDisc(i, SOFT_SEARCH_TAPS, turn) * SOFT_MAX_RADIUS)), ivec2(0, 0), last);
+        vec4 qs = texelFetch(gPos, q, 0);
+        vec4 qn = texelFetch(gNormal, q, 0);
+        if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(qn.xyz, N) < 0.9) continue;
+        if (texelFetch(gAlbedo, q, 0).a < 0.5 && qn.w > 0.0) { blockers += qn.w; found += 1.0; }
+    }
+    float radius = found > 0.0 ? min(0.5 * (blockers / found) * filmLook.z / texel, SOFT_MAX_RADIUS) : 0.0;
+    if (radius < 0.5) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
+
+    // 2. The visibility over the penumbra's disc, on this surface.
+    float sum = ab.a;
+    float weight = 1.0;
+    for (int i = 0; i < SOFT_FILTER_TAPS; i++) {
+        ivec2 q = clamp(p + ivec2(round(softDisc(i, SOFT_FILTER_TAPS, turn) * radius)), ivec2(0, 0), last);
+        vec4 qs = texelFetch(gPos, q, 0);
+        if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(texelFetch(gNormal, q, 0).xyz, N) < 0.9) continue;
+        sum += texelFetch(gAlbedo, q, 0).a;
+        weight += 1.0;
+    }
+    gl_FragData[0] = vec4(sunLit, sum / weight);
+    gl_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
+}

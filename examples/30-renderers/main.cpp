@@ -15,6 +15,7 @@
 //                       pixels, denoised, then a temporal resolve
 //   pt-reference        the ground truth: a plain path tracer on the engine's BSDF, accumulated while still
 //   fast                direct sun + screen-space AO at half resolution, rebuilt to the window, TAA. Cheapest.
+//   film                a soft sun and the sky (its occlusion traced, a ground bounce), with a film's look
 //
 // The Gallery panel (the dev layer, F1) switches between them and holds each one's settings. A renderer
 // is built the first time it is picked and kept, so switching back is instant (docs/plans/gallery-ui.md).
@@ -82,6 +83,7 @@
 #include "utils/picking.h"
 #include "utils/voxel_management.h"
 #include "restir_pt.h"
+#include "film.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -306,7 +308,46 @@ static void uploadRestirUniforms(std::shared_ptr<projv::ConstructedRenderer> ren
     restir_pt::upload(renderer, frame, {finestVoxel(*ctx.world), g_sceneRadius, g_sceneGround, g_sceneHeight}, settings, ctx.world);
 }
 
-// The registry: the three renderers the gallery shows (docs/plans/gallery-ui.md), one folder each under
+// The film renderer's settings: film::Settings (examples/shared/film.h, where its uniforms are worked out).
+// FILM_VIEW the view; FILM_SKY=0 the open sky (no traced occlusion); FILM_BOUNCE=0 no ground bounce;
+// FILM_CONTACT=0 no contact AO; FILM_SOFT=0 a hard sun; FILM_POST=0 no post.
+static film::Settings g_film;
+static bool g_filmRestart = false;
+
+static void readFilmEnvironment() {
+    auto flag = [](const char* name, bool& value) {
+        if (const char* v = std::getenv(name)) value = std::atoi(v) != 0;
+    };
+    if (const char* v = std::getenv("FILM_VIEW")) g_film.view = std::clamp(std::atoi(v), 0, film::VIEWS - 1);
+    flag("FILM_SKY", g_film.skyTraced);
+    flag("FILM_SOFT", g_film.softShadow);
+    flag("FILM_POST", g_film.post.on);
+    if (const char* v = std::getenv("FILM_BOUNCE")) g_film.groundBounce = std::atoi(v) != 0 ? film::GROUND_BOUNCE : 0.0f;
+    if (const char* v = std::getenv("FILM_CONTACT")) g_film.contactAO = std::atoi(v) != 0 ? film::CONTACT_AO : 0.0f;
+}
+
+static void uploadFilmUniforms(std::shared_ptr<projv::ConstructedRenderer> renderer, const FrameContext& ctx) {
+    static auto lastFrame = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    static bool first = true;
+    film::Frame frame;
+    frame.position = ctx.cameraPosition;
+    frame.direction = ctx.cameraDirection;
+    frame.sunDirection = ctx.sunDirection;
+    frame.overcast = ctx.overcast;
+    frame.sunMoved = ctx.sunMoved;
+    frame.moved = ctx.cameraMoved;
+    frame.first = first || ctx.switched || g_filmRestart;
+    g_filmRestart = false;
+    frame.count = ctx.frameCount;
+    frame.window = ctx.windowResolution;
+    frame.seconds = std::chrono::duration<float>(now - lastFrame).count();
+    lastFrame = now;
+    first = false;
+    film::upload(renderer, frame, {finestVoxel(*ctx.world), g_sceneRadius, g_sceneGround, g_sceneHeight}, g_film, ctx.world);
+}
+
+// The registry: the renderers the gallery shows (docs/plans/gallery-ui.md), one folder each under
 // renderers/. The `id` is the folder's name, what --renderer takes, and what the panel lists.
 static std::vector<RendererModule> buildRendererRegistry() {
     std::vector<RendererModule> registry;
@@ -336,6 +377,15 @@ static std::vector<RendererModule> buildRendererRegistry() {
         "Direct sun plus screen-space AO at half resolution, rebuilt to the window and anti-aliased by TAA. The cheapest renderer here.",
         "./renderers/fast/",
         uploadReprojectionUniforms
+    });
+
+    // The film renderer: direct light only -- a soft sun, the sky with its occlusion traced and a ground
+    // bounce -- and a film's look (docs/plans/film-renderer.md).
+    registry.push_back({
+        "film",
+        "A soft sun and the sky, its occlusion traced, with a ground bounce; a half-res G-buffer reconstructed, then a film's look.",
+        "./renderers/film/",
+        uploadFilmUniforms
     });
 
     return registry;
@@ -829,6 +879,44 @@ static void fastSettings(Gallery&) {
     if (ImGui::Button("Defaults")) g_fast = FastSettings{};
 }
 
+static void filmSettings(Gallery&) {
+    film::Settings& f = g_film;
+    static const char* views[film::VIEWS] = {"the image", "sky light", "direct light", "contact AO",
+                                             "sky before albedo", "ground bounce share", "light shafts"};
+    ImGui::Combo("view", &f.view, views, film::VIEWS);
+
+    ImGui::SeparatorText("Light");
+    ImGui::Checkbox("soft sun", &f.softShadow);
+    ImGui::SetItemTooltip("The sun's penumbra, widening with the blocker's height; off: hard shadows");
+    if (ImGui::Checkbox("traced sky occlusion", &f.skyTraced)) g_filmRestart = true;
+    ImGui::SetItemTooltip("Off: the open sky everywhere, no rays -- what the tracing buys");
+    ImGui::BeginDisabled(!f.skyTraced);
+    if (ImGui::SliderFloat("sky reach", &f.skyReach, 8.0f, 256.0f, "%.0f voxels")) g_filmRestart = true;
+    ImGui::SliderFloat("ground bounce", &f.groundBounce, 0.0f, 2.0f, "%.2f");
+    ImGui::EndDisabled();
+    ImGui::SliderFloat("sky history", &f.skyHistory, 4.0f, 64.0f, "%.0f frames");
+    ImGui::SliderFloat("contact AO", &f.contactAO, 0.0f, 1.0f, "%.2f");
+
+    ImGui::SeparatorText("Final render");
+    ImGui::Checkbox("final render", &f.post.on);
+    ImGui::BeginDisabled(!f.post.on);
+    ImGui::Checkbox("vignette", &f.post.vignette);      ImGui::SameLine(160.0f);
+    ImGui::Checkbox("colour grade", &f.post.grade);
+    ImGui::Checkbox("auto-exposure", &f.post.exposure); ImGui::SameLine(160.0f);
+    ImGui::Checkbox("depth of field", &f.post.dof);
+    ImGui::Checkbox("bloom", &f.post.bloom);            ImGui::SameLine(160.0f);
+    ImGui::Checkbox("motion blur", &f.post.motionBlur);
+    ImGui::Checkbox("film grain", &f.post.grain);       ImGui::SameLine(160.0f);
+    ImGui::Checkbox("chromatic aberration", &f.post.aberration);
+    ImGui::Checkbox("distance fog", &f.fog);            ImGui::SameLine(160.0f);
+    ImGui::Checkbox("light shafts", &f.shafts);
+    ImGui::SliderFloat("softness", &f.softness, 1.0f, 2.5f, "%.2f px");
+    ImGui::SliderFloat("grain", &f.grain, 0.0f, 0.1f, "%.3f");
+    ImGui::SliderFloat("aberration", &f.aberration, 0.0f, 6.0f, "%.1f px");
+    ImGui::EndDisabled();
+    if (ImGui::Button("Defaults")) { g_film = film::Settings{}; g_filmRestart = true; }
+}
+
 // The Gallery panel: the renderer, its settings, and the view.
 static void galleryPanel(projv::Application& app) {
     auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
@@ -846,6 +934,7 @@ static void galleryPanel(projv::Application& app) {
         if (id == "restir-pt") restirSettings(gallery);
         else if (id == "pt-reference") referenceSettings(gallery);
         else if (id == "fast") fastSettings(gallery);
+        else if (id == "film") filmSettings(gallery);
     }
 
     ImGui::SeparatorText("View");
@@ -1254,6 +1343,7 @@ int main(int argc, char** argv) {
     g_startRenderer = selected;
     projv::ui::setCommandLine(argc, argv);
     readRestirEnvironment();
+    readFilmEnvironment();
     if (const char* v = std::getenv("GALLERY_FAST_BLUR")) g_fast.blur = std::atoi(v) != 0;   // the fast renderer's AO blur, unattended
 
     // The renderer folders and the bundled scene are staged beside the binary by the build, and

@@ -1,4 +1,4 @@
-# One host, three renderers (restir-pt, pt-reference, fast). Each is a folder under renderers/ holding
+# One host, four renderers (restir-pt, pt-reference, fast, film). Each is a folder under renderers/ holding
 # render.json, resources.json and its shaders; the host switches between them from its panel.
 #
 # Every entry here is an *implementation example* of one technique, not a tuned production
@@ -8,6 +8,7 @@ projv_add_example(renderer_gallery
     SHADERS             renderers/pt-reference/shaders
                         renderers/fast/shaders
                         renderers/restir-pt/shaders
+                        renderers/film/shaders
     # The example's own shader library: the sun/sky model and the path tracers' light. The engine's
     # pjv_scene.sc is on the include path already.
     SHADER_INCLUDE_DIRS sharedShaders

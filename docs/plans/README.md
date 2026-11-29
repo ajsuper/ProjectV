@@ -102,7 +102,7 @@ The twelve shader experiments:
 | [ui.md](ui.md) | in progress (U0-U5 built, U6 not started) | Two UI levels on one host: Dear ImGui for developers, RmlUi for players |
 | [gallery-ui.md](gallery-ui.md) | built (G1, G2) | The renderer gallery cut to restir-pt, pt-reference and fast, switched and tuned from the dev layer |
 | [fast-renderer.md](fast-renderer.md) | built (F1) | The gallery's fast renderer at half resolution, rebuilt by face identity, with TAA |
-| [film-renderer.md](film-renderer.md) | approved (F1 next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
+| [film-renderer.md](film-renderer.md) | in progress (F1 built, F2 next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
 
 ## Platforms
 

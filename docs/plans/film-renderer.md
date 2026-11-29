@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **approved** (2026-11-29), with a ground bounce (D6b) and a cinema print stock (D7). F1 next.
+Status: **in progress** (2026-11-29). F1 built; F2 next. Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -105,4 +105,25 @@ eighth of a ray per window pixel) and the PCSS (restir-pt: about 0.3 ms) should 
 
 ## As built
 
-Nothing yet.
+**F1 (2026-11-29): the light.** `examples/30-renderers/renderers/film/`, `examples/shared/film.h`, the
+gallery's registry and panel. Where it differs from the decisions:
+
+- **Its frame is restir-pt's, not fast's** (D1, D2). restir-pt's G-buffer already had per-chunk motion,
+  and its soft shadow, SSAO, reconstruction, resolve and post were wanted anyway, so the folder is
+  restir-pt's with the paths and reflections taken out (`restir` names renamed `film`).
+- **The sky is traced at ½ × ½, one ray a texel every other frame** (D4 said ¼ × ¼, two rays a frame). The
+  same rays per window pixel (an eighth), and no upsample: the sky sits on the G-buffer's own grid, as
+  the SSAO and the shadow do. Tracing every texel every frame cost 2.81 ms on Cave; the checkerboard
+  costs 1.00 and looks the same once accumulated. White-noise directions (a per-texel hash a frame): a
+  shifted shared sequence left stripes in what the history had not yet averaged.
+- **The ground bounce reads the hit's sun from the G-buffer** (D6b): where the camera saw that point;
+  half lit where it did not. No shadow ray, so it costs nothing measurable -- within the 0.5 ms the plan
+  allowed it.
+- **The post is restir-pt's for now**, grain and aberration included, softness at 1.6 px; F2 replaces it.
+
+Measured (`--bench`, 1920x1080, Cave, RTX 3070): 9.6 ms of GPU passes against restir-pt's 15.2 --
+`gbuffer` 3.48, `sky_trace` 1.00, the sky's accumulation and filters 0.41, `reconstruct` 2.43. Captures:
+the traced occlusion darkens the plants' interiors and the undersides of leaves that the open sky
+lights flat; the flowers' red bounces onto their neighbours.
+
+The bundled `SponzaScene` is a version 1 `.data` and does not load (known); Cave and SanMiguel were used.
