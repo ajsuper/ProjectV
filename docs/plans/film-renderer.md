@@ -1,0 +1,108 @@
+# The film renderer: direct light, sky occlusion, and a soft filmic look
+
+Status: **approved** (2026-11-29), with a ground bounce (D6b) and a cinema print stock (D7). F1 next.
+
+A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
+correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
+image's character: soft edges, a film stock's tone curve, halation, grain, a lens. The goal the user set:
+"fully complete aesthetic/vibe -- the soft filmic vibe maximized, with direct illumination and sky AO."
+
+## Where it starts
+
+| Renderer | Light | Look |
+|---|---|---|
+| `fast` | hard sun, sky through screen-space AO | the engine's neutral display |
+| `restir-pt` | sun, sky, paths (GI), reflections | vignette, grade, bloom, DOF, motion blur, softness, grain, aberration (`0aa8f01`) |
+| **`film`** | soft sun, sky through **traced** occlusion and screen-space contact AO | the whole film chain below |
+
+`fast` is the closest in light and cost; `restir-pt` has the soft shadow, the post and the film pieces.
+`film` takes its structure from `fast` and its pieces from `restir-pt`.
+
+## Decisions
+
+**D1. fast's frame, restir-pt's motion.** A G-buffer at ½ × ½ jittered over 16 Halton phases, rebuilt to
+the window by the voxel reconstruction, accumulated by a temporal resolve. Motion vectors follow each
+chunk's own pose (restir-pt's `prevPoses`), not the camera alone as `fast`'s do. *Why:* the half-res frame
+is the proven cheap base; demos that adopt it (D9) have moving bodies, which `fast` ghosts.
+
+**D2. Copied, not shared.** The reconstruction, the resolve, the soft shadow and the bloom come from
+restir-pt's folder as copies. *Why:* the gallery's rule (fast-renderer.md D3): each renderer reads alone.
+
+**D3. The sun is soft.** One shadow ray at the sun's centre handing on its blocker distance, then
+restir-pt's screen-space PCSS (`shadow_soft` + `shadow_blur`), with a disc twice restir-pt's (half-angle
+0.04 rad): wide penumbrae that grow with the blocker's height. The sun is warm and the sky cool, so lit
+and shaded sides split in colour as well as in brightness. *Why:* the user's choice ("soft sun light");
+the penumbra is the largest single source of softness a direct-only image has.
+
+**D4. Sky occlusion is traced.** At ¼ × ¼ (one texel per 4 × 4 window pixels), two cosine-weighted rays a
+texel a frame, each up to 64 finest voxels and coarse past 16 (restir-pt's secondary rays). What escapes
+returns the sky's radiance along that direction (`pjv_sun_sky.sc`), so the sky light keeps its colour
+and its direction -- bluer from the zenith, warmer near the sun. Accumulated on the surface over 32 frames
+(reprojected, 8 while moving), denoised by two à-trous steps edge-stopped by normal and plane, and
+upsampled edge-aware. *Why:* the user's choice ("both"); screen-space AO cannot see under an overhang or off
+screen, and interiors read far too bright without real occlusion.
+
+**D5. Contact AO in screen space, on top.** fast's SSAO at a short radius (about two finest voxels),
+blurred, multiplying the sky term only. *Why:* the user's choice ("both"); the traced term at ¼ res is
+soft by construction, and creases and voxel corners need a crisp darkening it cannot give.
+
+**D6. No indirect light.** No bounces, no reflections: glossy surfaces keep the sun's highlight
+(`shadow_soft`'s BSDF) and are otherwise diffuse; water and glass draw solid. *Why:* the user's brief
+("direct illumination, and sky AO").
+
+**D6b. A ground bounce, within budget.** The one indirect term: the sunlit ground's light from below. The
+sky rays that point down (D4) and hit something return that surface's albedo under the sun -- its sun
+visibility from the G-buffer where on screen, else the hit's own shadow ray -- once, never further. It warms
+the undersides near a sunlit floor that sky light alone leaves blue-grey. *Why:* the user's choice, "as
+long as it does not push us too high over frame budget": it is measured in F1 against the cost target
+below, and if it costs more than 0.5 ms at 1080p it is cut to the cheaper form (the hit's albedo times
+the average sunlit share of the screen, no shadow ray).
+
+**D7. The film chain, in order.** Each step a switch in the panel and an env var, each the identity
+when off:
+
+| # | Step | Where | What |
+|---|---|---|---|
+| 1 | Depth of field | `dof` (restir-pt's) | shallow: a focus distance from the centre of the screen, eased |
+| 2 | Lens | `display` | barrel distortion (slight), lateral chromatic aberration (restir-pt's, stronger: 2.5 px) |
+| 3 | Halation | `halation` + `display` | the brightest parts' glow, red-orange, tight (a few pixels): light scattering back through the film base |
+| 4 | Bloom | restir-pt's 5-level chain | wide and soft, a larger share than restir-pt's 0.04 |
+| 5 | Vignette | `display` | darker and slightly warmer towards the corners |
+| 6 | Exposure | `meter`, `exposure` | auto, eased, as restir-pt |
+| 7 | Film tone curve | `display` | in place of `pjvDisplay`'s neutral curve, a **cinema print** stock: a firm toe to deep, slightly cool blacks (barely lifted); contrast and saturation through the mids; a long soft shoulder; highlights that lose saturation as they burn out; a split tone -- shadows towards teal, highlights towards amber |
+| 8 | Grain | `display`, last | restir-pt's, a little stronger, its clump size a little larger |
+
+The softness is in the reconstruction (restir-pt's footprint, 1.6 px: more than restir-pt's 1.4), plus
+the DOF and the halation. *Why:* the user's choices ("film tone curve", "halation + bloom", "lens
+character", "soft sun light"); the order is the camera's: what the lens does to the light, then the
+film's scatter, then the film's response, then its grain.
+
+**D8. Its own settings header.** `examples/shared/film.h`, like `restir_pt.h`: the uniforms, a
+`Settings` struct, `install` and `upload`. *Why:* the gallery and any demo draw it the same way.
+
+**D9. The gallery first; demos later.** F1-F2 put it in the gallery only. Which demo, if any, adopts it is
+a later decision (Q3).
+
+## Milestones
+
+| | What | Proven by |
+|---|---|---|
+| **F1** | The light: G-buffer with per-chunk motion, soft sun (D3), traced sky occlusion (D4), contact AO (D5), reconstruction, resolve, the engine's neutral display. Panel: each of the four lighting terms on/off, views of the sky term and the AO | `--capture` A/Bs of each term; the sky term against pt-reference's 1-bounce sky light under an overhang (the same shape, darker where it should be); `--bench` at 1920x1080 |
+| **F2** | The look: D7's chain, each step a switch; the reconstruction's softness | captures with each step on and off; the user's eye (AGENTS: ask how it looks) |
+| **F3** | Tuning with the user: the curve's toe and shoulder, the split tone, halation and bloom shares, grain. Defaults written down here | the user's sign-off |
+
+## Cost
+
+Target: under restir-pt at 1920x1080. fast is 2.79 ms; the traced sky rays (two a texel at ¼ res: an
+eighth of a ray per window pixel) and the PCSS (restir-pt: about 0.3 ms) should keep the light under
+4 ms, and the post adds what restir-pt's does (~1 ms). Measured in F1.
+
+## Open questions
+
+- ~~Q1. A ground bounce?~~ Yes, within budget: D6b.
+- ~~Q2. Which stock?~~ Cinema print: D7 step 7.
+- **Q3. Which demo, if any, draws with it?** None in this plan.
+
+## As built
+
+Nothing yet.
