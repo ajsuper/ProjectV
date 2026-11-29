@@ -1,12 +1,14 @@
 // ProjectV Island demo (docs/plans/island-demo.md)
 //
 // A generated island to break, gather and build with: hills, rock and trees made from a seed, walked in
-// first person, drawn with the renderer gallery's restir-pt; grass and flowers, butterflies and falling
+// first person, drawn with the renderer gallery's film (frame generation on) or restir-pt; grass and flowers, butterflies and falling
 // leaves; tools to break it, rubble to gather, blocks to build with; worlds saved and loaded.
 //
 //   ./island_demo                  the start screen: a new world, or a saved one (worlds/ beside it)
 //   ./island_demo --seed 42        straight into worlds/island-42/: made the first time, loaded after
 //   ./island_demo --world <folder> straight into worlds/<folder>/ (the start screen starts a world so)
+//   ./island_demo --renderer restir-pt     this run's renderer, film or restir-pt (else settings.json's, else film;
+//                                  the Esc menu's Graphics switches it and keeps the choice)
 //   ./island_demo --graphics performance   restir-pt's preset for this run (else settings.json's, else timed:
 //                                  the Esc menu switches it and keeps the choice)
 //   ISLAND_CAPTURE=/tmp/i ./island_demo --seed 42   240 frames into play saved as /tmp/i.tga, then it exits (no save)
@@ -49,6 +51,7 @@
 #include "graphics/input.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
+#include "film.h"
 #include "restir_pt.h"
 #include "runtime/physics.h"
 #include "runtime/scene_bridge.h"
@@ -83,6 +86,7 @@ namespace {
         bool     seeded = false;
         std::string world;     // --world <folder>: straight into worlds/<folder>/ (how the start screen starts one)
         std::string graphics;  // --graphics quality|performance: this run's preset (not saved)
+        std::string renderer;  // --renderer film|restir-pt: this run's renderer (not saved)
     };
     Options options;
     int exitCode = 0;   // what main returns: the self-test's verdict
@@ -212,33 +216,85 @@ namespace {
         std::string report;
     };
 
-    // restir-pt, as Voxel Mayhem draws it (examples/shared/restir_pt.h): the camera, the sun, the scene's scale.
-    struct Restir {
-        restir_pt::Settings   settings;
+    // How the island is drawn: the renderer gallery's film (the default: a soft sun, the sky's light, a film's
+    // look, and frame generation -- every other frame the last real one warped to the camera's pose now:
+    // docs/plans/frame-generation.md), or restir-pt, as Voxel Mayhem draws it (examples/shared/restir_pt.h).
+    // The camera, the sun, the scene's scale.
+    struct Drawing {
+        bool  film = true;                 // false: restir-pt
+        restir_pt::Settings   settings;    // restir-pt's
+        film::Settings        filmSettings = [] { film::Settings s; s.frameGen = true; return s; }();
         restir_pt::SceneScale scene;
         float sun = 0.95f;   // the sun's angle up its arc
         int   frame = 0;
         bool  has = false;
+        bool  unattended = false;          // captures and the self-test: no frame generation (a frame is a frame)
         vec3  prevPosition{0.0f}, prevDirection{0.0f, 0.0f, 1.0f};
         std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+        film::FrameGenerator generator;
+        std::shared_ptr<projv::ConstructedRenderer> built[2];   // restir-pt's, film's: each made once, when first used
 
-        void draw(World& world, projv::graphics::RenderInstance& renderInstance, vec3 position, vec3 direction) {
+        // The chosen renderer, made the active one (made the first time; kept, as the gallery keeps its renderers).
+        bool use(projv::graphics::RenderInstance& renderInstance) {
+            std::shared_ptr<projv::ConstructedRenderer>& made = built[film ? 1 : 0];
+            if (!made) {
+                if (!(film ? film::install(renderInstance, 2) : restir_pt::install(renderInstance, 1))) return false;
+                made = renderInstance.getActiveRenderer();
+            } else {
+                renderInstance.setActiveRenderer(made);
+            }
+            has = false;
+            return true;
+        }
+
+        void draw(World& world, projv::graphics::RenderInstance& renderInstance, projv::GPUData& gpu, vec3 position, vec3 direction) {
+            const auto renderer = renderInstance.getActiveRenderer();
+            const bool generating = film && filmSettings.frameGen && !unattended;
+            renderInstance.setVsync(generating);
+            if (generator.generate(generating && has)) {
+                generator.drawGenerated(renderer, position, direction,
+                                        [&] { projv::graphics::renderConstructedRenderer(renderInstance, renderer, &gpu); });
+                return;
+            }
             if (!has) {
                 prevPosition = position;
                 prevDirection = direction;
             }
-            restir_pt::Frame f;
-            f.position = position;
-            f.direction = direction;
-            f.sunDirection = glm::normalize(vec3(std::cos(sun) * -0.6402f, std::sin(sun), std::cos(sun) * 0.7682f));
-            f.moved = glm::length(position - prevPosition) > 1e-5f || glm::length(direction - prevDirection) > 1e-6f;
-            f.first = !has;
-            f.count = frame;
-            f.window = renderInstance.getWindowResolution();
+            const vec3 sunDirection = glm::normalize(vec3(std::cos(sun) * -0.6402f, std::sin(sun), std::cos(sun) * 0.7682f));
+            const bool moved = glm::length(position - prevPosition) > 1e-5f || glm::length(direction - prevDirection) > 1e-6f;
             const auto now = std::chrono::steady_clock::now();
-            f.seconds = std::chrono::duration<float>(now - last).count();
+            const float seconds = std::chrono::duration<float>(now - last).count();
             last = now;
-            restir_pt::upload(renderInstance.getActiveRenderer(), f, scene, settings, &world);
+            if (film) {
+                film::Frame f;
+                f.position = position;
+                f.direction = direction;
+                f.sunDirection = sunDirection;
+                f.moved = moved;
+                f.first = !has;
+                f.count = frame;
+                f.window = renderInstance.getWindowResolution();
+                f.seconds = seconds;
+                film::SceneScale filmScene;
+                filmScene.finest = scene.finest;
+                filmScene.radius = scene.radius;
+                filmScene.ground = scene.ground;
+                filmScene.height = scene.height;
+                film::upload(renderer, f, filmScene, filmSettings, &world);
+            } else {
+                restir_pt::Frame f;
+                f.position = position;
+                f.direction = direction;
+                f.sunDirection = sunDirection;
+                f.moved = moved;
+                f.first = !has;
+                f.count = frame;
+                f.window = renderInstance.getWindowResolution();
+                f.seconds = seconds;
+                restir_pt::upload(renderer, f, scene, settings, &world);
+            }
+            projv::graphics::renderConstructedRenderer(renderInstance, renderer, &gpu);
+            if (film) generator.realDrawn(position, direction, generating);
             prevPosition = position;
             prevDirection = direction;
             has = true;
@@ -283,11 +339,39 @@ namespace {
         flag("motionBlur", s.post.motionBlur);
     }
 
-    void readGraphics(Graphics& g, restir_pt::Settings& s) {
+    // Film's settings the panel offers, as settings.json keeps them.
+    nlohmann::json filmJson(const film::Settings& s) {
+        nlohmann::json j;
+        j["frameGeneration"] = s.frameGen;
+        j["softShadows"] = s.softShadow;
+        j["bloom"] = s.post.bloom;
+        j["lightShafts"] = s.shafts;
+        j["depthOfField"] = s.post.dof;
+        j["motionBlur"] = s.post.motionBlur;
+        j["filmGrain"] = s.post.grain;
+        return j;
+    }
+    void filmFromJson(const nlohmann::json& j, film::Settings& s) {
+        auto flag = [&](const char* key, bool& value) { if (j.contains(key) && j[key].is_boolean()) value = j[key].get<bool>(); };
+        flag("frameGeneration", s.frameGen);
+        flag("softShadows", s.softShadow);
+        flag("bloom", s.post.bloom);
+        flag("lightShafts", s.shafts);
+        flag("depthOfField", s.post.dof);
+        flag("motionBlur", s.post.motionBlur);
+        flag("filmGrain", s.post.grain);
+    }
+
+    void readGraphics(Graphics& g, Drawing& d) {
+        restir_pt::Settings& s = d.settings;
         std::ifstream in(settingsPath());
         if (!in) return;
         const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
-        if (j.is_discarded() || !j.is_object() || !j.contains("graphics") || !j["graphics"].is_string()) return;
+        if (j.is_discarded() || !j.is_object()) return;
+        // The renderer and film's settings (restir-pt's preset, below, is kept either way).
+        if (j.contains("renderer") && j["renderer"].is_string()) d.film = j["renderer"] != "restir-pt";
+        if (j.contains("film") && j["film"].is_object()) filmFromJson(j["film"], d.filmSettings);
+        if (!j.contains("graphics") || !j["graphics"].is_string()) return;
         const std::string name = j["graphics"].get<std::string>();
         if (name != "quality" && name != "performance" && name != "custom") return;
         g.preset = name == "performance" ? restir_pt::Preset::Performance : restir_pt::Preset::Quality;
@@ -308,11 +392,28 @@ namespace {
     // The panel's rows, from the settings drawn now.
     void graphicsRows(World& world) {
         Graphics& g = world.ctx().get<Graphics>();
-        const restir_pt::Settings& s = world.ctx().get<Restir>().settings;
+        const Drawing& d = world.ctx().get<Drawing>();
+        const restir_pt::Settings& s = d.settings;
         auto onOff = [](bool on) { return std::string(on ? "On" : "Off"); };
+        if (d.film) {
+            const film::Settings& f = d.filmSettings;
+            g.rows = {
+                {"Renderer", "Film", "renderer", "preset"},
+                {"Frame generation", onOff(f.frameGen), "framegen", ""},
+                {"Shadows", f.softShadow ? "Soft" : "Hard", "shadows", ""},
+                {"Bloom", onOff(f.post.bloom), "bloom", ""},
+                {"Light shafts", onOff(f.shafts), "shafts", ""},
+                {"Depth of field", onOff(f.post.dof), "dof", ""},
+                {"Motion blur", onOff(f.post.motionBlur), "mblur", ""},
+                {"Film grain", onOff(f.post.grain), "grain", ""},
+            };
+            g.note = f.frameGen ? "Film, every other frame generated: smooth and soft" : "Film: a soft sun and sky light, a film's look";
+            return;
+        }
         char resolution[16];
         std::snprintf(resolution, sizeof resolution, "%d%%", int(std::lround(s.renderScale * 100.0f)));
         g.rows = {
+            {"Renderer", "ReSTIR PT", "renderer", "preset"},
             {"Preset", g.custom ? "Custom" : capitalised(restir_pt::presetName(g.preset)), "preset", "preset"},
             {"Resolution", resolution, "resolution", ""},
             {"Lighting", s.simpleLighting ? "Simple" : s.bounces < 1.5f ? "Traced, 1 bounce" : "Traced, 2 bounces", "lighting", ""},
@@ -332,12 +433,14 @@ namespace {
     void applyGraphics(World& world) {
         Graphics& g = world.ctx().get<Graphics>();
         g.chosen = true;
-        Restir& restir = world.ctx().get<Restir>();
+        Drawing& restir = world.ctx().get<Drawing>();
         restir.has = false;
         world.ctx().get<PauseMenu>().graphics = "Graphics";   // the panel says which
         graphicsRows(world);
         if (g.keep) {
             nlohmann::json j;
+            j["renderer"] = restir.film ? "film" : "restir-pt";
+            j["film"] = filmJson(restir.filmSettings);
             j["graphics"] = g.custom ? "custom" : restir_pt::presetName(g.preset);
             if (g.custom) {
                 j["base"] = restir_pt::presetName(g.preset);
@@ -351,7 +454,7 @@ namespace {
         Graphics& g = world.ctx().get<Graphics>();
         g.preset = preset;
         g.custom = false;
-        Restir& restir = world.ctx().get<Restir>();
+        Drawing& restir = world.ctx().get<Drawing>();
         const int view = restir.settings.view;
         restir.settings = restir_pt::settingsFor(preset);
         restir.settings.view = view;
@@ -361,7 +464,30 @@ namespace {
     // A click on a row of the panel: its setting's next value (the preset's: the other preset).
     void cycleGraphics(World& world, const std::string& key) {
         Graphics& g = world.ctx().get<Graphics>();
-        restir_pt::Settings& s = world.ctx().get<Restir>().settings;
+        Drawing& d = world.ctx().get<Drawing>();
+        restir_pt::Settings& s = d.settings;
+        if (key == "renderer") {
+            d.film = !d.film;
+            if (!d.use(world.ctx().get<projv::graphics::RenderInstance>())) {   // not staged: back to the other
+                d.film = !d.film;
+                d.use(world.ctx().get<projv::graphics::RenderInstance>());
+            }
+            applyGraphics(world);
+            return;
+        }
+        if (d.film) {
+            film::Settings& f = d.filmSettings;
+            if (key == "framegen") f.frameGen = !f.frameGen;
+            else if (key == "shadows") f.softShadow = !f.softShadow;
+            else if (key == "bloom") f.post.bloom = !f.post.bloom;
+            else if (key == "shafts") f.shafts = !f.shafts;
+            else if (key == "dof") f.post.dof = !f.post.dof;
+            else if (key == "mblur") f.post.motionBlur = !f.post.motionBlur;
+            else if (key == "grain") f.post.grain = !f.post.grain;
+            else return;
+            applyGraphics(world);
+            return;
+        }
         if (key == "preset") {
             setGraphics(world, g.custom || g.preset == restir_pt::Preset::Performance ? restir_pt::Preset::Quality : restir_pt::Preset::Performance);
             return;
@@ -387,7 +513,7 @@ namespace {
     // While no preset is chosen: the first seconds of play timed, after a moment to settle.
     void timeGraphics(World& world, float dt) {
         Graphics& g = world.ctx().get<Graphics>();
-        if (g.chosen) return;
+        if (g.chosen || world.ctx().get<Drawing>().film) return;   // restir-pt's preset; film has none
         g.timed += dt;
         if (g.timed <= GRAPHICS_SETTLE) return;
         g.total += dt;
@@ -1046,7 +1172,7 @@ namespace {
         // The scene changed whole: the GPU's copy is made again.
         if (auto* gpu = world.ctx().find<projv::GPUData>()) projv::graphics::destroyGPUData(*gpu);
         world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>()));
-        world.ctx().get<Restir>().has = false;
+        world.ctx().get<Drawing>().has = false;
         const double tGpu = lap();
         projv::core::info("island: entered in {:.2f} s, {:.2f} s of it on the main thread -- taken in {:.2f}, physics and world {:.2f}, "
                           "player and life {:.2f}, GPU {:.2f}",
@@ -1138,8 +1264,7 @@ namespace {
                 look = glm::normalize(vec3(v[3], v[4], v[5]) - eye);
             }
         }
-        world.ctx().get<Restir>().draw(world, renderInstance, eye, look);
-        projv::graphics::renderConstructedRenderer(renderInstance, renderInstance.getActiveRenderer(), &gpu);
+        world.ctx().get<Drawing>().draw(world, renderInstance, gpu, eye, look);
         if (renderInstance.shouldClose) app.closeRequested = true;
 
         // ISLAND_START_CAPTURE=/tmp/s: the start screen at frame 120, then exit.
@@ -1210,8 +1335,7 @@ namespace {
             }
         });
 
-        if (!restir_pt::install(renderInstance)) std::exit(1);
-        Restir& restir = world.ctx().emplace<Restir>();
+        Drawing& restir = world.ctx().emplace<Drawing>();
         restir.scene.finest = island::VOXEL;
         restir.scene.radius = island::SIZE * 0.75f;
         restir.scene.ground = 0.0f;
@@ -1220,8 +1344,12 @@ namespace {
         // The preset: settings.json's, else timed on the first play; --graphics, captures and the self-test
         // choose for themselves and keep nothing.
         Graphics& graphics = world.ctx().emplace<Graphics>();
-        readGraphics(graphics, restir.settings);
+        readGraphics(graphics, restir);
         const bool unattended = std::getenv("ISLAND_CAPTURE") || std::getenv("ISLAND_START_CAPTURE") || world.ctx().get<SelfTest>().on;
+        restir.unattended = unattended;
+        if (!options.renderer.empty()) restir.film = options.renderer == "film";
+        if (!restir.use(renderInstance)) std::exit(1);
+        if (!options.renderer.empty()) graphics.keep = false;   // this run's: nothing written
         if (!options.graphics.empty() || unattended) {
             graphics.keep = false;
             graphics.chosen = true;
@@ -1284,6 +1412,12 @@ int main(int argc, char** argv) {
             options.seeded = true;
         } else if (!std::strcmp(argv[i], "--world") && i + 1 < argc) {
             options.world = argv[++i];
+        } else if (!std::strcmp(argv[i], "--renderer") && i + 1 < argc) {
+            options.renderer = argv[++i];
+            if (options.renderer != "film" && options.renderer != "restir-pt") {
+                std::fprintf(stderr, "--renderer takes film or restir-pt\n");
+                return 2;
+            }
         } else if (!std::strcmp(argv[i], "--graphics") && i + 1 < argc) {
             options.graphics = argv[++i];
             if (options.graphics != "quality" && options.graphics != "performance") {

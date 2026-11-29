@@ -14,8 +14,9 @@ README explaining how to run it, why it exists and what it does differently from
   as does [56-santa-fe](56-santa-fe/) (a reference renderer).
 - **Demos** (`80` and up, named `_demo`) put many features together to show what the engine can do. They
   draw with the full renderers: [`shared/voxelRenderer`](shared/voxelRenderer/) (probe-grid GI, AO,
-  voxel reconstruction, TAA), and the explosion's own night-capable fork of it. Voxel Mayhem and the
-  island demo draw with the gallery's restir-pt (Mayhem: `MAYHEM_RENDERER=voxel` for the voxel renderer).
+  voxel reconstruction, TAA), and the explosion's own night-capable fork of it. Voxel Mayhem draws with
+  the gallery's restir-pt (`MAYHEM_RENDERER=voxel` for the voxel renderer); the island demo with the
+  gallery's film, frame generation on (restir-pt from its Graphics menu, or `--renderer restir-pt`).
 
 Everything builds from the repository root:
 
@@ -60,7 +61,7 @@ cd build/examples/hello_voxel && ./hello_voxel
 | **85** | [explosion-demo](85-explosion-demo/) | A big explosion, three ways -- a city, a house on a suburban street, a pine forest flattened like Tunguska -- by day or on a dark night. Fracture at scale (one strike takes a whole building apart, by a fracture pattern of its own), collapse, thousands of trees knocked flat and bent over by voxel edits, and a mushroom cloud of glowing voxel embers traced in the G-buffer. `--graphics 1\|2\|3` trades lighting for frame rate; `EXPLOSION_RECORD` renders a real-time video in slow motion. | — |
 | **90** | [party-demo](90-party-demo/) | A whole little game on the engine, for three or four friends: five party games in turn over a sea of lava -- bomb tag, a race with bridges to build, a tower-building climb, tiles that drop, and copying a shape in cubes -- scored over a match, bots in the empty seats, first or third person. Host it, join it, or run a dedicated server; `selftest.sh` plays it headless. | — |
 | **95** | [playground-demo](95-playground-demo/) | A physics sandbox for up to four friends over the network: a castle, chimneys, a house, a greenhouse and a bridge to break with a cannon, blasts, TNT, digging and pushing; crates and balls to throw, stone to build with, the Moon's gravity, and a reset. `selftest.sh` checks it headless. | — |
-| **97** | [island-demo](97-island-demo/) | A generated island to break, gather and build with, alone: hills, rock, trees and caves from a seed, grass and life; a pickaxe and a chisel, rubble collected into a hotbar, blocks placed back by dragging a box (Scrap Mechanic's); worlds saved and loaded from a start screen, behind a loading screen. Pixel-art menus and HUD on wooden boards; restir-pt with a quality and a clean performance preset, every setting in its Graphics menu. `ISLAND_SELFTEST=1` checks it. | — |
+| **97** | [island-demo](97-island-demo/) | A generated island to break, gather and build with, alone: hills, rock, trees and caves from a seed, grass and life; a pickaxe and a chisel, rubble collected into a hotbar, blocks placed back by dragging a box (Scrap Mechanic's); worlds saved and loaded from a start screen, behind a loading screen. Pixel-art menus and HUD on wooden boards; drawn with film and frame generation, or restir-pt with a quality and a clean performance preset, every setting in its Graphics menu. `ISLAND_SELFTEST=1` checks it. | — |
 
 The numbering is reading order, not priority. Two examples carry third-party submodules of their
 own; without them the configure step skips that example with a message naming what to check out,

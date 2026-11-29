@@ -58,7 +58,7 @@ look is the point (`50-terrain-generator` draws with the gallery's restir-pt, it
 **Demos** (`80`+, `_demo` suffix on the folder and the target) combine many features to show them off, and
 draw with the full renderers (`shared/voxelRenderer`, the explosion's `nightRenderer`; Voxel Mayhem
 draws with the gallery's restir-pt, its uniforms in `shared/restir_pt.h`, `MAYHEM_RENDERER=voxel` the voxel renderer;
-the island demo draws with restir-pt too).
+the island demo draws with the gallery's film, its frame generation on, or restir-pt from its Graphics menu).
 Target names are not the directory names: `00-hello-voxel` builds `hello_voxel`, `30-renderers`
 builds `renderer_gallery`.
 

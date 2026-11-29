@@ -1583,10 +1583,10 @@ void render(projv::Application& app) {
     // is told of every move since the last one -- the generated frames' too.
     const bool frameGen = gallery.registry[gallery.active].id == "film" && g_film.frameGen && g_film.view == 0;
     renderInstance.setVsync(frameGen);
-    static bool generatedTurn = false, movedSinceReal = false, sunSinceReal = false;
+    static film::FrameGenerator generator;
+    static bool movedSinceReal = false, sunSinceReal = false;
     static int realFrames = 0;
-    const bool generate = frameGen && generatedTurn && !gallery.switched;
-    generatedTurn = frameGen && !generate;
+    const bool generate = generator.generate(frameGen && !gallery.switched);
     if (generate) {
         movedSinceReal = movedSinceReal || cameraMoved;
         sunSinceReal = sunSinceReal || sunMoved;
@@ -1619,21 +1619,10 @@ void render(projv::Application& app) {
 
     // The active renderer as of now: the switch hook above may have changed it this frame.
     const RendererModule& selectedRenderer = gallery.registry[gallery.active];
-    // The real frames' camera poses and times: the generated frame's share of an interval, and the pose before
-    // the last real frame (what its motion vectors' camera part is measured from).
-    static std::chrono::steady_clock::time_point realAt = std::chrono::steady_clock::now();
-    static float realInterval = 0.0f;
-    static projv::core::vec3 realPosition{0.0f}, realDirection{0.0f, 0.0f, 1.0f};
-    static projv::core::vec3 beforePosition{0.0f}, beforeDirection{0.0f, 0.0f, 1.0f};
-    static int realPoses = 0;
     if (generate) {
         const auto renderer = renderInstance.getActiveRenderer();
-        const float since = std::chrono::duration<float>(std::chrono::steady_clock::now() - realAt).count();
-        const float share = realInterval > 0.0f ? since / realInterval : 0.5f;
-        const film::Generated saved = film::beginGenerated(renderer, cameraPosition, cameraDirection, share, realPoses >= 2,
-                                                           beforePosition, beforeDirection);
-        projv::graphics::renderConstructedRenderer(renderInstance, renderer, &gpuData);
-        film::endGenerated(renderer, saved);
+        generator.drawGenerated(renderer, cameraPosition, cameraDirection,
+                                [&] { projv::graphics::renderConstructedRenderer(renderInstance, renderer, &gpuData); });
     } else {
         selectedRenderer.uploadUniforms(renderInstance.getActiveRenderer(), ctx);
         gallery.switched = false;
@@ -1646,15 +1635,7 @@ void render(projv::Application& app) {
             projv::graphics::flushSceneUpdates(scene, gpuData);
         }
         projv::graphics::renderConstructedRenderer(renderInstance, renderInstance.getActiveRenderer(), &gpuData);
-
-        const auto now = std::chrono::steady_clock::now();
-        realInterval = std::chrono::duration<float>(now - realAt).count();
-        realAt = now;
-        beforePosition = realPosition;
-        beforeDirection = realDirection;
-        realPosition = cameraPosition;
-        realDirection = cameraDirection;
-        realPoses = frameGen ? realPoses + 1 : 0;
+        generator.realDrawn(cameraPosition, cameraDirection, frameGen);
     }
 
     // --bench: each pass's GPU time, frames 120..360, by the shader each view ran.

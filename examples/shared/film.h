@@ -201,6 +201,44 @@ namespace film {
         renderer->hasDrawnCamera = saved.hadDrawn;
     }
 
+    // What a program keeps to generate frames: which frame is which (every other one, while on), and the real
+    // frames' poses and times a generated frame is made from. Once a frame: generate(on) says which this one is;
+    // a generated frame is drawGenerated (the real one's draw left out: no upload, no scene change); a real one is
+    // drawn as ever, then realDrawn. The program turns vsync on with it (RenderInstance::setVsync).
+    struct FrameGenerator {
+        bool  turn = false;   // the next frame is a generated one, while on
+        std::chrono::steady_clock::time_point realAt = std::chrono::steady_clock::now();
+        float realInterval = 0.0f;
+        vec3  realPosition{0.0f}, realDirection{0.0f, 0.0f, 1.0f};
+        vec3  beforePosition{0.0f}, beforeDirection{0.0f, 0.0f, 1.0f};   // the real frame before the last
+        int   realPoses = 0;  // real frames drawn while on: two before objects' own motion is known
+
+        bool generate(bool on) {
+            const bool generated = on && turn;
+            turn = on && !generated;
+            return generated;
+        }
+        // A generated frame, drawn at the camera's pose now: `draw` draws the renderer (renderConstructedRenderer).
+        template <typename Draw>
+        void drawGenerated(std::shared_ptr<projv::ConstructedRenderer> renderer, vec3 position, vec3 direction, Draw&& draw) {
+            const float since = std::chrono::duration<float>(std::chrono::steady_clock::now() - realAt).count();
+            const float share = realInterval > 0.0f ? since / realInterval : 0.5f;
+            const Generated saved = beginGenerated(renderer, position, direction, share, realPoses >= 2, beforePosition, beforeDirection);
+            draw();
+            endGenerated(renderer, saved);
+        }
+        void realDrawn(vec3 position, vec3 direction, bool on) {
+            const auto now = std::chrono::steady_clock::now();
+            realInterval = std::chrono::duration<float>(now - realAt).count();
+            realAt = now;
+            beforePosition = realPosition;
+            beforeDirection = realDirection;
+            realPosition = position;
+            realDirection = direction;
+            realPoses = on ? realPoses + 1 : 0;
+        }
+    };
+
     inline void upload(std::shared_ptr<projv::ConstructedRenderer> renderer, const Frame& frame, const SceneScale& scene,
                        const Settings& s, projv::World* world) {
         using projv::graphics::setUniformToValue;

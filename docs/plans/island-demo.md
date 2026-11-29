@@ -328,3 +328,20 @@ glowing palette, gold and red sets, laid along the box's edges at its corners (`
 the box changes). The HUD's `building` chip says the size and price while dragging, red when it cannot be
 placed. The self-test's box against the slope at the start filled 82 voxels of 192 and cost 82.
 `ISLAND_SLOT=n` puts slot n in hand for captures.
+
+**Film, and the island on an 8 GB card** (2026-11-29). The island draws with the gallery's film by default,
+frame generation on (`docs/plans/frame-generation.md`); restir-pt is the Graphics menu's other renderer
+(`Drawing`, which keeps each renderer once built; `--renderer film|restir-pt` for one run). The menu shows
+the chosen renderer's settings: film's frame generation, shadows, bloom, shafts, depth of field, motion blur
+and grain. `settings.json` keeps the renderer and film's settings beside restir-pt's preset, which is timed
+only while restir-pt draws. Captures and the self-test never generate frames.
+
+The island had never run on the RTX 3070 (8 GB; it was built on a laptop whose iGPU has ~16 GB): entering a
+world stalled a frame for five seconds and lost the device, with any renderer. The data textures were sized
+from free VRAM -- 3.2 GB for the start screen's empty scene, 3.2 GB again for the world -- and bgfx frees a
+texture frames after its destroy, so entering a world held both. A first build (`createTexturesForScene`)
+now takes four times what the scene holds (at least 256 MB) and grows into the whole budget only when an
+upload no longer fits (`kFirstBuildHeadroom`, gpu_interface.cpp): the island's world 1.0 GB, the start screen
+0.3 GB, peak use 3.1 GB of 8 with the desktop. The growth path, forced (no headroom), passes Voxel Mayhem's
+self-test; the island's self-test passes on the 3070.
+
