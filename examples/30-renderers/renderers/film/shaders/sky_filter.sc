@@ -1,7 +1,10 @@
-// sky_filter.sc -- the sky light's two blurs (sky_filter1, sky_filter2): an a-trous step of a 5x5 B3 spline
-// at stride FILM_SKY_STEP, stopped at edges -- another face's normal, another plane, another distance -- so
-// the light does not bleed from a lit wall onto the floor in front of it. A young history (sky_accumulate's
-// length under 8: just uncovered, or after a restart) is blurred more: its centre counts less.
+// sky_filter.sc -- the sky light's four blurs (sky_filter1..4): an a-trous step of a 5x5 B3 spline at stride
+// FILM_SKY_STEP (1, 2, 4, 8: a reach of 30 render texels in all), stopped at edges -- another face's normal,
+// another plane, another distance -- so the light does not bleed from a lit wall onto the floor in front of
+// it. A young history (sky_accumulate's length under 8: just uncovered, or after a restart) is blurred more:
+// its centre counts less, and the wide levels (FILM_SKY_STEP 4 and up) apply in full; on a settled one they
+// apply FILM_SKY_WIDE_SETTLED of the way, so the shading keeps some of its detail. sky_filter1's output is
+// also the next frame's history (sky_accumulate).
 //
 // Inputs: 0 the light (rgb, a its history length; sky_filter2 reads sky_filter1's), 1 gPos, 2 gNormal.
 // Output: rgb the light, a the history length, handed on.
@@ -12,6 +15,8 @@
 SAMPLER2D(skyIn, 0);
 SAMPLER2D(gPos, 1);
 SAMPLER2D(gNormal, 2);
+
+#define FILM_SKY_WIDE_SETTLED 0.6
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -45,5 +50,7 @@ void main() {
             sum += v.rgb * k;
             total += k;
         }
-    gl_FragColor = vec4(total > 1e-6 ? sum / total : centre.rgb, centre.a);
+    vec3 filtered = total > 1e-6 ? sum / total : centre.rgb;
+    float strength = FILM_SKY_STEP >= 4 ? mix(FILM_SKY_WIDE_SETTLED, 1.0, young) : 1.0;
+    gl_FragColor = vec4(mix(centre.rgb, filtered, strength), centre.a);
 }

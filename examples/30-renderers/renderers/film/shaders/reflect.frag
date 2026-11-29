@@ -16,8 +16,10 @@ $input v_texcoord0
 // sky_probe.sc). So a mirror in a closed room shows a dim wall, not the open sky -- the screen alone, falling
 // back to the sky, lit a room's mirror with clouds.
 //
-// Output (reflection): rgb the specular light, the lobe's directional albedo applied; a how far it replaces
-// the composite's sky specular (rising over FILM_SSR_FROM .. + 0.15).
+// Outputs: reflection -- rgb the specular light, the lobe's directional albedo applied; a how far it replaces
+// the composite's sky specular (rising over FILM_SSR_FROM .. + 0.15). reflectHit -- x how far the reflected
+// point is (1e4: the sky), for reflect_spatial's footprint. reflect_spatial and reflect_temporal (restir-pt's,
+// copied) then share a glossy lobe's one ray with its neighbours and average it over frames.
 //
 // Inputs: 0 gPos, 1 gNormal, 2 gAlbedo, 3 gDirect, 4 gSoftNormal, 5 resolved (last frame's image), 6 skyFinal
 // (sky_filter2), 7 probeSH, 8 probePos.
@@ -59,7 +61,7 @@ vec3 filmLastFrame(vec2 uv) {
 // The ray from `origin` along R through the screen: rgb last frame's light where it meets what this frame's
 // G-buffer shows, a how far (0 not found .. 1 found, fading towards the screen's edge). Steps start at half
 // filmLook.x (two finest voxels).
-vec4 filmScreenReflection(vec3 origin, vec3 face, vec3 R) {
+vec4 filmScreenReflection(vec3 origin, vec3 face, vec3 R, inout float reach) {
     vec2 res = passTargetRes.xy;
     float stride = 0.5 * filmLook.x;
     vec3 Q = origin;
@@ -77,6 +79,7 @@ vec4 filmScreenReflection(vec3 origin, vec3 face, vec3 R) {
             vec2 then = filmWorldToUV(seen.xyz, pjvPrevViewPosition(), pjvPrevViewDirection(), res, inFront);
             if (!inFront || then.x < 0.0 || then.y < 0.0 || then.x >= 1.0 || then.y >= 1.0) return vec4(0.0, 0.0, 0.0, 0.0);
             vec2 edge = min(then, 1.0 - then);
+            reach = length(seen.xyz - origin);
             return vec4(filmLastFrame(then), smoothstep(0.0, 0.08, min(edge.x, edge.y)));
         }
         stride *= FILM_SSR_GROWTH;
@@ -91,7 +94,8 @@ void main() {
     vec2 material = filmUnpackMaterial(packed);
     bool water = filmIsWater(packed);
     if (surface.w < 0.0 || filmPreset.x < 0.5 || (material.x < FILM_SSR_FROM && !water)) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        gl_FragData[1] = vec4(1.0e4, 0.0, 0.0, 0.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -110,7 +114,8 @@ void main() {
     if (dot(R, face) < 0.0) R = R - 2.0 * dot(R, face) * face;   // folded back out of the face
     vec3 origin = P + face * filmSettings.y;
 
-    vec4 screen = filmScreenReflection(origin, face, R);
+    float reach = 1.0e4;
+    vec4 screen = filmScreenReflection(origin, face, R, reach);
     vec3 light = screen.rgb;
     if (screen.a < 1.0) {
         // Not (all) on the screen: one ray along it, through one call site.
@@ -119,11 +124,15 @@ void main() {
         int rays = min(int(filmSettings.x), 1);
         for (int i = 0; i < rays; i++) {
             FilmHit hit = filmTrace(origin, R, FILM_KIND_SKY, filmSky.x);
-            if (hit.hit) elsewhere = hit.albedo * texelFetch(skyFinal, p, 0).rgb + hit.emission;
+            if (hit.hit) {
+                elsewhere = hit.albedo * texelFetch(skyFinal, p, 0).rgb + hit.emission;
+                if (screen.a <= 0.0) reach = hit.t;
+            }
         }
         light = mix(elsewhere, screen.rgb, screen.a);
     }
     PjvBsdf bsdf = pjvBsdf(texelFetch(gAlbedo, p, 0).rgb, material.x, material.y);
     float replaces = mirror ? 1.0 : smoothstep(FILM_SSR_FROM, FILM_SSR_FROM + 0.15, material.x);
-    gl_FragColor = vec4(pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * light, replaces);
+    gl_FragData[0] = vec4(pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * light, replaces);
+    gl_FragData[1] = vec4(reach, 0.0, 0.0, 0.0);
 }

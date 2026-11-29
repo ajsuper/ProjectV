@@ -217,3 +217,15 @@ them) and `reflect`. Where it differs:
   metal), 0.03 on Cave; frames 9.6 and 8.4 ms.
 - **Not yet proven**: a Teardown interior larger than 6.4 m, the leak D11 is for. The material room is 16 m
   but its sky is within the near rays' reach; the user's eye on Quilez Security is next.
+
+**Denoising (2026-11-29)**, asked for after F5: "it does not happen nearly quickly enough, and we can use a
+little more blurring."
+
+- The sky light's history is last frame's first filter level (SVGF's feedback; Schied et al. 2017), not
+  the raw mean, and the à-trous runs four levels (strides 1, 2, 4, 8) instead of two; the wide two apply 60%
+  of the way on a settled history, fully on a young one.
+- The glossy reflections were F5's real noise: one lobe sample a texel a frame, averaged only by the image's
+  resolve. restir-pt's `reflect_spatial` and `reflect_temporal`, copied; `reflect` hands on its ray's length.
+- Measured 10 frames after a sidestep in the material room: F5's floor speckled round the sunlit patch,
+  now nearly clean. 1920x1080: the two new sky levels 0.3 ms, the reflection filters 0.37 ms on the
+  room (0.08 on Cave).

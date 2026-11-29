@@ -10,10 +10,13 @@ $input v_texcoord0
 // joins with weight 1 / length, the length held to filmSky.y frames (FILM_SUN_MOVING_HISTORY while the sun
 // moves: the bounce carries the sun's light; none after a jump or a restart).
 //
-// Its own output is next frame's history (the framebuffer is this pass's input and output).
+// The history's light is last frame's FIRST FILTER LEVEL (skyHistory: sky_filter1's output), not this pass's own
+// mean -- SVGF's feedback (Schied et al. 2017): each frame builds on an already smoothed history, so a texel
+// settles in a few frames where averaging raw samples took dozens. Its length and point are this pass's own
+// (skyAcc's a, skyAccPos).
 //
 // Inputs: 0 skyAcc, 1 skyAccPos (last frame's: this pass's own framebuffer), 2 skyRaw, 3 gPos, 4 gNormal,
-// 5 gMotion.
+// 5 gMotion, 6 skyHistory (sky_filter1's output, last frame's).
 // Outputs: skyAcc (rgb the mean, a the history length), skyAccPos (xyz the point, w the bounce share's mean).
 
 #include <bgfx_shader.sh>
@@ -25,6 +28,7 @@ SAMPLER2D(skyRaw, 2);
 SAMPLER2D(gPos, 3);
 SAMPLER2D(gNormal, 4);
 SAMPLER2D(gMotion, 5);
+SAMPLER2D(skyHistory, 6);
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -60,7 +64,7 @@ void main() {
             vec4 hp = texelFetch(skyAccPos, q, 0);
             if (h.a <= 0.0 || !filmSameSurface(hp.xyz, N, P, N, t)) continue;
             float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
-            mean += h.rgb * w;
+            mean += texelFetch(skyHistory, q, 0).rgb * w;
             bounce += hp.w * w;
             histLen += h.a * w;
             weight += w;
