@@ -10,7 +10,8 @@ $input v_texcoord0
 //
 // The G-buffer traces one shadow ray at the sun's centre: a hard edge, noise-free. A real sun is a disc,
 // so its shadow's edge is a penumbra as wide as the blocker's distance times the disc's angle
-// (filmLook.z, the width per unit of distance). Here, as in PCSS, in screen space:
+// (filmLook.z, the width per unit of distance). Here, as in PCSS, from the screen -- its taps on the surface's
+// own plane (filmSurfaceTap), so a penumbra is round on the ground and foreshortened on screen:
 //   1. look for shadowed texels of this surface within reach; their blockers' mean distance sizes the
 //      penumbra (none found: nothing to soften -- a lit texel far from a shadow, or a shadow's interior);
 //   2. average the sun's visibility over a disc of that width, on this surface only (plane and normal),
@@ -40,7 +41,7 @@ SAMPLER2D(gSoftNormal, 7);
 
 #define SOFT_SEARCH_TAPS 16
 #define SOFT_FILTER_TAPS 32
-#define SOFT_MAX_RADIUS 16.0   // render texels: the widest half-penumbra, and how far step 1 looks
+#define SOFT_MAX_RADIUS 16.0   // render texels' widths at this distance: the widest half-penumbra, and how far step 1 looks
 
 // The i-th of n points of a golden-angle spiral filling the unit disc, turned by `turn`.
 vec2 softDisc(int i, int n, float turn) {
@@ -77,25 +78,32 @@ void main() {
     float finest = filmSettings.y * 20.0;                             // the finest voxel's edge
     float plane = finest * 1.5 + texel;                                 // "the same surface", along N
     float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p)) + frameCount.x * 0.618034);
+    // Taps on the surface's plane (filmSurfaceTap): a penumbra is round on the ground, not on the screen.
+    vec3 T, B;
+    filmBasis(N, T, B);
+    float reach = SOFT_MAX_RADIUS * texel;   // world units
 
     // 1. The blockers within reach.
     float blockers = ab.a < 0.5 && nb.w > 0.0 ? nb.w : 0.0;
     float found = ab.a < 0.5 && nb.w > 0.0 ? 1.0 : 0.0;
     for (int i = 0; i < SOFT_SEARCH_TAPS; i++) {
-        ivec2 q = clamp(p + ivec2(round(softDisc(i, SOFT_SEARCH_TAPS, turn) * SOFT_MAX_RADIUS)), ivec2(0, 0), last);
+        ivec2 q;
+        if (!filmSurfaceTap(P, T, B, softDisc(i, SOFT_SEARCH_TAPS, turn), reach, q)) continue;
         vec4 qs = texelFetch(gPos, q, 0);
         vec4 qn = texelFetch(gNormal, q, 0);
         if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(qn.xyz, N) < 0.9) continue;
         if (texelFetch(gAlbedo, q, 0).a < 0.5 && qn.w > 0.0) { blockers += qn.w; found += 1.0; }
     }
-    float radius = found > 0.0 ? min(0.5 * (blockers / found) * filmLook.z / texel, SOFT_MAX_RADIUS) : 0.0;
+    float radius = found > 0.0 ? min(0.5 * (blockers / found) * filmLook.z / texel, SOFT_MAX_RADIUS) : 0.0;   // texels' widths
     if (radius < 0.5) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
+    float worldRadius = radius * texel;
 
     // 2. The visibility over the penumbra's disc, on this surface.
     float sum = ab.a;
     float weight = 1.0;
     for (int i = 0; i < SOFT_FILTER_TAPS; i++) {
-        ivec2 q = clamp(p + ivec2(round(softDisc(i, SOFT_FILTER_TAPS, turn) * radius)), ivec2(0, 0), last);
+        ivec2 q;
+        if (!filmSurfaceTap(P, T, B, softDisc(i, SOFT_FILTER_TAPS, turn), worldRadius, q)) continue;
         vec4 qs = texelFetch(gPos, q, 0);
         if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(texelFetch(gNormal, q, 0).xyz, N) < 0.9) continue;
         sum += texelFetch(gAlbedo, q, 0).a;

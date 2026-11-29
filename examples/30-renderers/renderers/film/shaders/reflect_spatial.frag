@@ -12,8 +12,9 @@ $input v_texcoord0
 // up to FILM_REFLECT_RADIUS. A sharp lobe or a near reflection keeps a small one and stays sharp; a rough
 // lobe reflecting the far distance (the sky) takes the widest.
 //
-// FILM_REFLECT_TAPS taps on a Vogel disc, the same for every pixel and every frame (nothing averages a
-// turning pattern: there is no history after this, so the reflection does not lag), each counted when it is the same surface -- face normal, plane, glossiness within 0.1 -- and
+// FILM_REFLECT_TAPS taps on a Vogel disc in the surface's own plane (filmSurfaceTap: round on the surface, an
+// ellipse on screen), turned per pixel and per frame -- the image's resolve smooths the turning; a fixed
+// pattern stamped blocky copies -- Gaussian-weighted, each counted when it is the same surface -- face normal, plane, glossiness within 0.1 -- and
 // weighted 1 / (1 + luminance) (Karis): a lone bright ray (the sun's disc through a rough lobe) is spread,
 // not stamped as a blotch. Mirrors and water pass through: their one ray is exact.
 //
@@ -29,7 +30,7 @@ SAMPLER2D(gPos, 2);
 SAMPLER2D(gNormal, 3);
 SAMPLER2D(gDirect, 4);
 
-#define FILM_REFLECT_TAPS   12
+#define FILM_REFLECT_TAPS   16
 #define FILM_REFLECT_RADIUS 24.0   // render texels, at most
 
 void main() {
@@ -48,29 +49,35 @@ void main() {
     float alpha = pjvBsdfAlpha(material.x);
     // The specular blur (filmPreset.y; the panel's): the lobe's footprint scaled, and its cap with it -- 0 no
     // sharing (each texel's own ray), 1 the lobe's own spread, more a softer reflection than the surface has.
-    float reach = texelFetch(reflectHit, p, 0).x * alpha / max(t * filmSettings.w, 1e-6) * filmPreset.y;
-    float radius = clamp(reach, 0.0, FILM_REFLECT_RADIUS * max(filmPreset.y, 1.0));
+    // In world units on the surface: the lobe spreads a reflection length x alpha across it.
+    float texelWorld = max(t * filmSettings.w, 1e-6);
+    float worldRadius = min(texelFetch(reflectHit, p, 0).x * alpha * filmPreset.y,
+                            FILM_REFLECT_RADIUS * max(filmPreset.y, 1.0) * texelWorld);
+    float radius = worldRadius / texelWorld;   // texels' widths, for the test below
     float plane = 0.004 * t + 20.0 * filmSettings.y + 2.0 * t * filmSettings.w;
 
     float wc = 1.0 / (1.0 + filmLum(centre.rgb));
     vec3 sum = centre.rgb * wc;
     float total = wc;
     if (radius >= 1.0) {
-        ivec2 size = ivec2(passTargetRes.xy);
-        float turn = 0.0;   // fixed: with no history after it, a pattern turned per pixel or per frame would show
+        // Turned per pixel and per frame, so no tap pattern shows (a fixed one stamped visible copies of the
+        // reflection: blocks); the image's own resolve smooths the turning, as it does the sun's penumbra.
+        float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p) + vec2(5.0, 11.0)) + frameCount.x * 0.618034);
+        vec3 T, B;
+        filmBasis(n, T, B);   // taps on the surface's plane (filmSurfaceTap): the lobe's blur lies on the surface
         for (int i = 0; i < FILM_REFLECT_TAPS; i++) {
-            // Vogel's disc: even coverage for any count, the golden angle apart.
-            float r = radius * sqrt((float(i) + 0.5) / float(FILM_REFLECT_TAPS));
+            // Vogel's disc: even coverage for any count, the golden angle apart; Gaussian weights.
+            float u = (float(i) + 0.5) / float(FILM_REFLECT_TAPS);
             float a = float(i) * 2.3999632 + turn;
-            ivec2 q = p + ivec2(round(vec2(cos(a), sin(a)) * r));
-            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+            ivec2 q;
+            if (!filmSurfaceTap(x, T, B, vec2(cos(a), sin(a)) * sqrt(u), worldRadius, q)) continue;
             vec4 qs = texelFetch(gPos, q, 0);
             vec4 qc = texelFetch(reflection, q, 0);
             if (qs.w < 0.0 || qc.a <= 0.0) continue;
             vec3 qn = texelFetch(gNormal, q, 0).xyz;
             if (dot(qn, n) < 0.9 || abs(dot(qs.xyz - x, n)) > plane) continue;
             if (abs(filmUnpackMaterial(texelFetch(gDirect, q, 0).a).x - material.x) > 0.1) continue;
-            float w = 1.0 / (1.0 + filmLum(qc.rgb));
+            float w = exp(-2.0 * u) / (1.0 + filmLum(qc.rgb));
             sum += qc.rgb * w;
             total += w;
         }

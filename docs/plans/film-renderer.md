@@ -311,3 +311,12 @@ the same time to the user's pick, 8 neighbours over 32 texels (texture reads, no
   trailed. Now every surface reflects the mirror direction, and reflect_spatial (a fixed pattern) blurs it
   as far as the lobe spreads it; reflect_temporal is gone. The material room's glossy floor 10 frames after a
   sidestep is as clean as at rest; the mall interior 15.5 ms (16.4).
+
+**Blurs on the surface (2026-11-29).** The user: the reflection blur "very blocky", and it, and the sun's,
+should be "blurred perpendicular to the normal of the surface". reflect_spatial, shadow_soft and shadow_blur
+took their taps as discs in screen texels; now `filmSurfaceTap` (film_common.sc) places each tap on the
+surface's own plane -- along two tangents, a radius in world units -- and projects it, so a floor seen at a
+grazing angle blurs in a flat ellipse on screen, as a lobe or a penumbra does. The reflection's taps turn per
+pixel and per frame again (16, Gaussian-weighted; the image's resolve smooths the turning -- no reflection
+history): the fixed pattern stamped blocky copies. The mall interior at 2560x1440: 16.3 ms (15.5),
+shadow_soft 0.83 and reflect_spatial 0.45 ms.

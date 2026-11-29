@@ -181,6 +181,19 @@ bool filmSameSurface(vec3 x, vec3 n, vec3 x0, vec3 n0, float t0) {
     return dot(n, n0) > minCos && abs(dot(x - x0, n0)) < 0.004 * t0 + 4.0 * filmSettings.y + 2.0 * texel;
 }
 
+// A tap on the surface's own plane, for the blurs that should be round on the surface, not on the screen
+// (reflect_spatial, shadow_soft, shadow_blur): P moved by `disc` (the unit disc) times `radius` (world units)
+// along T and B, the plane's axes (perpendicular to the normal), and projected to this pass's target. A floor
+// seen at a grazing angle then blurs in a flat ellipse on screen, as its lobe or penumbra does, not a circle.
+// False when the tap falls off the screen or behind the camera.
+bool filmSurfaceTap(vec3 P, vec3 T, vec3 B, vec2 disc, float radius, out ivec2 q) {
+    bool inFront;
+    vec2 uv = filmWorldToUV(P + (T * disc.x + B * disc.y) * radius, pjvViewPosition(), pjvViewDirection(),
+                            passTargetRes.xy, inFront);
+    q = ivec2(floor(uv * passTargetRes.xy));
+    return inFront && uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0;
+}
+
 // The lighting grid (gi_candidate, gi_sample, di_sample, gi_spatial): a quarter of the window's pixels each way,
 // one texel a 2x2 block of render texels. Each frame it shades one texel of its block -- each in turn, the
 // diagonals first -- so over four frames every render texel is a visible point; gi_upsample brings the light

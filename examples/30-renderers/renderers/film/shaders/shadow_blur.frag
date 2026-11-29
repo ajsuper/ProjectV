@@ -3,7 +3,8 @@ $input v_texcoord0
 
 // shadow_blur.frag -- render resolution, after shadow_soft.frag: the penumbra's visibility averaged over
 // FILM_SHADOW_BLUR of its own half-width (at most FILM_SHADOW_BLUR_MAX texels), on this surface only
-// (plane and face normal, as shadow_soft's own taps), with a tent's weights. shadow_soft averages 32 binary
+// (plane and face normal, as shadow_soft's own taps), with a tent's weights; its taps on the surface's own
+// plane (filmSurfaceTap), round on the ground rather than on the screen. shadow_soft averages 32 binary
 // visibilities on a disc that turns per pixel and per frame, so each texel's answer is off by a few
 // percent in its own direction: speckle, which the resolve smoothed only while the light held still. This
 // takes it out within the frame, so the direct light needs no history -- and keeps none, so it never lags
@@ -40,13 +41,16 @@ void main() {
     float plane = filmSettings.y * 20.0 * 1.5 + texel;
     ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
     float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p) + vec2(17.0, 31.0)) + frameCount.x * 0.618034);
+    vec3 T, B;
+    filmBasis(N, T, B);   // taps on the surface's plane (filmSurfaceTap)
 
     float sum = centre.a;
     float weight = 1.0;
     for (int i = 0; i < FILM_SHADOW_BLUR_TAPS; i++) {
         float u = (float(i) + 0.5) / float(FILM_SHADOW_BLUR_TAPS);
         float a = float(i) * 2.39996323 + turn;
-        ivec2 q = clamp(p + ivec2(round(vec2(cos(a), sin(a)) * (sqrt(u) * radius))), ivec2(0, 0), last);
+        ivec2 q;
+        if (!filmSurfaceTap(P, T, B, vec2(cos(a), sin(a)) * sqrt(u), radius * texel, q)) continue;
         vec4 qs = texelFetch(gPos, q, 0);
         if (qs.w < 0.0 || abs(dot(qs.xyz - P, N)) > plane || dot(texelFetch(gNormal, q, 0).xyz, N) < 0.9) continue;
         float w = 1.0 - 0.75 * sqrt(u);   // a tent: the near taps count most
