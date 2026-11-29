@@ -8,8 +8,12 @@ The bundled scene is the **Sponza atrium** (`SponzaScene/`), voxelized with
 [MeshVoxelizer](../20-mesh-voxelizer/).
 
 Two scenes are built in code instead: `--scene material-room` (a room to compare materials in: glossy floor,
-metal, mirror, a skylight) and `--scene light-room` (a closed dark room with 24 coloured lamps moving through it,
-each a chunk the gallery moves every frame: moving emitters, for the film renderer's ReSTIR DI).
+metal, mirror, a skylight) and `--scene lighting-test` (`light-room` is the same): six rooms on a yard, each one lighting
+condition -- a skylight over a red, green, blue and yellow floor (colour bleeding), a room lit through one
+window (bounce, leaks), a dark room with 24 coloured lamps moving through it (moving emitters: each lamp a
+chunk the gallery moves every frame), a corridor of static ceiling lamps over a glossy floor, an open
+courtyard (soft shadows, sky occlusion) and a hall with a mirror, a metal wall and a cyan emissive panel.
+The camera starts in the street between the rows; each room's door opens onto it.
 
 ## A renderer here is data
 

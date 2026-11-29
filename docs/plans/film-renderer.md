@@ -375,3 +375,8 @@ above where the colored reflection is, and some blur artifacts".
 - A faint red shape remains above one lamp's reflection where the floor mirrors a lamp-lit patch of wall: the
   screen's lighting of that wall, which the ray's estimate (no emitter light) lacks; not resolved.
 
+**The lighting test map (2026-11-29).** The light room grew, at the user's request, into `--scene
+lighting-test` (gallery, `light-room` the same): six rooms on a yard, each a condition -- skylight over a
+coloured floor, a window room, the moving lamps, a lamp-lit corridor, a courtyard, a mirror hall. 66 lights
+from 1268 emissive voxels.
+

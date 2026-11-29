@@ -26,7 +26,8 @@
 //   --renderer   which renderer to start on (default: restir-pt)
 //   --scene      a folder holding a compose.json (default: SanMiguel, from the scene previewer), or
 //                material-room: a room built here, to compare materials in (glossy floor, metal, mirror)
-//                light-room: a closed dark room built here, 24 coloured lamps moving through it (moving emitters)
+//                lighting-test (or light-room): six rooms built here, each a lighting condition -- a skylight over
+//                a coloured floor, a window, moving lamps, a lamp-lit corridor, a courtyard, a mirror hall
 //   --list       print the available renderers and exit
 //
 // Measuring (unattended; the window opens and closes by itself, the panel hidden):
@@ -705,28 +706,43 @@ static void frameMaterialRoom(CameraFraming& framing) {
 }
 
 // =============================================================================
-// The light room (--scene light-room)
+// The lighting test (--scene lighting-test; light-room is the same)
 // =============================================================================
 //
-// A test of moving emitters in the dark (the film renderer's ReSTIR DI, docs/plans/film-renderer.md D13): a
-// closed room, 16 m across and 8 m high, no window -- the sun never reaches it -- with a glossy floor and four
-// pillars to throw moving shadows, and LIGHT_ROOM_LAMPS small lamps in six colours, each a chunk of its own
-// that the gallery moves every frame along its own orbit (updateLightRoom). The emitter list keeps a lamp
-// relative to its chunk, so the light follows the chunk's pose without being rebuilt.
+// A map for judging lighting, built here: six buildings, 16 m square and 8.5 m high, in two rows of three on a
+// 60 m asphalt yard, a 4 m street between them and each with a doorway onto the street between the rows. Each
+// room is one condition:
+//
+//   skylight   a big opening in the roof over a red, green, blue and yellow tiled floor: the sun's bounce
+//              colouring white walls and ceiling
+//   window     a closed white room lit through one window and its door: bounce light, and sky leaking in
+//   lamps      dark, LIGHT_ROOM_LAMPS coloured lamps moving through it, each a chunk of its own the gallery moves
+//              every frame (updateLightRoom): moving emitters, their shadows and reflections
+//   corridor   a long narrow closed corridor, warm lamps on its ceiling every 3 m, a glossy floor: emitters at
+//              range, in a row
+//   courtyard  open to the sky, low walls, arches, a white statue: soft sun shadows, the sky's occlusion
+//   hall       a glossy coloured floor, a metal wall, a mirror, a big cyan emissive panel, a skylight strip:
+//              reflections and mixed light
+//
+// Every room is a 64^3 chunk of quarter-metre voxels; the yard one 256^3 chunk, two voxels deep.
 
 static constexpr int LIGHT_ROOM_LAMPS = 24;
 static constexpr int LAMP_RESOLUTION = 16;
 static constexpr float LAMP_VOXEL = 0.125f;   // a lamp's core is 3 of these: 0.375 m
+static constexpr float LIGHT_ROOM_ORIGINS[6][2] = {{2, 2}, {22, 2}, {42, 2}, {2, 22}, {22, 22}, {42, 22}};   // metres, x z
+static constexpr int LAMP_ROOM = 2;
+static size_t g_firstLamp = 0;   // the first lamp's chunk
 
 static projv::Scene buildLightRoom() {
     using projv::packColor;
     constexpr int N = 64;
     projv::Scene scene;
-    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/light-room", false, {}, -1});
-    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/light-room-lamps", false, {}, -1});
-    auto material = [&](uint32_t component, const char* name, projv::Color colour, float glossiness, float emission = 0.0f) {
+    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/lighting-test", false, {}, -1});
+    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/lighting-test-lamps", false, {}, -1});
+    auto material = [&](uint32_t component, const char* name, projv::Color colour, float glossiness, float emission = 0.0f,
+                        float metallic = 0.0f) {
         uint8_t slot = projv::utils::addMaterial(scene, component, name, packColor(colour));
-        projv::utils::setMaterialProperties(scene, component, slot, 0u, projv::packSurfaceWord(glossiness, 0.0f, 0.0f, 1.0f),
+        projv::utils::setMaterialProperties(scene, component, slot, 0u, projv::packSurfaceWord(glossiness, metallic, 0.0f, 1.0f),
                                             projv::packExtraWord(emission, 0.0f, 0u));
         return slot;
     };
@@ -754,30 +770,112 @@ static projv::Scene buildLightRoom() {
         scene.looseChunkCount = uint32_t(scene.looseChunks.size());
     };
 
-    const uint8_t floor  = material(0, "floor", {70, 70, 76}, 0.8f);
-    const uint8_t wall   = material(0, "wall", {150, 145, 138}, 0.1f);
-    const uint8_t pillar = material(0, "pillar", {180, 175, 165}, 0.3f);
-    addChunk(0, N, ROOM_VOXEL, projv::core::vec3(0.0f), [&](projv::VoxelBrickMap& map) {
-        auto box = [&](int x0, int y0, int z0, int x1, int y1, int z1, uint8_t slot) {
-            for (int z = z0; z < z1; ++z)
-                for (int y = y0; y < y1; ++y)
-                    for (int x = x0; x < x1; ++x) projv::utils::brickMapSetVoxel(map, x, y, z, slot);
-        };
-        box(0, 0, 0, N, 2, N, floor);
-        box(0, 34, 0, N, 36, N, wall);     // the ceiling: 8 m up, closed
-        box(0, 2, 0, 2, 34, N, wall);
-        box(62, 2, 0, N, 34, N, wall);
-        box(2, 2, 0, 62, 34, 2, wall);
-        box(2, 2, 62, 62, 34, N, wall);
-        for (int px : {20, 42})            // four pillars
+    const uint8_t asphalt = material(0, "asphalt", {58, 58, 62}, 0.3f);
+    const uint8_t white   = material(0, "white", {215, 212, 205}, 0.1f);
+    const uint8_t wall    = material(0, "wall", {150, 145, 138}, 0.1f);
+    const uint8_t floorD  = material(0, "dark floor", {70, 70, 76}, 0.8f);
+    const uint8_t red     = material(0, "red tile", {200, 45, 40}, 0.2f);
+    const uint8_t green   = material(0, "green tile", {50, 170, 60}, 0.2f);
+    const uint8_t blue    = material(0, "blue tile", {45, 80, 200}, 0.2f);
+    const uint8_t yellow  = material(0, "yellow tile", {230, 190, 40}, 0.2f);
+    const uint8_t pillar  = material(0, "pillar", {180, 175, 165}, 0.3f);
+    const uint8_t sofa    = material(0, "sofa", {160, 40, 50}, 0.0f);
+    const uint8_t grass   = material(0, "grass", {70, 120, 50}, 0.0f);
+    const uint8_t stone   = material(0, "stone", {190, 180, 160}, 0.05f);
+    const uint8_t metal   = material(0, "metal", {230, 170, 120}, 0.75f, 0.0f, 1.0f);
+    const uint8_t mirror  = material(0, "mirror", {240, 240, 240}, 1.0f, 0.0f, 1.0f);
+    const uint8_t teal    = material(0, "glossy teal", {30, 110, 110}, 0.85f);
+    const uint8_t warm    = material(0, "warm lamp", {255, 200, 140}, 0.0f, 12.0f);
+    const uint8_t cyan    = material(0, "cyan panel", {80, 230, 255}, 0.0f, 6.0f);
+
+    // The yard.
+    addChunk(0, 256, ROOM_VOXEL, projv::core::vec3(0.0f), [&](projv::VoxelBrickMap& map) {
+        for (int z = 0; z < 248; ++z)
+            for (int x = 0; x < 248; ++x)
+                for (int y = 0; y < 2; ++y) projv::utils::brickMapSetVoxel(map, x, y, z, asphalt);
+    });
+
+    // A room: its own floor, walls and (unless open) roof, then what makes it the room it is.
+    using Box = std::function<void(int, int, int, int, int, int, uint8_t)>;
+    using Hole = std::function<void(int, int, int, int, int, int)>;
+    auto room = [&](int index, uint8_t floorSlot, uint8_t wallSlot, bool roof, int wallHeight,
+                    const std::function<void(const Box&, const Hole&)>& detail) {
+        const projv::core::vec3 origin(LIGHT_ROOM_ORIGINS[index][0], 0.0f, LIGHT_ROOM_ORIGINS[index][1]);
+        addChunk(0, N, ROOM_VOXEL, origin, [&](projv::VoxelBrickMap& map) {
+            Box box = [&](int x0, int y0, int z0, int x1, int y1, int z1, uint8_t slot) {
+                for (int z = z0; z < z1; ++z)
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) projv::utils::brickMapSetVoxel(map, x, y, z, slot);
+            };
+            Hole hole = [&](int x0, int y0, int z0, int x1, int y1, int z1) {
+                for (int z = z0; z < z1; ++z)
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) projv::utils::brickMapClearVoxel(map, x, y, z);
+            };
+            box(0, 0, 0, N, 2, N, floorSlot);
+            if (roof) box(0, 34, 0, N, 36, N, wallSlot);
+            box(0, 2, 0, 2, wallHeight, N, wallSlot);
+            box(62, 2, 0, N, wallHeight, N, wallSlot);
+            box(2, 2, 0, 62, wallHeight, 2, wallSlot);
+            box(2, 2, 62, 62, wallHeight, N, wallSlot);
+            // The doorway, onto the street between the rows: 2 m wide, 3 m high.
+            if (index < 3) hole(28, 2, 62, 36, 14, N);
+            else hole(28, 2, 0, 36, 14, 2);
+            detail(box, hole);
+        });
+    };
+
+    // 0 skylight: four 8 m tiles of colour under an 8 m opening.
+    room(0, white, white, true, 34, [&](const Box& box, const Hole& hole) {
+        box(2, 0, 2, 32, 2, 32, red);
+        box(32, 0, 2, 62, 2, 32, green);
+        box(2, 0, 32, 32, 2, 62, blue);
+        box(32, 0, 32, 62, 2, 62, yellow);
+        hole(16, 34, 16, 48, 36, 48);
+    });
+    // 1 window: white and closed but for one window (east) and the door; a sofa.
+    room(1, white, white, true, 34, [&](const Box& box, const Hole& hole) {
+        hole(62, 8, 20, 64, 24, 44);
+        box(10, 2, 20, 18, 6, 44, sofa);
+    });
+    // 2 lamps: dark, four pillars; the lamps are chunks of their own (below).
+    room(2, floorD, wall, true, 34, [&](const Box& box, const Hole&) {
+        for (int px : {20, 42})
             for (int pz : {20, 42}) box(px, 2, pz, px + 3, 34, pz + 3, pillar);
     });
+    // 3 corridor: a 4 m wide corridor down the middle, the rest walled off; lamps on its ceiling every 3 m.
+    room(3, floorD, wall, true, 34, [&](const Box& box, const Hole&) {
+        box(2, 2, 2, 24, 34, 62, wall);
+        box(40, 2, 2, 62, 34, 62, wall);
+        box(24, 18, 2, 40, 34, 62, wall);   // a 4 m ceiling
+        for (int z = 6; z < 60; z += 12) box(30, 17, z, 34, 18, z + 2, warm);
+    });
+    // 4 courtyard: open, 3 m walls with arches, a statue, grass.
+    room(4, grass, stone, false, 14, [&](const Box& box, const Hole& hole) {
+        for (int x = 8; x < 56; x += 12) hole(x, 2, 0, x + 6, 10, 2);   // arches on the street side
+        for (int x = 8; x < 56; x += 12) hole(x, 2, 62, x + 6, 10, 64);
+        box(28, 2, 28, 36, 20, 36, white);    // the statue: a white column on a plinth
+        box(24, 2, 24, 40, 4, 40, stone);
+        for (int px : {10, 50})
+            for (int pz : {10, 50}) box(px, 2, pz, px + 3, 18, pz + 3, stone);
+    });
+    // 5 hall: glossy teal floor, metal wall (west), a mirror (north), a cyan panel (east), a skylight strip.
+    room(5, teal, white, true, 34, [&](const Box& box, const Hole& hole) {
+        box(2, 2, 2, 4, 34, 62, metal);
+        box(16, 6, 60, 48, 28, 62, mirror);
+        box(60, 8, 16, 62, 24, 48, cyan);
+        hole(8, 34, 28, 56, 36, 36);
+        box(28, 2, 24, 36, 10, 32, white);   // a white block to light and reflect
+    });
+
+    // The lamps, in room 2.
     const projv::Color colours[6] = {{255, 90, 60}, {255, 190, 80}, {120, 255, 120}, {80, 170, 255}, {200, 110, 255}, {255, 255, 255}};
     uint8_t lamps[6];
     for (int c = 0; c < 6; c++) lamps[c] = material(1, "lamp", colours[c], 0.0f, 24.0f);
+    g_firstLamp = scene.chunks.size();
     for (int i = 0; i < LIGHT_ROOM_LAMPS; i++) {
         const uint8_t slot = lamps[i % 6];
-        addChunk(1, LAMP_RESOLUTION, LAMP_VOXEL, projv::core::vec3(8.0f, 2.0f, 8.0f), [&](projv::VoxelBrickMap& map) {
+        addChunk(1, LAMP_RESOLUTION, LAMP_VOXEL, projv::core::vec3(0.0f, 2.0f, 0.0f), [&](projv::VoxelBrickMap& map) {
             for (int z = 0; z < 3; ++z)
                 for (int y = 0; y < 3; ++y)
                     for (int x = 0; x < 3; ++x) projv::utils::brickMapSetVoxel(map, x, y, z, slot);
@@ -786,30 +884,30 @@ static projv::Scene buildLightRoom() {
     return scene;
 }
 
-// Every lamp along its own orbit round the room's middle: radius, height, speed and phase from its index, so
+// Every lamp along its own orbit round the lamp room's middle: radius, height, speed and phase from its index, so
 // they cross, rise and fall, and pass behind the pillars. Marks their headers for the next upload.
 static void updateLightRoom(projv::Scene& scene, double seconds) {
-    const float centre = 8.0f;   // the room's middle, metres
-    for (int i = 0; i < LIGHT_ROOM_LAMPS && size_t(i + 1) < scene.chunks.size(); i++) {
-        projv::Chunk& lamp = scene.chunks[size_t(i + 1)];
+    const float cx = LIGHT_ROOM_ORIGINS[LAMP_ROOM][0] + 8.0f, cz = LIGHT_ROOM_ORIGINS[LAMP_ROOM][1] + 8.0f;
+    for (int i = 0; i < LIGHT_ROOM_LAMPS && g_firstLamp + size_t(i) < scene.chunks.size(); i++) {
+        projv::Chunk& lamp = scene.chunks[g_firstLamp + size_t(i)];
         const float k = float(i);
         const float radius = 2.0f + std::fmod(k * 1.37f, 5.0f);
         const float speed = (0.15f + std::fmod(k * 0.11f, 0.35f)) * (i % 2 ? 1.0f : -1.0f);
         const float angle = float(seconds) * speed + k * 2.39996f;
         const float height = 1.0f + std::fmod(k * 0.83f, 5.5f) + 0.6f * std::sin(float(seconds) * (0.5f + 0.07f * k) + k);
         const float core = 1.5f * LAMP_VOXEL;   // the 3-voxel core's middle, from the chunk's corner
-        lamp.header.position = projv::core::vec3(centre + radius * std::cos(angle) - core, height - core,
-                                                 centre + radius * std::sin(angle) - core);
+        lamp.header.position = projv::core::vec3(cx + radius * std::cos(angle) - core, height - core,
+                                                 cz + radius * std::sin(angle) - core);
         lamp.headerDirty = true;
     }
 }
 
-// Standing in a corner, looking across the room past the pillars.
+// Standing in the street between the rows, looking along it.
 static void frameLightRoom(CameraFraming& framing) {
-    framing.position = projv::core::vec3(1.5f, 1.7f, 1.5f);
-    framing.yaw = 3.14159265f * 0.25f;
+    framing.position = projv::core::vec3(2.0f, 1.7f, 20.0f);
+    framing.yaw = 0.0f;
     framing.pitch = -0.05f;
-    framing.moveSpeed = 3.0f;
+    framing.moveSpeed = 4.0f;
 }
 
 // =============================================================================
@@ -1141,7 +1239,7 @@ void startup(projv::Application& app) {
 
     // Eager load: loads all scene geometry up front.
     const bool materialRoom = g_scenePath == "material-room/";
-    const bool lightRoom = g_scenePath == "light-room/";
+    const bool lightRoom = g_scenePath == "light-room/" || g_scenePath == "lighting-test/";
     projv::core::info("Loading scene: {}", g_scenePath);
     scene = materialRoom ? buildMaterialRoom() : lightRoom ? buildLightRoom() : projv::utils::loadComposeFromDisk(g_scenePath);
 
@@ -1434,7 +1532,7 @@ void render(projv::Application& app) {
     gallery.switched = false;
 
     // The light room's lamps move every frame: their new poses go to the GPU before the frame is drawn.
-    if (g_scenePath == "light-room/") {
+    if (g_scenePath == "light-room/" || g_scenePath == "lighting-test/") {
         static const auto start = std::chrono::steady_clock::now();
         projv::Scene& scene = app.world.ctx().get<projv::Scene>();
         updateLightRoom(scene, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
