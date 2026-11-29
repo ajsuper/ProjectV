@@ -1611,7 +1611,7 @@ void voxelizeMinecraftWorldShaped(const std::filesystem::path& worldPath, minecr
             for (uint32_t brickIndex = 0; brickIndex < brickMap->totalBricks; brickIndex++) {
                 if (!brickMap->bricks[brickIndex]) continue;
                 for (uint32_t row = 0; row < projv::BRICK_MASK_ROWS; row++)
-                    chunkVoxels += __builtin_popcountll(brickMap->bricks[brickIndex]->mask[row]);
+                    chunkVoxels += std::popcount(brickMap->bricks[brickIndex]->mask[row]);
             }
             size_t done = chunksDone.fetch_add(1) + 1;
             if (done % 200 == 0) info("  {} / {} chunks", done, chunkList.size());
@@ -1623,7 +1623,7 @@ void voxelizeMinecraftWorldShaped(const std::filesystem::path& worldPath, minecr
             chunkHeader.chunkID = chunkIndex;
             chunkHeader.position = vec3(chunk) * vec3(float(blocksPerChunk));
             chunkHeader.voxelScale = voxelScale;
-            chunkHeader.resolution = uint(chunkResolution);
+            chunkHeader.resolution = uint32_t(chunkResolution);
             chunkHeader.scale = projv::utils::createChunkScaleFromVoxelScaleAndResolution(voxelScale, chunkResolution);
 
             projv::Chunk built = projv::utils::createChunk(chunkHeader);
@@ -1643,7 +1643,7 @@ void voxelizeMinecraftWorldShaped(const std::filesystem::path& worldPath, minecr
     for (std::thread& thread : workers) thread.join();
 
     projv::DataFile dataFile;
-    dataFile.resolution = uint(chunkResolution);
+    dataFile.resolution = uint32_t(chunkResolution);
     dataFile.voxelScale = voxelScale;
     size_t totalVoxels = 0;
     for (unsigned int t = 0; t < threadCount; t++) {
