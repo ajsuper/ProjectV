@@ -327,6 +327,33 @@ The physics demos' "F's shards went on through the wall" check sits on its thres
 both sides (merged 97, 98; before 117 of 162, then 99 of 164 -- 98.4 passes), and passes alone
 (`DEMOS_ONLY=11`: 119 and 115 of 167). It depends on what the demos before it leave; not this change.
 
+### 2026-11-29 -- the march's half steps; the scene tables without a divide
+
+Asked for: traversal speed with the tile table kept and the image unchanged. Four changes tried, each
+checked against the gallery's `fast` renderer (deterministic: 0 pixels differ between runs; every change
+kept also 0 pixels from before) and film after its exposure settles (frame 1500), and timed at 2560x1440:
+
+| | before (8e7ff75) | half steps | + no divides |
+|---|---|---|---|
+| film, Evertides Mall interior | 16.82 ms | 15.57 | 15.2 |
+| film, lighting test lamp room | 17.95 | 16.32 | 15.55 |
+| fast, the same mall view | 7.46 | 6.77 | 6.55 |
+| restir-pt, the same mall view | 19.99 | 17.87 | 17.4-19.1 (it varies run to run) |
+| advanced renderer, default scene | 27.10 | | 23.44 |
+| advanced renderer, Cave in the foliage | 60.71 | | 55.49 |
+
+- **Kept: half steps.** An empty child whose 2^3 octant of siblings is empty too is left as that octant
+  (`pjvOctantBits`: the octant is 8 consecutive Z-order bits), so the march steps 32^3 and 8^3 cubes and
+  2^3 voxel pairs as well as 64, 16, 4 and 1. Query LOD is unchanged: it is still decided on entering a
+  region, block or brick, and an octant step enters them through the same planes.
+- **Kept: no integer divides in the scene tables.** The header texture's rows hold `GPU_HEADERS_PER_ROW`
+  (2048) headers, the cell map and the loose list are `GPU_TABLE_ROW_TEXELS` (4096) wide and grow in rows
+  (scene.h), so `pjvHeader`, `pjvCellMapValue` and `pjvLooseListValue` use shifts and masks where each grid
+  cell and chunk a ray visited paid a divide by the texture's width.
+- **Tried, no gain:** reading a block's starts beside its masks, so a partial brick waits on two reads in a
+  row rather than three (film 15.59 vs 15.57 ms; the GPU already hid it); passing the loose walk's decoded
+  header to the chunk march instead of decoding it again (6.55 / 6.57 vs 6.59 / 6.55 ms).
+
 ## Related: physics that reads voxels directly
 
 Teardown collides voxel shapes against each other directly: a voxel corner can only meet a face, and

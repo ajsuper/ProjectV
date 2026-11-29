@@ -419,6 +419,13 @@ namespace projv{
     // RGBA32U texels per header in the header texture; pjv_scene.sc's PJV_HEADER_TEXELS.
     constexpr uint32_t GPU_HEADER_TEXELS = sizeof(GPUChunkHeader) / 16;
     static_assert(sizeof(GPUChunkHeader) % 16 == 0, "a header is whole RGBA32U texels");
+    // Headers in one row of the header texture: a power of two, so the shader finds a header's texel with a
+    // shift and a mask rather than an integer divide (pjv_scene.sc's PJV_HEADERS_PER_ROW_SHIFT). 2048 rows of
+    // six texels is 12288 texels wide, within the 16384 every D3D11 and Vulkan GPU supports.
+    constexpr uint32_t GPU_HEADERS_PER_ROW = 2048;
+    // Width in texels of the cell map and the loose list: a power of two for the same reason
+    // (pjv_scene.sc's PJV_TABLE_ROW_SHIFT). They grow in rows.
+    constexpr uint32_t GPU_TABLE_ROW_TEXELS = 4096;
     #pragma pack(pop)
     
     struct Chunk { // Only exists during runtime. Contains all of the header data and our geometry and color data, along with any extra runtime data not used in rendering.

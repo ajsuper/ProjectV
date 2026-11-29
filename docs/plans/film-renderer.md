@@ -402,5 +402,8 @@ difference was under two runs' own (0.02-0.06 of 255).
   cut them without touching the image is a faster traversal -- the ray lab's occupancy volume traced the same
   image 3.3-3.6x faster than the engine's query (memory: the ray lab, ~/Development/ProjectV-raylab) -- engine work,
   not this renderer's.
-- Still over the 16.6 budget on these two heavy views.
+- ~~Still over the 16.6 budget on these two heavy views.~~ Under it since the traversal's own changes
+  (2026-11-29, `voxel-storage-tiles.md`, "the march's half steps"): the mall interior 16.82 -> 15.2 ms, the lamp
+  room 17.95 -> 15.55, the same image once exposure settles (0.002 of 255 at frame 1500; at frame 300 a faster
+  frame has adapted less, which reads as 0.1).
 

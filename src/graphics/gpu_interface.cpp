@@ -874,14 +874,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     //
     // The width is held to a multiple of GPU_HEADER_TEXELS so a header never straddles a row
     // boundary. That keeps a single-header update one updateTexture2D of a few texels, and lets the
-    // shader resolve a header with one divide. The shader derives the same layout from textureSize()
+    // shader resolve a header with a shift and a mask (GPU_HEADERS_PER_ROW is a power of two). The shader derives the same layout from textureSize()
     // -- see headers() and PJV_HEADER_TEXELS in pjv_scene.sc -- so there is no uniform to keep in
     // sync, but the invariant is load-bearing on both sides.
-    uint32_t headerTexWidth() {
-        uint32_t w = maxTexSize();
-        return w - (w % GPU_HEADER_TEXELS);   // maxTextureSize is a power of two in practice; be safe anyway
-    }
-    uint32_t headersPerRow() { return headerTexWidth() / GPU_HEADER_TEXELS; }
+    uint32_t headerTexWidth() { return GPU_HEADERS_PER_ROW * GPU_HEADER_TEXELS; }
+    uint32_t headersPerRow() { return GPU_HEADERS_PER_ROW; }
 
     // Largest number of chunk slots the header texture can address.
     uint32_t maxHeaderSlots() {
@@ -936,17 +933,19 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         return tex;
     }
 
-    // Builds the flattened cell -> chunk map as an RGBA32U texture. Same 2D layout as
-    // createArbitraryTexture (so the shader cellMap() accessor mirrors voxelTypeDatas()),
-    // but padded to the full texture size to avoid over-reading the source.
+    // Rows of GPU_TABLE_ROW_TEXELS texels (4 uints each) that `words` uints fill.
+    uint32_t tableRows(size_t words) {
+        const size_t texels = (words + 3) / 4;
+        return std::max<uint32_t>(1u, static_cast<uint32_t>((texels + GPU_TABLE_ROW_TEXELS - 1) / GPU_TABLE_ROW_TEXELS));
+    }
+
+    // Builds the flattened cell -> chunk map (or the loose list) as an RGBA32U texture: rows of
+    // GPU_TABLE_ROW_TEXELS texels, as many as the data fills, padded to whole rows. The width is a
+    // power of two so the shader addresses a texel with a shift and a mask (pjvTableTexel).
     bgfx::TextureHandle createCellMapTexture(std::vector<uint32_t> data) {
         if (data.empty()) data.push_back(0xFFFFFFFFu);
-        int textureHeight = 4096;
-        int maxTextureSize = bgfx::getCaps()->limits.maxTextureSize;
-        if (maxTextureSize < textureHeight) textureHeight = maxTextureSize;
-        int pixelSize = static_cast<int>((data.size() + 3) / 4);
-        int dataWidth = (pixelSize + textureHeight - 1) / textureHeight;
-        if (dataWidth < 1) dataWidth = 1;
+        const int dataWidth = static_cast<int>(GPU_TABLE_ROW_TEXELS);
+        int textureHeight = std::max(1, static_cast<int>(tableRows(data.size())));
         data.resize(static_cast<size_t>(dataWidth) * textureHeight * 4, 0xFFFFFFFFu);
         checkTextureSize("cellMap", texBytes(dataWidth, textureHeight, true));
         bgfx::TextureHandle tex = bgfx::createTexture2D(dataWidth, textureHeight, false, 1,
@@ -1097,13 +1096,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             // --- CellMap (2D) ---
             {
                 if (cellMapData.empty()) cellMapData.push_back(0xFFFFFFFFu);
-                int texH = 4096;
-                int maxSz = bgfx::getCaps()->limits.maxTextureSize;
-                if (maxSz < texH) texH = maxSz;
-                int pixelSize = static_cast<int>((cellMapData.size() + 3) / 4);
-                uint32_t neededW = static_cast<uint32_t>((pixelSize + texH - 1) / texH);
-                if (neededW < 1) neededW = 1;
-                uint32_t neededH = static_cast<uint32_t>(texH);
+                uint32_t neededW = GPU_TABLE_ROW_TEXELS;
+                uint32_t neededH = tableRows(cellMapData.size());
                 if (neededW != gpuData.cellMapTexWidth || neededH != gpuData.cellMapTexHeight || !bgfx::isValid(gpuData.cellMapTexture)) {
                     if (bgfx::isValid(gpuData.cellMapTexture)) bgfx::destroy(gpuData.cellMapTexture);
                     gpuData.cellMapTexture = createCellMapTexture(cellMapData);
@@ -1140,13 +1134,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                     looseList.insert(looseList.end(), bvhNodes.begin(), bvhNodes.end());
                 }
                 if (looseList.empty()) looseList.push_back(0xFFFFFFFFu);
-                int texH = 4096;
-                int maxSz = bgfx::getCaps()->limits.maxTextureSize;
-                if (maxSz < texH) texH = maxSz;
-                int pixelSize = static_cast<int>((looseList.size() + 3) / 4);
-                uint32_t neededW = static_cast<uint32_t>((pixelSize + texH - 1) / texH);
-                if (neededW < 1) neededW = 1;
-                uint32_t neededH = static_cast<uint32_t>(texH);
+                uint32_t neededW = GPU_TABLE_ROW_TEXELS;
+                uint32_t neededH = tableRows(looseList.size());
                 if (neededW != gpuData.looseListTexWidth || neededH != gpuData.looseListTexHeight || !bgfx::isValid(gpuData.looseListTexture)) {
                     if (bgfx::isValid(gpuData.looseListTexture)) bgfx::destroy(gpuData.looseListTexture);
                     gpuData.looseListTexture = createCellMapTexture(looseList);

@@ -70,5 +70,7 @@ A blob holds whichever form was written last and derives the other on demand, ke
 ## On the GPU
 
 The table is uploaded as it is (downsampled first when the blob has a `renderLOD`); the march reads
-it level by level from the voxel's coordinate. Physics collides voxels as their tile table, read in
+it level by level from the voxel's coordinate, leaving the largest empty cube round the ray each step:
+a region, block, brick or voxel, or the 2³ octant of empty siblings round one (32³, 8³, 2³ voxels), read
+off the same masks. Physics collides voxels as their tile table, read in
 place, when `CollisionParams::representation` is `Tiles` (`utils/tile_collision.h`).

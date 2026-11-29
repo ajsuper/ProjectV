@@ -965,17 +965,20 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
 
 // Texels per header: GPUChunkHeader's size in RGBA32U texels (scene.h, GPU_HEADER_TEXELS).
 #define PJV_HEADER_TEXELS 6
+// log2 of the headers in one row of the header texture: scene.h's GPU_HEADERS_PER_ROW (2048).
+#define PJV_HEADERS_PER_ROW_SHIFT 11
+// log2 of the cell map's and the loose list's width in texels: scene.h's GPU_TABLE_ROW_TEXELS (4096).
+#define PJV_TABLE_ROW_SHIFT 12
 
 PjvChunkHeader pjvHeader(int headerIndex) {
     // One header is PJV_HEADER_TEXELS consecutive texels (5 grew to 6 for the content box -- a texel
     // is atomic, so one new field forces a whole new texel). The texture is 2D (it used to be a
-    // single row, which capped the scene at maxTextureSize/N chunks), and its width is always a
-    // multiple of PJV_HEADER_TEXELS, so a header never straddles a row -- one divide resolves the
-    // row, and the fetches share it. The CPU builds the same layout in createHeaderTexture
-    // (gpu_interface.cpp); that invariant is what keeps the two in sync without a uniform.
-    int headersPerRow = textureSize(headerData, 0).x / PJV_HEADER_TEXELS;
-    int row = headerIndex / headersPerRow;
-    int index = (headerIndex % headersPerRow) * PJV_HEADER_TEXELS;
+    // single row, which capped the scene at maxTextureSize/N chunks), a row holding
+    // 1 << PJV_HEADERS_PER_ROW_SHIFT whole headers, so a header never straddles a row and a shift and a
+    // mask find it: an integer divide by the row's width cost every chunk a ray visited. The CPU builds
+    // the same layout in createHeaderTexture (gpu_interface.cpp, GPU_HEADERS_PER_ROW).
+    int row = headerIndex >> PJV_HEADERS_PER_ROW_SHIFT;
+    int index = (headerIndex & ((1 << PJV_HEADERS_PER_ROW_SHIFT) - 1)) * PJV_HEADER_TEXELS;
 
     uvec4 pixel0 = texelFetch(headerData, ivec2(index + 0, row), 0);
     uvec4 pixel1 = texelFetch(headerData, ivec2(index + 1, row), 0);
@@ -1394,6 +1397,14 @@ PjvTree64NodeData pjvTileBrickLeaf(uvec4 block, uint startsBase, uint bl, uint l
     return pjvTree64(leafStart + start.x + pjvCalculateSiblingsBeforeThisZOrder(4, block.x & ~block.z, block.y & ~block.w, zBrick));
 }
 
+// The 8 bits of a node's masks for the 2^3 octant that holds child `z`: children z & ~7 .. z | 7, the
+// eight that share its high coordinate bits (Z-order bits 3..5). Zero when that half-size cube is empty,
+// so the march can leave it in one step instead of the child it is in.
+uint pjvOctantBits(uint mask1, uint mask2, uint z) {
+    uint word = z < 32u ? mask1 : mask2;
+    return (word >> (24u - 8u * ((z >> 3u) & 3u))) & 0xFFu;
+}
+
 // The leaf covering the 4^3 brick that holds `voxel`: the region and block masks (addressed from the
 // cell), then a tile or the stored leaf. False when the brick is empty. `voxel` must lie inside.
 bool pjvTileLeaf(uint start, uint leafStart, uint resolution, ivec3 voxel, out PjvTree64NodeData leaf) {
@@ -1460,9 +1471,12 @@ bool pjvTileLeafNearest(uint start, uint leafStart, uint resolution, ivec3 voxel
 // [0, resolution). `tree64StartIndex` is the table's start (geometryStartIndex), `leafStart` its
 // leaves' (leafStartIndex).
 //
-// Each step finds the largest empty aligned cube round the current voxel -- 64, 16, 4 or 1 on a side --
-// from the region masks, the block masks and the leaf, and leaves it through the face the ray reaches
-// first. The region and block reads are addressed from the cell, so they are independent; a stored
+// Each step finds the largest empty aligned cube round the current voxel -- 64, 32, 16, 8, 4, 2 or 1 on a
+// side -- from the region masks, the block masks and the leaf, and leaves it through the face the ray
+// reaches first. The half sizes come from the same masks: an empty child whose 2^3 octant of siblings is
+// empty too (pjvOctantBits) is left as that octant. A ray near a surface crosses partly filled bricks and
+// blocks, and stepping them a child at a time was most of its steps: the octants took 7-10% off whole
+// frames (film, the advanced renderer, fast) for the same hits. The region and block reads are addressed from the cell, so they are independent; a stored
 // leaf is the one read that waits on another, and a tile (a full child) needs none -- it is a voxel hit
 // with the tile's material. The tree march this replaced waited on a chain of four reads (root, 64^3,
 // 16^3, leaf); the block table halved that, and the tiles keep it (docs/plans/voxel-storage-tiles.md).
@@ -1567,11 +1581,11 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
         } else if (res > 64 && newRegion && targetLOD >= 3u) {
             shift = 6; coarse = true;
         } else if (!pjvCheckZOrderInValidMasks(region.x, region.y, zBlock)) {
-            shift = 4;
+            shift = pjvOctantBits(region.x, region.y, zBlock) == 0u ? 5 : 4;
         } else if (res > 16 && newBlock && targetLOD >= 2u) {
             shift = 4; coarse = true;
         } else if (!solidBlock && !pjvCheckZOrderInValidMasks(block.x, block.y, zBrick)) {
-            shift = 2;
+            shift = pjvOctantBits(block.x, block.y, zBrick) == 0u ? 3 : 2;
         } else if (res > 4 && newBrick && targetLOD >= 1u) {
             shift = 2; coarse = true;
         } else {
@@ -1579,7 +1593,9 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                 ? pjvTileLeafOf(pjvTileRegionStart(tiles.regionStarts, rl) + pjvCalculateSiblingsBeforeThisZOrder(4, region.z, region.w, zBlock))
                 : pjvTileBrickLeaf(block, tiles.blockStarts, bl, leafStart, zBrick);
             uint zVoxel = pjvCalculateZOrderIndex4(uint(inLeaf.x), uint(inLeaf.y), uint(inLeaf.z));
-            if (pjvCheckZOrderInValidMasks(leaf.data1, leaf.data2, zVoxel)) {
+            if (!pjvCheckZOrderInValidMasks(leaf.data1, leaf.data2, zVoxel)) {
+                if (pjvOctantBits(leaf.data1, leaf.data2, zVoxel) == 0u) shift = 1;
+            } else {
                 float cellExitT = pjvCellExitDistance(ray, invRayDir, cell, 1u);
                 // The tMin gate (a layer the caller has consumed) and the zero-measure guard (a cell the
                 // ray only touches at an edge or corner): step on through the voxel in both cases.
@@ -2956,34 +2972,30 @@ PjvGrid pjvGetGrid(int i) {
     return g;
 }
 
-// cellMap is flattened exactly like voxelTypeData (4 uints per RGBA32U texel).
+// The cell map and the loose list: 4 uints per RGBA32U texel, in rows of 1 << PJV_TABLE_ROW_SHIFT
+// texels (gpu_interface.cpp's createCellMapTexture), so a shift and a mask find a texel -- no integer
+// divide by the width for every grid cell a ray crosses.
+ivec2 pjvTableTexel(uint texelIndex) {
+    return ivec2(int(texelIndex & ((1u << PJV_TABLE_ROW_SHIFT) - 1u)), int(texelIndex >> PJV_TABLE_ROW_SHIFT));
+}
 uint pjvCellMapValue(uint index) {
-    ivec2 texSize = textureSize(cellMap, 0);
-    int pixelIndex = int(index) / 4;
-    int x = pixelIndex % texSize.x;
-    int y = pixelIndex / texSize.x;
-    int colorIndex = int(index) % 4;
-    uvec4 pixel = texelFetch(cellMap, ivec2(x, y), 0);
-    return pixel[colorIndex];
+    uvec4 pixel = texelFetch(cellMap, pjvTableTexel(index >> 2u), 0);
+    uint k = index & 3u;
+    return k == 0u ? pixel.x : (k == 1u ? pixel.y : (k == 2u ? pixel.z : pixel.w));
 }
 
 // looseList holds the header rows (chunk handles) of the loose chunks, flattened like cellMap.
 // The shader iterates [0, looseCount) of these instead of a positional header prefix, so a loose
 // chunk can be added/removed without any ordering constraint on the header texture.
 uint pjvLooseListValue(uint index) {
-    ivec2 texSize = textureSize(looseList, 0);
-    int pixelIndex = int(index) / 4;
-    int x = pixelIndex % texSize.x;
-    int y = pixelIndex / texSize.x;
-    int colorIndex = int(index) % 4;
-    uvec4 pixel = texelFetch(looseList, ivec2(x, y), 0);
-    return pixel[colorIndex];
+    uvec4 pixel = texelFetch(looseList, pjvTableTexel(index >> 2u), 0);
+    uint k = index & 3u;
+    return k == 0u ? pixel.x : (k == 1u ? pixel.y : (k == 2u ? pixel.z : pixel.w));
 }
 
 // One texel of the looseList texture, by texel index.
 uvec4 pjvLooseListTexel(int pixelIndex) {
-    ivec2 texSize = textureSize(looseList, 0);
-    return texelFetch(looseList, ivec2(pixelIndex % texSize.x, pixelIndex / texSize.x), 0);
+    return texelFetch(looseList, pjvTableTexel(uint(pixelIndex)), 0);
 }
 
 // A BVH node: two texels after the loose list, which starts at texel 0 and is padded to a texel.
