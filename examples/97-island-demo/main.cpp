@@ -12,7 +12,10 @@
 //   ./island_demo --graphics performance   restir-pt's preset for this run (else settings.json's, else timed:
 //                                  the Esc menu switches it and keeps the choice)
 //   ISLAND_CAPTURE=/tmp/i ./island_demo --seed 42   240 frames into play saved as /tmp/i.tga, then it exits (no save)
-//                                  (ISLAND_VIEW=overview: from high above the shore)
+//                                  (ISLAND_VIEW=overview: from high above the shore; =butterflies: by the
+//                                  busiest meadow, following a butterfly, no HUD)
+//   ISLAND_RECORD=/tmp/r ./island_demo --seed 42   every frame from the 120th of play saved as /tmp/r-00000.tga..,
+//                                  ISLAND_RECORD_FRAMES of them (600), their times in /tmp/r.times; then it exits
 //                                  (ISLAND_MENU=pause|graphics: that menu open)
 //                                  (ISLAND_SLOT=n: hotbar slot n in hand, as 6 for stone)
 //
@@ -1256,6 +1259,51 @@ namespace {
             eye = vec3(island::CENTRE - 30.0f, 85.0f, -55.0f);
             look = glm::normalize(vec3(island::CENTRE, 10.0f, island::CENTRE * 0.9f) - eye);
         }
+        // ISLAND_VIEW=butterflies: stood by the meadow with the most butterflies, the sun behind, the view
+        // following one of them, eased (for a video of them: ISLAND_RECORD).
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "butterflies" && playing(world)) {
+            const critters::Critters& c = world.ctx().get<critters::Critters>();
+            static int followed = -1;
+            static vec3 standAt{0.0f}, focus{0.0f};
+            if (followed < 0 && !c.butterflies.empty()) {
+                int most = -1;
+                const float sunUp = world.ctx().get<Drawing>().sun;
+                const vec3 sunward = glm::normalize(vec3(std::cos(sunUp) * -0.6402f, std::sin(sunUp), std::cos(sunUp) * 0.7682f));
+                for (size_t i = 0; i < c.butterflies.size(); i++) {
+                    // A meadow in the sun: its middle sees it.
+                    if (projv::utils::pickVoxel(world.ctx().get<projv::Scene>(), c.butterflies[i].home + vec3(0.0f, 0.6f, 0.0f), sunward, 60.0f).hit)
+                        continue;
+                    int near = 0;
+                    for (const critters::Butterfly& other : c.butterflies)
+                        if (glm::length(other.home - c.butterflies[i].home) < 6.0f) near++;
+                    if (near > most) { most = near; followed = int(i); }
+                }
+                // The standpoint: round the meadow, 2.5 m out and 1.8 m up, the first (nearest the sun's side)
+                // whose view of the sun is clear and which is not inside anything -- not in a tree's shade.
+                const float sunAngle = world.ctx().get<Drawing>().sun;
+                const vec3 toSun = glm::normalize(vec3(std::cos(sunAngle) * -0.6402f, std::sin(sunAngle), std::cos(sunAngle) * 0.7682f));
+                const vec3 home = c.butterflies[size_t(followed)].home;
+                const projv::Scene& scene = world.ctx().get<projv::Scene>();
+                const float sunYaw = std::atan2(toSun.z, toSun.x);
+                for (int k = 0; k < 16; k++) {
+                    const float a = sunYaw + float((k + 1) / 2) * (k % 2 ? 1.0f : -1.0f) * 0.4f;
+                    const float x = home.x + std::cos(a) * 2.5f, z = home.z + std::sin(a) * 2.5f;
+                    const vec3 at(x, island::surfaceAt(x, z, world.ctx().get<Island>().seed) + 1.8f, z);
+                    if (k == 0) standAt = at;
+                    const bool shaded = projv::utils::pickVoxel(scene, at, toSun, 60.0f).hit;
+                    const bool blocked = projv::utils::pickVoxel(scene, at, glm::normalize(home + vec3(0.0f, 0.8f, 0.0f) - at), 2.4f).hit;
+                    if (!shaded && !blocked) { standAt = at; break; }
+                }
+                focus = c.butterflies[size_t(followed)].position;
+                projv::core::info("island: following butterfly {} ({} within 6 m), from {:.1f}, {:.1f}, {:.1f}", followed, most,
+                                  standAt.x, standAt.y, standAt.z);
+            }
+            if (followed >= 0) {
+                focus += (c.butterflies[size_t(followed)].position - focus) * (1.0f - std::exp(-2.5f * app.time().unscaledDelta));
+                eye = standAt;
+                look = glm::normalize(focus - eye);
+            }
+        }
         // ISLAND_LOOK="x,y,z,tx,ty,tz": the eye at x,y,z looking at tx,ty,tz (for captures).
         if (const char* at = std::getenv("ISLAND_LOOK")) {
             float v[6];
@@ -1282,6 +1330,18 @@ namespace {
             if (played == 240) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
             if (played == 245) app.closeRequested = true;
         }
+        // ISLAND_RECORD=/tmp/r: every frame (generated ones too) from the 120th of play, and when each was drawn.
+        if (const char* record = std::getenv("ISLAND_RECORD"); record && playing(world)) {
+            static const uint64_t frames = std::getenv("ISLAND_RECORD_FRAMES") ? std::strtoull(std::getenv("ISLAND_RECORD_FRAMES"), nullptr, 10) : 600u;
+            static std::ofstream times(std::string(record) + ".times");
+            if (played >= 120 && played < 120 + frames) {
+                char name[32];
+                std::snprintf(name, sizeof name, "-%05d", int(played - 120));
+                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, (std::string(record) + name).c_str());
+                times << app.time().elapsed << "\n";
+            }
+            if (played == 120 + frames + 4) app.closeRequested = true;
+        }
     }
 
     void startup(projv::Application& app) {
@@ -1291,7 +1351,11 @@ namespace {
         fs::current_path(here, error);   // restir-pt names its shaders relative to the working directory
 
         auto& renderInstance = world.ctx().emplace<projv::graphics::RenderInstance>();
-        renderInstance.initialize(1600, 900, "ProjectV Island");
+        // A recording is made at one fixed size (a tiling window manager would fit the window to its layout).
+        const bool recording = std::getenv("ISLAND_RECORD") != nullptr;
+        renderInstance.resizable = !recording;
+        if (recording) renderInstance.initialize(1920, 1080, "ProjectV Island");
+        else renderInstance.initialize(1600, 900, "ProjectV Island");
         projv::graphics::installPlatform(app, renderInstance);
         projv::ui::installUi(app, renderInstance);
 
@@ -1393,6 +1457,7 @@ namespace {
 
     // The HUD (ui/hud.rml, D9): the compass, the crosshair, the prompt, the hotbar.
     void openHud(projv::Application& app) {
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "butterflies") return;   // a clean view
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
     }
 
