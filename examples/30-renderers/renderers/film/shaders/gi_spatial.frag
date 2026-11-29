@@ -1,10 +1,11 @@
 $input v_color0
 $input v_texcoord0
 
-// gi_spatial.frag -- pass 2b, render resolution: the neighbours' samples reused (ReSTIR GI's spatial reuse;
-// gi_reservoir.sc, plan D10), resolved to the sky's light for sky_accumulate.
+// gi_spatial.frag -- pass 2d, the lighting grid: the neighbours' samples reused (ReSTIR GI's spatial reuse;
+// gi_reservoir.sc, plan D10), resolved to the sky's light for gi_upsample. Each texel's visible point this frame,
+// and its neighbours', are what gi_sample formed their reservoirs at (res3).
 //
-// filmRestir.y neighbours, drawn in a disc of filmRestir.w texels, each kept only on this surface (its
+// filmRestir.y neighbours, drawn in a disc of filmRestir.w lighting texels, each kept only on this surface (its
 // normal within 25 degrees, its point on this plane). A neighbour's sample is judged from here: a hit is
 // reconnected to this visible point, its weight times the Jacobian of that change -- the cosine at the hit
 // towards here over towards the neighbour, times the squared distances the other way round (held to 10) --
@@ -17,7 +18,14 @@ $input v_texcoord0
 // Output (skyRaw, as F1's sky_trace wrote it): rgb the estimate of the sky's light over the hemisphere, the
 // integral of L cos / pi (the composite multiplies it by the albedo); a the bounce's share of it.
 //
-// Inputs: 0-3 the temporal reservoirs (gi_sample, this frame), 4 gPos, 5 gNormal.
+// The emitters' light joins here too (ReSTIR DI; plan D13): di_sample's reservoir and those of the same
+// neighbours, each judged from here by its light's unshadowed contribution (the light is where it is: no
+// Jacobian), then ONE SHADOW RAY to the light chosen, exact the whole way. Its estimate is added to the sky's,
+// so the accumulation and the filters denoise both. The chosen reservoir, its W 0 if the ray was blocked, is
+// next frame's temporal history (di_sample).
+//
+// Inputs: 0-3 the temporal reservoirs (gi_sample, this frame), 4 diRes (di_sample), 5 emitters.
+// Outputs: skyRawGi, diFinal (the light, W, M), diFinalPos (this point, its normal packed).
 
 #include <bgfx_shader.sh>
 #include <pjv_camera.sc>
@@ -29,8 +37,9 @@ SAMPLER2D(res0, 0);
 SAMPLER2D(res1, 1);
 SAMPLER2D(res2, 2);
 SAMPLER2D(res3, 3);
-SAMPLER2D(gPos, 4);
-SAMPLER2D(gNormal, 5);
+SAMPLER2D(diRes, 4);
+SAMPLER2D(emitters, 5);
+#include "di_light.sc"
 
 uniform vec4 filmRestir;   // x temporal reuse on, y spatial neighbours (0: none), z M's cap, w the spatial radius (texels)
 
@@ -39,14 +48,16 @@ uniform vec4 filmRestir;   // x temporal reuse on, y spatial neighbours (0: none
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
-    vec4 surface = texelFetch(gPos, p, 0);
-    if (surface.w < 0.0) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+    vec4 formed = texelFetch(res3, p, 0);
+    if (formed.w < 0.0) {
+        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        gl_FragData[1] = vec4(-1.0, 0.0, 0.0, 0.0);
+        gl_FragData[2] = vec4(formed.xyz, -1.0);
         return;
     }
-    vec3 N = normalize(texelFetch(gNormal, p, 0).xyz);
-    vec3 P = surface.xyz;
-    float t = surface.w;
+    vec3 N = filmUnpackDir(formed.w);
+    vec3 P = formed.xyz;
+    float t = length(P - pjvViewPosition());
     uint state = pjvHashSeed(uvec3(uvec2(p), uint(mod(frameCount.x, 16777216.0)) + 7919u));
     ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
 
@@ -55,6 +66,22 @@ void main() {
     giUpdate(r, own, giTarget(own, P, N) * own.W * own.M, own.M, pjvRandomUnit(state));
     bool borrowed = false;
 
+    // The emitters' reservoir: this texel's own first.
+    vec4 diOwn = texelFetch(diRes, p, 0);
+    float diLight = -1.0;
+    float diTarget = 0.0;
+    float diSum = 0.0;
+    float diM = 0.0;
+    bool di = filmLights.x > 0.5;
+    if (di && diOwn.x >= 0.0) {
+        float target = filmLum(filmLightContribution(filmLightAt(int(diOwn.x)), P, N));
+        diSum = target * diOwn.y * diOwn.z;
+        diM = diOwn.z;
+        if (diSum > 0.0) { diLight = diOwn.x; diTarget = target; }
+    } else if (di) {
+        diM = diOwn.z;
+    }
+
     int count = int(min(filmRestir.y, float(GI_MAX_NEIGHBOURS)));
     for (int k = 0; k < GI_MAX_NEIGHBOURS; k++) {
         if (k >= count) break;
@@ -62,10 +89,10 @@ void main() {
         float d = filmRestir.w * sqrt(pjvRandomUnit(state));
         ivec2 q = clamp(p + ivec2(round(vec2(cos(a), sin(a)) * d)), ivec2(0, 0), last);
         if (q.x == p.x && q.y == p.y) continue;
-        vec4 sq = texelFetch(gPos, q, 0);
+        vec4 sq = texelFetch(res3, q, 0);
         if (sq.w < 0.0) continue;
-        vec3 nq = normalize(texelFetch(gNormal, q, 0).xyz);
-        if (dot(nq, N) < 0.9 || !filmSameSurface(sq.xyz, nq, P, N, t)) continue;
+        vec3 nq = filmUnpackDir(sq.w);
+        if (dot(nq, N) < 0.9 || !filmSameSurfaceGi(sq.xyz, nq, P, N, t)) continue;
         GiReservoir h = giUnpack(texelFetch(res0, q, 0), texelFetch(res1, q, 0), texelFetch(res2, q, 0));
         if (h.M <= 0.0 || h.W <= 0.0) continue;
         float jacobian = 1.0;
@@ -84,21 +111,61 @@ void main() {
     }
     giFinalize(r, P, N);
 
-    // A borrowed sample must be visible from here: one ray, through one call site.
-    if (borrowed && r.W > 0.0 && filmSky.w > 0.5) {
-        vec3 origin = P + N * filmSettings.y;
-        vec3 toSample = r.xs - origin;
+    // The emitters: the same neighbours' choices, judged from here (a second pass over them, so the sky's loop
+    // keeps its registers).
+    if (di) {
+        uint diState = pjvHashSeed(uvec3(uvec2(p), uint(mod(frameCount.x, 16777216.0)) + 7919u));
+        for (int k = 0; k < GI_MAX_NEIGHBOURS; k++) {
+            if (k >= count) break;
+            float a = 2.0 * FILM_PI * pjvRandomUnit(diState);
+            float d = filmRestir.w * sqrt(pjvRandomUnit(diState));
+            ivec2 q = clamp(p + ivec2(round(vec2(cos(a), sin(a)) * d)), ivec2(0, 0), last);
+            if (q.x == p.x && q.y == p.y) continue;
+            vec4 sq = texelFetch(res3, q, 0);
+            if (sq.w < 0.0) continue;
+            vec3 nq = filmUnpackDir(sq.w);
+            if (dot(nq, N) < 0.9 || !filmSameSurfaceGi(sq.xyz, nq, P, N, t)) continue;
+            vec4 h = texelFetch(diRes, q, 0);
+            if (h.x < 0.0 || h.y <= 0.0) continue;
+            float target = filmLum(filmLightContribution(filmLightAt(int(h.x)), P, N));
+            float w = target * h.y * h.z;
+            diSum += w;
+            diM += h.z;
+            if (w > 0.0 && pjvRandomUnit(state) * diSum < w) { diLight = h.x; diTarget = target; }
+        }
+    }
+    float diW = diLight >= 0.0 && diTarget > 0.0 ? diSum / (diM * diTarget) : 0.0;
+
+    // The rays, through one call site: a borrowed sky sample's visibility, then the emitter's shadow.
+    vec3 origin = P + N * filmSettings.y;
+    bool skyRay = borrowed && r.W > 0.0 && filmSky.w > 0.5;
+    bool lightRay = diW > 0.0;
+    FilmLight light;
+    vec3 lightTarget = P;
+    if (lightRay) {
+        light = filmLightAt(int(diLight));
+        lightTarget = filmLightTarget(light, P);
+    }
+    int rays = min(int(filmSettings.x), 2);
+    for (int i = 0; i < rays; i++) {
+        bool forSky = i == 0;
+        if (forSky ? !skyRay : !lightRay) continue;
+        vec3 toSample = (forSky ? r.xs : lightTarget) - origin;
         float dist = length(toSample);
         vec3 dir = toSample / max(dist, 1e-6);
-        float reach = giIsSky(r) ? filmSky.x : max(dist - 4.0 * filmSettings.y, 0.0);
-        int rays = min(int(filmSettings.x), 1);
-        for (int i = 0; i < rays; i++) {
-            FilmHit hit = filmTrace(origin, dir, FILM_KIND_SHADOW_INDIRECT, reach);
-            if (hit.hit && hit.t < reach) r.W = 0.0;
+        float reach = forSky ? (giIsSky(r) ? filmSky.x : max(dist - 4.0 * filmSettings.y, 0.0))
+                             : max(dist - FILM_LIGHT_MARGIN * light.edge, 0.0);
+        FilmHit hit = filmTrace(origin, dir, forSky ? FILM_KIND_SHADOW_INDIRECT : FILM_KIND_LIGHT, reach);
+        if (hit.hit && hit.t < reach) {
+            if (forSky) r.W = 0.0;
+            else diW = 0.0;
         }
     }
 
     vec3 d = normalize(r.xs - P);
     vec3 estimate = r.L * (max(dot(N, d), 0.0) / FILM_PI) * r.W;
-    gl_FragColor = vec4(estimate, r.share);
+    if (diW > 0.0) estimate += filmLightContribution(light, P, N) * diW;
+    gl_FragData[0] = vec4(estimate, r.share);
+    gl_FragData[1] = vec4(diLight, diW, diM, 0.0);
+    gl_FragData[2] = vec4(P, filmPackDir(N));
 }

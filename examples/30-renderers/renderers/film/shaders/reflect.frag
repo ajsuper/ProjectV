@@ -42,6 +42,7 @@ SAMPLER2D(probePos, 8);
 
 #define FILM_SSR_FROM 0.3
 #define FILM_SSR_STEPS 24
+#define FILM_SSR_RAY_FROM 0.7   // the glossiest a surface is before a reflection off the screen gets its own ray
 #define FILM_SSR_GROWTH 1.2
 
 // Last frame's image at uv, bilinearly (a float target: by hand).
@@ -118,10 +119,18 @@ void main() {
     vec4 screen = filmScreenReflection(origin, face, R, reach);
     vec3 light = screen.rgb;
     if (screen.a < 1.0) {
-        // Not (all) on the screen: one ray along it, through one call site.
+        // Not (all) on the screen. Glossiness FILM_SSR_RAY_FROM and up (near-mirrors, water): one ray along it,
+        // through one call site. Below that the reflection is a blur, and a ray for it cost a glossy mall floor
+        // 1.9 ms at 2560x1440: the sky there, dimmed as this place's sky light is (near: the texel's sky light
+        // against an open sky's) and far (the probes).
         float cover;
         vec3 elsewhere = pathClouds(R, pathSky(R), cover) * filmFarVisibility(p, P, face, t, R);
-        int rays = min(int(filmSettings.x), 1);
+        bool traced = mirror || material.x >= FILM_SSR_RAY_FROM;
+        if (!traced) {
+            vec3 open = pathSky(normalize(face + vec3(0.0, 1.0, 0.0))) * (0.5 + 0.5 * face.y);
+            elsewhere *= clamp(filmLum(texelFetch(skyFinal, p, 0).rgb) / max(filmLum(open), 1e-4), 0.0, 1.0);
+        }
+        int rays = traced ? min(int(filmSettings.x), 1) : 0;
         for (int i = 0; i < rays; i++) {
             FilmHit hit = filmTrace(origin, R, FILM_KIND_SKY, filmSky.x);
             if (hit.hit) {

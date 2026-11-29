@@ -7,8 +7,11 @@
 //                               the sun's visibility and blocker, the face and rotation for the reconstruction
 //    1b normal_blur    render   the shading normal: outside edges bevelled, water's waves
 //    1c sky_probes     1/8      far sky visibility: probes placed from the screen, tracing past the near reach
-//    2 gi_sample       render   ReSTIR GI: a cosine ray (the sky, or a hit's emission and sun), temporal reuse
-//    2b gi_spatial     render   ReSTIR GI: neighbours' samples, a visibility ray; resolved to the sky's light
+//    2 gi_candidate    GI       ReSTIR GI's candidate: a cosine ray (the sky, or a hit and its sun)
+//    2b gi_sample      GI       its temporal reuse
+//    2c di_sample      GI       ReSTIR DI: emitters drawn by power, temporal reuse
+//    2d gi_spatial     GI       both: neighbours' samples, a visibility ray and an emitter's shadow ray
+//    2e gi_upsample    render   the light, edge-aware, from the GI grid to the render resolution
 //    3 sky_accumulate  render   that, accumulated on the surface over frames
 //    4 sky_filter1/2   render   two edge-stopped blurs of it
 //    5 ssao            render   contact occlusion: screen-space, short
@@ -164,11 +167,29 @@ vec3 filmFog(vec3 colour, vec3 d, float t, float lit) {
 // plane by more than a sliver is another surface -- the sliver growing with the texel's width at that
 // distance; once that width passes a voxel the normals stop counting (one texel spans several faces, and
 // the jitter lands on any of them).
+bool filmSameSurfaceScaled(vec3 x, vec3 n, vec3 x0, vec3 n0, float t0, float texels) {
+    float texel = t0 * filmSettings.w * texels;
+    float voxel = 20.0 * filmSettings.y;
+    float minCos = texel > voxel ? -0.5 : 0.9;
+    return dot(n, n0) > minCos && abs(dot(x - x0, n0)) < 0.004 * t0 + 4.0 * filmSettings.y + 2.0 * texel;
+}
 bool filmSameSurface(vec3 x, vec3 n, vec3 x0, vec3 n0, float t0) {
     float texel = t0 * filmSettings.w;
     float voxel = 20.0 * filmSettings.y;
     float minCos = texel > voxel ? -0.5 : 0.9;
     return dot(n, n0) > minCos && abs(dot(x - x0, n0)) < 0.004 * t0 + 4.0 * filmSettings.y + 2.0 * texel;
 }
+
+// The lighting grid (gi_candidate, gi_sample, di_sample, gi_spatial): a quarter of the window's pixels each way,
+// one texel a 2x2 block of render texels. Each frame it shades one texel of its block -- each in turn, the
+// diagonals first -- so over four frames every render texel is a visible point; gi_upsample brings the light
+// back to the render resolution. (restir-pt's GI pixels, its surface pass's turn.)
+ivec2 filmGiTexel(ivec2 g, ivec2 renderSize) {
+    int turn = int(mod(frameCount.x, 4.0));
+    ivec2 offset = turn == 0 ? ivec2(0, 0) : turn == 1 ? ivec2(1, 1) : turn == 2 ? ivec2(1, 0) : ivec2(0, 1);
+    return min(g * 2 + offset, renderSize - ivec2(1, 1));
+}
+// The same surface, as far as a lighting texel (two render texels wide) can tell.
+bool filmSameSurfaceGi(vec3 x, vec3 n, vec3 x0, vec3 n0, float t0) { return filmSameSurfaceScaled(x, n, x0, n0, t0, 2.0); }
 
 #endif

@@ -20,6 +20,11 @@
                              // what the far scene looks like
 #define FILM_KIND_FAR 6      // the sky probes' rays (sky_probes): is anything in the way between the near rays'
                              // reach (filmSky.x, the query's tMin) and maxDistance? Coarse past FILM_SKY_LOD
+#define FILM_KIND_LIGHT 7    // an emitter's shadow ray (gi_spatial): is anything in the way? Exact for its first 16
+                             // voxels (the receiver's own surroundings), 4x4x4 bricks past that; its caller stops
+                             // it FILM_LIGHT_MARGIN voxels short of the light, so the light's own brick is not in
+                             // its way. Exact the whole way cost 1.9 ms on a mall interior at 2560x1440
+#define FILM_LIGHT_MARGIN 6.0
 #define FILM_STEPS 512u
 #ifndef FILM_SKY_LOD
 #define FILM_SKY_LOD 16
@@ -80,8 +85,9 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     PjvRay ray;
     ray.origin = origin;
     ray.direction = direction;
-    bool shadow = kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_INDIRECT || kind == FILM_KIND_FAR;
+    bool shadow = kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_INDIRECT || kind == FILM_KIND_FAR || kind == FILM_KIND_LIGHT;
     PjvRayQuery query = shadow ? pjvShadowQuery(FILM_STEPS, maxDistance) : pjvPrimaryQuery(FILM_STEPS);
+    if (kind == FILM_KIND_LIGHT) pjvQueryLinearLOD(query, 1u, 16u);
     if (kind == FILM_KIND_SKY || kind == FILM_KIND_FAR) {
         query.maxDistance = maxDistance;
         pjvQueryLinearLOD(query, 1u, uint(FILM_SKY_LOD));

@@ -1,10 +1,9 @@
 $input v_color0
 $input v_texcoord0
 
-// gi_candidate.frag -- pass 2, a quarter of the render resolution each way: ReSTIR GI's new candidates (plan
-// D10), one a 2x2 block of render texels a frame -- for the texel whose turn it is (each in turn, diagonals
-// first) -- so each render texel gets a new one every four frames; temporal and spatial reuse keep the
-// reservoirs full between.
+// gi_candidate.frag -- pass 2, the lighting grid (a quarter of the render resolution each way; film_common.sc's
+// filmGiTexel): ReSTIR GI's new candidate (plan D10), one a lighting texel a frame, for this frame's visible
+// point of its 2x2 block of render texels.
 //
 // A pass of its own, at this size: inside gi_sample, the tracing code made the GPU run the whole pass with
 // few pixels in flight, and the pass cost nearly as much whether a quarter or a sixteenth of its texels traced
@@ -30,16 +29,11 @@ SAMPLER2D(probeSH, 2);
 SAMPLER2D(probePos, 3);
 #include "sky_probe.sc"
 
-// The render texel of block g whose turn it is this frame.
-ivec2 giCandidateTexel(ivec2 g, ivec2 renderSize) {
-    int turn = int(mod(frameCount.x, 4.0));
-    ivec2 offset = turn == 0 ? ivec2(0, 0) : turn == 1 ? ivec2(1, 1) : turn == 2 ? ivec2(1, 0) : ivec2(0, 1);
-    return min(g * 2 + offset, renderSize - ivec2(1, 1));
-}
+uniform vec4 filmLights;   // x the emitter list's count: its emitters are the DI's, not the sky rays'
 
 void main() {
     ivec2 g = ivec2(gl_FragCoord.xy);
-    ivec2 p = giCandidateTexel(g, ivec2(textureSize(gPos, 0)));
+    ivec2 p = filmGiTexel(g, ivec2(textureSize(gPos, 0)));
     vec4 surface = texelFetch(gPos, p, 0);
     if (surface.w < 0.0) {
         gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
@@ -82,7 +76,7 @@ void main() {
                 vec3 n = dot(hit.normal, hit.normal) > 0.5 ? normalize(hit.normal) : -dir;
                 c.xs = origin + dir * hit.t;
                 c.ns = n;
-                c.L = hit.emission;
+                c.L = filmLights.x > 0.5 ? vec3(0.0, 0.0, 0.0) : hit.emission;   // the DI carries emitters
                 albedo = hit.albedo;
                 float facing = dot(n, normalize(SUN_DIR));
                 if (facing <= 0.0 || filmSky.z <= 0.0) break;

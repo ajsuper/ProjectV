@@ -25,6 +25,7 @@
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
 #include "voxel_renderer.h"
+#include "film_emitters.h"
 
 namespace film {
     using projv::core::vec2;
@@ -44,11 +45,12 @@ namespace film {
     // candidates), the neighbours the spatial reuse draws and the disc it draws them from, in render texels.
     constexpr float RESTIR_M_CAP = 20.0f;
     constexpr int   RESTIR_NEIGHBOURS = 8;
-    constexpr float RESTIR_RADIUS = 32.0f;
+    constexpr float RESTIR_RADIUS = 16.0f;   // lighting texels (32 render texels)
     // The sky probes (D11; sky_probes): how far past the near rays they look, in the finest voxels, and the
     // frames their far visibility is averaged over.
     constexpr float FAR_REACH_VOXELS = 512.0f;
     constexpr float SPECULAR_BLUR = 1.0f;            // the glossy reflection's spread, times the lobe's own
+    constexpr int   DI_CANDIDATES = 8;               // emitters drawn a texel a frame (di_sample; D13)
     // The camera hit's sun ray is traced coarse past this many finest voxels (gbuffer; film_trace.sc's
     // filmPreset.z): far penumbrae are wide and soft anyway, and the exact march cost most of the G-buffer.
     constexpr float CAMERA_SHADOW_LOD_VOXELS = 64.0f;
@@ -98,6 +100,7 @@ namespace film {
         float farReach = FAR_REACH_VOXELS;
         bool  specular = true;                // screen-space specular (D12); off: the sky as a rough reflection
         float specularBlur = SPECULAR_BLUR;   // how far a glossy reflection is spread (reflect_spatial): 1 the lobe's own
+        bool  emitters = true;                // ReSTIR DI on the emissive voxels (D13); off: the sky rays find them
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
@@ -234,5 +237,25 @@ namespace film {
                              GRAIN_PIXELS, post.on && post.lens ? s.aberration : 0.0f});
         set("filmPrint", vec4{s.contrast, s.splitTone, halation ? s.halation : 0.0f, post.on && post.lens ? s.distortion : 0.0f});
         if (world) voxel_renderer::uploadPoses(*world, renderer, 99);
+        // The emitter list (D13): rebuilt when the scene's voxels, chunks or palettes change, and uploaded then
+        // or when this renderer is new (its texture is too).
+        static Emitters emitters;
+        static const projv::ConstructedRenderer* uploadedTo = nullptr;
+        bool rebuilt = false;
+        if (world)
+            if (const projv::Scene* scene = world->ctx().find<projv::Scene>()) rebuilt = updateEmitters(*scene, emitters);
+        if ((rebuilt || uploadedTo != renderer.get()) && emitters.count > 0) {
+            auto handle = renderer->resources.textures.textureHandles.find(42);
+            if (handle != renderer->resources.textures.textureHandles.end() && bgfx::isValid(handle->second)) {
+                const uint32_t rows = (emitters.count * 2 + EMITTER_TEXTURE_WIDTH - 1) / EMITTER_TEXTURE_WIDTH;
+                std::vector<float> sent = emitters.texels;
+                sent.resize(size_t(rows) * EMITTER_TEXTURE_WIDTH * 4, 0.0f);
+                bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, uint16_t(EMITTER_TEXTURE_WIDTH), uint16_t(rows),
+                                      bgfx::copy(sent.data(), uint32_t(sent.size() * sizeof(float))));
+                uploadedTo = renderer.get();
+            }
+        }
+        set("filmLights", vec4{s.emitters && uploadedTo == renderer.get() ? float(emitters.count) : 0.0f, emitters.totalPower,
+                               float(DI_CANDIDATES), 0.0f});
     }
 }

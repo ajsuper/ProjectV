@@ -323,6 +323,7 @@ static void readFilmEnvironment() {
     flag("FILM_SOFT", g_film.softShadow);
     flag("FILM_TEMPORAL", g_film.restirTemporal);
     flag("FILM_PROBES", g_film.probes);
+    flag("FILM_EMITTERS", g_film.emitters);
     flag("FILM_SPECULAR", g_film.specular);
     if (const char* v = std::getenv("FILM_NEIGHBOURS")) g_film.restirNeighbours = std::clamp(std::atoi(v), 0, 8);
     flag("FILM_POST", g_film.post.on);
@@ -918,10 +919,12 @@ static void filmSettings(Gallery&) {
     ImGui::SliderFloat("specular blur", &f.specularBlur, 0.0f, 4.0f, "%.2f");
     ImGui::SetItemTooltip("How far a glossy reflection is spread: 0 each pixel's own ray, 1 the surface's\nroughness, more a softer reflection than the surface has. Mirrors stay sharp");
     ImGui::EndDisabled();
+    if (ImGui::Checkbox("emitters sampled directly", &f.emitters)) g_filmRestart = true;
+    ImGui::SetItemTooltip("ReSTIR DI on the emissive voxels: every lamp lights its surroundings, at any range.\nOff: only the sky rays that happen to hit one");
     ImGui::SeparatorText("ReSTIR GI");
     ImGui::Checkbox("temporal reuse", &f.restirTemporal);
     ImGui::SliderInt("spatial neighbours", &f.restirNeighbours, 0, 8);
-    ImGui::SliderFloat("spatial radius", &f.restirRadius, 2.0f, 48.0f, "%.0f texels");
+    ImGui::SliderFloat("spatial radius", &f.restirRadius, 1.0f, 24.0f, "%.0f lighting texels");
 
     ImGui::SeparatorText("The film");
     ImGui::Checkbox("final render", &f.post.on);

@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **in progress** (2026-11-29). F1, F2, F4 and F5 built; the look and the interiors signed off by the user. Approved with a ground bounce (D6b) and a cinema print stock (D7).
+Status: **in progress** (2026-11-29). F1, F2, F4, F5 and F6 built; the look and the interiors signed off by the user. Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -131,6 +131,31 @@ lobe and turned each frame so the resolve averages it into the lobe's blur. Wher
 in the reflected direction times the far visibility (D11) times the texel's own sky occlusion -- so an
 interior's floor does not mirror an open sky. Rougher surfaces keep the sky term (F1), occluded the same way.
 
+**D13. F6: emitters sampled directly (ReSTIR DI).** Asked for after F5 (2026-11-29): emissive voxels light
+their surroundings noisily and only a short way. *Why:* an emitter's light reaches a texel only when one of
+its hemisphere rays happens to hit it, within 64 voxels: a lamp 10 m off, or a small one near, is hit by a
+tiny share of rays, so it is noisy near and missing far. ReSTIR GI spreads a lucky hit; it cannot make the
+hits happen. Sampling the emitters themselves does (Bitterli et al. 2020, ReSTIR DI).
+
+- **An emitter list, built on the CPU** (`film.h`), since the engine keeps none: for each chunk whose
+  component's palette has an emissive entry, its tile table's voxels of those entries (`forEachTileVoxel`).
+  Each light is chunk-relative -- the chunk's header slot, the voxel's local position and its palette
+  entry -- so the GPU places it through the chunk's pose and a lamp on a moving body moves with it. Rebuilt
+  per chunk when its `contentStamp` changes (a break), uploaded as a texture. How many lights a Teardown map
+  has is measured first; if it is too many, neighbouring emissive voxels of one entry merge into one light
+  per 4x4x4 brick.
+- **Sampling** (`di_sample`, ¼ × ¼ like the GI candidates, for the same reason): per texel, a few lights drawn
+  from the list (in proportion to power), each a point on the voxel's face towards the texel, resampled by
+  target = radiance x cosines / distance squared; temporal reuse through the motion vectors; spatial reuse
+  among neighbours; **one shadow ray** to the light chosen. No range limit: the inverse square fades it.
+- **Joined with the sky light**: its estimate is added to `gi_spatial`'s before the accumulation and filters,
+  so it is denoised with the sky's. The GI rays stop counting a hit's emission (the DI now carries it), so
+  nothing is counted twice; a hit's sun bounce stays.
+- **Not in F6**: emitters lighting what then bounces (an emitter-lit wall lighting the floor), and emitters
+  in reflections beyond what the screen shows.
+- **Proven by**: emitter captures on Evertides Mall and Quilez Security against F5 (noise, reach); the light
+  count and the list's build time per map; `--bench` at 2560x1440 within the 16.6 ms budget.
+
 ## Milestones
 
 | | What | Proven by |
@@ -140,6 +165,7 @@ interior's floor does not mirror an open sky. Rougher surfaces keep the sky term
 | **F3** | Tuning with the user: the curve's toe and shoulder, the split tone, halation and bloom shares, grain. Defaults written down here | the user's sign-off |
 | **F4** | The sky's light resampled: ReSTIR GI, the hit's own shadow ray, a visibility ray on spatial reuse (D10) | leak and emitter captures against F2 and pt-reference; `--bench` |
 | **F5** | Far sky occlusion from screen-placed probes (D11); screen-space specular (D12) | an interior larger than 6.4 m against F4 (the floor no longer sky-lit); a glossy floor; `--bench` |
+| **F6** | Emitters sampled directly: a CPU emitter list, ReSTIR DI at ¼ × ¼, joined with the sky light (D13) | emitter captures against F5; light counts and build times; `--bench` at 2560x1440 |
 
 ## Cost
 
@@ -247,3 +273,29 @@ the same time to the user's pick, 8 neighbours over 32 texels (texture reads, no
 - Tried and dropped: tracing candidates in whole 8x8 tiles (no gain: the same cause), a 512-voxel cap on the
   bounce's sun ray (no gain), checking a borrowed sky sample half as far (0.1 ms; not worth a leak).
 - Now 14.2 ms (Quilez Security) and 13.8 (Cave) at 2560x1440; the images unchanged.
+
+**F6 (2026-11-29): ReSTIR DI, and the lighting at a quarter of the render resolution** (D13).
+
+- **The emitter list** (`examples/shared/film_emitters.h`): 179 emissive voxels on Lee Chemicals, 3187 on
+  Quilez Security, 6409 on Evertides Mall -- far under the texture's 262144, so no merging. The first scan
+  walks every voxel of every chunk whose palette has an emitter: 0.7 to 2.3 s on load. Each blob's emitters
+  are cached by its contentStamp and palette version, so a break rescans that blob only.
+- **ReSTIR DI**: `di_sample` (8 lights by power, temporal reuse of the visibility-applied reservoir) and, in
+  `gi_spatial`, spatial reuse and one shadow ray. A light is a voxel: the reservoir is its index, judged
+  anywhere without a Jacobian. Its estimate joins the sky's before the accumulation and filters; the GI
+  candidates stop counting a hit's emission.
+- **At half resolution it did not fit**: on an Evertides Mall interior at 2560x1440 the frame was 26.7 ms with
+  DI, 19.2 without -- over the 16.6 budget either way. So, with the user's agreement, **the lighting moved to
+  a quarter of the render resolution** (restir-pt's GI pixels): `gi_candidate`, `gi_sample`, `di_sample` and
+  `gi_spatial` on a lighting grid whose texel shades one render texel of its 2x2 block a frame, in turn
+  (`filmGiTexel`); `gi_upsample` brings it back edge-aware. The mall: 16.25 ms without DI, 19.7 with.
+- **The emitter's shadow ray is coarse past 16 voxels** (4x4x4 bricks), stopping 6 voxels short of the light so
+  its own brick is not in the way: -1.9 ms. Exact and coarse gave the same image at the lamp tested.
+- **Off-screen reflections trace a ray only from glossiness 0.7** (D12 traced every miss): below that the sky,
+  dimmed as the texel's sky light is. -1.2 ms on the mall's glossy floor.
+- **Now, 2560x1440, DI on**: the mall interior 16.4 ms, Quilez Security 14.6, Cave 12.3.
+- Captures: the mall's large screen throws a broad pool of light across the floor that the sky rays gave
+  as a faint patch; a lamp column lights the pillars beside it. Next to that lamp the pillars came out dimmer
+  at a quarter resolution than at half (the frame's mean the same; the auto-exposure follows the light) -- not
+  yet checked against pt-reference.
+- Not done (D13): emitter light bouncing on, and emitters in off-screen reflections.

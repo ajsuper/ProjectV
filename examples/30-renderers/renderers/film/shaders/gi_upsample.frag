@@ -1,0 +1,58 @@
+$input v_color0
+$input v_texcoord0
+
+// gi_upsample.frag -- pass 2e, render resolution: the sky's and the emitters' light from the lighting grid
+// (gi_spatial's, a quarter of the render resolution each way) back to each render texel, for sky_accumulate.
+//
+// Edge-aware: the 3x3 lighting texels round this one, each counted where the point it shaded this frame (res3)
+// lies on this texel's surface -- its normal near, its point on this plane -- weighted by how near it is, in
+// lighting texels' widths at this distance. A texel no neighbour matches (a thin edge, a sliver) takes their
+// plain average rather than nothing. Over four frames each lighting texel shades every render texel of its
+// block (filmGiTexel), and sky_accumulate averages the frames: the detail comes back where it holds still.
+//
+// Inputs: 0 skyRawGi (rgb the light, a the bounce's share), 1 res3 (the lighting texels' points), 2 gPos,
+// 3 gNormal. Output: skyRaw.
+
+#include <bgfx_shader.sh>
+#include "film_common.sc"
+
+SAMPLER2D(skyRawGi, 0);
+SAMPLER2D(res3, 1);
+SAMPLER2D(gPos, 2);
+SAMPLER2D(gNormal, 3);
+
+void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    vec4 surface = texelFetch(gPos, p, 0);
+    if (surface.w < 0.0) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+    vec3 P = surface.xyz;
+    vec3 N = normalize(texelFetch(gNormal, p, 0).xyz);
+    float t = surface.w;
+    float width = 2.0 * t * filmSettings.w;   // a lighting texel's width here, world units
+    ivec2 size = ivec2(textureSize(skyRawGi, 0));
+    ivec2 g0 = p / 2;
+
+    vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);
+    float total = 0.0;
+    vec4 anySum = vec4(0.0, 0.0, 0.0, 0.0);
+    float anyTotal = 0.0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            ivec2 g = clamp(g0 + ivec2(x, y), ivec2(0, 0), size - ivec2(1, 1));
+            vec4 formed = texelFetch(res3, g, 0);
+            if (formed.w < 0.0) continue;
+            vec4 light = texelFetch(skyRawGi, g, 0);
+            vec3 d = formed.xyz - P;
+            float w = 1.0 / (1.0 + dot(d, d) / max(width * width, 1e-12));
+            anySum += light * w;
+            anyTotal += w;
+            vec3 n = filmUnpackDir(formed.w);
+            if (dot(n, N) < 0.9 || !filmSameSurfaceGi(formed.xyz, n, P, N, t)) continue;
+            sum += light * w;
+            total += w;
+        }
+    gl_FragColor = total > 1e-6 ? sum / total : (anyTotal > 1e-6 ? anySum / anyTotal : vec4(0.0, 0.0, 0.0, 0.0));
+}
