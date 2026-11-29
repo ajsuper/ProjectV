@@ -40,6 +40,11 @@ namespace film {
     constexpr float CONTACT_AO_VOXELS = 4.0f;        // the contact AO's radius scale, finest voxels: ssao.frag's
                                                      // two scales are half and twice it (2 and 8 voxels) (D5)
     constexpr float CONTACT_AO = 0.8f;               // how far it darkens the sky light
+    // ReSTIR GI on the sky's light (D10; gi_sample, gi_spatial): a reservoir's M at most (its age, in
+    // candidates), the neighbours the spatial reuse draws and the disc it draws them from, in render texels.
+    constexpr float RESTIR_M_CAP = 20.0f;
+    constexpr int   RESTIR_NEIGHBOURS = 4;
+    constexpr float RESTIR_RADIUS = 16.0f;
     // The film chain (D7; display.frag), in its order. Lens: the barrel distortion (the corners' extra
     // magnification) and the chromatic aberration at the corners, pixels at 1080 lines. The film's scatter:
     // halation (its glow against the highlight's own brightness) and the bloom's share. The vignette. The
@@ -78,6 +83,9 @@ namespace film {
         bool  skyTraced = true;     // the sky's occlusion traced (D4); off: the open sky everywhere
         float groundBounce = GROUND_BOUNCE;   // 0: off (D6b)
         float contactAO = CONTACT_AO;         // 0: off (D5)
+        bool  restirTemporal = true;          // ReSTIR GI's temporal reuse (D10)
+        int   restirNeighbours = RESTIR_NEIGHBOURS;   // its spatial reuse; 0: none
+        float restirRadius = RESTIR_RADIUS;
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
@@ -149,6 +157,7 @@ namespace film {
         // The sky: its reach in world units, its history, the bounce, the tracing.
         vec4 sky{s.skyReach * finest, s.skyHistory, s.groundBounce, s.skyTraced ? 1.0f : 0.0f};
         setUniformToValue(renderer, "filmSky", sky);
+        set("filmRestir", vec4{s.restirTemporal ? 1.0f : 0.0f, float(std::clamp(s.restirNeighbours, 0, 8)), RESTIR_M_CAP, s.restirRadius});
         // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; no far
         // scale (the traced sky is the large-scale occlusion).
         vec4 look{CONTACT_AO_VOXELS * finest, finalRender ? s.contactAO : 0.0f, s.softShadow ? 2.0f * std::tan(sunHalfAngle) : 0.0f, 0.0f};

@@ -321,6 +321,8 @@ static void readFilmEnvironment() {
     if (const char* v = std::getenv("FILM_VIEW")) g_film.view = std::clamp(std::atoi(v), 0, film::VIEWS - 1);
     flag("FILM_SKY", g_film.skyTraced);
     flag("FILM_SOFT", g_film.softShadow);
+    flag("FILM_TEMPORAL", g_film.restirTemporal);
+    if (const char* v = std::getenv("FILM_NEIGHBOURS")) g_film.restirNeighbours = std::clamp(std::atoi(v), 0, 8);
     flag("FILM_POST", g_film.post.on);
     // The film chain's steps, each off with =0 (D7).
     flag("FILM_LENS", g_film.post.lens);
@@ -904,6 +906,10 @@ static void filmSettings(Gallery&) {
     ImGui::EndDisabled();
     ImGui::SliderFloat("sky history", &f.skyHistory, 4.0f, 64.0f, "%.0f frames");
     ImGui::SliderFloat("contact AO", &f.contactAO, 0.0f, 1.0f, "%.2f");
+    ImGui::SeparatorText("ReSTIR GI");
+    ImGui::Checkbox("temporal reuse", &f.restirTemporal);
+    ImGui::SliderInt("spatial neighbours", &f.restirNeighbours, 0, 8);
+    ImGui::SliderFloat("spatial radius", &f.restirRadius, 2.0f, 48.0f, "%.0f texels");
 
     ImGui::SeparatorText("The film");
     ImGui::Checkbox("final render", &f.post.on);

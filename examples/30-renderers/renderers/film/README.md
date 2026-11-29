@@ -16,8 +16,9 @@ The sky's three passes are its own.
 |---|---|---|---|
 | 1 | `gbuffer` | ½ × ½ | Camera ray and one sun shadow ray (restir-pt's): the hit, its material, the sun's visibility and blocker distance, the face and rotation for the reconstruction, motion vectors |
 | 1b | `normal_blur` | ½ × ½ | The shading normal: outside voxel edges bevelled, water's waves (restir-pt's) |
-| 2 | `sky_trace` | ½ × ½ | One cosine-weighted ray, every other frame (a checkerboard), up to 64 finest voxels, coarse past 16. A miss returns the sky's radiance in that direction; a hit returns its emission and the **ground bounce**: its albedo under the sun, where the G-buffer saw that point lit (half lit where it did not see it). One bounce, never more |
-| 3 | `sky_accumulate` | ½ × ½ | That, averaged on the surface: reprojected by the motion vectors, kept where the history's point is on this texel's plane, 32 frames (8 while the sun moves; none after it jumps). An off frame carries the history |
+| 2 | `gi_sample` | ½ × ½ | **ReSTIR GI**, a candidate and temporal reuse. The candidate, on a checkerboard: one cosine-weighted ray up to 64 finest voxels, coarse past 16. A miss brings the sky's radiance in that direction; a hit its emission and the **ground bounce** -- its albedo under the sun through a shadow ray from the hit. One bounce, never more. Then last frame's reservoir on this surface (M at most 20; 4 while the sun moves) |
+| 2b | `gi_spatial` | ½ × ½ | Spatial reuse: 4 neighbours in a 16-texel disc on this plane, a hit reconnected with its Jacobian; the sample chosen, if borrowed, checked by one visibility ray. Resolved to the sky's light (L cos / π W) |
+| 3 | `sky_accumulate` | ½ × ½ | That, averaged on the surface: reprojected by the motion vectors, kept where the history's point is on this texel's plane, 32 frames (8 while the sun moves; none after it jumps) |
 | 4 | `sky_filter1/2` | ½ × ½ | Two à-trous steps (strides 1 and 2) of a 5×5 B3 spline, stopped at normal and plane changes; a young history leans on its neighbours |
 | 5 | `ssao` | ½ × ½ | **Contact AO**: restir-pt's, its scales at 2 and 8 finest voxels, no far scale (the traced sky is the large-scale occlusion) |
 | 5b | `shadow_soft`, `shadow_blur` | ½ × ½ | The sun through the BSDF, its shadow softened PCSS-style; the disc's half-angle 0.04 rad, twice restir-pt's |
@@ -53,19 +54,21 @@ Edge softness (the reconstruction's pixel) is 1.6 px. All of it is skipped by th
 | | ms |
 |---|---:|
 | `gbuffer` | 3.48 |
-| `sky_trace` | 1.00 (2.81 tracing every texel every frame) |
+| `sky_trace` | 1.00 (F1; 2.81 tracing every texel every frame). F4's `gi_sample` + `gi_spatial`: 2.17 + 1.08 |
 | `sky_accumulate` + `sky_filter1/2` | 0.41 |
 | `reconstruct` | 2.43 |
 | everything else | 2.3 |
 | **GPU, all passes** | **9.6** (restir-pt: 15.2) |
 
-The ground bounce costs no ray of its own: a hit's sun is read from the G-buffer.
+F1's ground bounce read a hit's sun from the G-buffer; F4 traces it (the leak), and reuses samples (ReSTIR GI):
+the frame measured 9.1 ms in all on the same view after F4, against restir-pt's 15.2.
 
 ## Settings
 
 The gallery's panel: the view (the image, the sky light, the direct, the contact AO, the sky before the
 albedo, the bounce's share, the shafts); soft sun; traced sky occlusion (off: the open sky everywhere, no
-rays); the sky's reach and history; the ground bounce's strength; the contact AO's; each step of the film
+rays); the sky's reach and history; the ground bounce's strength; the contact AO's; ReSTIR GI's temporal
+reuse, spatial neighbours and radius (`FILM_TEMPORAL=0`, `FILM_NEIGHBOURS=n`); each step of the film
 chain and its amount. `FILM_VIEW=n`, `FILM_SKY=0`, `FILM_BOUNCE=0`, `FILM_CONTACT=0`, `FILM_SOFT=0`,
 `FILM_POST=0` and the chain's `FILM_LENS`, `FILM_HALATION`, `FILM_BLOOM`, `FILM_VIGNETTE`, `FILM_PRINT`,
 `FILM_GRAIN`, `FILM_DOF` start them.
@@ -73,9 +76,8 @@ Constants: `examples/shared/film.h`.
 
 ## What it gets wrong, deliberately
 
-- **One bounce, guessed where unseen.** A sky ray's hit is lit by the sun as the G-buffer saw it; a hit
-  the camera does not see counts as half lit, so a dark recess behind a bright one is lit as if half
-  in sun.
+- **One bounce.** A sky ray's hit is lit by the sun (its own shadow ray) and its emission, not by the sky:
+  a room lit only by skylight bouncing off its walls is darker than it should be.
 - **No reflections.** Mirrors, water and polish show the sky as a rough reflection and the sun's
   highlight, nothing else. Glass and water draw solid.
 - **The sky's reach.** Past 64 finest voxels nothing occludes: a deep canyon's floor sees a sky its walls

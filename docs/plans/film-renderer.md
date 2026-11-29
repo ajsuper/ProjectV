@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **in progress** (2026-11-29). F1 and F2 built; F3 (tuning with the user) next. Approved with a ground bounce (D6b) and a cinema print stock (D7).
+Status: **in progress** (2026-11-29). F1, F2 and F4 built, the look signed off by the user. Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -83,6 +83,29 @@ film's scatter, then the film's response, then its grain.
 **D9. The gallery first; demos later.** F1-F2 put it in the gallery only. Which demo, if any, adopts it is
 a later decision (Q3).
 
+**D10. F4: the sky's light resampled (ReSTIR GI).** Asked for after F2 (2026-11-29): the bounce light
+leaks and emissive voxels light their surroundings with heavy noise. *Why ReSTIR GI, not DI:* DI resamples
+lights, and the engine keeps no list of emissive voxels to draw them from (one would have to be built, and
+kept as the world breaks); GI resamples the hemisphere rays film already traces, so an emitter one ray
+finds is shared with the texels round it and the frames after.
+
+- **The sample is exact at its hit.** A hit's light is its emission plus its albedo under the sun through
+  a **shadow ray from the hit** -- not the G-buffer's guess (the leak: a hit the camera did not see counted
+  as half lit, and a seen point within two voxels, the far side of a thin wall, lent its sun). A miss is
+  the sky in that direction.
+- **Reservoirs** (Ouyang et al. 2021): each texel keeps one sample -- the hit or the sky direction, its
+  light, M and W -- with the target its luminance times the cosine. A new candidate where the checkerboard
+  traces; temporal reuse through the motion vectors on the same surface (M capped at 20; 4 while the sun
+  moves; dropped when it jumps); spatial reuse from neighbours on the same plane, the Jacobian of the
+  reconnection applied, and **one visibility ray** to the sample chosen, so a neighbour's light cannot pass
+  through a wall.
+- **The rest stays**: the resolved estimate goes into sky_accumulate and the two filters as F1's raw
+  sample did.
+- **Cost**: up to three rays a texel (candidate, its hit's shadow, the spatial visibility), the first two on
+  the checkerboard. Target: the frame stays under restir-pt's 15.2 ms on Cave.
+- **Proven by**: captures of an interior lit through a window and of emissive voxels, against F2 (leak
+  gone, emitters' noise down at equal frames) and against pt-reference's one bounce; `--bench`.
+
 ## Milestones
 
 | | What | Proven by |
@@ -90,6 +113,7 @@ a later decision (Q3).
 | **F1** | The light: G-buffer with per-chunk motion, soft sun (D3), traced sky occlusion (D4), contact AO (D5), reconstruction, resolve, the engine's neutral display. Panel: each of the four lighting terms on/off, views of the sky term and the AO | `--capture` A/Bs of each term; the sky term against pt-reference's 1-bounce sky light under an overhang (the same shape, darker where it should be); `--bench` at 1920x1080 |
 | **F2** | The look: D7's chain, each step a switch; the reconstruction's softness | captures with each step on and off; the user's eye (AGENTS: ask how it looks) |
 | **F3** | Tuning with the user: the curve's toe and shoulder, the split tone, halation and bloom shares, grain. Defaults written down here | the user's sign-off |
+| **F4** | The sky's light resampled: ReSTIR GI, the hit's own shadow ray, a visibility ray on spatial reuse (D10) | leak and emitter captures against F2 and pt-reference; `--bench` |
 
 ## Cost
 
@@ -143,4 +167,13 @@ motion blur stay their own passes), each a switch and an amount in the panel and
 
 Defaults: distortion 0.03, aberration 2.5 px, halation 0.5, bloom 0.08, vignette 0.3, contrast 1.3, split
 tone 0.5, grain 0.03 in 1.6 px clumps, depth of field 2.5 px, edge softness 1.6 px (`film.h`). F3 tunes
-them by eye.
+them by eye. **F3 closed** (2026-11-29): the user signed the look off as it is.
+
+**F4 (2026-11-29): ReSTIR GI** (D10). `gi_sample` (the candidate, with its hit's shadow ray, and temporal
+reuse) and `gi_spatial` (four neighbours, the Jacobian, a visibility ray to a borrowed sample) replace
+`sky_trace`; reservoirs in `gi_reservoir.sc`, four RGBA32F targets. The resolved estimate feeds
+sky_accumulate and the filters as before. The user judged the emitters on Quilez Security "incredible".
+Cave: the image unchanged on average (mean 79.6 against F2's 79.1), the deepest interiors a little darker
+(the guessed half-lit hits gone); 1920x1080, `gi_sample` 2.17 + `gi_spatial` 1.08 ms, the frame 9.1 ms.
+**Not fixed:** the sky still leaks into large interiors -- a ray that escapes its 64 voxels (6.4 m on a
+Teardown map) counts as open sky, however close a roof is beyond it. F5.
