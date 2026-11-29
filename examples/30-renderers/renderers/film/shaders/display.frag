@@ -1,20 +1,24 @@
 $input v_color0
 $input v_texcoord0
 
-// display.frag -- the last pass, window: linear light to the screen.
+// display.frag -- the last pass, window: the film chain (plan D7), in a camera's order -- what the lens does
+// to the light, the film's scatter, the film's response, its grain.
 //
-//   post on (P):  chromatic aberration -> bloom (N) -> vignette (V) -> auto-exposure (E) -> grade (B)
-//                 -> pjvDisplay -> film grain
-//   post off:     pjvDisplay, the engine's neutral transform: tone curve, sRGB encoding, dither
+//   1 lens       barrel distortion and lateral chromatic aberration: where each colour of the image is read
+//   2 halation   light scattered back through the film base: a tight red-orange glow round what is bright
+//   3 bloom      the lens's wide glow, a share of the light moved (bloom.sc)
+//   4 vignette   darker and a little warmer towards the corners
+//   5 exposure   auto (exposure.frag)
+//   6 print      a cinema print stock, in place of the engine's neutral curve: a sigmoid in log exposure --
+//                deep, slightly cool blacks, contrast through the mids, a long shoulder -- applied per channel,
+//                so highlights lose their saturation as they burn out; colour in the mids, a split tone
+//                (shadows towards teal, highlights towards amber); then sRGB and the dither
+//   7 grain      in display values, strongest at mid-grey
 //
-// Every step of the post is in linear light, before the tone curve, and each is the identity when off,
-// so with all three off the image is exactly the neutral one. The views (G) other than the image skip it:
-// they are for reading one part of the light, which a look would only distort. Two steps sit outside the
-// linear chain: the aberration is the lens's, so it comes first, on the image as it reaches the film; the
-// grain is the film's, so it comes last, in display values, where its strength reads the same at every
-// exposure.
-// Inputs: 0 mbColor (the image, after the depth of field and the motion blur), 1 exposure, 2 bloomUp1 (bloom.sc: the sum of
-// its five levels, half the window's resolution).
+// Each is the identity when off. The views (G) other than the image skip it all: pjvDisplay alone.
+//
+// Inputs: 0 mbColor (after the depth of field and the motion blur), 1 exposure, 2 bloomUp1 (the bloom's
+// five levels), 3 bloomDown1 and 4 bloomDown2 (half and quarter resolution: the halation's two small blurs).
 
 #include <bgfx_shader.sh>
 #include <pjv_color.sc>
@@ -23,19 +27,18 @@ $input v_texcoord0
 SAMPLER2D(mbColor, 0);
 SAMPLER2D(exposure, 1);
 SAMPLER2D(bloomUp1, 2);
+SAMPLER2D(bloomDown1, 3);
+SAMPLER2D(bloomDown2, 4);
 
-uniform vec4 filmPost;      // x vignette strength (0 off), y grade on, z auto-exposure on, w seconds since last frame
+uniform vec4 filmPost;      // x vignette strength (0 off), y the print stock on (off: pjvDisplay's neutral curve), z auto-exposure on
 uniform vec4 filmDenoise;   // z the view (0 the image)
 uniform vec4 filmDof;       // y the bloom's share of the image (0: off)
 uniform vec4 filmUpscale;   // x how much an upscaled image is sharpened (0: not at all)
 uniform vec4 filmLens;      // y the grain's strength (0: off), z its clumps' size, w the aberration at the corners (0: off);
-                              // z and w in pixels at 1080 lines, scaled here to the window
-uniform vec4 frameCount;      // x the frame index: the grain is new every frame
-
-// The grade: a touch of contrast about middle grey, a touch of colour, and a slightly warm white.
-#define GRADE_CONTRAST   1.08
-#define GRADE_SATURATION 1.10
-#define GRADE_WHITE      vec3(1.02, 1.0, 0.97)
+                            // z and w in pixels at 1080 lines, scaled here to the window
+uniform vec4 filmPrint;     // x the print's contrast (its sigmoid's slope per stop), y the split tone's strength,
+                            // z the halation's strength (0: off), w the barrel distortion (0: none)
+uniform vec4 frameCount;    // x the frame index: the grain is new every frame
 
 // The image at uv. Drawn at the window's size, it is read texel for texel; smaller (a render scale under 1:
 // ConstructedRenderer::renderScale), it is upscaled bilinearly -- by hand: it is a float target.
@@ -72,9 +75,8 @@ vec3 filmBilinear(vec2 uv, vec2 size) {
 
 // Lateral chromatic aberration: the lens bends red a little less than green and blue a little more, so
 // away from the centre red lands outward and blue inward, growing with the square of the distance from
-// the centre -- nothing at the middle, `pixels` (at 1080 lines) at the corners. Green is the image itself.
-vec3 filmAberration(vec2 uv, vec2 size, float pixels) {
-    vec3 c = filmImage(uv, size);
+// the centre -- nothing at the middle, `pixels` (at 1080 lines) at the corners. Green is `c`, the image.
+vec3 filmAberration(vec3 c, vec2 uv, vec2 size, float pixels) {
     vec2 d = uv - 0.5;
     vec2 aspect = vec2(size.x / size.y, 1.0);
     float r2 = dot(d * aspect, d * aspect) / dot(0.5 * aspect, 0.5 * aspect);   // 1 at a corner
@@ -116,19 +118,95 @@ vec3 filmGrain(vec3 shown, vec2 pixel, float strength, float cell) {
     return clamp(shown + n * (strength * midtones), 0.0, 1.0);
 }
 
+// Barrel distortion: the image read from further out the further from the centre, so straight lines bow
+// outward a little. Zoomed in by the corner's own factor, so the corners read inside the image.
+vec2 filmDistort(vec2 uv, vec2 size, float k) {
+    vec2 aspect = vec2(size.x / size.y, 1.0);
+    vec2 d = (uv - 0.5) * aspect;
+    float r2 = dot(d, d) / dot(0.5 * aspect, 0.5 * aspect);   // 1 at a corner
+    return 0.5 + (uv - 0.5) * (1.0 + k * r2) / (1.0 + k);
+}
+
+// Halation: the bright parts of two small blurs of the image (half and quarter resolution), less what the
+// image itself has there, so the glow lies round a highlight rather than on it; tinted red-orange (the
+// base's scatter reaches the red layer first). In exposed units: `exposure` is the auto-exposure's factor.
+#define FILM_HALATION_TINT vec3(1.0, 0.32, 0.08)
+#define FILM_HALATION_FROM 0.9    // exposed luminance where it starts
+vec3 filmHighlight(vec3 c) {
+    float l = pjvLuminance(c);
+    return c * smoothstep(FILM_HALATION_FROM, FILM_HALATION_FROM * 4.0, l);
+}
+vec3 filmHalation(vec2 uv, vec3 image, float exposed, float strength) {
+    vec3 blur = 0.5 * (texture2D(bloomDown1, uv).rgb + texture2D(bloomDown2, uv).rgb) * exposed;
+    vec3 glow = max(filmHighlight(blur) - filmHighlight(image * exposed), vec3(0.0, 0.0, 0.0));
+    return FILM_HALATION_TINT * pjvLuminance(glow) * strength / exposed;
+}
+
+// The print stock: a logistic in log2 exposure about mid-grey -- symmetric in stops, so the toe is as long
+// as the shoulder, both soft -- landing mid-grey at FILM_PRINT_GREY, black at a hair above 0 with a cool
+// cast, white approached and never reached. Partly per channel (FILM_PRINT_PER_CHANNEL): a channel nearer
+// its shoulder is compressed more, so a bright saturated light slides towards white as film's does; the
+// rest is the curve on the luminance, the hue kept -- per channel alone, an S-curve this steep pushed every
+// mid-toned colour's saturation up with it (the greens went neon).
+#define FILM_PRINT_GREY  0.17
+#define FILM_PRINT_BLACK vec3(0.010, 0.013, 0.016)   // the print's density floor: deep, a little cool
+#define FILM_PRINT_PER_CHANNEL 0.6
+float filmPrintCurve(float x, float slope) {
+    float e = log2(max(x, 1e-6) / 0.18);
+    float bias = log(FILM_PRINT_GREY / (1.0 - FILM_PRINT_GREY));
+    return 1.0 / (1.0 + exp(-(slope * e + bias)));
+}
+vec3 filmPrintStock(vec3 c, float slope, float split) {
+    c = max(c, vec3(0.0, 0.0, 0.0));
+    vec3 channels = vec3(filmPrintCurve(c.r, slope), filmPrintCurve(c.g, slope), filmPrintCurve(c.b, slope));
+    float lin = pjvLuminance(c);
+    vec3 hueKept = lin > 1e-6 ? c * (filmPrintCurve(lin, slope) / lin) : vec3(0.0, 0.0, 0.0);
+    vec3 y = mix(hueKept, channels, FILM_PRINT_PER_CHANNEL);
+    float l = pjvLuminance(y);
+    // The split tone: shadows towards teal, highlights towards amber, each weighted by how far into its end.
+    vec3 shadows = mix(vec3(1.0, 1.0, 1.0), vec3(0.88, 1.0, 1.08), split);
+    vec3 highlights = mix(vec3(1.0, 1.0, 1.0), vec3(1.08, 1.0, 0.86), split);
+    float toShadow = (1.0 - l) * (1.0 - l);
+    float toHighlight = l * l;
+    y *= mix(vec3(1.0, 1.0, 1.0), shadows, toShadow) * mix(vec3(1.0, 1.0, 1.0), highlights, toHighlight);
+    return FILM_PRINT_BLACK + (1.0 - FILM_PRINT_BLACK) * clamp(y, 0.0, 1.0);
+}
+
+// The vignette, warmer as it darkens: a lens's corners lose the blue a little first.
+vec3 filmVignette(vec2 uv, vec2 size, float strength) {
+    float v = pjvVignette(uv, size.x / size.y, strength);
+    return vec3(v, v, v) * mix(vec3(1.0, 0.94, 0.84), vec3(1.0, 1.0, 1.0), v);
+}
+
 void main() {
     vec2 size = vec2(textureSize(mbColor, 0));
-    bool image = filmDenoise.z < 0.5;
-    vec3 c = image && filmLens.w > 0.0 ? filmAberration(v_texcoord0, size, filmLens.w) : filmImage(v_texcoord0, size);
-    if (image) {
-        // The glow: the bloom's five levels, averaged, mixed in -- a share of the light moved, not added.
-        if (filmDof.y > 0.0) c = mix(c, texture2D(bloomUp1, v_texcoord0).rgb * 0.2, filmDof.y);
-        if (filmPost.x > 0.0) c *= pjvVignette(v_texcoord0, size.x / size.y, filmPost.x);
-        if (filmPost.z > 0.5) c *= texelFetch(exposure, ivec2(0, 0), 0).x;
-        if (filmPost.y > 0.5) c = pjvGrade(c, GRADE_CONTRAST, GRADE_SATURATION, GRADE_WHITE);
+    if (filmDenoise.z > 0.5) {   // a view: the light as it is
+        gl_FragColor = vec4(pjvDisplay(filmImage(v_texcoord0, size), 1.0, gl_FragCoord.xy), 1.0);
+        return;
     }
-    vec3 shown = pjvDisplay(c, 1.0, gl_FragCoord.xy);
-    if (image && filmLens.y > 0.0)
+    // 1 The lens.
+    vec2 uv = filmPrint.w > 0.0 ? filmDistort(v_texcoord0, size, filmPrint.w) : v_texcoord0;
+    // Read bilinearly once distorted: a texel-for-texel read off the pixel centres would step every straight edge.
+    vec3 c = filmPrint.w > 0.0 ? filmBilinear(uv, size) : filmImage(uv, size);
+    if (filmLens.w > 0.0) c = filmAberration(c, uv, size, filmLens.w);
+    float exposed = filmPost.z > 0.5 ? texelFetch(exposure, ivec2(0, 0), 0).x : 1.0;
+    // 2 Halation, 3 bloom.
+    if (filmPrint.z > 0.0) c += filmHalation(uv, c, exposed, filmPrint.z);
+    if (filmDof.y > 0.0) c = mix(c, texture2D(bloomUp1, uv).rgb * 0.2, filmDof.y);
+    // 4 The vignette, 5 the exposure.
+    if (filmPost.x > 0.0) c *= filmVignette(v_texcoord0, size, filmPost.x);
+    c *= exposed;
+    // 6 The print, or the engine's neutral curve.
+    vec3 shown;
+    if (filmPost.y > 0.5) {
+        vec3 printed = filmPrintStock(c, filmPrint.x, filmPrint.y);
+        float n = pjvInterleavedGradientNoise(gl_FragCoord.xy);
+        shown = clamp(pjvLinearToSrgb(printed) + vec3(n - 0.5, n - 0.5, n - 0.5) / 255.0, 0.0, 1.0);
+    } else {
+        shown = pjvDisplay(c, 1.0, gl_FragCoord.xy);
+    }
+    // 7 Grain.
+    if (filmLens.y > 0.0)
         shown = filmGrain(shown, gl_FragCoord.xy, filmLens.y, max(filmLens.z * u_viewRect.w / 1080.0, 1.0));
     gl_FragColor = vec4(shown, 1.0);
 }

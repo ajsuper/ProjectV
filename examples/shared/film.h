@@ -40,16 +40,25 @@ namespace film {
     constexpr float CONTACT_AO_VOXELS = 4.0f;        // the contact AO's radius scale, finest voxels: ssao.frag's
                                                      // two scales are half and twice it (2 and 8 voxels) (D5)
     constexpr float CONTACT_AO = 0.8f;               // how far it darkens the sky light
-    // The post, as restir-pt's for now (F2 replaces it with the film chain).
-    constexpr float VIGNETTE = 0.15f;
-    constexpr float DOF_PIXELS = 1.5f;
-    constexpr float BLOOM = 0.04f;
+    // The film chain (D7; display.frag), in its order. Lens: the barrel distortion (the corners' extra
+    // magnification) and the chromatic aberration at the corners, pixels at 1080 lines. The film's scatter:
+    // halation (its glow against the highlight's own brightness) and the bloom's share. The vignette. The
+    // print: its contrast (the sigmoid's slope per stop of exposure) and its split tone. The grain and its
+    // clumps' size. The depth of field: the blur's radius at 1080 lines, far from the focus. And the
+    // reconstruction's pixel (softer edges), the motion blur's shutter and longest streak.
+    constexpr float DISTORTION = 0.03f;
+    constexpr float ABERRATION_PIXELS = 2.5f;
+    constexpr float HALATION = 0.5f;
+    constexpr float BLOOM = 0.08f;
+    constexpr float VIGNETTE = 0.3f;
+    constexpr float PRINT_CONTRAST = 1.3f;
+    constexpr float SPLIT_TONE = 0.5f;
+    constexpr float GRAIN = 0.03f;
+    constexpr float GRAIN_PIXELS = 1.6f;
+    constexpr float DOF_PIXELS = 2.5f;
+    constexpr float SOFTNESS = 1.6f;
     constexpr float SHUTTER = 0.5f;
     constexpr float BLUR_PIXELS = 12.0f;
-    constexpr float SOFTNESS = 1.6f;                 // the reconstruction's pixel, in pixels (D7: softer than restir-pt's 1.4)
-    constexpr float GRAIN = 0.02f;
-    constexpr float GRAIN_PIXELS = 1.3f;
-    constexpr float ABERRATION_PIXELS = 1.5f;
     // The fog, the haze and the shafts: restir-pt's.
     constexpr float SHAFT_STRENGTH = 0.2f;
     constexpr float SHAFT_FALLOFF_VOXELS = 48.0f;
@@ -75,8 +84,16 @@ namespace film {
         float softness = SOFTNESS;
         float grain = GRAIN;
         float aberration = ABERRATION_PIXELS;
-        struct Post { bool on = true, vignette = true, grade = true, exposure = true, dof = true, bloom = true,
-                      motionBlur = true, grain = true, aberration = true; } post;
+        float distortion = DISTORTION;
+        float halation = HALATION;
+        float contrast = PRINT_CONTRAST;
+        float splitTone = SPLIT_TONE;
+        float vignette = VIGNETTE;
+        float bloom = BLOOM;
+        float dof = DOF_PIXELS;
+        // Each step of the chain on or off (D7); print off is the engine's neutral curve.
+        struct Post { bool on = true, lens = true, halation = true, bloom = true, vignette = true, exposure = true,
+                      print = true, grain = true, dof = true, motionBlur = true; } post;
         bool  fog = true, shafts = true, air = true;
     };
 
@@ -115,9 +132,11 @@ namespace film {
                        const Settings& s, projv::World* world) {
         using projv::graphics::setUniformToValue;
         auto set = [&](const char* name, vec4 value) { setUniformToValue(renderer, name, value); };   // takes a reference
-        const bool bloom = s.post.on && s.post.bloom, shaftsOn = s.post.on && s.shafts;
-        for (const char* pass : {"bloom_down1", "bloom_down2", "bloom_down3", "bloom_down4", "bloom_down5",
-                                 "bloom_up4", "bloom_up3", "bloom_up2", "bloom_up1"})
+        // The bloom's chain is skipped when nothing reads it; the halation reads its first two levels.
+        const bool bloom = s.post.on && s.post.bloom, halation = s.post.on && s.post.halation, shaftsOn = s.post.on && s.shafts;
+        for (const char* pass : {"bloom_down1", "bloom_down2"})
+            projv::graphics::setPassEnabled(*renderer, pass, bloom || halation);
+        for (const char* pass : {"bloom_down3", "bloom_down4", "bloom_down5", "bloom_up4", "bloom_up3", "bloom_up2", "bloom_up1"})
             projv::graphics::setPassEnabled(*renderer, pass, bloom);
         projv::graphics::setPassEnabled(*renderer, "shafts", shaftsOn);
 
@@ -185,13 +204,13 @@ namespace film {
         set("filmSettings", vec4{6.0f, finest * 0.05f, imageHistory, pixelWidth});
 
         const Settings::Post& post = s.post;
-        set("filmPost", vec4{post.on && post.vignette ? VIGNETTE : 0.0f, post.on && post.grade ? 1.0f : 0.0f,
-                                                     post.on && post.exposure ? 1.0f : 0.0f, frame.seconds});
-        set("filmDof", vec4{post.on && post.dof ? DOF_PIXELS * frame.window.y / 1080.0f : 0.0f,
-                                                    post.on && post.bloom ? BLOOM : 0.0f, post.on && post.motionBlur ? SHUTTER : 0.0f,
-                                                    BLUR_PIXELS * frame.window.y / 1080.0f});
+        set("filmPost", vec4{post.on && post.vignette ? s.vignette : 0.0f, post.on && post.print ? 1.0f : 0.0f,
+                             post.on && post.exposure ? 1.0f : 0.0f, frame.seconds});
+        set("filmDof", vec4{post.on && post.dof ? s.dof * frame.window.y / 1080.0f : 0.0f, bloom ? s.bloom : 0.0f,
+                            post.on && post.motionBlur ? SHUTTER : 0.0f, BLUR_PIXELS * frame.window.y / 1080.0f});
         set("filmLens", vec4{post.on ? std::max(s.softness, 1.0f) : 1.0f, post.on && post.grain ? s.grain : 0.0f,
-                                                     GRAIN_PIXELS, post.on && post.aberration ? s.aberration : 0.0f});
+                             GRAIN_PIXELS, post.on && post.lens ? s.aberration : 0.0f});
+        set("filmPrint", vec4{s.contrast, s.splitTone, halation ? s.halation : 0.0f, post.on && post.lens ? s.distortion : 0.0f});
         if (world) voxel_renderer::uploadPoses(*world, renderer, 99);
     }
 }

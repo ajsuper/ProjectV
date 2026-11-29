@@ -17,6 +17,7 @@
         {"name": "filmUpscale", "type": "vec4"},
         {"name": "filmLens", "type": "vec4"},
         {"name": "filmSky", "type": "vec4"},
+        {"name": "filmPrint", "type": "vec4"},
         {"name": "jitterParams", "type": "vec4"},
         {"name": "renderParams", "type": "vec4"}
     ],

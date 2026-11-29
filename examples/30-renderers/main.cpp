@@ -322,6 +322,14 @@ static void readFilmEnvironment() {
     flag("FILM_SKY", g_film.skyTraced);
     flag("FILM_SOFT", g_film.softShadow);
     flag("FILM_POST", g_film.post.on);
+    // The film chain's steps, each off with =0 (D7).
+    flag("FILM_LENS", g_film.post.lens);
+    flag("FILM_HALATION", g_film.post.halation);
+    flag("FILM_BLOOM", g_film.post.bloom);
+    flag("FILM_VIGNETTE", g_film.post.vignette);
+    flag("FILM_PRINT", g_film.post.print);
+    flag("FILM_GRAIN", g_film.post.grain);
+    flag("FILM_DOF", g_film.post.dof);
     if (const char* v = std::getenv("FILM_BOUNCE")) g_film.groundBounce = std::atoi(v) != 0 ? film::GROUND_BOUNCE : 0.0f;
     if (const char* v = std::getenv("FILM_CONTACT")) g_film.contactAO = std::atoi(v) != 0 ? film::CONTACT_AO : 0.0f;
 }
@@ -897,22 +905,41 @@ static void filmSettings(Gallery&) {
     ImGui::SliderFloat("sky history", &f.skyHistory, 4.0f, 64.0f, "%.0f frames");
     ImGui::SliderFloat("contact AO", &f.contactAO, 0.0f, 1.0f, "%.2f");
 
-    ImGui::SeparatorText("Final render");
+    ImGui::SeparatorText("The film");
     ImGui::Checkbox("final render", &f.post.on);
+    ImGui::SetItemTooltip("Off: the light as it is -- no post, fog, shafts or contact AO, the neutral curve");
     ImGui::BeginDisabled(!f.post.on);
-    ImGui::Checkbox("vignette", &f.post.vignette);      ImGui::SameLine(160.0f);
-    ImGui::Checkbox("colour grade", &f.post.grade);
-    ImGui::Checkbox("auto-exposure", &f.post.exposure); ImGui::SameLine(160.0f);
-    ImGui::Checkbox("depth of field", &f.post.dof);
-    ImGui::Checkbox("bloom", &f.post.bloom);            ImGui::SameLine(160.0f);
-    ImGui::Checkbox("motion blur", &f.post.motionBlur);
-    ImGui::Checkbox("film grain", &f.post.grain);       ImGui::SameLine(160.0f);
-    ImGui::Checkbox("chromatic aberration", &f.post.aberration);
-    ImGui::Checkbox("distance fog", &f.fog);            ImGui::SameLine(160.0f);
+    // Each step in the chain's order (display.frag): a switch, and its amount.
+    auto step = [](const char* name, bool* on, float* amount, float lo, float hi, const char* format) {
+        ImGui::Checkbox(name, on);
+        if (!amount) return;
+        ImGui::SameLine(170.0f);
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::BeginDisabled(!*on);
+        ImGui::SliderFloat((std::string("##") + name).c_str(), amount, lo, hi, format);
+        ImGui::EndDisabled();
+    };
+    step("depth of field", &f.post.dof, &f.dof, 0.0f, 12.0f, "%.1f px");
+    step("motion blur", &f.post.motionBlur, nullptr, 0, 0, nullptr);
+    step("lens", &f.post.lens, &f.distortion, 0.0f, 0.15f, "distortion %.3f");
+    ImGui::BeginDisabled(!f.post.lens);
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##aberration", &f.aberration, 0.0f, 8.0f, "aberration %.1f px");
+    ImGui::EndDisabled();
+    step("halation", &f.post.halation, &f.halation, 0.0f, 2.0f, "%.2f");
+    step("bloom", &f.post.bloom, &f.bloom, 0.0f, 0.3f, "%.3f");
+    step("vignette", &f.post.vignette, &f.vignette, 0.0f, 0.8f, "%.2f");
+    step("auto-exposure", &f.post.exposure, nullptr, 0, 0, nullptr);
+    step("print stock", &f.post.print, &f.contrast, 0.8f, 2.5f, "contrast %.2f");
+    ImGui::BeginDisabled(!f.post.print);
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##split", &f.splitTone, 0.0f, 1.5f, "split tone %.2f");
+    ImGui::EndDisabled();
+    step("grain", &f.post.grain, &f.grain, 0.0f, 0.1f, "%.3f");
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::SliderFloat("##softness", &f.softness, 1.0f, 2.5f, "edge softness %.2f px");
+    ImGui::Checkbox("distance fog", &f.fog);            ImGui::SameLine(170.0f);
     ImGui::Checkbox("light shafts", &f.shafts);
-    ImGui::SliderFloat("softness", &f.softness, 1.0f, 2.5f, "%.2f px");
-    ImGui::SliderFloat("grain", &f.grain, 0.0f, 0.1f, "%.3f");
-    ImGui::SliderFloat("aberration", &f.aberration, 0.0f, 6.0f, "%.1f px");
     ImGui::EndDisabled();
     if (ImGui::Button("Defaults")) { g_film = film::Settings{}; g_filmRestart = true; }
 }

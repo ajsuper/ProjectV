@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **in progress** (2026-11-29). F1 built; F2 next. Approved with a ground bounce (D6b) and a cinema print stock (D7).
+Status: **in progress** (2026-11-29). F1 and F2 built; F3 (tuning with the user) next. Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -127,3 +127,20 @@ the traced occlusion darkens the plants' interiors and the undersides of leaves 
 lights flat; the flowers' red bounces onto their neighbours.
 
 The bundled `SponzaScene` is a version 1 `.data` and does not load (known); Cave and SanMiguel were used.
+
+**F2 (2026-11-29): the film chain.** `display.frag` rewritten as D7's steps 2-8 (the depth of field and
+motion blur stay their own passes), each a switch and an amount in the panel and a `FILM_<STEP>` variable;
+`filmPrint` carries the print's contrast and split tone, the halation and the distortion. Where it differs:
+
+- **Halation reads the bloom chain's first two levels** (half and quarter resolution) rather than a pass of
+  its own: their bright parts, less the image's own there, so the glow lies round a highlight. Those two
+  levels run when either the bloom or the halation is on.
+- **The print is 60% per channel, 40% on the luminance.** Per channel alone, at the slope first tried
+  (1.5), the mid-toned greens on Cave went neon and the shadows lost their detail; the blend and a slope
+  of 1.3 keep the deep blacks and the soft shoulder with the hue held.
+- **The depth of field is 2.5 px**, not shallower: at 4 px the autofocus, landing on the distance in the
+  frame's middle, blurred SanMiguel's wall in front of it into mush.
+
+Defaults: distortion 0.03, aberration 2.5 px, halation 0.5, bloom 0.08, vignette 0.3, contrast 1.3, split
+tone 0.5, grain 0.03 in 1.6 px clumps, depth of field 2.5 px, edge softness 1.6 px (`film.h`). F3 tunes
+them by eye.

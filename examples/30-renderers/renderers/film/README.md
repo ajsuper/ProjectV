@@ -4,7 +4,7 @@
 
 Direct light only: the sun, with wide soft penumbrae, and the sky, its occlusion traced and a ground
 bounce in it. No paths and no reflections. What it spends instead goes on how the image looks.
-Plan: `docs/plans/film-renderer.md` (F1, the light, is built; F2, the film chain, is next).
+Plan: `docs/plans/film-renderer.md` (F1 the light and F2 the film chain are built; F3, tuning by eye, is next).
 
 Its frame is restir-pt's without the paths: the same half-resolution G-buffer (per-chunk motion vectors),
 soft shadow, SSAO, reconstruction, resolve and post, copied (the gallery's rule: each renderer reads alone).
@@ -25,7 +25,26 @@ The sky's three passes are its own.
 | 7 | `ao_apply` | ½ × ½ | The contact AO on the sky light, the sun added, the fog and the light shafts; the views (G) |
 | 8 | `reconstruct` | window | The voxel renderer's reconstruction, its pixel 1.6 wide (`SOFTNESS`): softer edges than restir-pt's 1.4 |
 | 9 | `resolve` | window | TAA |
-| 10– | `meter`, `exposure`, `dof`, `motion_blur`, `bloom_*`, `display` | | restir-pt's post, with its grain and chromatic aberration (F2 replaces it with the film chain) |
+| 10 | `meter`, `exposure` | | Auto-exposure and the autofocus (restir-pt's) |
+| 11 | `dof`, `motion_blur` | window | A shallow depth of field round the autofocus (2.5 px at 1080 lines, far from the focus); a subtle motion blur |
+| 12 | `bloom_*` | ½ down to 1⁄32 | restir-pt's chain; its first two levels also feed the halation |
+| 13 | `display` | window | **The film chain** (below) |
+
+## The film chain
+
+`display.frag`, in a camera's order. Each step a switch and an amount in the panel, and `FILM_<STEP>=0`:
+
+| # | Step | Default | What |
+|---|---|---|---|
+| 1 | Lens (`LENS`) | distortion 0.03, aberration 2.5 px | Barrel distortion (the image read further out towards the corners, zoomed so they stay inside) and lateral chromatic aberration (red out, blue in, by r²). Read bilinearly once distorted |
+| 2 | Halation (`HALATION`) | 0.5 | The bright parts of the half- and quarter-resolution blurs, less the image's own there, so the glow lies round a highlight; red-orange |
+| 3 | Bloom (`BLOOM`) | 0.08 | restir-pt's: a share of the light moved into the five-level glow (twice restir-pt's) |
+| 4 | Vignette (`VIGNETTE`) | 0.3 | Darker and a little warmer towards the corners |
+| 5 | Exposure | auto | |
+| 6 | Print stock (`PRINT`) | contrast 1.3, split tone 0.5 | A cinema print: a logistic in log2 exposure about mid-grey (0.18 → 0.17), symmetric in stops -- a soft toe to a deep, slightly cool black (0.010, 0.013, 0.016), a long shoulder. 60% per channel (bright saturated light slides to white), 40% on the luminance (the hue kept: per channel alone turned mid-toned greens neon). Then a split tone: shadows towards teal, highlights towards amber. Off: the engine's neutral curve |
+| 7 | Grain (`GRAIN`) | 0.03, 1.6 px clumps | restir-pt's, stronger and coarser |
+
+Edge softness (the reconstruction's pixel) is 1.6 px. All of it is skipped by the views (G) other than the image.
 
 ## Cost
 
@@ -46,8 +65,10 @@ The ground bounce costs no ray of its own: a hit's sun is read from the G-buffer
 
 The gallery's panel: the view (the image, the sky light, the direct, the contact AO, the sky before the
 albedo, the bounce's share, the shafts); soft sun; traced sky occlusion (off: the open sky everywhere, no
-rays); the sky's reach and history; the ground bounce's strength; the contact AO's; the post's parts.
-`FILM_VIEW=n`, `FILM_SKY=0`, `FILM_BOUNCE=0`, `FILM_CONTACT=0`, `FILM_SOFT=0`, `FILM_POST=0` start them.
+rays); the sky's reach and history; the ground bounce's strength; the contact AO's; each step of the film
+chain and its amount. `FILM_VIEW=n`, `FILM_SKY=0`, `FILM_BOUNCE=0`, `FILM_CONTACT=0`, `FILM_SOFT=0`,
+`FILM_POST=0` and the chain's `FILM_LENS`, `FILM_HALATION`, `FILM_BLOOM`, `FILM_VIGNETTE`, `FILM_PRINT`,
+`FILM_GRAIN`, `FILM_DOF` start them.
 Constants: `examples/shared/film.h`.
 
 ## What it gets wrong, deliberately

@@ -27,6 +27,6 @@
         {"shaderID": 36, "frameBufferInputIDs": [25, 22], "resourceTexturesIDs": [], "frameBufferOutputID": 26, "multiPass": 0},
         {"shaderID": 37, "frameBufferInputIDs": [26, 21], "resourceTexturesIDs": [], "frameBufferOutputID": 27, "multiPass": 0},
         {"shaderID": 38, "frameBufferInputIDs": [27, 20], "resourceTexturesIDs": [], "frameBufferOutputID": 28, "multiPass": 0},
-        {"shaderID": 15, "frameBufferInputIDs": [29, 16], "resourceTexturesIDs": [108], "frameBufferOutputID": -1, "multiPass": 0}
+        {"shaderID": 15, "frameBufferInputIDs": [29, 16], "resourceTexturesIDs": [108, 100, 101], "frameBufferOutputID": -1, "multiPass": 0}
     ]
 }
