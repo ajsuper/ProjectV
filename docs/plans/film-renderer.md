@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **in progress** (2026-11-29). F1, F2, F4 and F5 built, the look signed off by the user; F5's probes not yet seen on a large interior. Approved with a ground bounce (D6b) and a cinema print stock (D7).
+Status: **in progress** (2026-11-29). F1, F2, F4 and F5 built; the look and the interiors signed off by the user. Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -215,7 +215,7 @@ them) and `reflect`. Where it differs:
 - Cave is unchanged (mean 80.2 against F4's 79.6): open air is not darkened by the probes.
 - 1920x1080: `sky_probes` 0.37 ms on Cave; `reflect` 0.71 ms on the material room (glossy floor, mirror,
   metal), 0.03 on Cave; frames 9.6 and 8.4 ms.
-- **Not yet proven**: a Teardown interior larger than 6.4 m, the leak D11 is for. The material room is 16 m
+- **Proven** (2026-11-29): the user judged Evertides Mall's large interiors "great" -- the leak D11 is for. The material room is 16 m
   but its sky is within the near rays' reach; the user's eye on Quilez Security is next.
 
 **Denoising (2026-11-29)**, asked for after F5: "it does not happen nearly quickly enough, and we can use a
