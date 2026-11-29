@@ -35,6 +35,7 @@
 #include "include/CLI.hpp"
 #include "include/mesh_import.hpp"
 #include "include/minecraft_import.hpp"
+#include "include/minecraft_models.hpp"
 #include "teardown/teardown_import.h"
 
 #include <algorithm>
@@ -43,6 +44,8 @@
 #include <iostream>
 #include <mutex>
 #include <numeric>
+#include <set>
+#include <tuple>
 #include <string>
 #include <thread>
 using namespace projv::core;
@@ -380,10 +383,19 @@ struct ColorBucket {
     uint64_t count = 0;
     uint64_t sumR = 0, sumG = 0, sumB = 0;
     uint8_t r = 0, g = 0, b = 0; // the cell's mean color; the median-cut split key
+    // Material channels, for the front ends that have them (Minecraft's labPBR maps). Weighted sums
+    // in 0..1; left at zero they fold into a colour-only material, as before.
+    double sumGlossiness = 0, sumMetallic = 0, sumTransparency = 0, sumEmissive = 0;
+};
+
+// What a palette entry is besides its colour. All zero for the mesh and 1:1 Minecraft paths.
+struct PaletteMaterial {
+    float glossiness = 0, metallic = 0, transparency = 0, emissive = 0;
 };
 
 struct ColorPalette {
     std::vector<projv::Color> colors;
+    std::vector<PaletteMaterial> materials; // parallel to colors
     std::vector<uint8_t> lookup; // HISTOGRAM_SIZE entries: quantized color -> palette slot
 
     uint8_t idFor(uint8_t r, uint8_t g, uint8_t b) const {
@@ -395,12 +407,16 @@ class ColorHistogram {
 public:
     ColorHistogram() : cells_(HISTOGRAM_SIZE) {}
 
-    void add(uint8_t r, uint8_t g, uint8_t b, uint64_t weight = 1) {
+    void add(uint8_t r, uint8_t g, uint8_t b, uint64_t weight = 1, const PaletteMaterial& material = {}) {
         ColorBucket& cell = cells_[histogramIndex(r, g, b)];
         cell.count += weight;
         cell.sumR += uint64_t(r) * weight;
         cell.sumG += uint64_t(g) * weight;
         cell.sumB += uint64_t(b) * weight;
+        cell.sumGlossiness += double(material.glossiness) * double(weight);
+        cell.sumMetallic += double(material.metallic) * double(weight);
+        cell.sumTransparency += double(material.transparency) * double(weight);
+        cell.sumEmissive += double(material.emissive) * double(weight);
     }
 
     // Drops the empty cells and stamps each survivor with its mean color.
@@ -425,7 +441,7 @@ private:
 // the widest spread along that box's widest channel, at the pixel-count-weighted median, until the
 // palette is full or nothing can be split further. Each surviving box contributes one palette entry
 // equal to the mean color of the source pixels inside it.
-ColorPalette buildColorPalette(std::vector<ColorBucket> cells) {
+ColorPalette buildColorPalette(std::vector<ColorBucket> cells, int capacity = PALETTE_CAPACITY) {
     ColorPalette palette;
 
     struct Box { size_t begin, end; };
@@ -436,7 +452,7 @@ ColorPalette buildColorPalette(std::vector<ColorBucket> cells) {
         return axis == 0 ? cell.r : (axis == 1 ? cell.g : cell.b);
     };
 
-    while (int(boxes.size()) < PALETTE_CAPACITY) {
+    while (int(boxes.size()) < capacity) {
         int targetBox = -1, targetAxis = 0, widestSpread = 0;
         for (size_t i = 0; i < boxes.size(); i++) {
             if (boxes[i].end - boxes[i].begin < 2) continue;
@@ -481,16 +497,26 @@ ColorPalette buildColorPalette(std::vector<ColorBucket> cells) {
 
     for (const Box& box : boxes) {
         uint64_t count = 0, sumR = 0, sumG = 0, sumB = 0;
+        double glossiness = 0, metallic = 0, transparency = 0, emissive = 0;
         for (size_t c = box.begin; c < box.end; c++) {
             count += cells[c].count;
             sumR += cells[c].sumR;
             sumG += cells[c].sumG;
             sumB += cells[c].sumB;
+            glossiness += cells[c].sumGlossiness;
+            metallic += cells[c].sumMetallic;
+            transparency += cells[c].sumTransparency;
+            emissive += cells[c].sumEmissive;
         }
         if (count == 0) continue;
         palette.colors.push_back({uint8_t(sumR / count), uint8_t(sumG / count), uint8_t(sumB / count)});
+        double n = double(count);
+        palette.materials.push_back({float(glossiness / n), float(metallic / n), float(transparency / n), float(emissive / n)});
     }
-    if (palette.colors.empty()) palette.colors.push_back({200, 200, 200});
+    if (palette.colors.empty()) {
+        palette.colors.push_back({200, 200, 200});
+        palette.materials.push_back({});
+    }
 
     // Resolve every quantized color to its nearest palette entry once, so the per-voxel lookup
     // during voxelization is a single array index.
@@ -533,11 +559,19 @@ void writeComposeScene(projv::DataFile& dataFile, const std::string& outputDirec
     // instanced by several components that colour it differently -- and it puts the colours somewhere
     // a person can edit by hand.
     nlohmann::json paletteJson = nlohmann::json::array();
-    for (const projv::Color& color : palette.colors) {
-        uint32_t packed = projv::packColor(color);
-        paletteJson.push_back({
+    for (size_t slot = 0; slot < palette.colors.size(); slot++) {
+        uint32_t packed = projv::packColor(palette.colors[slot]);
+        nlohmann::json entry = {
             {"color", {(packed >> 20) & 0x3FFu, (packed >> 10) & 0x3FFu, packed & 0x3FFu}}
-        });
+        };
+        // Only what differs from a plain colour is written, so colour-only palettes are unchanged.
+        // An emitter glows in its own albedo: compose_io reads a missing "emission" that way.
+        const PaletteMaterial material = slot < palette.materials.size() ? palette.materials[slot] : PaletteMaterial{};
+        if (material.glossiness > 0.004f) entry["glossiness"] = material.glossiness;
+        if (material.metallic > 0.004f) entry["metallic"] = material.metallic;
+        if (material.transparency > 0.004f) entry["transparency"] = material.transparency;
+        if (material.emissive > 0.0f) entry["emissiveStrength"] = material.emissive;
+        paletteJson.push_back(entry);
     }
 
     nlohmann::json compose;
@@ -1356,6 +1390,290 @@ void voxelizeMinecraftWorld(std::filesystem::path worldPath, const minecraft::Im
     }
 }
 
+// ---- Minecraft worlds, shaped ----------------------------------------------------------------
+//
+// --mc-block-scale N: each block becomes an NxNxN sub-grid, filled from the game's own block models
+// (minecraft_models.hpp) and textured texel by texel. A slab fills half its block, a torch is a
+// stick, a fence connects to what it touches, a flower is two crossed planes -- instead of every
+// block being a solid cube in its average colour.
+//
+// Only the visible shell of each block is voxelized: a face that touches a full opaque neighbour is
+// hidden in game and skipped here, so a buried block costs nothing and a hillside costs one layer.
+
+struct ShapedOptions {
+    int subdivision = 16;
+    int relief = 1;              // Voxels a labPBR height map may carve into a face.
+    float emissionStrength = 4;  // emissiveStrength for a fully emissive texel.
+    std::vector<std::filesystem::path> assets; // Packs first, then the vanilla jar.
+    unsigned int threads = 0;
+    // Leaves against leaves draw both faces, as the game's Fancy setting does. Off, a canopy is only
+    // its outer surface (the game's Fast setting) -- a jungle's worth of hidden interior faces is
+    // most of the voxels otherwise.
+    bool fancyLeaves = false;
+};
+
+// Opaque, see-through and glowing texels go into separate palette ranges. Sharing one would average
+// glass into the white wool beside it, or a torch flame into sand of the same yellow.
+enum MaterialClass { CLASS_OPAQUE = 0, CLASS_TRANSPARENT, CLASS_EMISSIVE, CLASS_COUNT };
+
+inline MaterialClass classify(const minecraft::TexelSample& sample, bool translucent) {
+    if (sample.emissive > 0.02f) return CLASS_EMISSIVE;
+    if (translucent && sample.a < 250) return CLASS_TRANSPARENT;
+    return CLASS_OPAQUE;
+}
+
+inline PaletteMaterial materialOf(const minecraft::TexelSample& sample, const minecraft::Texture& texture,
+                                  MaterialClass materialClass) {
+    PaletteMaterial material{sample.glossiness, sample.metallic, 0.0f, sample.emissive};
+    if (materialClass == CLASS_TRANSPARENT) {
+        material.transparency = 1.0f - float(sample.a) / 255.0f;
+        // Water and glass are smooth even where the pack has nothing to say about them.
+        if (texture.specular.empty()) material.glossiness = 0.9f;
+    }
+    return material;
+}
+
+void voxelizeMinecraftWorldShaped(const std::filesystem::path& worldPath, minecraft::ImportedWorld& world,
+                                  const ShapedOptions& options, const std::string& outputDirectory) {
+    using namespace projv::core;
+    const int N = options.subdivision;
+
+    // ---- Assets and shapes ----
+    minecraft::AssetStore assets;
+    for (const std::filesystem::path& source : options.assets) {
+        if (!assets.add(source)) {
+            error("Could not open asset source '{}'.", source.string());
+            return;
+        }
+        info("  Assets:     {}", source.string());
+    }
+    minecraft::ModelLibrary library(assets);
+
+    info("Building shapes for {} block state(s)...", world.states.size() - 1);
+    std::vector<minecraft::BlockShape> shapes(world.states.size());
+    for (size_t state = 1; state < world.states.size(); state++) shapes[state] = library.shapeFor(world.states[state]);
+    if (!library.fallbackBlocks().empty()) {
+        std::string sample;
+        for (size_t i = 0; i < library.fallbackBlocks().size() && i < 12; i++)
+            sample += (i > 0 ? ", " : "") + library.fallbackBlocks()[i];
+        warn("{} block state(s) have no model in the assets and were drawn as cubes ({}{}).",
+             library.fallbackBlocks().size(), sample, library.fallbackBlocks().size() > 12 ? ", ..." : "");
+    }
+
+    // ---- A dense grid of states over the selection, for neighbour lookups ----
+    const ivec3 extents = world.boundsMax - world.boundsMin + ivec3(1);
+    const size_t W = size_t(extents.x), H = size_t(extents.y), D = size_t(extents.z);
+    info("Building the {} x {} x {} block grid...", W, H, D);
+    std::vector<uint16_t> grid(W * H * D, 0);
+    for (const auto& [key, section] : world.sections) {
+        const uint64_t bits = uint64_t(key);
+        int sectionX = int(bits >> 42), sectionY = int((bits >> 22) & 0xFFFFF), sectionZ = int(bits & 0x3FFFFF);
+        // Undo sectionKey's masking: the fields are signed.
+        if (sectionX & 0x200000) sectionX -= 0x400000;
+        if (sectionY & 0x80000) sectionY -= 0x100000;
+        if (sectionZ & 0x200000) sectionZ -= 0x400000;
+        for (int y = 0; y < 16; y++)
+            for (int z = 0; z < 16; z++)
+                for (int x = 0; x < 16; x++) {
+                    uint16_t state = section[size_t((y * 16 + z) * 16 + x)];
+                    if (state == 0) continue;
+                    ivec3 p = ivec3(sectionX * 16 + x, sectionY * 16 + y, sectionZ * 16 + z) - world.boundsMin;
+                    grid[size_t(p.x) + size_t(p.y) * W + size_t(p.z) * W * H] = state;
+                }
+    }
+    world.sections.clear();
+    auto stateAt = [&](int x, int y, int z) -> uint16_t {
+        if (x < 0 || y < 0 || z < 0 || size_t(x) >= W || size_t(y) >= H || size_t(z) >= D) return 0;
+        return grid[size_t(x) + size_t(y) * W + size_t(z) * W * H];
+    };
+
+    // ---- Palette: every texel of every face texture in use, weighted by how many blocks use it ----
+    info("Building material palette...");
+    ColorHistogram histograms[CLASS_COUNT];
+    {
+        std::set<std::tuple<size_t, const minecraft::Texture*, int>> seen;
+        for (size_t state = 1; state < shapes.size(); state++) {
+            uint64_t blocks = world.stateCounts[state];
+            if (blocks == 0) continue;
+            for (const minecraft::PlacedElement& placed : shapes[state].elements) {
+                for (const minecraft::ElementFace& face : placed.element->faces) {
+                    if (!face.present || !seen.insert({state, face.texture, face.tintIndex}).second) continue;
+                    const minecraft::Image& image = face.texture->color;
+                    for (int y = 0; y < image.height; y++)
+                        for (int x = 0; x < image.width; x++) {
+                            float u = (float(x) + 0.5f) / float(image.width), v = (float(y) + 0.5f) / float(image.height);
+                            minecraft::TexelSample sample = minecraft::ModelLibrary::sample(*face.texture, u, v, shapes[state], face.tintIndex);
+                            if (sample.a < 8 || (sample.a < 128 && !face.texture->translucent)) continue;
+                            MaterialClass materialClass = classify(sample, face.texture->translucent);
+                            histograms[materialClass].add(sample.r, sample.g, sample.b, blocks,
+                                                          materialOf(sample, *face.texture, materialClass));
+                        }
+                }
+            }
+        }
+    }
+    // Emitters and see-through materials get a small reserved range each; the rest is opaque.
+    ColorPalette classPalettes[CLASS_COUNT];
+    uint8_t classOffset[CLASS_COUNT] = {0, 0, 0};
+    ColorPalette palette;
+    {
+        std::vector<ColorBucket> cells[CLASS_COUNT];
+        for (int c = 0; c < CLASS_COUNT; c++) cells[c] = histograms[c].populatedCells();
+        int reserved[CLASS_COUNT] = {0, std::min<int>(32, int(cells[CLASS_TRANSPARENT].size())),
+                                     std::min<int>(32, int(cells[CLASS_EMISSIVE].size()))};
+        reserved[CLASS_OPAQUE] = PALETTE_CAPACITY - reserved[CLASS_TRANSPARENT] - reserved[CLASS_EMISSIVE];
+        for (int c = 0; c < CLASS_COUNT; c++) {
+            if (cells[c].empty()) continue;
+            classPalettes[c] = buildColorPalette(cells[c], reserved[c]);
+            classOffset[c] = uint8_t(palette.colors.size());
+            for (size_t slot = 0; slot < classPalettes[c].colors.size(); slot++) {
+                palette.colors.push_back(classPalettes[c].colors[slot]);
+                PaletteMaterial material = classPalettes[c].materials[slot];
+                material.emissive = c == CLASS_EMISSIVE ? material.emissive * options.emissionStrength : 0.0f;
+                if (c != CLASS_TRANSPARENT) material.transparency = 0.0f;
+                palette.materials.push_back(material);
+            }
+        }
+    }
+    info("  {} material(s): {} opaque, {} transparent, {} emissive.", palette.colors.size(),
+         classPalettes[CLASS_OPAQUE].colors.size(), classPalettes[CLASS_TRANSPARENT].colors.size(),
+         classPalettes[CLASS_EMISSIVE].colors.size());
+
+    // ---- Voxelize, one 256^3 chunk at a time ----
+    const int chunkResolution = 256;
+    const int blocksPerChunk = chunkResolution / N;
+    const float voxelScale = 1.0f / float(N);
+    const ivec3 chunkCount = (extents + ivec3(blocksPerChunk - 1)) / blocksPerChunk;
+    std::vector<ivec3> chunkList;
+    for (int z = 0; z < chunkCount.z; z++)
+        for (int y = 0; y < chunkCount.y; y++)
+            for (int x = 0; x < chunkCount.x; x++) chunkList.push_back(ivec3(x, y, z));
+    info("Voxelizing {} chunk(s) of {}^3 blocks at {} voxels per block...", chunkList.size(), blocksPerChunk, N);
+
+    minecraft::RasterSettings raster;
+    raster.subdivision = N;
+    raster.relief = options.relief;
+
+    unsigned int threadCount = options.threads > 0 ? options.threads : std::max(1u, std::thread::hardware_concurrency());
+    std::vector<std::vector<projv::DataBlock>> threadBlocks(threadCount);
+    std::vector<size_t> threadVoxels(threadCount, 0);
+    std::atomic<size_t> nextChunk{0}, chunksDone{0};
+
+    auto worker = [&](unsigned int threadIndex) {
+        for (;;) {
+            size_t work = nextChunk.fetch_add(1);
+            if (work >= chunkList.size()) break;
+            const ivec3 chunk = chunkList[work];
+            const ivec3 firstBlock = chunk * blocksPerChunk;
+
+            // Blocks one past the chunk are visited too: a banner or fire reaches into the next block.
+            bool any = false;
+            for (int z = firstBlock.z - 1; z <= firstBlock.z + blocksPerChunk && !any; z++)
+                for (int y = firstBlock.y - 1; y <= firstBlock.y + blocksPerChunk && !any; y++)
+                    for (int x = firstBlock.x - 1; x <= firstBlock.x + blocksPerChunk && !any; x++)
+                        any = stateAt(x, y, z) != 0;
+            if (!any) continue;
+
+            auto brickMap = projv::utils::createVoxelBrickMap(projv::utils::computeBrickDims(chunkResolution));
+            for (int z = firstBlock.z - 1; z <= firstBlock.z + blocksPerChunk; z++)
+                for (int y = firstBlock.y - 1; y <= firstBlock.y + blocksPerChunk; y++)
+                    for (int x = firstBlock.x - 1; x <= firstBlock.x + blocksPerChunk; x++) {
+                        uint16_t state = stateAt(x, y, z);
+                        if (state == 0) continue;
+                        const minecraft::BlockShape& shape = shapes[state];
+                        if (shape.elements.empty()) continue;
+
+                        auto neighbourHides = [&](int worldFace, bool fluidElement) {
+                            const int* normal = minecraft::FACE_NORMALS[worldFace];
+                            uint16_t neighbour = stateAt(x + normal[0], y + normal[1], z + normal[2]);
+                            if (neighbour == 0) return false;
+                            const minecraft::BlockShape& other = shapes[neighbour];
+                            if (other.fullOpaque) return true;
+                            if (fluidElement) return other.fluid == shape.fluid;
+                            if (shape.leaves && other.leaves && !options.fancyLeaves) return true;
+                            return shape.selfCulling && world.states[neighbour].id == world.states[state].id;
+                        };
+                        uint16_t above = stateAt(x, y + 1, z);
+                        bool fluidAbove = shape.fluid != 0 && above != 0 && shapes[above].fluid == shape.fluid;
+                        int cellOrigin[3] = {(x - firstBlock.x) * N, (y - firstBlock.y) * N, (z - firstBlock.z) * N};
+
+                        minecraft::rasterizeBlock(shape, cellOrigin, chunkResolution, raster, neighbourHides, fluidAbove,
+                            [&](const minecraft::VoxelHit& hit) {
+                                MaterialClass materialClass = classify(hit.sample, hit.translucent);
+                                if (classPalettes[materialClass].colors.empty()) materialClass = CLASS_OPAQUE;
+                                uint8_t id = uint8_t(classOffset[materialClass] +
+                                    classPalettes[materialClass].idFor(hit.sample.r, hit.sample.g, hit.sample.b));
+                                projv::utils::brickMapSetVoxel(*brickMap, hit.x, hit.y, hit.z, id);
+                            });
+                    }
+
+            size_t chunkVoxels = 0;
+            for (uint32_t brickIndex = 0; brickIndex < brickMap->totalBricks; brickIndex++) {
+                if (!brickMap->bricks[brickIndex]) continue;
+                for (uint32_t row = 0; row < projv::BRICK_MASK_ROWS; row++)
+                    chunkVoxels += __builtin_popcountll(brickMap->bricks[brickIndex]->mask[row]);
+            }
+            size_t done = chunksDone.fetch_add(1) + 1;
+            if (done % 200 == 0) info("  {} / {} chunks", done, chunkList.size());
+            if (chunkVoxels == 0) continue;
+            threadVoxels[threadIndex] += chunkVoxels;
+
+            uint32_t chunkIndex = uint32_t(projv::utils::createZOrderIndex(chunk));
+            projv::ChunkHeader chunkHeader;
+            chunkHeader.chunkID = chunkIndex;
+            chunkHeader.position = vec3(chunk) * vec3(float(blocksPerChunk));
+            chunkHeader.voxelScale = voxelScale;
+            chunkHeader.resolution = uint(chunkResolution);
+            chunkHeader.scale = projv::utils::createChunkScaleFromVoxelScaleAndResolution(voxelScale, chunkResolution);
+
+            projv::Chunk built = projv::utils::createChunk(chunkHeader);
+            projv::utils::updateChunkFromBrickMap(built, *brickMap);
+
+            projv::DataBlock block;
+            block.gridX = chunk.x;
+            block.gridY = chunk.y;
+            block.gridZ = chunk.z;
+            block.geometry = std::move(built.geometryData);
+            projv::utils::bakeMaterialsFromBrickMap(block.geometry, block.materialIDs, *brickMap);
+            threadBlocks[threadIndex].push_back(std::move(block));
+        }
+    };
+    std::vector<std::thread> workers;
+    for (unsigned int t = 0; t < threadCount; t++) workers.emplace_back(worker, t);
+    for (std::thread& thread : workers) thread.join();
+
+    projv::DataFile dataFile;
+    dataFile.resolution = uint(chunkResolution);
+    dataFile.voxelScale = voxelScale;
+    size_t totalVoxels = 0;
+    for (unsigned int t = 0; t < threadCount; t++) {
+        totalVoxels += threadVoxels[t];
+        for (projv::DataBlock& block : threadBlocks[t]) dataFile.blocks.push_back(std::move(block));
+    }
+    // Workers finish in any order; sort so the same world always writes the same file.
+    std::sort(dataFile.blocks.begin(), dataFile.blocks.end(), [](const projv::DataBlock& a, const projv::DataBlock& b) {
+        return std::tie(a.gridZ, a.gridY, a.gridX) < std::tie(b.gridZ, b.gridY, b.gridX);
+    });
+
+    std::string sceneName = worldPath.filename().string();
+    if (sceneName.empty()) sceneName = "world";
+    writeComposeScene(dataFile, outputDirectory, sceneName, palette);
+
+    info("--------------------------------------------");
+    info("  Voxelization Summary (shaped, {} voxels per block)", N);
+    info("  World:           {}", worldPath.string());
+    info("  Bounds:          ({}, {}, {})  ->  ({}, {}, {})",
+        world.boundsMin.x, world.boundsMin.y, world.boundsMin.z,
+        world.boundsMax.x, world.boundsMax.y, world.boundsMax.z);
+    info("  Extents:         {} x {} x {} blocks", extents.x, extents.y, extents.z);
+    info("  Block states:    {}", world.states.size() - 1);
+    info("  Chunks:          {} written ({}^3 each, {} blocks per axis)", dataFile.blocks.size(), chunkResolution, blocksPerChunk);
+    info("  Materials:       {} palette entries", palette.colors.size());
+    info("  Total voxels:    {}", totalVoxels);
+    info("  Output:          {}/model.data + {}/compose.json", outputDirectory, outputDirectory);
+    info("--------------------------------------------");
+}
+
 // A Minecraft save is a directory, not a file, so it is recognized by what it contains: level.dat
 // beside a region directory. A bare region directory or a single .mca file is accepted too, since
 // those are reasonable things to point at when pulling one area out of a world.
@@ -1473,9 +1791,29 @@ int main(int argc, char** argv) {
     app.add_option("--mc-max-voxels", minecraftOptions.maxVoxels,
         "Stop after this many blocks, as a memory guard (default: 30000000).");
     app.add_option("--mc-resource-pack", resourcePack,
-        "Resource pack directory (the one holding assets/) to sample real block colors from. "
-        "Without one, colors come from a built-in table covering the common blocks.");
+        "Resource pack (a folder holding assets/, or with --mc-block-scale also a .zip) to take block "
+        "textures from. With --mc-block-scale its textures and labPBR _n/_s maps override the jar's. "
+        "Without one, 1:1 colors come from a built-in table covering the common blocks.");
     app.add_flag("--mc-no-water", minecraftNoWater, "Skip water, leaving oceans and lakes hollow.");
+    ShapedOptions shapedOptions;
+    shapedOptions.subdivision = 1;
+    std::vector<std::string> minecraftAssets;
+    app.add_option("--mc-block-scale", shapedOptions.subdivision,
+        "Voxels per block edge (default 1: one block is one voxel). Above 1, every block is built from "
+        "the game's own block models -- slabs, stairs, fences, torches, plants, fire -- and textured "
+        "texel by texel. 16 is one voxel per texture pixel. Must divide 256.");
+    app.add_option("--mc-assets", minecraftAssets,
+        "Minecraft client jar (or an extracted assets folder) to read block models and textures from, "
+        "for --mc-block-scale. Defaults to the newest release jar the launcher has installed.");
+    app.add_option("--mc-relief", shapedOptions.relief,
+        "With --mc-block-scale: voxels a resource pack's height map may carve into a face (default 1, "
+        "0 for flat faces).")->check(CLI::Range(0, 4));
+    app.add_flag("--mc-fancy-leaves", shapedOptions.fancyLeaves,
+        "With --mc-block-scale: draw leaf faces that touch other leaves too, like the game's Fancy "
+        "leaves. Off by default: canopy interiors are most of a forest's voxels and are rarely seen.");
+    app.add_option("--mc-emission", shapedOptions.emissionStrength,
+        "With --mc-block-scale: emissive strength of a fully glowing texel -- torches, lava, glowstone "
+        "(default 4).")->check(CLI::NonNegativeNumber);
 
     // --- Applies to every input ---
     app.add_flag("--no-transparent", noTransparent,
@@ -1580,6 +1918,38 @@ int main(int argc, char** argv) {
         if (!resolutionString.empty() && resolutionString != "256") {
             projv::core::warn("-r does not apply to Minecraft worlds (one block is always one voxel). "
                               "Use --mc-bounds to control the size of the import.");
+        }
+
+        if (shapedOptions.subdivision > 1) {
+            if (256 % shapedOptions.subdivision != 0) {
+                projv::core::error("--mc-block-scale {} does not divide 256; use 2, 4, 8, 16, 32 ...",
+                                   shapedOptions.subdivision);
+                return 1;
+            }
+            if (!resourcePack.empty()) shapedOptions.assets.push_back(resourcePack);
+            for (const std::string& source : minecraftAssets) shapedOptions.assets.push_back(source);
+            if (minecraftAssets.empty()) {
+                std::filesystem::path jar = minecraft::findVanillaJar();
+                if (jar.empty()) {
+                    projv::core::error("--mc-block-scale needs the game's block models: pass the client jar "
+                                       "with --mc-assets (versions/<version>/<version>.jar in the launcher folder).");
+                    return 1;
+                }
+                shapedOptions.assets.push_back(jar);
+            }
+            shapedOptions.threads = threadCount;
+            minecraftOptions.resourcePack.clear(); // The flat colours come from the table; textures from the assets.
+            minecraftOptions.collectStates = true;
+
+            projv::core::info("--------------------------------------------");
+            projv::core::info("  ProjectV Voxelizer — Minecraft world, shaped");
+            projv::core::info("  Input:      {}", modelPath.string());
+            projv::core::info("  Output:     {}", outputDirectory);
+            projv::core::info("--------------------------------------------");
+            minecraft::ImportedWorld world;
+            if (!minecraft::importWorld(modelPath, minecraftOptions, world)) return 1;
+            voxelizeMinecraftWorldShaped(modelPath, world, shapedOptions, outputDirectory);
+            return 0;
         }
 
         voxelizeMinecraftWorld(modelPath, minecraftOptions, outputDirectory);

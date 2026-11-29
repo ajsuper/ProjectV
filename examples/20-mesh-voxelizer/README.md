@@ -269,6 +269,30 @@ A Minecraft save is already a voxel grid, so this path skips triangle rasterizat
 
 **`-r` does not apply.** A block is always one voxel, so the grid size follows from how much world you select — use `--mc-bounds` to control it. Passing `-r` prints a warning rather than silently ignoring it.
 
+### Shaped blocks (`--mc-block-scale`)
+
+With `--mc-block-scale N` (N dividing 256; 16 is one voxel per texture pixel) each block becomes an N³ sub-grid built from **the game's own block models**, so slabs are half blocks, stairs step, fences and panes connect, torches are sticks, plants are crossed planes, fire is leaning planes, doors and trapdoors open — and every voxel takes its colour from the actual texture texel under it.
+
+```bash
+./mesh_voxelizer -f ~/.minecraft/saves/MyWorld -o ./shaped/ --mc-bounds -128 -128 127 127 \
+    --mc-block-scale 16 --mc-resource-pack "Embrace Pixels 2.1.zip"
+```
+
+| Flag | Description |
+|------|-------------|
+| `--mc-block-scale <N>` | Voxels per block edge (default `1`, the one-block-one-voxel path above) |
+| `--mc-assets <jar or dir>` | Client jar to read blockstates, models and textures from. Defaults to the newest release jar in `~/.minecraft/versions` (or the Flatpak's) |
+| `--mc-resource-pack <dir or zip>` | Searched before the jar. A labPBR pack's `_s` maps give smoothness, metalness and emission; `_n` heights carve relief |
+| `--mc-relief <0-4>` | Voxels a height map may carve into a face (default `1`) |
+| `--mc-emission <s>` | Emissive strength of a fully glowing texel (default `4`) |
+| `--mc-fancy-leaves` | Also draw leaf faces that touch other leaves (the game's Fancy leaves). Off by default: a forest canopy's hidden interior is most of its voxels |
+
+How it works, in [`include/minecraft_models.hpp`](include/minecraft_models.hpp): a block state (`oak_stairs[facing=east,half=bottom,shape=straight]`) resolves through `blockstates/*.json` — variants or multipart — to models turned in 90° steps; models resolve their parents and `#texture` variables to a list of elements (boxes in 1/16ths, optionally rotated ±22.5/45°). Each voxel centre is tested against the elements and sampled from the nearest visible face, with the default UV unwrap, face rotation, `uvlock`, biome tint and alpha cutout the game uses. Only a shell is filled: faces against a full opaque neighbour are culled (glass against glass and water against water too), so buried blocks cost nothing. Fluids have no model and are boxes at their level's height; waterlogged blocks get water around their shape. Blocks the game draws as entities (chests, beds, banners, signs, heads, shulker boxes, bells) are approximated as boxes in their colour.
+
+Opaque, translucent and emissive texels are palettised separately, so glass does not average into white wool or a torch flame into sand. Region files whose names disagree with the chunks inside them are detected and placed by each chunk's own position.
+
+The palette holds 255 materials, and textured texels fill it fast: a 64×64-block area at `--mc-block-scale 8` already uses all of it. At 16, a large build can run out of room in the material texture. Use 8 for anything bigger than a few houses.
+
 ### Choosing an area
 
 Saved worlds are routinely tens of thousands of blocks across, which is not something anyone wants voxelized by accident. Without `--mc-bounds` the tool measures the extent of the region files and, if that exceeds `--mc-area`, imports a 512×512 block area centered on it and says so. Explicit bounds are the norm for anything but a small world:

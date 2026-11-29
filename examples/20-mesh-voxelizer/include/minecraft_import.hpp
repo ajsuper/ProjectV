@@ -65,6 +65,9 @@ struct ImportOptions {
     // False skips the blocks a renderer has to see through -- glass of every kind, ice, slime,
     // honey, and water -- so a window becomes an opening instead (--no-transparent).
     bool includeTransparent = true;
+    // True keeps every block's full state (name and properties) in ImportedWorld::sections instead
+    // of one colored voxel per block, for the shaped path, which needs to know a slab is a top slab.
+    bool collectStates = false;
 };
 
 struct Voxel {
@@ -72,8 +75,32 @@ struct Voxel {
     projv::Color color;
 };
 
+// One distinct block state: the block id plus its properties ("type=top", "facing=east", ...).
+struct BlockState {
+    std::string id;                                               // "minecraft:oak_slab"
+    std::vector<std::pair<std::string, std::string>> properties;  // Sorted by name.
+    projv::Color color;                                           // The flat color resolve() gave it.
+
+    std::string property(const std::string& name) const {
+        for (const auto& [key, value] : properties)
+            if (key == name) return value;
+        return {};
+    }
+};
+
+// A 16^3 section of state indices (0 = nothing to draw), ordered y-major then z then x.
+using StateSection = std::vector<uint16_t>;
+
+inline int64_t sectionKey(int sectionX, int sectionY, int sectionZ) {
+    return (int64_t(sectionX & 0x3FFFFF) << 42) | (int64_t(sectionY & 0xFFFFF) << 22) | int64_t(sectionZ & 0x3FFFFF);
+}
+
 struct ImportedWorld {
     std::vector<Voxel> voxels;
+    // collectStates only: the states seen (index 0 is air) and every section holding one of them.
+    std::vector<BlockState> states;
+    std::vector<uint64_t> stateCounts;                    // Blocks of each state, parallel to states.
+    std::unordered_map<int64_t, StateSection> sections;   // Keyed by sectionKey.
     projv::core::ivec3 boundsMin{0, 0, 0};
     projv::core::ivec3 boundsMax{0, 0, 0};
     size_t regionsRead = 0;
@@ -303,6 +330,30 @@ private:
     size_t texturesSampled_ = 0;
 };
 
+/**
+ * Returns the index of a palette entry's block state, adding it on first sight. States are keyed by
+ * id plus sorted properties, so the same state in two sections gets the same index.
+ */
+inline uint16_t internState(ImportedWorld& world, std::unordered_map<std::string, uint16_t>& index,
+                            const std::string& id, const nbt::Compound& entry, projv::Color color) {
+    BlockState state{id, {}, color};
+    if (const nbt::Value* properties = nbt::find(entry, "Properties", nbt::TagType::Compound)) {
+        for (const auto& [name, value] : properties->compound) // std::map: already sorted
+            if (value.type == nbt::TagType::String) state.properties.emplace_back(name, value.text);
+    }
+    std::string key = id;
+    for (const auto& [name, value] : state.properties) key += "," + name + "=" + value;
+
+    auto found = index.find(key);
+    if (found != index.end()) return found->second;
+    if (world.states.size() >= 65535) return 0; // Out of indices; draws as air rather than as garbage.
+    uint16_t added = uint16_t(world.states.size());
+    world.states.push_back(std::move(state));
+    world.stateCounts.push_back(0);
+    index.emplace(std::move(key), added);
+    return added;
+}
+
 struct RegionCoord {
     int x, z;
 };
@@ -394,6 +445,47 @@ inline bool findRegionFiles(const std::filesystem::path& worldPath, const std::s
     return true;
 }
 
+/**
+ * Checks that each region file holds the chunks its name says. A copied or hand-assembled world can
+ * have them renamed, and then every position derived from the name is wrong -- the build lands
+ * somewhere else, or is skipped as outside the selection. The first chunk of each file is decoded
+ * and its own xPos/zPos compared.
+ * @return bool True if every file checked agrees with its name.
+ */
+inline bool regionNamesMatchChunks(const std::vector<std::filesystem::path>& files) {
+    for (const std::filesystem::path& file : files) {
+        RegionCoord region;
+        if (!parseRegionFileName(file.filename().string(), region)) continue;
+        std::ifstream stream(file, std::ios::binary);
+        std::vector<uint8_t> data((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+        if (data.size() < 8192) continue;
+        for (int index = 0; index < CHUNKS_PER_REGION_AXIS * CHUNKS_PER_REGION_AXIS; index++) {
+            size_t entry = size_t(index) * 4;
+            size_t start = size_t((uint32_t(data[entry]) << 16) | (uint32_t(data[entry + 1]) << 8) | data[entry + 2]) * 4096;
+            if (start == 0 || start + 5 > data.size()) continue;
+            uint32_t length = (uint32_t(data[start]) << 24) | (uint32_t(data[start + 1]) << 16) |
+                              (uint32_t(data[start + 2]) << 8) | uint32_t(data[start + 3]);
+            if (length < 1 || start + 4 + length > data.size() || (data[start + 4] != 1 && data[start + 4] != 2)) continue;
+            std::vector<uint8_t> chunk;
+            nbt::Value root;
+            if (!inflateBuffer(data.data() + start + 5, length - 1, chunk) || !nbt::parse(chunk.data(), chunk.size(), root)) continue;
+            const nbt::Compound* chunkRoot = &root.compound;
+            if (const nbt::Value* level = nbt::find(root.compound, "Level", nbt::TagType::Compound)) chunkRoot = &level->compound;
+            if (nbt::find(*chunkRoot, "xPos") == nullptr) break;
+            int64_t x = nbt::number(*chunkRoot, "xPos", 0), z = nbt::number(*chunkRoot, "zPos", 0);
+            if (x != region.x * CHUNKS_PER_REGION_AXIS + index % CHUNKS_PER_REGION_AXIS ||
+                z != region.z * CHUNKS_PER_REGION_AXIS + index / CHUNKS_PER_REGION_AXIS) {
+                projv::core::warn("  Region file '{}' holds chunk ({}, {}), which its name does not cover. "
+                                  "Positions will be taken from the chunks themselves.",
+                                  file.filename().string(), x, z);
+                return false;
+            }
+            break;
+        }
+    }
+    return true;
+}
+
 } // namespace detail
 
 /**
@@ -445,10 +537,19 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
         options.minY, options.maxY);
 
     detail::BlockColorResolver resolver(options.resourcePack, options.includeWater, options.includeTransparent);
+    std::unordered_map<std::string, uint16_t> stateIndex;
+    if (options.collectStates) {
+        world.states.push_back({"minecraft:air", {}, {0, 0, 0}});
+        world.stateCounts.push_back(0);
+    }
 
     ivec3 boundsMin{INT_MAX, INT_MAX, INT_MAX};
     ivec3 boundsMax{INT_MIN, INT_MIN, INT_MIN};
     bool reportedLegacyWorld = false;
+
+    // With trustworthy names, regions and chunks outside the selection are skipped before reading
+    // them; otherwise every chunk is read and placed by its own xPos/zPos.
+    const bool trustNames = detail::regionNamesMatchChunks(regionFiles);
 
     for (const std::filesystem::path& file : regionFiles) {
         detail::RegionCoord region;
@@ -457,8 +558,8 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
         // Skip regions that cannot overlap the selection.
         int regionMinX = region.x * BLOCKS_PER_REGION_AXIS;
         int regionMinZ = region.z * BLOCKS_PER_REGION_AXIS;
-        if (regionMinX > maxX || regionMinX + BLOCKS_PER_REGION_AXIS - 1 < minX) continue;
-        if (regionMinZ > maxZ || regionMinZ + BLOCKS_PER_REGION_AXIS - 1 < minZ) continue;
+        if (trustNames && (regionMinX > maxX || regionMinX + BLOCKS_PER_REGION_AXIS - 1 < minX)) continue;
+        if (trustNames && (regionMinZ > maxZ || regionMinZ + BLOCKS_PER_REGION_AXIS - 1 < minZ)) continue;
 
         std::ifstream stream(file, std::ios::binary);
         if (!stream) {
@@ -478,8 +579,8 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
             for (int localChunkX = 0; localChunkX < CHUNKS_PER_REGION_AXIS; localChunkX++) {
                 int chunkBlockX = regionMinX + localChunkX * SECTION_SIZE;
                 int chunkBlockZ = regionMinZ + localChunkZ * SECTION_SIZE;
-                if (chunkBlockX > maxX || chunkBlockX + SECTION_SIZE - 1 < minX) continue;
-                if (chunkBlockZ > maxZ || chunkBlockZ + SECTION_SIZE - 1 < minZ) continue;
+                if (trustNames && (chunkBlockX > maxX || chunkBlockX + SECTION_SIZE - 1 < minX)) continue;
+                if (trustNames && (chunkBlockZ > maxZ || chunkBlockZ + SECTION_SIZE - 1 < minZ)) continue;
 
                 size_t tableIndex = size_t(localChunkX + localChunkZ * CHUNKS_PER_REGION_AXIS) * 4;
                 uint32_t sectorOffset = (uint32_t(regionData[tableIndex]) << 16) |
@@ -536,6 +637,12 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
                 const nbt::Value* level = nbt::find(root.compound, "Level", nbt::TagType::Compound);
                 int32_t dataVersion = int32_t(nbt::number(root.compound, "DataVersion", 0));
                 if (level != nullptr) chunkRoot = &level->compound;
+                if (!trustNames && nbt::find(*chunkRoot, "xPos") != nullptr) {
+                    chunkBlockX = int(nbt::number(*chunkRoot, "xPos", 0)) * SECTION_SIZE;
+                    chunkBlockZ = int(nbt::number(*chunkRoot, "zPos", 0)) * SECTION_SIZE;
+                    if (chunkBlockX > maxX || chunkBlockX + SECTION_SIZE - 1 < minX) continue;
+                    if (chunkBlockZ > maxZ || chunkBlockZ + SECTION_SIZE - 1 < minZ) continue;
+                }
 
                 if (dataVersion != 0 && dataVersion < FIRST_PALETTED_DATA_VERSION) {
                     if (!reportedLegacyWorld) {
@@ -596,6 +703,7 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
                     // Resolve the section's palette once, then index it per block.
                     std::vector<projv::Color> paletteColors(palette->list.size());
                     std::vector<bool> paletteVisible(palette->list.size(), false);
+                    std::vector<uint16_t> paletteStates(palette->list.size(), 0);
                     bool anyVisible = false;
                     for (size_t entry = 0; entry < palette->list.size(); entry++) {
                         const nbt::Value& block = palette->list[entry];
@@ -605,6 +713,8 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
                         projv::Color color;
                         paletteVisible[entry] = resolver.resolve(id, color);
                         paletteColors[entry] = color;
+                        if (options.collectStates && paletteVisible[entry])
+                            paletteStates[entry] = detail::internState(world, stateIndex, id, block.compound, color);
                         anyVisible = anyVisible || paletteVisible[entry];
                     }
                     if (!anyVisible) continue;
@@ -620,6 +730,40 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
                             world.chunksFailed++;
                             continue;
                         }
+                    }
+
+                    if (options.collectStates) {
+                        // Blocks outside the selection stay 0, so they read as air to the shaped
+                        // path's face culling too -- the cut edge of a selection is drawn closed.
+                        StateSection states(indices.size(), 0);
+                        bool any = false;
+                        for (int y = 0; y < SECTION_SIZE; y++) {
+                            int blockY = sectionBaseY + y;
+                            if (blockY < options.minY || blockY > options.maxY) continue;
+                            for (int z = 0; z < SECTION_SIZE; z++) {
+                                int blockZ = chunkBlockZ + z;
+                                if (blockZ < minZ || blockZ > maxZ) continue;
+                                for (int x = 0; x < SECTION_SIZE; x++) {
+                                    int blockX = chunkBlockX + x;
+                                    if (blockX < minX || blockX > maxX) continue;
+                                    size_t cell = size_t((y * SECTION_SIZE + z) * SECTION_SIZE + x);
+                                    uint16_t index = indices[cell];
+                                    uint16_t state = index < paletteStates.size() ? paletteStates[index] : 0;
+                                    if (state == 0) { world.blocksSkipped++; continue; }
+                                    states[cell] = state;
+                                    world.stateCounts[state]++;
+                                    any = true;
+                                    boundsMin = min(boundsMin, ivec3{blockX, blockY, blockZ});
+                                    boundsMax = max(boundsMax, ivec3{blockX, blockY, blockZ});
+                                }
+                            }
+                        }
+                        if (any) {
+                            // Chunk origins are multiples of 16, so the division is exact.
+                            world.sections[sectionKey(chunkBlockX / SECTION_SIZE, sectionY,
+                                                      chunkBlockZ / SECTION_SIZE)] = std::move(states);
+                        }
+                        continue;
                     }
 
                     for (int y = 0; y < SECTION_SIZE && !world.hitVoxelLimit; y++) {
@@ -657,7 +801,7 @@ inline bool importWorld(const std::filesystem::path& worldPath, const ImportOpti
         if (world.hitVoxelLimit) break;
     }
 
-    if (world.voxels.empty()) {
+    if (world.voxels.empty() && world.sections.empty()) {
         projv::core::error("No blocks found in the selected area. Check --mc-bounds and --mc-dimension.");
         return false;
     }
