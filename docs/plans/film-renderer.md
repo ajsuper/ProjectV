@@ -233,3 +233,17 @@ little more blurring."
 **Defaults by the user (2026-11-29):** grain 0.015 (0.03 was too strong), bloom 0.3 (the slider's top). A
 **specular blur** slider scales reflect_spatial's footprint (0 none, 1 the lobe's own spread, up to 4);
 mirrors and water stay sharp.
+
+**The frame budget (2026-11-29):** 16.6 ms at 2560x1440 (the user's), which the defaults then filled
+(Quilez Security's default view 16.3 ms, Cave 15.6) and a heavier view overran. ReSTIR GI's reuse raised at
+the same time to the user's pick, 8 neighbours over 32 texels (texture reads, no rays: nearly free).
+
+- **The candidates traced in a pass of their own at ¼ × ¼** (`gi_candidate`), one render texel of each 2x2
+  block a frame. Inside `gi_sample` the tracing code held the whole pass to few pixels in flight: a quarter
+  of the texels tracing cost 2.8 ms, a sixteenth 1.5, none 0.14 -- the count hardly mattered. Now 0.8-1.0 ms
+  plus 0.28 for `gi_sample`.
+- The probes trace 4 rays a frame over 32 frames (8 over 16): 0.3 ms.
+- The camera's sun ray is coarse past 64 voxels (`CAMERA_SHADOW_LOD_VOXELS`): about 0.3 ms.
+- Tried and dropped: tracing candidates in whole 8x8 tiles (no gain: the same cause), a 512-voxel cap on the
+  bounce's sun ray (no gain), checking a borrowed sky sample half as far (0.1 ms; not worth a leak).
+- Now 14.2 ms (Quilez Security) and 13.8 (Cave) at 2560x1440; the images unchanged.

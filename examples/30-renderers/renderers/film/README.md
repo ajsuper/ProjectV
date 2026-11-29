@@ -16,9 +16,10 @@ The sky's three passes are its own.
 |---|---|---|---|
 | 1 | `gbuffer` | ½ × ½ | Camera ray and one sun shadow ray (restir-pt's): the hit, its material, the sun's visibility and blocker distance, the face and rotation for the reconstruction, motion vectors |
 | 1b | `normal_blur` | ½ × ½ | The shading normal: outside voxel edges bevelled, water's waves (restir-pt's) |
-| 1c | `sky_probes` | ⅛ of that | **Far sky occlusion.** A probe per 8×8 render texels, at the surface at the tile's centre: 8 rays a frame over its hemisphere from 64 finest voxels out to 512 (past what the per-texel rays reach), coarse past 16. Their visibility kept as L1 spherical harmonics, 16 frames, on the same surface |
-| 2 | `gi_sample` | ½ × ½ | **ReSTIR GI**, a candidate and temporal reuse. The candidate, on a checkerboard: one cosine-weighted ray up to 64 finest voxels, coarse past 16. A miss brings the sky's radiance in that direction, times the probes' far visibility that way (a roof past 64 voxels); a hit its emission and the **ground bounce** -- its albedo under the sun through a shadow ray from the hit. One bounce, never more. Then last frame's reservoir on this surface (M at most 20; 4 while the sun moves) |
-| 2b | `gi_spatial` | ½ × ½ | Spatial reuse: 4 neighbours in a 16-texel disc on this plane, a hit reconnected with its Jacobian; the sample chosen, if borrowed, checked by one visibility ray. Resolved to the sky's light (L cos / π W) |
+| 1c | `sky_probes` | ⅛ of that | **Far sky occlusion.** A probe per 8×8 render texels, at the surface at the tile's centre: 4 rays a frame over its hemisphere from 64 finest voxels out to 512 (past what the per-texel rays reach), coarse past 16. Their visibility kept as L1 spherical harmonics, 32 frames, on the same surface |
+| 2 | `gi_candidate` | ¼ × ¼ | **ReSTIR GI's candidates**, one render texel of each 2×2 block a frame (each in turn). Its own small pass: inside `gi_sample` the tracing code slowed the whole pass however few texels traced. One cosine-weighted ray up to 64 finest voxels, coarse past 16. A miss brings the sky's radiance in that direction, times the probes' far visibility that way (a roof past 64 voxels); a hit its emission and the **ground bounce** -- its albedo under the sun through a shadow ray from the hit. One bounce, never more |
+| 2b | `gi_sample` | ½ × ½ | The texel whose turn it is takes its candidate in; then last frame's reservoir on this surface (M at most 20; 4 while the sun moves) |
+| 2c | `gi_spatial` | ½ × ½ | Spatial reuse: 8 neighbours in a 32-texel disc on this plane, a hit reconnected with its Jacobian; the sample chosen, if borrowed, checked by one visibility ray. Resolved to the sky's light (L cos / π W) |
 | 3 | `sky_accumulate` | ½ × ½ | That, averaged on the surface: reprojected by the motion vectors, kept where the history's point is on this texel's plane, 32 frames (8 while the sun moves; none after it jumps). The history is last frame's **first filter level** (SVGF's feedback), so a texel settles in a few frames |
 | 4 | `sky_filter1..4` | ½ × ½ | Four à-trous steps (strides 1, 2, 4, 8) of a 5×5 B3 spline, stopped at normal and plane changes; a young history leans on its neighbours, and the two wide levels apply in full to it, 60% to a settled one |
 | 5 | `ssao` | ½ × ½ | **Contact AO**: restir-pt's, its scales at 2 and 8 finest voxels, no far scale (the traced sky is the large-scale occlusion) |
@@ -51,6 +52,20 @@ The sky's three passes are its own.
 Edge softness (the reconstruction's pixel) is 1.6 px. All of it is skipped by the views (G) other than the image.
 
 ## Cost
+
+**The budget: 16.6 ms at 2560x1440** (60 fps; the user's). `GALLERY_SIZE=2560x1440 --bench`, RTX 3070:
+
+| | Quilez Security (dusk, the default view) | Cave |
+|---|---:|---:|
+| `gbuffer` (the camera's sun coarse past 64 voxels) | 3.11 | 3.29 |
+| `sky_probes` | 0.66 | 0.40 |
+| `gi_candidate` + `gi_sample` | 0.78 + 0.28 | 0.98 + 0.27 |
+| `gi_spatial` (8 neighbours, the visibility ray) | 1.43 | 2.10 |
+| `reflect` (Quilez: the sea is a mirror) | 1.11 | 0.05 |
+| `reconstruct` | 1.81 | 1.79 |
+| **frame** | **14.2** (16.3 before the cuts) | **13.8** (15.6) |
+
+Earlier, at 1920x1080:
 
 `GALLERY_SIZE=1920x1080 --bench` on Cave (dense foliage, the slowest scene to trace through), RTX 3070:
 

@@ -43,13 +43,16 @@ namespace film {
     // ReSTIR GI on the sky's light (D10; gi_sample, gi_spatial): a reservoir's M at most (its age, in
     // candidates), the neighbours the spatial reuse draws and the disc it draws them from, in render texels.
     constexpr float RESTIR_M_CAP = 20.0f;
-    constexpr int   RESTIR_NEIGHBOURS = 4;
-    constexpr float RESTIR_RADIUS = 16.0f;
+    constexpr int   RESTIR_NEIGHBOURS = 8;
+    constexpr float RESTIR_RADIUS = 32.0f;
     // The sky probes (D11; sky_probes): how far past the near rays they look, in the finest voxels, and the
     // frames their far visibility is averaged over.
     constexpr float FAR_REACH_VOXELS = 512.0f;
     constexpr float SPECULAR_BLUR = 1.0f;            // the glossy reflection's spread, times the lobe's own
-    constexpr float PROBE_HISTORY = 16.0f;
+    // The camera hit's sun ray is traced coarse past this many finest voxels (gbuffer; film_trace.sc's
+    // filmPreset.z): far penumbrae are wide and soft anyway, and the exact march cost most of the G-buffer.
+    constexpr float CAMERA_SHADOW_LOD_VOXELS = 64.0f;
+    constexpr float PROBE_HISTORY = 32.0f;
     // The film chain (D7; display.frag), in its order. Lens: the barrel distortion (the corners' extra
     // magnification) and the chromatic aberration at the corners, pixels at 1080 lines. The film's scatter:
     // halation (its glow against the highlight's own brightness) and the bloom's share. The vignette. The
@@ -203,7 +206,7 @@ namespace film {
         setUniformToValue(renderer, "frameCount", frameCount);
         set("filmDenoise", vec4{0.0f, 0.0f, float(s.view), 0.0f});
         set("filmJitter", vec4{0.0f, 0.0f, 2.0f, frame.first ? 1.0f : 0.0f});   // z: the shafts' stride
-        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, std::max(s.specularBlur, 0.0f), 0.0f, 0.0f});
+        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, std::max(s.specularBlur, 0.0f), CAMERA_SHADOW_LOD_VOXELS, 0.0f});
         set("filmUpscale", vec4{0.0f, 0.0f, 0.0f, 0.0f});
 
         // TAA: a 16-phase Halton sequence over each render texel (restir_pt.h's).

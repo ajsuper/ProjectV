@@ -29,7 +29,7 @@ SAMPLER2D(gNormal, 4);
 SAMPLER2D(gMotion, 5);
 #include "sky_probe.sc"
 
-#define FILM_PROBE_RAYS 8
+#define FILM_PROBE_RAYS 4   // a frame; averaged over filmProbes.z (32) frames: the far sky changes slowly
 
 void main() {
     ivec2 probe = ivec2(gl_FragCoord.xy);
