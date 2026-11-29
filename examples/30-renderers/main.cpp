@@ -825,11 +825,21 @@ static projv::Scene buildLightRoom() {
         return wood[(base + (grain == 0 ? 1u : 0u)) % 3u];
     };
 
-    // The yard.
+    // The yard, with nothing under the buildings: a room's floor is level with it, and two surfaces in one plane
+    // are a tie the scene walk gives to whichever chunk's box the ray enters first -- the yard's from outside, so
+    // every floor showed asphalt until the camera stood in its room.
+    auto underBuilding = [&](int x, int z) {
+        for (const auto& o : LIGHT_ROOM_ORIGINS) {
+            const int x0 = int(o[0] / ROOM_VOXEL), z0 = int(o[1] / ROOM_VOXEL);
+            if (x >= x0 && x < x0 + N && z >= z0 && z < z0 + N) return true;
+        }
+        return false;
+    };
     addChunk(0, 256, ROOM_VOXEL, projv::core::vec3(0.0f), [&](projv::VoxelBrickMap& map) {
         for (int z = 0; z < 248; ++z)
             for (int x = 0; x < 248; ++x)
-                for (int y = 0; y < 2; ++y) projv::utils::brickMapSetVoxel(map, x, y, z, asphalt);
+                if (!underBuilding(x, z))
+                    for (int y = 0; y < 2; ++y) projv::utils::brickMapSetVoxel(map, x, y, z, asphalt);
     });
 
     // A room: its own floor, walls and (unless open) roof, then what makes it the room it is.

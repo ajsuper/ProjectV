@@ -41,7 +41,11 @@ SAMPLER2D(gSoftNormal, 7);
 
 #define SOFT_SEARCH_TAPS 16
 #define SOFT_FILTER_TAPS 32
-#define SOFT_MAX_RADIUS 16.0   // render texels' widths at this distance: the widest half-penumbra, and how far step 1 looks
+// Render texels' widths at this distance: the widest half-penumbra, and how far step 1 looks. A cost cap that
+// must rarely bind: it is in texels, so it binds near the camera, where it clipped a penumbra to a hard edge
+// that the same shadow seen from further off kept whole (16: a 20 cm half-penumbra, 5 m from its blocker, was
+// cut to 15 cm seen from 5 m). The taps are as many however wide the disc; only their reads spread out.
+#define SOFT_MAX_RADIUS 48.0
 
 // The i-th of n points of a golden-angle spiral filling the unit disc, turned by `turn`.
 vec2 softDisc(int i, int n, float turn) {

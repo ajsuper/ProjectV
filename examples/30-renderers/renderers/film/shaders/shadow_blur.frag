@@ -25,7 +25,7 @@ SAMPLER2D(gPos, 2);
 SAMPLER2D(gNormal, 3);
 
 #define FILM_SHADOW_BLUR      0.6    // of the penumbra's half-width
-#define FILM_SHADOW_BLUR_MAX  8.0    // render texels
+#define FILM_SHADOW_BLUR_MAX  24.0   // render texels; as shadow_soft's cap, it must rarely bind (near the camera)
 #define FILM_SHADOW_BLUR_TAPS 16
 
 void main() {
