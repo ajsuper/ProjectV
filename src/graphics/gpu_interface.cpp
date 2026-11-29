@@ -51,6 +51,14 @@ namespace projv::graphics {
         // Never size below this, even if the driver reports an implausibly small budget.
         constexpr uint64_t kVramFloorBytes = 256ull << 20;
 
+        // A first build (createTexturesForScene) takes no more of the budget than the scene holds times
+        // this, and no less than kVramFloorBytes between the two textures; growDataTextures repacks into
+        // the whole budget when an upload no longer fits. Sized from the budget alone, a scene of 200 MB
+        // took 3.2 GB of an 8 GB card -- and an empty one the same -- so a program that builds a second
+        // scene's textures beside the first's (the island demo entering a world: bgfx frees a texture
+        // frames after its destroy) overflowed VRAM: a five-second frame and a lost device.
+        constexpr uint64_t kFirstBuildHeadroom = 4;
+
         // HARD per-texture ceiling, independent of how much VRAM exists.
         //
         // bimg::imageGetSize accumulates a texture's byte size into a uint32 and bgfx exposes it as
@@ -1707,12 +1715,24 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // grows. At first-build time bgfx cannot report GPU memory yet (no frame submitted), so this
         // lands on the fallback; the first growDataTextures re-queries and repacks into the real
         // budget. The shader's texelFetch needs a power-of-2 width, which fitDataDims guarantees.
+        // ...but no more of it than the scene needs, with room to grow (kFirstBuildHeadroom).
         uint32_t maxSz = maxTexSize();
         uint64_t budget = dataTextureBudget(gpuData);
-        uint32_t geomCap = fitDataDims(uint64_t(double(budget) * kGeomByteShare), 16u,
-                                       gpuData.tree64Width, gpuData.tree64Height, maxSz);
-        uint32_t matCap = fitDataDims(uint64_t(double(budget) * (1.0 - kGeomByteShare)), 4u,
-                                      gpuData.materialIDWidth, gpuData.materialIDHeight, maxSz);
+        const uint64_t geomBytes = std::min(uint64_t(double(budget) * kGeomByteShare),
+                                            std::max(uint64_t(geomUsedPadded) * 16u * kFirstBuildHeadroom,
+                                                     uint64_t(double(kVramFloorBytes) * kGeomByteShare)));
+        const uint64_t matBytes = std::min(uint64_t(double(budget) * (1.0 - kGeomByteShare)),
+                                           std::max(uint64_t(matUsedPadded) * 4u * kFirstBuildHeadroom,
+                                                    uint64_t(double(kVramFloorBytes) * (1.0 - kGeomByteShare))));
+        uint32_t geomCap = fitDataDims(geomBytes, 16u, gpuData.tree64Width, gpuData.tree64Height, maxSz);
+        uint32_t matCap = fitDataDims(matBytes, 4u, gpuData.materialIDWidth, gpuData.materialIDHeight, maxSz);
+        // fitDataDims rounds rows down: never below what the scene holds (a row more), within the budget.
+        if (geomCap < geomUsedPadded)
+            geomCap = fitDataDims(std::min(uint64_t(double(budget) * kGeomByteShare), (uint64_t(geomUsedPadded) + gpuData.tree64Width) * 16u),
+                                  16u, gpuData.tree64Width, gpuData.tree64Height, maxSz);
+        if (matCap < matUsedPadded)
+            matCap = fitDataDims(std::min(uint64_t(double(budget) * (1.0 - kGeomByteShare)), (uint64_t(matUsedPadded) + gpuData.materialIDWidth) * 4u),
+                                 4u, gpuData.materialIDWidth, gpuData.materialIDHeight, maxSz);
         if (bgfx::isValid(gpuData.tree64Texture)) bgfx::destroy(gpuData.tree64Texture);
         if (bgfx::isValid(gpuData.materialIDTexture)) bgfx::destroy(gpuData.materialIDTexture);
         gpuData.tree64Texture = createDataTexture(gpuData.tree64Width, gpuData.tree64Height, tree64Texels);
