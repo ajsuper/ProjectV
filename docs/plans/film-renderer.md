@@ -321,7 +321,28 @@ pixel and per frame again (16, Gaussian-weighted; the image's resolve smooths th
 history): the fixed pattern stamped blocky copies. The mall interior at 2560x1440: 16.3 ms (15.5),
 shadow_soft 0.83 and reflect_spatial 0.45 ms.
 
-**Open: emitter overflow (2026-11-29).** The shaped Islam temple (`~/Documents/3DModels/IslamTemple-shaped`, a
-resource pack's emission maps at 16 voxels a block) has more than 262144 exposed emissive voxels: the list
-fills its texture and stops, so the lamps scanned after that are not in the DI. D13's fallback is the fix:
-merge a brick's emissive voxels of one palette entry into one light (4x4x4, its exposed area summed).
+**Emitters merged by brick, and what the list costs (2026-11-29).** The shaped Islam temple overflowed the list
+(over 262144 exposed emissive voxels: a resource pack's emission maps at 16 voxels a block), losing whatever
+was scanned after. Now a light is a 4x4x4 brick's exposed emissive voxels of one palette entry: their centroid,
+and their exposed faces counted per axis direction, so its projected area towards any point is theirs (three
+texels a light; the texture 1536 x 512, still 262144 lights). Measured, 2560x1440:
+
+| | Islam temple | Evertides Mall | Quilez Security | Lee Chemicals |
+|---|---:|---:|---:|---:|
+| emissive voxels -> lights | 418862 -> 89433 | 6409 -> 1178 | 3187 -> 629 | 179 -> 104 |
+| scan on load (was) | 470 ms (1653) | 29 ms (764) | 46 ms (645) | 27 ms (2201) |
+| assembly, every rebuild (was) | 1.8 ms (2.3) | 0.9 ms (3.2) | 0.6 ms (2.1) | 0.7 ms (2.7) |
+| list / upload | 4.2 MB, 1.3 ms | 56 KB | 30 KB | 5 KB |
+| DI on the GPU, default view | +1.0 ms | +1.6 ms | | |
+
+- **The scan** walked every voxel of every blob whose component's palette had an emitter -- most of which hold
+  none (Lee Chemicals: 6790 blobs, 179 emissive voxels). It now reads the table's material bytes first and skips
+  a blob with no emissive slot: 3 to 80 times faster. It runs once on load; a break rescans only its blob.
+- **The assembly** (placing every light, the alias table) runs on every rebuild -- every break; slot powers are
+  now worked out once a component instead of once a chunk. Forced every frame (`FILM_EMITTER_REBUILD=1`) it
+  did not move the frame time (temple 12.73 ms against 12.65; the mall 9.94 against 10.09): it overlaps the GPU.
+- **The GPU's cost does not grow with the count**: a light is drawn through the alias table in two reads, so the
+  temple's 89433 cost +1.0 ms and the mall's 1178 +1.6 -- the candidates' evaluation and the shadow ray.
+- **Memory**: the texture is a fixed 12 MB (1536 x 512 RGBA32F); only the filled rows are uploaded.
+- The merged lights gave the mall's lamp view the same image (mean 81.2 against 81.7 per voxel).
+

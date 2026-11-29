@@ -83,7 +83,7 @@
         {"texID": 39, "name": "cand0", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 0.25, "origin": "CreateNew"},
         {"texID": 40, "name": "cand1", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 0.25, "origin": "CreateNew"},
         {"texID": 41, "name": "cand2", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 0.25, "origin": "CreateNew"},
-        {"texID": 42, "name": "emitters", "format": "RGBA32_FLOAT", "sizeMode": "fixed", "resX": 1024, "resY": 512, "origin": "CPUBuffer"},
+        {"texID": 42, "name": "emitters", "format": "RGBA32_FLOAT", "sizeMode": "fixed", "resX": 1536, "resY": 512, "origin": "CPUBuffer"},
         {"texID": 43, "name": "diRes", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 0.25, "origin": "CreateNew"},
         {"texID": 44, "name": "diFinal", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 0.25, "origin": "CreateNew"},
         {"texID": 45, "name": "diFinalPos", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 0.25, "origin": "CreateNew"},

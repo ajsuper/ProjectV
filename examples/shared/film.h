@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -253,12 +254,18 @@ namespace film {
         if ((rebuilt || uploadedTo != renderer.get()) && emitters.count > 0) {
             auto handle = renderer->resources.textures.textureHandles.find(42);
             if (handle != renderer->resources.textures.textureHandles.end() && bgfx::isValid(handle->second)) {
-                const uint32_t rows = (emitters.count * 2 + EMITTER_TEXTURE_WIDTH - 1) / EMITTER_TEXTURE_WIDTH;
+                // Only the rows the lights fill; the texture is EMITTER_TEXTURE_WIDTH x HEIGHT whatever the count.
+                const auto u0 = std::chrono::steady_clock::now();
+                const uint32_t rows = (emitters.count * EMITTER_TEXELS + EMITTER_TEXTURE_WIDTH - 1) / EMITTER_TEXTURE_WIDTH;
                 std::vector<float> sent = emitters.texels;
                 sent.resize(size_t(rows) * EMITTER_TEXTURE_WIDTH * 4, 0.0f);
                 bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, uint16_t(EMITTER_TEXTURE_WIDTH), uint16_t(rows),
                                       bgfx::copy(sent.data(), uint32_t(sent.size() * sizeof(float))));
                 uploadedTo = renderer.get();
+                static uint32_t uploads = 0;
+                if ((uploads++ % 120) == 0)
+                    projv::core::info("film: emitter upload {} rows ({} KB) queued in {:.2f} ms", rows, sent.size() * 4 / 1024,
+                                      std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - u0).count());
             }
         }
         set("filmLights", vec4{s.emitters && uploadedTo == renderer.get() ? float(emitters.count) : 0.0f, emitters.totalPower,
