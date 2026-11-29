@@ -1,8 +1,8 @@
 $input v_color0
 $input v_texcoord0
 
-// reflect_spatial.frag -- render resolution, after reflect.frag: the glossy reflection's one ray a texel,
-// shared with the neighbours whose rays the lobe could have sent. (Stochastic screen-space reflections'
+// reflect_spatial.frag -- render resolution, after reflect.frag: the glossy reflection's one mirror ray a texel,
+// blurred over the neighbours whose rays the lobe could have sent -- the lobe's blur, in screen space. (Stochastic screen-space reflections'
 // resolve, Stachowiak 2015, without the BRDF-ratio weights: a lobe's rays are alike enough across one
 // surface that an even average is close, and it is what keeps a grazing glossy floor from sparkling.)
 //
@@ -12,8 +12,8 @@ $input v_texcoord0
 // up to FILM_REFLECT_RADIUS. A sharp lobe or a near reflection keeps a small one and stays sharp; a rough
 // lobe reflecting the far distance (the sky) takes the widest.
 //
-// FILM_REFLECT_TAPS taps on a Vogel disc, turned per pixel and per frame (reflect_temporal.frag averages
-// the turns), each counted when it is the same surface -- face normal, plane, glossiness within 0.1 -- and
+// FILM_REFLECT_TAPS taps on a Vogel disc, the same for every pixel and every frame (nothing averages a
+// turning pattern: there is no history after this, so the reflection does not lag), each counted when it is the same surface -- face normal, plane, glossiness within 0.1 -- and
 // weighted 1 / (1 + luminance) (Karis): a lone bright ray (the sun's disc through a rough lobe) is spread,
 // not stamped as a blotch. Mirrors and water pass through: their one ray is exact.
 //
@@ -57,7 +57,7 @@ void main() {
     float total = wc;
     if (radius >= 1.0) {
         ivec2 size = ivec2(passTargetRes.xy);
-        float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p)) + frameCount.x * 0.618034);
+        float turn = 0.0;   // fixed: with no history after it, a pattern turned per pixel or per frame would show
         for (int i = 0; i < FILM_REFLECT_TAPS; i++) {
             // Vogel's disc: even coverage for any count, the golden angle apart.
             float r = radius * sqrt((float(i) + 0.5) / float(FILM_REFLECT_TAPS));

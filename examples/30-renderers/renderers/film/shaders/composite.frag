@@ -13,7 +13,7 @@ $input v_texcoord0
 // the indirect light.
 //
 // Inputs, each bound by itself (resourceTexturesIDs): 0 skyFinal (sky_filter2), 1 skyAccPos (w: the
-// bounce's share), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect, 6 reflection (reflect.frag).
+// bounce's share), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect, 6 reflectSpatial (reflect.frag, blurred by reflect_spatial).
 // Outputs: litDirect, litIndirect.
 
 #include <bgfx_shader.sh>

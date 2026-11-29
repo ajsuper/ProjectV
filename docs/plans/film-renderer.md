@@ -299,3 +299,15 @@ the same time to the user's pick, 8 neighbours over 32 texels (texture reads, no
   at a quarter resolution than at half (the frame's mean the same; the auto-exposure follows the light) -- not
   yet checked against pt-reference.
 - Not done (D13): emitter light bouncing on, and emitters in off-screen reflections.
+
+**Specular, after F6 (2026-11-29).** The user: "a way to add a little bit of specular to all materials", and
+"the specular seems temporally laggy ... I can clearly see it being reprojected."
+
+- **Base glossiness** (`BASE_GLOSS` 0.25; the panel's slider): the G-buffer raises every non-water material to
+  at least this glossy, so the sun's highlight, the sky's sheen and (from 0.3) the screen's reflections all
+  see it. Under 0.3 by default: no screen-space reflections, so it costs nothing.
+- **No reflection history.** Glossy surfaces drew a GGX lobe sample turned each frame, which reflect_temporal
+  averaged over up to 32 frames on the surface -- and the surface is not what a reflection moves with, so it
+  trailed. Now every surface reflects the mirror direction, and reflect_spatial (a fixed pattern) blurs it
+  as far as the lobe spreads it; reflect_temporal is gone. The material room's glossy floor 10 frames after a
+  sidestep is as clean as at rest; the mall interior 15.5 ms (16.4).

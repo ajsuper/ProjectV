@@ -51,6 +51,10 @@ namespace film {
     constexpr float FAR_REACH_VOXELS = 512.0f;
     constexpr float SPECULAR_BLUR = 1.0f;            // the glossy reflection's spread, times the lobe's own
     constexpr int   DI_CANDIDATES = 8;               // emitters drawn a texel a frame (di_sample; D13)
+    // Every material's least glossiness: a little specular everywhere -- the sun's highlight and the sky's
+    // sheen. Under reflect.frag's 0.3, so it adds no screen-space reflections (from 0.3 every texel reflects,
+    // and pays for it).
+    constexpr float BASE_GLOSS = 0.25f;
     // The camera hit's sun ray is traced coarse past this many finest voxels (gbuffer; film_trace.sc's
     // filmPreset.z): far penumbrae are wide and soft anyway, and the exact march cost most of the G-buffer.
     constexpr float CAMERA_SHADOW_LOD_VOXELS = 64.0f;
@@ -101,6 +105,7 @@ namespace film {
         bool  specular = true;                // screen-space specular (D12); off: the sky as a rough reflection
         float specularBlur = SPECULAR_BLUR;   // how far a glossy reflection is spread (reflect_spatial): 1 the lobe's own
         bool  emitters = true;                // ReSTIR DI on the emissive voxels (D13); off: the sky rays find them
+        float baseGloss = BASE_GLOSS;         // every material's least glossiness (gbuffer.frag)
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
@@ -209,7 +214,8 @@ namespace film {
         setUniformToValue(renderer, "frameCount", frameCount);
         set("filmDenoise", vec4{0.0f, 0.0f, float(s.view), 0.0f});
         set("filmJitter", vec4{0.0f, 0.0f, 2.0f, frame.first ? 1.0f : 0.0f});   // z: the shafts' stride
-        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, std::max(s.specularBlur, 0.0f), CAMERA_SHADOW_LOD_VOXELS, 0.0f});
+        set("filmPreset", vec4{s.specular ? 1.0f : 0.0f, std::max(s.specularBlur, 0.0f), CAMERA_SHADOW_LOD_VOXELS,
+                               std::clamp(s.baseGloss, 0.0f, 0.95f)});
         set("filmUpscale", vec4{0.0f, 0.0f, 0.0f, 0.0f});
 
         // TAA: a 16-phase Halton sequence over each render texel (restir_pt.h's).

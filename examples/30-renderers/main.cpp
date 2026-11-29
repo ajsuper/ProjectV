@@ -914,6 +914,8 @@ static void filmSettings(Gallery&) {
     ImGui::BeginDisabled(!f.probes);
     ImGui::SliderFloat("far reach", &f.farReach, 64.0f, 2048.0f, "%.0f voxels");
     ImGui::EndDisabled();
+    ImGui::SliderFloat("base glossiness", &f.baseGloss, 0.0f, 0.8f, "%.2f");
+    ImGui::SetItemTooltip("Every material at least this glossy: a little specular everywhere. From 0.30 every\nsurface also reflects the screen (and costs more)");
     ImGui::Checkbox("screen-space specular", &f.specular);
     ImGui::BeginDisabled(!f.specular);
     ImGui::SliderFloat("specular blur", &f.specularBlur, 0.0f, 4.0f, "%.2f");

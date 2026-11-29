@@ -3,9 +3,9 @@ $input v_texcoord0
 
 // reflect.frag -- pass 5d, render resolution: specular reflections from the screen (plan D12).
 //
-// For surfaces of glossiness FILM_SSR_FROM and up: the reflected ray -- about a half vector drawn from the
-// surface's own GGX lobe, turned each frame, so the image's resolve averages it into the lobe's blur; about
-// the shading normal itself on mirrors and water -- marched through the screen (restir-pt's march, its
+// For surfaces of glossiness FILM_SSR_FROM and up: the reflected ray -- the mirror direction about the shading
+// normal, on every surface; a glossy lobe's blur is reflect_spatial's, in screen space, with no history --
+// marched through the screen (restir-pt's march, its
 // performance preset's): FILM_SSR_STEPS steps, each FILM_SSR_GROWTH times the last. Where it goes behind what
 // the screen shows, by less than a step, it found that: last frame's image there (resolved, through last
 // frame's camera), faded towards the screen's edge.
@@ -18,8 +18,8 @@ $input v_texcoord0
 //
 // Outputs: reflection -- rgb the specular light, the lobe's directional albedo applied; a how far it replaces
 // the composite's sky specular (rising over FILM_SSR_FROM .. + 0.15). reflectHit -- x how far the reflected
-// point is (1e4: the sky), for reflect_spatial's footprint. reflect_spatial and reflect_temporal (restir-pt's,
-// copied) then share a glossy lobe's one ray with its neighbours and average it over frames.
+// point is (1e4: the sky), for reflect_spatial's footprint, which blurs a glossy surface's reflection as far as
+// its lobe spreads it. Nothing is kept from frame to frame: the reflection moves with what it reflects.
 //
 // Inputs: 0 gPos, 1 gNormal, 2 gAlbedo, 3 gDirect, 4 gSoftNormal, 5 resolved (last frame's image), 6 skyFinal
 // (sky_filter2), 7 probeSH, 8 probePos.
@@ -106,12 +106,9 @@ void main() {
     vec3 V = normalize(pjvViewPosition() - P);
     vec3 R = reflect(-V, N);
     bool mirror = water || material.x >= FILM_MIRROR_GLOSSINESS;
-    if (!mirror) {
-        float u1 = fract(pjvInterleavedGradientNoise(vec2(p)) + frameCount.x * 0.618034);
-        float u2 = fract(pjvInterleavedGradientNoise(vec2(p.y, p.x) + 17.0) + frameCount.x * 0.7548777);
-        vec3 Rg = reflect(-V, pjvSampleGgxHalf(N, pjvBsdfAlpha(material.x), u1, u2));
-        if (dot(Rg, N) > 0.0) R = Rg;   // a half vector that sends it under the surface: the mirror direction
-    }
+    // Always the mirror direction: a glossy lobe's blur is reflect_spatial's, in screen space. (A lobe sample
+    // turned each frame needed a history to average it, and the history followed the surface, not what it
+    // reflects: the reflection trailed visibly whenever the camera moved.)
     if (dot(R, face) < 0.0) R = R - 2.0 * dot(R, face) * face;   // folded back out of the face
     vec3 origin = P + face * filmSettings.y;
 

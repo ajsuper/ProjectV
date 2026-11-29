@@ -112,6 +112,9 @@ void main() {
             float glossiness = hit.glossiness;
             float metallic = hit.metallic;
             if (!water && hit.transparency <= 0.0) filmWetGround(position.xyz, normal, 20.0 * filmSettings.y, albedo, glossiness, metallic);
+            // Every material at least filmPreset.w glossy (the panel's base glossiness): a little specular
+            // everywhere -- the sun's highlight, the sky's sheen, and from 0.3 the screen's reflections.
+            if (!water) glossiness = max(glossiness, filmPreset.w);
             material = filmPackMaterial(glossiness, metallic) + (water ? FILM_WATER_BIT : 0.0);
             face = hit.face;
             rotation = hit.rotation;
