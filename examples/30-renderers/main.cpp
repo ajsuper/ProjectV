@@ -312,7 +312,7 @@ static void uploadRestirUniforms(std::shared_ptr<projv::ConstructedRenderer> ren
 
 // The film renderer's settings: film::Settings (examples/shared/film.h, where its uniforms are worked out).
 // FILM_VIEW the view; FILM_SKY=0 the open sky (no traced occlusion); FILM_BOUNCE=0 no ground bounce;
-// FILM_CONTACT=0 no contact AO; FILM_SOFT=0 a hard sun; FILM_POST=0 no post.
+// FILM_CONTACT=0 no contact AO; FILM_SOFT=0 a hard sun; FILM_POST=0 no post; FILM_FRAMEGEN=1 frame generation.
 static film::Settings g_film;
 static bool g_filmRestart = false;
 
@@ -337,6 +337,7 @@ static void readFilmEnvironment() {
     flag("FILM_PRINT", g_film.post.print);
     flag("FILM_GRAIN", g_film.post.grain);
     flag("FILM_DOF", g_film.post.dof);
+    flag("FILM_FRAMEGEN", g_film.frameGen);   // frame generation (docs/plans/frame-generation.md)
     if (const char* v = std::getenv("FILM_BOUNCE")) g_film.groundBounce = std::atoi(v) != 0 ? film::GROUND_BOUNCE : 0.0f;
     if (const char* v = std::getenv("FILM_CONTACT")) g_film.contactAO = std::atoi(v) != 0 ? film::CONTACT_AO : 0.0f;
 }
@@ -1171,6 +1172,9 @@ static void filmSettings(Gallery&) {
     static const char* views[film::VIEWS] = {"the image", "sky light", "direct light", "contact AO",
                                              "sky before albedo", "ground bounce share", "light shafts"};
     ImGui::Combo("view", &f.view, views, film::VIEWS);
+    ImGui::Checkbox("frame generation", &f.frameGen);
+    ImGui::SetItemTooltip("Every other frame the last real one warped to the camera's pose now (a prototype; "
+                          "docs/plans/frame-generation.md). Turns vsync on");
 
     ImGui::SeparatorText("Light");
     ImGui::Checkbox("soft sun", &f.softShadow);
@@ -1574,10 +1578,30 @@ void render(projv::Application& app) {
     cameraMoved = cameraMoved || sunMoved || gallery.switched || gallery.restart;
     gallery.restart = false;
 
+    // Frame generation (film's; docs/plans/frame-generation.md): every other frame is the last real one warped to
+    // the camera's pose now, by two passes of film's alone. The renderer counts real frames only, and a real frame
+    // is told of every move since the last one -- the generated frames' too.
+    const bool frameGen = gallery.registry[gallery.active].id == "film" && g_film.frameGen && g_film.view == 0;
+    renderInstance.setVsync(frameGen);
+    static bool generatedTurn = false, movedSinceReal = false, sunSinceReal = false;
+    static int realFrames = 0;
+    const bool generate = frameGen && generatedTurn && !gallery.switched;
+    generatedTurn = frameGen && !generate;
+    if (generate) {
+        movedSinceReal = movedSinceReal || cameraMoved;
+        sunSinceReal = sunSinceReal || sunMoved;
+    } else {
+        cameraMoved = cameraMoved || movedSinceReal;
+        sunMoved = sunMoved || sunSinceReal;
+        movedSinceReal = sunSinceReal = false;
+        realFrames++;
+    }
+    const int rendererFrame = frameGen ? realFrames : int(app.frameCount);
+
     // Track the frame the camera last moved on so the shader can reset accumulation.
     static int frameCameraLastMovedOn = 0;
-    if (cameraMoved) frameCameraLastMovedOn = app.frameCount;
-    gallery.stillFrames = app.frameCount - frameCameraLastMovedOn;
+    if (cameraMoved && !generate) frameCameraLastMovedOn = rendererFrame;
+    gallery.stillFrames = rendererFrame - frameCameraLastMovedOn;
 
     FrameContext ctx;
     ctx.cameraPosition         = cameraPosition;
@@ -1585,7 +1609,7 @@ void render(projv::Application& app) {
     ctx.cameraMoved            = cameraMoved;
     ctx.sunMoved               = sunMoved;
     ctx.switched               = gallery.switched;
-    ctx.frameCount             = app.frameCount;
+    ctx.frameCount             = rendererFrame;
     ctx.frameCameraLastMovedOn = frameCameraLastMovedOn;
     ctx.windowResolution       = renderInstance.getWindowResolution();
     ctx.sunDirection           = sunDirection;
@@ -1595,21 +1619,47 @@ void render(projv::Application& app) {
 
     // The active renderer as of now: the switch hook above may have changed it this frame.
     const RendererModule& selectedRenderer = gallery.registry[gallery.active];
-    selectedRenderer.uploadUniforms(renderInstance.getActiveRenderer(), ctx);
-    gallery.switched = false;
+    // The real frames' camera poses and times: the generated frame's share of an interval, and the pose before
+    // the last real frame (what its motion vectors' camera part is measured from).
+    static std::chrono::steady_clock::time_point realAt = std::chrono::steady_clock::now();
+    static float realInterval = 0.0f;
+    static projv::core::vec3 realPosition{0.0f}, realDirection{0.0f, 0.0f, 1.0f};
+    static projv::core::vec3 beforePosition{0.0f}, beforeDirection{0.0f, 0.0f, 1.0f};
+    static int realPoses = 0;
+    if (generate) {
+        const auto renderer = renderInstance.getActiveRenderer();
+        const float since = std::chrono::duration<float>(std::chrono::steady_clock::now() - realAt).count();
+        const float share = realInterval > 0.0f ? since / realInterval : 0.5f;
+        const film::Generated saved = film::beginGenerated(renderer, cameraPosition, cameraDirection, share, realPoses >= 2,
+                                                           beforePosition, beforeDirection);
+        projv::graphics::renderConstructedRenderer(renderInstance, renderer, &gpuData);
+        film::endGenerated(renderer, saved);
+    } else {
+        selectedRenderer.uploadUniforms(renderInstance.getActiveRenderer(), ctx);
+        gallery.switched = false;
 
-    // The light room's lamps move every frame: their new poses go to the GPU before the frame is drawn.
-    if (g_scenePath == "light-room/" || g_scenePath == "lighting-test/") {
-        static const auto start = std::chrono::steady_clock::now();
-        projv::Scene& scene = app.world.ctx().get<projv::Scene>();
-        updateLightRoom(scene, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-        projv::graphics::flushSceneUpdates(scene, gpuData);
+        // The light room's lamps move every frame: their new poses go to the GPU before the frame is drawn.
+        if (g_scenePath == "light-room/" || g_scenePath == "lighting-test/") {
+            static const auto start = std::chrono::steady_clock::now();
+            projv::Scene& scene = app.world.ctx().get<projv::Scene>();
+            updateLightRoom(scene, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+            projv::graphics::flushSceneUpdates(scene, gpuData);
+        }
+        projv::graphics::renderConstructedRenderer(renderInstance, renderInstance.getActiveRenderer(), &gpuData);
+
+        const auto now = std::chrono::steady_clock::now();
+        realInterval = std::chrono::duration<float>(now - realAt).count();
+        realAt = now;
+        beforePosition = realPosition;
+        beforeDirection = realDirection;
+        realPosition = cameraPosition;
+        realDirection = cameraDirection;
+        realPoses = frameGen ? realPoses + 1 : 0;
     }
-    projv::graphics::renderConstructedRenderer(renderInstance, renderInstance.getActiveRenderer(), &gpuData);
 
     // --bench: each pass's GPU time, frames 120..360, by the shader each view ran.
     if (g_measure.bench) {
-        static double passMs[32] = {}, frameMs = 0.0;
+        static double passMs[64] = {}, frameMs = 0.0;
         static int samples = 0;
         if (app.frameCount == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
         const bgfx::Stats* stats = bgfx::getStats();
@@ -1617,7 +1667,7 @@ void render(projv::Application& app) {
             const double toMs = 1000.0 / double(stats->gpuTimerFreq);
             frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
             for (uint16_t v = 0; v < stats->numViews; v++)
-                if (stats->viewStats[v].view < 32)
+                if (stats->viewStats[v].view < 64)
                     passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
             samples++;
         }
@@ -1626,7 +1676,7 @@ void render(projv::Application& app) {
             std::string line = fmt::format("BENCH {} {}x{}: frame {:.2f} ms |", selectedRenderer.id, int(ctx.windowResolution.x),
                                            int(ctx.windowResolution.y), samples ? frameMs / samples : 0.0);
             const auto& passes = spec.dependencyGraph.renderPasses;
-            for (size_t v = 0; v < passes.size() && v < 32; v++) {
+            for (size_t v = 0; v < passes.size() && v < 64; v++) {
                 std::string name = std::to_string(passes[v].shaderID);
                 for (const projv::Shader& shader : spec.resources.shaders)
                     if (shader.shaderID == passes[v].shaderID) name = std::filesystem::path(shader.filePath).stem().string();

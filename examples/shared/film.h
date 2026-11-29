@@ -16,6 +16,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 #include "core/log.h"
 #include "core/math.h"
@@ -125,6 +126,9 @@ namespace film {
         struct Post { bool on = true, lens = true, halation = true, bloom = true, vignette = true, exposure = true,
                       print = true, grain = true, dof = true, motionBlur = true; } post;
         bool  fog = true, shafts = true, air = true;
+        // Frame generation (docs/plans/frame-generation.md): every other frame the last real one warped to the
+        // camera's newest pose (beginGenerated / endGenerated, called by the program). Needs vsync.
+        bool  frameGen = false;
     };
 
     // The scene's scale: the finest voxel (what surfaces are offset by, and the sky's reach is counted in),
@@ -158,6 +162,45 @@ namespace film {
         return true;
     }
 
+    // ---- Frame generation (docs/plans/frame-generation.md) ----------------------------------------------------
+    //
+    // A generated frame runs framegen and display_gen alone: the last real frame's image warped to the camera's
+    // pose now. Every other pass is off, so every history -- the ping-pong targets, the frame count, the drawn
+    // camera (the real frame's: framegen reads it as pjvPrevView*) -- is still the real frame's when the next
+    // one is drawn. Between the two calls the program draws the frame (renderConstructedRenderer).
+    struct Generated {
+        std::vector<bool> enabled;     // every pass's state, put back by endGenerated
+        projv::CameraView drawn;       // the drawn camera, ditto
+        bool hadDrawn = false;
+    };
+    // `share`: how far past the real frame this one is shown, in real frames' intervals (objects' own motion is
+    // carried on by that much); `before`: the camera at the real frame before (unknown: objects stay put).
+    inline Generated beginGenerated(std::shared_ptr<projv::ConstructedRenderer> renderer, vec3 position, vec3 direction,
+                                    float share, bool beforeKnown, vec3 beforePosition, vec3 beforeDirection) {
+        Generated saved;
+        saved.drawn = renderer->drawnCamera;
+        saved.hadDrawn = renderer->hasDrawnCamera;
+        for (projv::BGFXDependencyGraph& pass : renderer->dependencyGraph) {
+            saved.enabled.push_back(pass.enabled);
+            pass.enabled = pass.name == "framegen" || pass.name == "display_gen";
+        }
+        projv::CameraView camera;
+        camera.position = position;
+        camera.forward = direction;
+        projv::graphics::setCamera(*renderer, camera);
+        auto set = [&](const char* name, vec4 value) { projv::graphics::setUniformToValue(renderer, name, value); };
+        set("filmFrameGen", vec4{std::clamp(share, 0.0f, 1.0f), beforeKnown ? 1.0f : 0.0f, 0.0f, 0.0f});
+        set("filmFrameGenPrevPos", vec4{beforePosition, 0.0f});
+        set("filmFrameGenPrevDir", vec4{beforeDirection, 0.0f});
+        return saved;
+    }
+    inline void endGenerated(std::shared_ptr<projv::ConstructedRenderer> renderer, const Generated& saved) {
+        for (size_t i = 0; i < renderer->dependencyGraph.size() && i < saved.enabled.size(); i++)
+            renderer->dependencyGraph[i].enabled = saved.enabled[i];
+        renderer->drawnCamera = saved.drawn;
+        renderer->hasDrawnCamera = saved.hadDrawn;
+    }
+
     inline void upload(std::shared_ptr<projv::ConstructedRenderer> renderer, const Frame& frame, const SceneScale& scene,
                        const Settings& s, projv::World* world) {
         using projv::graphics::setUniformToValue;
@@ -169,6 +212,12 @@ namespace film {
         for (const char* pass : {"bloom_down3", "bloom_down4", "bloom_down5", "bloom_up4", "bloom_up3", "bloom_up2", "bloom_up1"})
             projv::graphics::setPassEnabled(*renderer, pass, bloom);
         projv::graphics::setPassEnabled(*renderer, "shafts", shaftsOn);
+        // A real frame: the generated frame's two passes are off (beginGenerated turns them on, alone).
+        projv::graphics::setPassEnabled(*renderer, "framegen", false);
+        projv::graphics::setPassEnabled(*renderer, "display_gen", false);
+        set("filmFrameGen", vec4{0.0f});
+        set("filmFrameGenPrevPos", vec4{0.0f});
+        set("filmFrameGenPrevDir", vec4{0.0f, 0.0f, 1.0f, 0.0f});
 
         const float finest = scene.finest;
         const bool finalRender = s.post.on;

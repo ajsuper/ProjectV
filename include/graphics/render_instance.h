@@ -79,6 +79,20 @@ namespace projv::graphics {
             bool resizable = true;
 
             /**
+            * The back buffer's bgfx reset flags (BGFX_RESET_*): what initialize and every resize reset
+            * it with. BGFX_RESET_NONE by default -- no vsync. Change it with setVsync, which resets at
+            * once.
+            */
+            uint32_t resetFlags = 0;
+
+            /**
+            * Turns vsync on or off, resetting the back buffer now. Frame generation needs it: a
+            * generated frame presented straight after a real one shows only if they go to successive
+            * refreshes.
+            */
+            void setVsync(bool on);
+
+            /**
             * Initializes our window and bgfx.
             * @param width The width of the window.
             * @param height The height of the window.

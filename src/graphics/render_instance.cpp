@@ -135,7 +135,7 @@ namespace projv::graphics {
 #endif
         bgfxInit.resolution.width = width;
         bgfxInit.resolution.height = height;
-        bgfxInit.resolution.reset = BGFX_RESET_NONE;
+        bgfxInit.resolution.reset = resetFlags;
         bgfxInit.platformData = platformData;
 
         bgfx::init(bgfxInit);
@@ -163,6 +163,15 @@ namespace projv::graphics {
         this->indexBuffer = bgfx::createIndexBuffer(bgfx::makeRef(quadTriList, sizeof(quadTriList)));
 
         this->window = window;
+    }
+
+    void RenderInstance::setVsync(bool on) {
+        const uint32_t flags = on ? (resetFlags | BGFX_RESET_VSYNC) : (resetFlags & ~uint32_t(BGFX_RESET_VSYNC));
+        if (flags == resetFlags) return;
+        resetFlags = flags;
+        int width = 0, height = 0;
+        glfwGetWindowSize(this->window, &width, &height);
+        bgfx::reset(uint32_t(std::max(width, 1)), uint32_t(std::max(height, 1)), resetFlags, bgfx::TextureFormat::Count);
     }
 
     core::ivec2 RenderInstance::getWindowResolution() {

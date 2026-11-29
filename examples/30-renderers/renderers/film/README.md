@@ -94,6 +94,12 @@ chain and its amount. `FILM_VIEW=n`, `FILM_SKY=0`, `FILM_BOUNCE=0`, `FILM_CONTAC
 `FILM_GRAIN`, `FILM_DOF` start them.
 Constants: `examples/shared/film.h`.
 
+**Frame generation** (a prototype; `FILM_FRAMEGEN=1` or the panel's checkbox; plan:
+[frame-generation.md](../../../../docs/plans/frame-generation.md)): every other frame is the last real one warped to
+the camera's newest pose -- `framegen.frag` (a backward search over the G-buffer's depth and motion), then
+`display_gen.frag` (the film chain, `display.sc`, on its image). ~1.4 ms a generated frame at 2560x1440; turns
+vsync on.
+
 ## What it gets wrong, deliberately
 
 - **One bounce.** A sky ray's hit is lit by the sun (its own shadow ray) and its emission, not by the sky:

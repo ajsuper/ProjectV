@@ -334,7 +334,7 @@ namespace projv::graphics {
         // renderer drawing into a panel (the scene editor) resets the back buffer to the window and
         // its targets to the panel, using these same two calls with different numbers.
         if (prevWindowWidth != windowWidth || prevWindowHeight != windowHeight) {
-            bgfx::reset(uint32_t(windowWidth), uint32_t(windowHeight), BGFX_RESET_NONE, bgfx::TextureFormat::Count);
+            bgfx::reset(uint32_t(windowWidth), uint32_t(windowHeight), renderInstance.resetFlags, bgfx::TextureFormat::Count);
         }
         const core::ivec2 targets = renderTargetSize(core::ivec2(windowWidth, windowHeight), constructedRenderer->renderScale);
         resizeRenderTargets(constructedRenderer->resources.textures, constructedRenderer->resources.framebuffers, targets.x, targets.y);

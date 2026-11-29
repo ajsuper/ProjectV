@@ -22,7 +22,10 @@
         {"name": "filmProbes", "type": "vec4"},
         {"name": "filmLights", "type": "vec4"},
         {"name": "jitterParams", "type": "vec4"},
-        {"name": "renderParams", "type": "vec4"}
+        {"name": "renderParams", "type": "vec4"},
+        {"name": "filmFrameGen", "type": "vec4"},
+        {"name": "filmFrameGenPrevPos", "type": "vec4"},
+        {"name": "filmFrameGenPrevDir", "type": "vec4"}
     ],
     "shaders": [
         {"shaderID": 1, "path": "./renderers/film/shaders/gbuffer.bin"},
@@ -62,7 +65,9 @@
         {"shaderID": 36, "path": "./renderers/film/shaders/bloom_up3.bin"},
         {"shaderID": 37, "path": "./renderers/film/shaders/bloom_up2.bin"},
         {"shaderID": 38, "path": "./renderers/film/shaders/bloom_up1.bin"},
-        {"shaderID": 15, "path": "./renderers/film/shaders/display.bin"}
+        {"shaderID": 15, "path": "./renderers/film/shaders/display.bin"},
+        {"shaderID": 41, "path": "./renderers/film/shaders/framegen.bin"},
+        {"shaderID": 42, "path": "./renderers/film/shaders/display_gen.bin"}
     ],
     "textures": [
         {"texID": 1, "name": "gPos", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
@@ -113,6 +118,7 @@
         {"texID": 64, "name": "sunLight", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
         {"texID": 116, "name": "sunRaw", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
         {"texID": 117, "name": "sunPenumbra", "format": "RG16_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
+        {"texID": 118, "name": "genColor", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},
         {"texID": 70, "name": "reconstructed", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},
         {"texID": 71, "name": "resolved", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},
         {"texID": 80, "name": "meter", "format": "R32_FLOAT", "sizeMode": "fixed", "resX": 64, "resY": 64, "origin": "CreateNew"},
@@ -169,6 +175,7 @@
         {"fboID": 28, "textureIDs": [108]},
         {"fboID": 29, "textureIDs": [83]},
         {"fboID": 30, "textureIDs": [110]},
-        {"fboID": 34, "textureIDs": [116, 117]}
+        {"fboID": 34, "textureIDs": [116, 117]},
+        {"fboID": 43, "textureIDs": [118]}
     ]
 }
