@@ -60,6 +60,7 @@ namespace film {
         // What the last rebuild cost (CPU, milliseconds): rescanning changed blobs, then placing every light
         // and drawing the alias table.
         float scanMs = 0.0f, assembleMs = 0.0f;
+        std::vector<uint32_t> hosts;    // the chunks (header rows) that carry lights: film.h watches their poses
         size_t blobsScanned = 0;
         // Per blob and component (a blob instanced by two components is lit by each one's palette): its merged
         // lights, local, and the blob content and palette version they were found for.
@@ -281,6 +282,9 @@ namespace film {
         const double totalMs = std::chrono::duration<double, std::milli>(clock::now() - start).count();
         out.count = uint32_t(n);
         out.voxels = voxels;
+        out.hosts.clear();
+        for (size_t i = 0; i < n; i++)
+            if (out.hosts.empty() || out.hosts.back() != lights[i].header) out.hosts.push_back(lights[i].header);
         out.totalPower = float(total);
         out.builtStamp = stamp;
         out.builtChunks = scene.chunks.size();

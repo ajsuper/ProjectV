@@ -13,7 +13,8 @@ $input v_texcoord0
 // the indirect light.
 //
 // Inputs, each bound by itself (resourceTexturesIDs): 0 skyFinal (sky_filter2), 1 skyAccPos (w: the
-// bounce's share), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect, 6 reflectSpatial (reflect.frag, blurred by reflect_spatial).
+// bounce's share), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect, 6 reflectSpatial (reflect.frag, blurred by reflect_spatial),
+// 7 the emitters' light (di_accumulate, then sky_filter's strides 1, 2 and 4).
 // Outputs: litDirect, litIndirect.
 
 #include <bgfx_shader.sh>
@@ -27,6 +28,7 @@ SAMPLER2D(gNormal, 3);
 SAMPLER2D(gAlbedo, 4);
 SAMPLER2D(gDirect, 5);
 SAMPLER2D(reflection, 6);
+SAMPLER2D(emitterLight, 7);
 
 void main() {
     ivec2 q = ivec2(gl_FragCoord.xy);
@@ -45,7 +47,8 @@ void main() {
     PjvBsdf bsdf = pjvBsdf(albedo, mat.x, mat.y);
     vec4 reflected = texelFetch(reflection, q, 0);
     vec3 specular = mix(pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * sky, reflected.rgb, reflected.a);
-    vec3 indirect = bsdf.diffuseAlbedo * sky + specular;
+    vec3 emitted = texelFetch(emitterLight, q, 0).rgb;   // the emitters' light (di_accumulate, filtered)
+    vec3 indirect = bsdf.diffuseAlbedo * (sky + emitted) + specular;
     if (filmView(FILM_VIEW_SKY)) indirect = sky;
     else if (filmView(FILM_VIEW_BOUNCE)) {
         float share = texelFetch(skyAccPos, q, 0).w;

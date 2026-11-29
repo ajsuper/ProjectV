@@ -20,12 +20,13 @@ $input v_texcoord0
 //
 // The emitters' light joins here too (ReSTIR DI; plan D13): di_sample's reservoir and those of the same
 // neighbours, each judged from here by its light's unshadowed contribution (the light is where it is: no
-// Jacobian), then ONE SHADOW RAY to the light chosen, exact the whole way. Its estimate is added to the sky's,
-// so the accumulation and the filters denoise both. The chosen reservoir, its W 0 if the ray was blocked, is
+// Jacobian), then ONE SHADOW RAY to the light chosen. Its estimate is kept apart from the sky's (diRawGi): an
+// emitter can move, and the sky's long history would drag its light along (di_accumulate keeps a short one). The chosen reservoir, its W 0 if the ray was blocked, is
 // next frame's temporal history (di_sample).
 //
 // Inputs: 0-3 the temporal reservoirs (gi_sample, this frame), 4 diRes (di_sample), 5 emitters.
-// Outputs: skyRawGi, diFinal (the light, W, M), diFinalPos (this point, its normal packed).
+// Outputs: skyRawGi, diFinal (the light, W, M), diFinalPos (this point, its normal packed), diRawGi (the
+// emitters' estimate).
 
 #include <bgfx_shader.sh>
 #include <pjv_camera.sc>
@@ -53,6 +54,7 @@ void main() {
         gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
         gl_FragData[1] = vec4(-1.0, 0.0, 0.0, 0.0);
         gl_FragData[2] = vec4(formed.xyz, -1.0);
+        gl_FragData[3] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 N = filmUnpackDir(formed.w);
@@ -164,8 +166,9 @@ void main() {
 
     vec3 d = normalize(r.xs - P);
     vec3 estimate = r.L * (max(dot(N, d), 0.0) / FILM_PI) * r.W;
-    if (diW > 0.0) estimate += filmLightContribution(light, P, N) * diW;
+    vec3 emitted = diW > 0.0 ? filmLightContribution(light, P, N) * diW : vec3(0.0, 0.0, 0.0);
     gl_FragData[0] = vec4(estimate, r.share);
+    gl_FragData[3] = vec4(emitted, 1.0);
     gl_FragData[1] = vec4(diLight, diW, diM, 0.0);
     gl_FragData[2] = vec4(P, filmPackDir(N));
 }

@@ -350,3 +350,28 @@ texels a light; the texture 1536 x 512, still 262144 lights). Measured, 2560x144
 - **Memory**: the texture is a fixed 12 MB (1536 x 512 RGBA32F); only the filled rows are uploaded.
 - The merged lights gave the mall's lamp view the same image (mean 81.2 against 81.7 per voxel).
 
+**Moving emitters, and reflections that agree with the scene (2026-11-29).** In the gallery's light room
+(24 lamps moving in a dark room) the user saw ghosting, then -- on the glossy floor -- "a strange hollow box
+above where the colored reflection is, and some blur artifacts".
+
+- **Ghosting.** The emitters' light was added to the sky's and shared its 32-frame history; the image's resolve
+  kept 64 frames for any pixel whose surface stood still. The emitters' estimate now goes its own way
+  (gi_spatial's diRawGi, gi_upsample's diRaw) into `di_accumulate` -- 16 frames, 8 while emitters move,
+  clamped to this frame's 3x3 -- and three sky_filter levels (strides 1, 2, 4), and joins the sky's light in
+  the composite. `film.h` hashes the poses of the chunks that carry lights each frame; while they move
+  (frameCount.w, for 8 frames after) the resolve clamps every pixel to its 3x3 and keeps 16 frames.
+- **Hollow boxes.** The screen march read last frame's image through the camera's motion alone, so a moving
+  lamp's reflection was read where the lamp no longer was. It now reprojects through the hit's own motion
+  vector; to bind it, the march and the off-screen ray are two passes (`reflect`, `reflect_trace`: the ray's
+  registers out of the march, as the GI candidates' were). The march's hit test was a thick slab (half a metre
+  behind what the screen shows): rays passing behind a floating lamp read as reaching it. It now halves the
+  step that crossed a surface five times, accepts a crossing within two voxels, and rejects a back face. And a
+  near-mirror (glossiness 0.7 and up) now always traces its ray, as far as the probes look, keeping the
+  screen's colour only where the march reached the surface that ray hit first: a lamp below the camera shows
+  its top on screen, but its reflection shows its bottom, which only the ray can find.
+- 2560x1440: the light room 15.0 ms (reflect_trace 0.87). **Over budget: the mall interior 17.5 ms** (16.3) --
+  the emitters' own denoising (di_accumulate and three filter levels, ~0.9 ms). Next: run it on the lighting
+  grid, before the upsample, at a quarter of the cost.
+- A faint red shape remains above one lamp's reflection where the floor mirrors a lamp-lit patch of wall: the
+  screen's lighting of that wall, which the ray's estimate (no emitter light) lacks; not resolved.
+

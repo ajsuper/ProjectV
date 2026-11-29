@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -210,7 +211,10 @@ namespace film {
         const float sunStep = std::acos(std::clamp(dot(lastSun, frame.sunDirection), -1.0f, 1.0f)) * 180.0f / 3.14159265f;
         lastSun = frame.sunDirection;
         const bool sunJumped = frame.sunMoved && sunStep > SUN_JUMP_DEGREES;
-        vec4 frameCount{float(frame.count), frame.moved ? 1.0f : 0.0f, sunJumped ? 2.0f : frame.sunMoved ? 1.0f : 0.0f, 0.0f};
+        // w: emitters moving -- found below, after the emitter list's update, so it is last frame's finding.
+        static bool emittersMoving = false;
+        vec4 frameCount{float(frame.count), frame.moved ? 1.0f : 0.0f, sunJumped ? 2.0f : frame.sunMoved ? 1.0f : 0.0f,
+                        emittersMoving ? 1.0f : 0.0f};
         setUniformToValue(renderer, "sunDir", sunDir);
         setUniformToValue(renderer, "frameCount", frameCount);
         set("filmDenoise", vec4{0.0f, 0.0f, float(s.view), 0.0f});
@@ -232,7 +236,8 @@ namespace film {
         const float renderHeight = std::max(frame.window.y * RENDER_SCALE, 1.0f);
         const float pixelWidth = 2.0f * std::tan(camera.verticalFovDegrees * 0.5f * 3.14159265f / 180.0f) / renderHeight;
         // The image's history (the resolve): none after a jump, short while the sun or the camera moves, 64 still.
-        const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 16.0f : 64.0f;
+        const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 16.0f
+                                 : emittersMoving ? 16.0f : 64.0f;
         set("filmSettings", vec4{6.0f, finest * 0.05f, imageHistory, pixelWidth});
 
         const Settings::Post& post = s.post;
@@ -268,6 +273,25 @@ namespace film {
                                       std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - u0).count());
             }
         }
+        // Emitters moving (a chunk that carries lights moved since last frame, within the last 8 frames):
+        // frameCount.w, for the image's resolve and the emitters' history (di_accumulate) to keep short, clamped
+        // histories -- the light on still things changes.
+        static uint64_t lastPoses = 0;
+        static int movingFrames = 0;
+        if (world)
+            if (const projv::Scene* scene = world->ctx().find<projv::Scene>()) {
+                uint64_t poses = 1469598103934665603ull;
+                for (uint32_t h : emitters.hosts) {
+                    if (h >= scene->chunks.size()) continue;
+                    const projv::ChunkHeader& header = scene->chunks[h].header;
+                    const float values[7] = {header.position.x, header.position.y, header.position.z,
+                                             header.rotation.x, header.rotation.y, header.rotation.z, header.rotation.w};
+                    for (float v : values) { uint32_t bits; std::memcpy(&bits, &v, 4); poses = (poses ^ bits) * 1099511628211ull; }
+                }
+                movingFrames = poses != lastPoses && !rebuilt ? 8 : std::max(movingFrames - 1, 0);
+                lastPoses = poses;
+            }
+        emittersMoving = movingFrames > 0;
         set("filmLights", vec4{s.emitters && uploadedTo == renderer.get() ? float(emitters.count) : 0.0f, emitters.totalPower,
                                float(DI_CANDIDATES), 0.0f});
     }

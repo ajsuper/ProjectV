@@ -34,7 +34,8 @@
 #include <pjv_atmosphere.sc>  // the height layers' optical depth, in closed form
 
 #include <pjv_engine.sc>   // passTargetRes, passInputRes: engine-set
-uniform vec4 frameCount;      // x = frame index, y = 1 when the camera or the sun moved this frame, z the sun:
+uniform vec4 frameCount;      // x = frame index, y = 1 when the camera or the sun moved this frame, w = 1 while emitters
+                              // move (a chunk carrying emissive voxels moved lately: film.h), z the sun:
                               // 1 it moved a little (an orbit's step, a drag), 2 it jumped (restir_pt.h)
 
 // While the sun moves the histories are kept, but short (frameCount.z); when it jumps they start over.
