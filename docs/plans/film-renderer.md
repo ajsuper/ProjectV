@@ -320,3 +320,8 @@ grazing angle blurs in a flat ellipse on screen, as a lobe or a penumbra does. T
 pixel and per frame again (16, Gaussian-weighted; the image's resolve smooths the turning -- no reflection
 history): the fixed pattern stamped blocky copies. The mall interior at 2560x1440: 16.3 ms (15.5),
 shadow_soft 0.83 and reflect_spatial 0.45 ms.
+
+**Open: emitter overflow (2026-11-29).** The shaped Islam temple (`~/Documents/3DModels/IslamTemple-shaped`, a
+resource pack's emission maps at 16 voxels a block) has more than 262144 exposed emissive voxels: the list
+fills its texture and stops, so the lamps scanned after that are not in the DI. D13's fallback is the fix:
+merge a brick's emissive voxels of one palette entry into one light (4x4x4, its exposed area summed).
