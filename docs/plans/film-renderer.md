@@ -330,7 +330,7 @@ texels a light; the texture 1536 x 512, still 262144 lights). Measured, 2560x144
 | | Islam temple | Evertides Mall | Quilez Security | Lee Chemicals |
 |---|---:|---:|---:|---:|
 | emissive voxels -> lights | 418862 -> 89433 | 6409 -> 1178 | 3187 -> 629 | 179 -> 104 |
-| scan on load (was) | 470 ms (1653) | 29 ms (764) | 46 ms (645) | 27 ms (2201) |
+| scan on load, on 32 cores (one core; before the byte check) | 29 ms (470; 1653) | 3.8 ms (29; 764) | 3.5 ms (46; 645) | 4.1 ms (27; 2201) |
 | assembly, every rebuild (was) | 1.8 ms (2.3) | 0.9 ms (3.2) | 0.6 ms (2.1) | 0.7 ms (2.7) |
 | list / upload | 4.2 MB, 1.3 ms | 56 KB | 30 KB | 5 KB |
 | DI on the GPU, default view | +1.0 ms | +1.6 ms | | |
@@ -338,6 +338,10 @@ texels a light; the texture 1536 x 512, still 262144 lights). Measured, 2560x144
 - **The scan** walked every voxel of every blob whose component's palette had an emitter -- most of which hold
   none (Lee Chemicals: 6790 blobs, 179 emissive voxels). It now reads the table's material bytes first and skips
   a blob with no emissive slot: 3 to 80 times faster. It runs once on load; a break rescans only its blob.
+  Then **on every core**: the stale (blob, component) pairs are found on the caller's thread (each once,
+  however many chunks instance it; their tables derived and cache entries made there), scanned in parallel,
+  and placed on the caller's thread again -- the temple 470 ms to 29. The cache is keyed by blob and
+  component, so a blob two components instance is lit by each one's palette.
 - **The assembly** (placing every light, the alias table) runs on every rebuild -- every break; slot powers are
   now worked out once a component instead of once a chunk. Forced every frame (`FILM_EMITTER_REBUILD=1`) it
   did not move the frame time (temple 12.73 ms against 12.65; the mall 9.94 against 10.09): it overlaps the GPU.

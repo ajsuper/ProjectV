@@ -16,15 +16,18 @@
 // Rebuilt when any blob's voxels change (latestBlobContentStamp: a break), a chunk is added or removed, or a
 // palette changes -- but each blob's merged lights are cached, by its contentStamp and its component's palette
 // version, so a rebuild rescans only the blobs that changed (the scan) and re-places every chunk's lights and
-// redraws the alias table (the assembly). Both are timed and logged; FILM_EMITTER_REBUILD=1 forces the
+// redraws the alias table (the assembly). The scan runs on every core, a blob a job (each scanned once, however
+// many chunks share it); the assembly on the caller's thread. Both are timed and logged; FILM_EMITTER_REBUILD=1 forces the
 // assembly every frame, to measure what a break costs.
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -58,15 +61,15 @@ namespace film {
         // and drawing the alias table.
         float scanMs = 0.0f, assembleMs = 0.0f;
         size_t blobsScanned = 0;
-        // Per blob (geometry pool index): its merged lights, local, and what they were found for.
+        // Per blob and component (a blob instanced by two components is lit by each one's palette): its merged
+        // lights, local, and the blob content and palette version they were found for.
         struct BlobLights {
-            uint64_t contentStamp = 0;
+            uint64_t contentStamp = ~0ull;
             uint32_t paletteVersion = 0;
-            uint32_t component = ~0u;
             struct Local { uint16_t cx, cy, cz; uint8_t slot; uint8_t faces[6]; uint16_t voxels; };   // c in quarter voxels
             std::vector<Local> lights;
         };
-        std::vector<BlobLights> blobs;
+        std::unordered_map<uint64_t, BlobLights> blobs;   // key: geometry pool index << 32 | component
     };
 
     // A sum that changes whenever a palette does: the components' palette versions.
@@ -148,51 +151,87 @@ namespace film {
         std::vector<Light> lights;
         uint64_t voxels = 0;
         bool truncated = false;
-        if (out.blobs.size() < scene.geometryPool.size()) out.blobs.resize(scene.geometryPool.size());
         // Each component's slot powers, once (its chunks share them): computing them per chunk was most of the
         // assembly on a map of thousands of chunks.
         struct Slots { float power[256]; bool emissive[256]; bool any; };
         std::vector<int32_t> slotsOf(scene.components.size(), -1);
         std::vector<Slots> slotTables;
-        for (size_t h = 0; h < scene.chunks.size() && !truncated; h++) {
-            const projv::Chunk& chunk = scene.chunks[h];
-            if (!chunk.alive || chunk.geometryPoolIndex < 0 || chunk.componentHandle >= scene.components.size()) continue;
-            if (slotsOf[chunk.componentHandle] < 0) {
-                const std::vector<projv::Material>& palette = scene.components[chunk.componentHandle].materialPalette;
+        auto slotsFor = [&](uint32_t component) -> const Slots& {
+            if (slotsOf[component] < 0) {
+                const std::vector<projv::Material>& palette = scene.components[component].materialPalette;
                 Slots t{};
                 for (size_t s = 0; s < palette.size() && s < 255; s++) {
                     t.power[s] = emitterSlotPower(palette[s]);
                     t.emissive[s] = t.power[s] > 0.0f;
                     t.any = t.any || t.emissive[s];
                 }
-                slotsOf[chunk.componentHandle] = int32_t(slotTables.size());
+                slotsOf[component] = int32_t(slotTables.size());
                 slotTables.push_back(t);
             }
-            const Slots& slots = slotTables[size_t(slotsOf[chunk.componentHandle])];
+            return slotTables[size_t(slotsOf[component])];
+        };
+        auto live = [&](const projv::Chunk& chunk) {
+            return chunk.alive && chunk.geometryPoolIndex >= 0 && chunk.componentHandle < scene.components.size();
+        };
+
+        auto keyOf = [](const projv::Chunk& chunk) { return uint64_t(chunk.geometryPoolIndex) << 32 | uint64_t(chunk.componentHandle); };
+
+        // 1. The (blob, component) pairs whose cache is stale -- each once, however many chunks share it -- with
+        // their cache entries made here, on one thread, so the workers only write into entries that exist.
+        struct Job { size_t blob; uint32_t component; int32_t slots; Emitters::BlobLights* cache; };
+        std::vector<Job> jobs;
+        for (size_t h = 0; h < scene.chunks.size(); h++) {
+            const projv::Chunk& chunk = scene.chunks[h];
+            if (!live(chunk)) continue;
+            const Slots& slots = slotsFor(chunk.componentHandle);
             if (!slots.any) continue;
-            const float* slotPower = slots.power;
-            const bool* emissive = slots.emissive;
-            const size_t blobIndex = size_t(chunk.geometryPoolIndex);
-            const projv::GeometryBlob& blob = scene.geometryPool[blobIndex];
+            const projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
             if (projv::utils::blobEmpty(blob)) continue;
-            Emitters::BlobLights& cached = out.blobs[blobIndex];
+            Emitters::BlobLights& cached = out.blobs[keyOf(chunk)];
             const uint32_t paletteVersion = scene.components[chunk.componentHandle].paletteVersion;
-            if (cached.contentStamp != blob.contentStamp || cached.paletteVersion != paletteVersion ||
-                cached.component != chunk.componentHandle) {
-                const auto s0 = clock::now();
-                scanBlobEmitters(blob, emissive, cached.lights);
-                scanMs += std::chrono::duration<double, std::milli>(clock::now() - s0).count();
-                scanned++;
-                cached.contentStamp = blob.contentStamp;
-                cached.paletteVersion = paletteVersion;
-                cached.component = chunk.componentHandle;
-            }
+            if (cached.contentStamp == blob.contentStamp && cached.paletteVersion == paletteVersion) continue;
+            cached.contentStamp = blob.contentStamp;   // claimed: the next chunk sharing it finds it current
+            cached.paletteVersion = paletteVersion;
+            jobs.push_back({size_t(chunk.geometryPoolIndex), chunk.componentHandle, slotsOf[chunk.componentHandle], &cached});
+        }
+        // blobTiles may derive a blob's table on demand -- a write to that blob -- so derive them here, on one
+        // thread, before the workers read them.
+        for (const Job& j : jobs) (void)projv::utils::blobTiles(scene.geometryPool[j.blob]);
+
+        // 2. Scan them on every core: each job its own blob and cache entry, nothing shared but the job counter.
+        const auto s0 = clock::now();
+        {
+            std::atomic<size_t> next{0};
+            auto work = [&] {
+                for (size_t i = next++; i < jobs.size(); i = next++) {
+                    const Job& j = jobs[i];
+                    scanBlobEmitters(scene.geometryPool[j.blob], slotTables[size_t(j.slots)].emissive, j.cache->lights);
+                }
+            };
+            const size_t workers = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), jobs.size());
+            std::vector<std::thread> threads;
+            for (size_t w = 1; w < workers; w++) threads.emplace_back(work);
+            work();
+            for (std::thread& t : threads) t.join();
+        }
+        scanMs = std::chrono::duration<double, std::milli>(clock::now() - s0).count();
+        scanned = jobs.size();
+
+        // 3. Every chunk's lights, placed.
+        for (size_t h = 0; h < scene.chunks.size() && !truncated; h++) {
+            const projv::Chunk& chunk = scene.chunks[h];
+            if (!live(chunk)) continue;
+            const Slots& slots = slotsFor(chunk.componentHandle);
+            if (!slots.any) continue;
+            auto found = out.blobs.find(keyOf(chunk));
+            if (found == out.blobs.end()) continue;   // an empty blob
+            const Emitters::BlobLights& cached = found->second;
             const float edge = chunk.header.scale / float(std::max(chunk.header.resolution, 1u));
             for (const Emitters::BlobLights::Local& l : cached.lights) {
                 if (lights.size() >= MAX_EMITTERS) { truncated = true; break; }
                 uint32_t faces = 0;
                 for (int f = 0; f < 6; f++) faces += l.faces[f];
-                lights.push_back({uint32_t(h), &l, slotPower[l.slot] * float(faces) * edge * edge});
+                lights.push_back({uint32_t(h), &l, slots.power[l.slot] * float(faces) * edge * edge});
                 voxels += l.voxels;
             }
         }
