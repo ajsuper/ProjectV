@@ -95,7 +95,8 @@ finds is shared with the texels round it and the frames after.
   the sky in that direction.
 - **Reservoirs** (Ouyang et al. 2021): each texel keeps one sample -- the hit or the sky direction, its
   light, M and W -- with the target its luminance times the cosine. A new candidate where the checkerboard
-  traces; temporal reuse through the motion vectors on the same surface (M capped at 20; 4 while the sun
+  traces; temporal reuse through the motion vectors on the same surface, the nearest of the 3x3 lighting texels
+  round where they land (M capped at 32; 4 while the sun
   moves; dropped when it jumps); spatial reuse from neighbours on the same plane, the Jacobian of the
   reconnection applied, and **one visibility ray** to the sample chosen, so a neighbour's light cannot pass
   through a wall.
@@ -166,13 +167,14 @@ spare bits (`filmPackTransmission`); `filmLook.w` is the glow's strength (0: all
   stopped in its own crown, 0.3 x exp(-depth / 18 voxels); anything else under leaves, 0.18 x exp(-depth / 54).
   Then a **third ray, from the same call site**, goes on past that voxel: open, the light stands; more foliage,
   half; anything else, shadow -- a bush in a hill's shade casts no bright shadow.
-- **Shading** (`shadow_soft`): leaves wrap the sun round their terminator (0.5); and glow -- albedo x a warm tint
-  (1.3, 1.08, 0.55) x the sun x cos^4 of the view toward the sun (half strength 33 degrees from it; none with
-  the sun behind the camera) x strength (0.6). (First built with a floor of 0.22 from any direction and a rim
-  term brightening each voxel face's edge: leaves glowed with the sun nowhere near, and the rim drew every
-  voxel as a cube-shaped gradient. Both are gone.) The glow's visibility is its own, or 0.6 of the best lit leaf's
-  within 15 finest voxels at about its depth (12 screen taps, the nearer counting more): light the crown's edge
-  finds carries into it. Out as one visibility and one light, so the penumbra blur takes both.
+- **Shading** (`shadow_soft`): leaves wrap the sun round their terminator (0.5); and glow -- albedo / pi x a warm
+  tint (1.3, 1.08, 0.55) x the sun x cos^4 of the view toward the sun (half strength 33 degrees from it; none with
+  the sun behind the camera) x how square the face is turned from the sun (0.35 edge-on to 1) x 1.5 x strength
+  (0.6): at its peak about what a face square to the sun takes. Under the leaf's own visibility (from its voxel's
+  centre). First built with a floor of 0.22 from any direction, a rim term brightening each voxel face's edge, no
+  / pi, and the visibility of lit leaves within 15 finest voxels spread to the leaves round them on screen: leaves
+  glowed with the sun nowhere near, the rim drew every voxel as a cube-shaped gradient, lit vines read as flat
+  albedo, and the spread drew a soft disc round each lit leaf on the canopy behind it. All gone.
 - **Not ported**: Santa Fe's far-field crowns (film has no far field) and its smoothed leaf normals.
 
 ## Milestones
@@ -429,7 +431,14 @@ difference was under two runs' own (0.02-0.06 of 255).
 **D14 (2026-11-29): foliage light.** As decided. The island's leaves, needles and vines carry transmission 0.5,
 its flowers 0.35, its blades and reeds 0.15 (`island::transmissionOf`; patched into saved worlds on load). Cost
 at 2560x1440 (`FILM_LEAF=0|1`): the island's forest view 15.30 -> 16.53 ms (G-buffer +0.8, the leaves' own sun
-rays and the third; shadow_soft +0.4, the spread); a scene with no foliage (Evertides Mall) 15.70 / 15.68, the
+rays and the third; shadow_soft +0.4, the spread, since removed); a scene with no foliage (Evertides Mall) 15.70 / 15.68, the
 same. Gallery: the panel's "leaf light" slider; island: the Graphics menu's Leaf light; `ISLAND_VIEW=backlit` a
 crown against the sun for judging it.
 
+**Stability over detail (2026-11-29).** Asked for on the island: the light boiled under a moving camera and the
+emitters' never settled. The emitters' history (sky_accumulate) was clamped every frame to the range of this
+frame's raw estimate, a still camera too, so it kept the estimate's noise: it is clamped only while emitters move,
+and kept 64 frames (32). The reservoirs' temporal reuse (gi_sample, di_sample) read the one lighting texel the
+motion lands on, which through foliage was often another voxel, so the history was dropped: it takes the nearest of
+that texel's 3x3 on the same surface. M's cap 20 -> 32; the resolve keeps 24 frames under a moving camera (16).
+`ISLAND_WOBBLE=degrees` swings the island's view for comparing a moving frame with a still one.

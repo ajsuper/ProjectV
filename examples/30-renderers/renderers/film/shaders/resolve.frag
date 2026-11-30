@@ -13,7 +13,8 @@ $input v_texcoord0
 //   * a pixel that moved -- the camera, or the object under it (gMotion: its chunk's own motion and the
 //     camera's) -- reads its history where it was last frame, bilinearly, clamped into the colour range of
 //     this frame's 3x3 neighbourhood (TAA's neighbourhood clamp: drops what was uncovered or changed), and
-//     held to 16 frames so changing light and moving things are not dragged along. (Before motion vectors a
+//     held to 24 frames so changing light and moving things are not dragged along (16 until the island's
+//     foliage boiled under a moving camera: a stable image is worth a little drag). (Before motion vectors a
 //     still camera kept every pixel's history, and anything that moved smeared.)
 //   * a still pixel that showed something moving last frame (the history's length is stored negative for
 //     a pixel that moved) is what a moving thing just uncovered: its history is the thing, so it is clamped
@@ -106,7 +107,7 @@ void main() {
         }
         if (weight > 1e-3) {
             historyColour /= weight;
-            historyLength = min(historyLength / weight, water ? 8.0 : mirror ? 8.0 : 16.0);
+            historyLength = min(historyLength / weight, water ? 8.0 : mirror ? 8.0 : 24.0);
             vec3 lo = current;
             vec3 hi = current;
             for (int y = -1; y <= 1; y++)
@@ -121,7 +122,7 @@ void main() {
         }
     }
 
-    float newLength = min(historyLength + 1.0, moved ? min(filmSettings.z, 16.0) : filmSettings.z);
+    float newLength = min(historyLength + 1.0, moved ? min(filmSettings.z, 24.0) : filmSettings.z);
     vec3 colour = historyLength > 0.0 ? mix(historyColour, current, 1.0 / newLength) : current;
     // Marked only under a still camera: a moving one moves every pixel, and its stopping uncovers nothing.
     bool objectMoved = frameCount.y < 0.5 && length(motion * res) > 0.01;

@@ -423,3 +423,11 @@ from `logPanel` (`src/ui/dev/dev_layer.cpp`, the Log window). The message it was
 defect or memory corrupted elsewhere; one crash, not reproduced. Note also that the panel formats the whole
 ring every frame (`last_formatted(0)`), which is slow with a full ring. Next step if it recurs: an ASan build
 of the demo.
+
+## 31. The island self-test's "pieces pulled in are gone" fails now and then
+
+Found 2026-11-29: `ISLAND_SELFTEST=1 ./island_demo` failed one run in three with `FAIL and the pieces pulled in
+are gone`, on a change that touched only rendering. Step 21 checks `gather::Gather::pulling` is empty a fixed 30
+frames after the gather (step 20); the pull is timed in seconds, so a slow frame or two (a first frame of a pass,
+the driver) leaves a piece still in flight. Fix: wait on the pull's own time, or until `pulling` empties with a
+frame limit.

@@ -48,17 +48,16 @@ SAMPLER2D(gSoftNormal, 7);
 #define SOFT_MAX_RADIUS 48.0
 
 // Foliage (plan D14, filmLook.w its glow's strength; 0: off) -- Santa Fe's leaf light, for this look. A leaf wraps
-// the sun round its terminator (FILM_LEAF_WRAP), and glows with the light through it: its colour, warmed
+// the sun round its terminator (FILM_LEAF_WRAP), and glows with the light through it: its diffuse colour, warmed
 // (FILM_LEAF_TINT), only looking toward the sun through it (FILM_LEAF_LOBE: none with the sun behind the camera),
-// and the same over the whole leaf (no shape within a voxel, which read as cubes). The glow's visibility is the
-// G-buffer's (from the voxel's centre: its far side's sun), or that of the lit leaves within FILM_LEAF_SPREAD at
-// about its depth, if better: light the crown's edge finds carries on into it.
+// the most on a face turned from the sun, flat over each face (a shape within a voxel read as cubes). It is under
+// the leaf's own visibility, from its voxel's centre. (Lit leaves' visibility once spread to the leaves round
+// them on screen, to carry light into a crown: it drew a soft disc round each lit leaf on the canopy behind it.)
 #define FILM_LEAF_WRAP 0.5
 #define FILM_LEAF_TINT vec3(1.3, 1.08, 0.55)
 #define FILM_LEAF_LOBE 4.0           // the forward lobe's power: half strength 33 degrees from the sun
-#define FILM_LEAF_SPREAD 15.0        // finest voxels
-#define FILM_LEAF_SPREAD_SHARE 0.6   // of the best neighbour's visibility
-#define FILM_LEAF_SPREAD_TAPS 12
+#define FILM_LEAF_EDGE_ON 0.35       // the glow of a face edge-on to the sun, of one turned from it
+#define FILM_LEAF_GAIN 1.5           // x filmLook.w (0.6) x the tint: at its peak about what a face square to the sun takes
 
 // The i-th of n points of a golden-angle spiral filling the unit disc, turned by `turn`.
 vec2 softDisc(int i, int n, float turn) {
@@ -99,7 +98,10 @@ void main() {
         float wrapped = max((raw + FILM_LEAF_WRAP) / (1.0 + FILM_LEAF_WRAP), 0.0);
         sunLit += ab.rgb / 3.14159265 * SUN_COLOR * max(wrapped - max(raw, 0.0), 0.0);
         float toward = max(dot(normalize(P - pjvViewPosition()), toSun), 0.0);
-        glow = ab.rgb * FILM_LEAF_TINT * SUN_COLOR * pow(toward, FILM_LEAF_LOBE) * filmLook.w;
+        // Through the leaf, the most where the sun meets its far side square on: a face turned from the sun
+        // glows more than one edge-on to it, so a voxel's faces stay apart (not one flat colour).
+        float through = FILM_LEAF_EDGE_ON + (1.0 - FILM_LEAF_EDGE_ON) * max(-raw, 0.0);
+        glow = ab.rgb / 3.14159265 * FILM_LEAF_TINT * SUN_COLOR * pow(toward, FILM_LEAF_LOBE) * through * FILM_LEAF_GAIN * filmLook.w;
     }
 
     // The sun's visibility: the G-buffer's, softened over the penumbra (below).
@@ -145,30 +147,8 @@ void main() {
         }
     }
 
-    // The glow's visibility: its own, or carried in from the lit leaves round it at about its depth (screen
-    // taps: a crown is a volume, not a plane), the nearer counting more.
-    float glowVis = vis;
-    if (leaf) {
-        float spread = FILM_LEAF_SPREAD * finest;
-        float pixels = min(spread / texel, 32.0);
-        float turn = 6.2831853 * fract(pjvInterleavedGradientNoise(vec2(p) + 17.0) + frameCount.x * 0.618034);
-        ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
-        float best = 0.0;
-        for (int i = 0; i < FILM_LEAF_SPREAD_TAPS; i++) {
-            vec2 d = softDisc(i, FILM_LEAF_SPREAD_TAPS, turn);
-            ivec2 q = clamp(p + ivec2(d * pixels), ivec2(0, 0), last);
-            vec4 qs = texelFetch(gPos, q, 0);
-            if (qs.w < 0.0 || abs(qs.w - surface.w) > spread) continue;
-            if (filmTransmission(texelFetch(gDirect, q, 0).a) < FILM_LEAF_FROM) continue;
-            best = max(best, texelFetch(gAlbedo, q, 0).a * (1.0 - 0.5 * length(d)));
-        }
-        glowVis = max(vis, FILM_LEAF_SPREAD_SHARE * best);
-    }
-
-    // Out: the light unshadowed and one visibility, so that their product is the direct's and the glow's,
-    // each under its own (shadow_blur averages the visibility).
-    float shown = max(vis, glowVis);
-    vec3 light = shown > 1e-4 ? (sunLit * vis + glow * glowVis) / shown : sunLit;
-    gl_FragData[0] = vec4(light, shown);
+    // Out: the light unshadowed and its visibility (shadow_blur averages the visibility); the glow is under the
+    // leaf's own (its sun ray left from the voxel's centre: the far side's sun).
+    gl_FragData[0] = vec4(sunLit + glow, vis);
     gl_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
 }

@@ -19,6 +19,7 @@
 //                                  ISLAND_RECORD_FRAMES of them (600), their times in /tmp/r.times; then it exits
 //                                  (ISLAND_MENU=pause|graphics: that menu open)
 //                                  (ISLAND_SLOT=n: hotbar slot n in hand, as 6 for stone)
+//                                  (ISLAND_WOBBLE=degrees: the view swings, through its pose every 20th frame)
 //
 // Controls: W/A/S/D walk, Space jump, the mouse looks; Esc the menu (resume, save and quit);
 // 1/2 or the wheel pick the pickaxe or the chisel, the left button swings it (held: again); E turns
@@ -1355,6 +1356,14 @@ namespace {
                 eye = vec3(v[0], v[1], v[2]);
                 look = glm::normalize(vec3(v[3], v[4], v[5]) - eye);
             }
+        }
+        // ISLAND_WOBBLE=degrees: the view swings side to side by that much, 40 frames a swing, through the pose
+        // itself every 20th frame of play at full speed (a recording's frames 0, 20, ..: noise under motion,
+        // against a still capture of the same pose).
+        if (const char* wobble = std::getenv("ISLAND_WOBBLE"); wobble && playing(world)) {
+            const float played = float(app.frameCount - world.ctx().get<Session>().playFrame);
+            const float yaw = glm::radians(float(std::atof(wobble))) * std::sin(played * 6.2831853f / 40.0f);
+            look = glm::angleAxis(yaw, vec3(0.0f, 1.0f, 0.0f)) * look;
         }
         world.ctx().get<Drawing>().draw(world, renderInstance, gpu, eye, look);
         if (renderInstance.shouldClose) app.closeRequested = true;

@@ -16,9 +16,11 @@ $input v_texcoord0
 // (skyAcc's a, skyAccPos).
 //
 // The emitters' light is accumulated here too, through the same reprojection (it was di_accumulate, a pass of its
-// own reading the same surfaces): its own history, clamped to this frame's 3x3 of its raw estimate (its range,
-// widened by FILM_DI_CLAMP_SLACK of its mean) and held to FILM_DI_HISTORY frames (FILM_DI_HISTORY_MOVING while
-// emitters move, frameCount.w) -- short and clamped, so a moving lamp leaves no trail; none after a restart.
+// own reading the same surfaces): its own history, held to FILM_DI_HISTORY frames. While emitters move
+// (frameCount.w) it is clamped to this frame's 3x3 of its raw estimate (its range, widened by
+// FILM_DI_CLAMP_SLACK of its mean) and held to FILM_DI_HISTORY_MOVING -- short and clamped, so a moving lamp
+// leaves no trail; none after a restart. Otherwise it is not clamped: what a still lamp casts on a surface does
+// not change as the camera moves, and the clamp to a noisy estimate's range kept the noise (it never settled).
 //
 // Inputs: 0 skyAcc, 1 skyAccPos, 2 diAcc (last frame's: this pass's own framebuffer), 3 skyRaw, 4 gPos,
 // 5 gNormal, 6 gMotion, 7 skyHistory (sky_filter1's output, last frame's), 8 diRaw (gi_upsample's).
@@ -38,7 +40,7 @@ SAMPLER2D(gMotion, 6);
 SAMPLER2D(skyHistory, 7);
 SAMPLER2D(diRaw, 8);
 
-#define FILM_DI_HISTORY        32.0
+#define FILM_DI_HISTORY        64.0
 #define FILM_DI_HISTORY_MOVING 12.0   // the clamp keeps it from trailing
 #define FILM_DI_CLAMP_SLACK    0.25
 
@@ -110,7 +112,7 @@ void main() {
 
     // The emitters' light: its history clamped to this frame's neighbourhood, then this frame's joined.
     vec3 diFresh = texelFetch(diRaw, p, 0).rgb;
-    if (diLen > 0.0) {
+    if (diLen > 0.0 && frameCount.w > 0.5) {
         ivec2 lastTexel = ivec2(passTargetRes.xy) - ivec2(1, 1);
         vec3 lo = diFresh, hi = diFresh, around = vec3(0.0, 0.0, 0.0);
         for (int y = -1; y <= 1; y++)

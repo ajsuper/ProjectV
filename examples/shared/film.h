@@ -46,7 +46,7 @@ namespace film {
     constexpr float CONTACT_AO = 0.8f;               // how far it darkens the sky light
     // ReSTIR GI on the sky's light (D10; gi_sample, gi_spatial): a reservoir's M at most (its age, in
     // candidates), the neighbours the spatial reuse draws and the disc it draws them from, in render texels.
-    constexpr float RESTIR_M_CAP = 20.0f;
+    constexpr float RESTIR_M_CAP = 32.0f;
     constexpr int   RESTIR_NEIGHBOURS = 8;
     constexpr float RESTIR_RADIUS = 16.0f;   // lighting texels (32 render texels)
     // The sky probes (D11; sky_probes): how far past the near rays they look, in the finest voxels, and the
@@ -328,7 +328,7 @@ namespace film {
         const float renderHeight = std::max(frame.window.y * RENDER_SCALE, 1.0f);
         const float pixelWidth = 2.0f * std::tan(camera.verticalFovDegrees * 0.5f * 3.14159265f / 180.0f) / renderHeight;
         // The image's history (the resolve): none after a jump, short while the sun or the camera moves, 64 still.
-        const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 16.0f
+        const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 24.0f
                                  : emittersMoving ? 24.0f : 64.0f;
         set("filmSettings", vec4{6.0f, finest * 0.05f, imageHistory, pixelWidth});
 

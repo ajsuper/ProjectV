@@ -70,11 +70,23 @@ void main() {
     if (!restart) {
         vec2 res = passTargetRes.xy;   // the lighting grid's
         vec2 motion = texelFetch(gMotion, p, 0).xy;
-        ivec2 q = ivec2(floor(((vec2(p) + 0.5) / vec2(renderSize) + motion) * res));
-        if (q.x >= 0 && q.y >= 0 && q.x < int(res.x) && q.y < int(res.y)) {
-            vec4 formed = texelFetch(diFinalPos, q, 0);
+        // The texel the motion lands on, or the nearest of its 3x3 on this surface (gi_sample's).
+        ivec2 centre = ivec2(floor(((vec2(p) + 0.5) / vec2(renderSize) + motion) * res));
+        ivec2 q = ivec2(-1, -1);
+        float best = 1e30;
+        for (int k = 0; k < 9; k++) {
+            ivec2 o = centre + ivec2(k % 3 - 1, k / 3 - 1);
+            if (o.x < 0 || o.y < 0 || o.x >= int(res.x) || o.y >= int(res.y)) continue;
+            vec4 formed = texelFetch(diFinalPos, o, 0);
+            float light = texelFetch(diFinal, o, 0).x;
+            if (formed.w < 0.0 || light < 0.0 || light >= filmLights.x) continue;
+            if (!filmSameSurfaceGi(formed.xyz, filmUnpackDir(formed.w), P, N, t)) continue;
+            float d = distance(formed.xyz, P) * (k == 4 ? 0.5 : 1.0);
+            if (d < best) { best = d; q = o; }
+        }
+        if (q.x >= 0) {
             vec4 h = texelFetch(diFinal, q, 0);
-            if (formed.w >= 0.0 && h.x >= 0.0 && h.x < filmLights.x && filmSameSurfaceGi(formed.xyz, filmUnpackDir(formed.w), P, N, t)) {
+            {
                 float cap = frameCount.z > 0.5 ? min(filmRestir.z, 4.0) : filmRestir.z;
                 float m = min(h.z, cap);
                 float target = filmLum(filmLightContribution(filmLightAt(int(h.x)), P, N));
