@@ -15,7 +15,8 @@
 //                                  (ISLAND_VIEW=overview: from high above the shore; =butterflies: by the
 //                                  busiest meadow, following a butterfly, no HUD; =backlit: a tree's crown
 //                                  with the sun behind it, no HUD; =cave: in a chamber the sun cannot reach,
-//                                  looking up toward the sun's side of its roof, no HUD)
+//                                  looking up toward the sun's side of its roof, no HUD; =rabbit: a still
+//                                  view of a rabbit's meadow, no HUD)
 //   ISLAND_RECORD=/tmp/r ./island_demo --seed 42   every frame from the 120th of play saved as /tmp/r-00000.tga..,
 //                                  ISLAND_RECORD_FRAMES of them (600), their times in /tmp/r.times; then it exits
 //                                  (ISLAND_MENU=pause|graphics: that menu open)
@@ -1355,6 +1356,24 @@ namespace {
             eye = standAt;
             look = glm::normalize(crown - standAt);
         }
+        // ISLAND_VIEW=rabbit: a still view of the first rabbit's meadow, 3 m off and 1.2 m up (for what a hop leaves
+        // behind it: ghosting).
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "rabbit" && playing(world)) {
+            const critters::Critters& c = world.ctx().get<critters::Critters>();
+            static bool chosen = false;
+            static vec3 standAt{0.0f}, lookAt{0.0f};
+            if (!chosen && !c.rabbits.empty()) {
+                chosen = true;
+                const vec3 home = c.rabbits[0].home;
+                const uint32_t seed = world.ctx().get<Island>().seed;
+                standAt = vec3(home.x + 3.0f, 0.0f, home.z + 1.0f);
+                standAt.y = island::surfaceAt(standAt.x, standAt.z, seed) + 1.2f;
+                lookAt = home + vec3(0.0f, 0.2f, 0.0f);
+                projv::core::info("island: rabbit view of {:.1f}, {:.1f}, {:.1f}", home.x, home.y, home.z);
+            }
+            eye = standAt;
+            look = glm::normalize(lookAt - standAt);
+        }
         // ISLAND_VIEW=butterflies: stood by the meadow with the most butterflies, the sun behind, the view
         // following one of them, eased (for a video of them: ISLAND_RECORD).
         if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "butterflies" && playing(world)) {
@@ -1607,7 +1626,8 @@ namespace {
 
     // The HUD (ui/hud.rml, D9): the compass, the crosshair, the prompt, the hotbar.
     void openHud(projv::Application& app) {
-        if (const char* view = std::getenv("ISLAND_VIEW"); view && (std::string(view) == "butterflies" || std::string(view) == "backlit" || std::string(view) == "cave")) return;   // a clean view
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && (std::string(view) == "butterflies" || std::string(view) == "backlit" || std::string(view) == "cave" ||
+                                                     std::string(view) == "rabbit")) return;   // a clean view
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
     }
 

@@ -104,6 +104,14 @@ them. The island and its plants are two **grids** of 8 m cells (64 voxels of 12.
 | backlit | | 12.4 |
 | cave | | 12.8 |
 
+**History that keeps up (2026-11-29).** The user saw laggy cloud shadows and ghosting on the rabbits. The resolve
+kept a still pixel's history unheld for up to 64 frames (a cloud's shadow over still ground crept in), and held
+a moving pixel's to its 3x3's range only (at a rabbit's edge the range holds the grass behind it: the rabbit read
+half see-through; there before the reuse was raised, a little stronger after). Now **variance clipping**: history
+held to this frame's 3x3 mean +- k spreads, inside its range -- 1.25 where it moved, 2.5 where it did not. The
+rabbits and bees solid (`ISLAND_VIEW=rabbit`, the new still view of a rabbit's meadow); a still view's
+frame-to-frame change 315 -> 329 (of 65535; mostly the grain). The resolve 0.40 -> 0.50 ms; the start view 16.2.
+
 ## Open questions
 
 1. Is 2560x1440 the size to hold 60 at (the monitor here), or larger?

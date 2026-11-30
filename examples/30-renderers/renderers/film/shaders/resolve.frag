@@ -7,12 +7,14 @@ $input v_texcoord0
 // those four, and what noise the denoiser left.
 //
 //   * a pixel that did not move (its motion vector under a hundredth of a pixel, the camera still): its own
-//     history is always kept. A still view repeats the jitter's sixteen points, so it settles to their
+//     history is kept, held only loosely to this frame's 3x3 (FILM_CLIP_STILL spreads: a shadow sweeping over
+//     still ground -- a cloud's, a rabbit's -- is taken at once; unheld, it crept in over 64 frames). A still view repeats the jitter's sixteen points, so it settles to their
 //     average and stays. (Rejecting history whenever the hit changed surface threw it away every frame
 //     wherever voxels are smaller than a pixel: the distant shimmer.)
 //   * a pixel that moved -- the camera, or the object under it (gMotion: its chunk's own motion and the
 //     camera's) -- reads its history where it was last frame, bilinearly, clamped into the colour range of
-//     this frame's 3x3 neighbourhood (TAA's neighbourhood clamp: drops what was uncovered or changed), and
+//     this frame's 3x3 neighbourhood (variance clipping, FILM_CLIP_MOVED spreads inside its range: drops what
+//     was uncovered or changed -- the range alone kept the grass behind a rabbit on the rabbit's edges), and
 //     held to 24 frames so changing light and moving things are not dragged along (16 until the island's
 //     foliage boiled under a moving camera: a stable image is worth a little drag). (Before motion vectors a
 //     still camera kept every pixel's history, and anything that moved smeared.)
@@ -40,6 +42,14 @@ SAMPLER2D(gDirect, 4);
 SAMPLER2D(gMotion, 7);
 SAMPLER2D(resolved, 8);
 
+#define FILM_CLIP_MOVED 1.25   // spreads: history that moved (the camera, or an object under it)
+#define FILM_CLIP_STILL 2.5    // spreads: history that did not
+
+// History held to this frame's mean +- k spreads, and inside its range.
+vec3 filmClipHistory(vec3 history, vec3 lo, vec3 hi, vec3 mean, vec3 spread, float k) {
+    return clamp(history, max(lo, mean - spread * k), min(hi, mean + spread * k));
+}
+
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 current = texelFetch(reconstructed, at, 0).rgb;
@@ -49,6 +59,22 @@ void main() {
     }
     vec2 res = passTargetRes.xy;
     ivec2 last = ivec2(res) - ivec2(1, 1);
+
+    // This frame's 3x3: its range, and its mean and spread (variance clipping: history is held to mean +- k x
+    // the spread, inside the range). Tight where the history moved (an object's edge keeps none of what was
+    // behind it); loose where it did not, so a still image keeps its history but a shadow sweeping over still
+    // ground -- a cloud's, a rabbit's -- is taken at once instead of creeping in over 64 frames.
+    vec3 lo = current, hi = current, sum = vec3(0.0, 0.0, 0.0), sumSq = vec3(0.0, 0.0, 0.0);
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            vec3 c = texelFetch(reconstructed, clamp(at + ivec2(x, y), ivec2(0, 0), last), 0).rgb;
+            lo = min(lo, c);
+            hi = max(hi, c);
+            sum += c;
+            sumSq += c * c;
+        }
+    vec3 mean = sum / 9.0;
+    vec3 spread = sqrt(max(sumSq / 9.0 - mean * mean, vec3(0.0, 0.0, 0.0)));
 
     vec3 historyColour = vec3(0.0, 0.0, 0.0);
     float historyLength = 0.0;
@@ -79,17 +105,11 @@ void main() {
         historyLength = abs(h.a);
         uncovered = h.a < 0.0 || water || frameCount.w > 0.5;   // emitters moving: the light on still things changes
     }
+    if (!moved && !uncovered && historyLength > 0.0)
+        historyColour = filmClipHistory(historyColour, lo, hi, mean, spread, FILM_CLIP_STILL);
     if (uncovered) {
         historyLength = min(historyLength, water ? 8.0 : frameCount.w > 0.5 ? 24.0 : 4.0);
-        vec3 lo = current;
-        vec3 hi = current;
-        for (int y = -1; y <= 1; y++)
-            for (int x = -1; x <= 1; x++) {
-                vec3 c = texelFetch(reconstructed, clamp(at + ivec2(x, y), ivec2(0, 0), last), 0).rgb;
-                lo = min(lo, c);
-                hi = max(hi, c);
-            }
-        historyColour = clamp(historyColour, lo, hi);
+        historyColour = filmClipHistory(historyColour, lo, hi, mean, spread, FILM_CLIP_MOVED);
     } else if (moved) {
         vec2 pix = (centre + motion) * res - 0.5;   // in texel-centre space
         float weight = 0.0;
@@ -108,15 +128,7 @@ void main() {
         if (weight > 1e-3) {
             historyColour /= weight;
             historyLength = min(historyLength / weight, water ? 8.0 : mirror ? 8.0 : 24.0);
-            vec3 lo = current;
-            vec3 hi = current;
-            for (int y = -1; y <= 1; y++)
-                for (int x = -1; x <= 1; x++) {
-                    vec3 c = texelFetch(reconstructed, clamp(at + ivec2(x, y), ivec2(0, 0), last), 0).rgb;
-                    lo = min(lo, c);
-                    hi = max(hi, c);
-                }
-            historyColour = clamp(historyColour, lo, hi);
+            historyColour = filmClipHistory(historyColour, lo, hi, mean, spread, FILM_CLIP_MOVED);
         } else {
             historyLength = 0.0;
         }
