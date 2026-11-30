@@ -105,6 +105,7 @@ The twelve shader experiments:
 | [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
 | [film-renderer.md](film-renderer.md) | in progress (F1, F2 built; F3 tuning next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
 | [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
+| [island-plants-merge.md](island-plants-merge.md) | proposed | The island's plants written into its own voxels (one grid, not two), and physics materials that do not collide |
 
 ## Platforms
 
