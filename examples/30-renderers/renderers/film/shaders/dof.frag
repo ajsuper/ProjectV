@@ -24,7 +24,7 @@ SAMPLER2D(exposure, 8);   // after the G-buffer's seven (gMotion the last)
 uniform vec4 filmDof;       // x the far distance's blur radius, window pixels (0: off)
 uniform vec4 filmDenoise;   // z the view (0 the image)
 
-#define DOF_TAPS 16
+#define DOF_TAPS 8
 
 float dofDistance(vec2 uv) {
     ivec2 g = textureSize(gPos, 0);

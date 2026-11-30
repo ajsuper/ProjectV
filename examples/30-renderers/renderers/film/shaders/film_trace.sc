@@ -6,6 +6,9 @@
 // inside a loop whose bound is a uniform: a traversal inlined at a second call site makes every ray in
 // the shader slower, and an unrollable bound would copy it anyway.
 
+// The grids (terrain) before the loose chunks: a scene of many small loose chunks over grid terrain -- the
+// island's critters, particles and debris -- then cuts every ray's loose walk off at the ground (pjv_scene.sc).
+#define PJV_SCENE_GRIDS_FIRST
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "film_common.sc"

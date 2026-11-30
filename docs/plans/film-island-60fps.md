@@ -1,6 +1,6 @@
 # Film on the island at 60 fps, no frame generation
 
-Status: **in progress** (2026-11-29): agreed; P1 built, P2 and P3 tried (P3's emitter floor built). Asked for: the island drawn with film at 60 fps with frame generation off.
+Status: **in progress** (2026-11-29): agreed; the forest view at 16.1 ms (from 18.7): P1, P3's emitter floor, grids first and P4's depth of field built. Next: the plants grid (P6, the user's call). Asked for: the island drawn with film at 60 fps with frame generation off.
 
 ## Where it is
 
@@ -56,6 +56,7 @@ debris, a full HUD, the critters at their busiest). About 5 ms off the forest vi
 | **P3** | gi_spatial's visibility ray and gi_candidate's sky rays: coarse sooner (`FILM_SHADOW_INDIRECT_LOD`, `FILM_SKY_LOD` 16 -> 8); sky_probes the same | ~1-1.5 ms | bench; the sky light (`FILM_VIEW=1`) under trees and in the cave |
 | **P4** | The post at window resolution: reconstruct (1.8: fetch-bound -- fewer, packed reads), the sky filters (1.2: a level fewer?), dof | ~1 ms | bench; captures |
 | **P5** | Only if still over: ask -- a render scale step, or leaf light off by default on the heavy views | | |
+| **P6** | The plants in the island's grid: one tile table a cell, not two over each other (the plants kept apart by their materials -- no collider, cleared by a strike -- rather than by a model of their own) | ~1-2 ms on every ray pass | bench; the self-test (gathering, plants cleared over a strike) |
 
 Each milestone one commit, with its numbers here.
 
@@ -81,6 +82,27 @@ the sun gives a white surface is not drawn there (`filmLightTargetAt`, film.h's 
 at night). gi_spatial 2.22 -> 1.18 ms, di_sample 0.54 -> 0.43; the start view 17.95 -> 16.9 ms. A cave by day
 (the mushrooms' light): no light visibly lost (1e-5 and 1e-4 against none). (Skipping the ray where the light was
 under 2% of the texel's sky light instead: 0.15 ms -- a pass costs what its slowest rays cost.)
+
+**Where the rays' time goes (2026-11-29).** The camera rays' march counters (`PJV_MARCH_STATS`, read back once
+from the G-buffer: a test, not kept), on the forest start view, per ray that hit: 7.1 chunk marches, 22.7
+loose-BVH nodes, 37 march steps in all -- five steps a chunk; finding and entering chunks costs more than marching
+them. The island and its plants are two **grids** of 8 m cells (64 voxels of 12.5 cm), laid over each other; the
+536 loose chunks are the critters, particles, debris and tools.
+- **Bigger chunks** (a test world at 256-voxel cells; 128 is not a size the generator's tree path takes):
+  no clear gain (17.6 ms on its own pose) -- not the lever.
+- **Grids first** (`PJV_SCENE_GRIDS_FIRST` in film_trace.sc, as Santa Fe and Mountains): the ground cuts every
+  ray's walk of the loose BVH short. **Built.** The G-buffer 5.88 -> 5.5 ms, the start view 16.75 -> 16.1; the
+  gallery's mall interior 15.83 -> 14.70 (G-buffer 3.16 -> 2.88). The nearest hit is the same either way.
+- **The plants grid, not drawn** (a test): 16.6 -> 13.9 ms, marches a ray 7.5 -> 4.2. Some of that is the plants'
+  own content (grass, flowers, crowns); most is that every cell is marched twice, once in each grid. See P6.
+
+**P4, part (2026-11-29): depth of field 16 taps -> 8.** Its blur is at most a couple of pixels: dof 0.52 -> 0.32 ms.
+
+| view | before (18.7 baseline) | now |
+|---|---|---|
+| start (forest) | 18.7 | **16.1** |
+| backlit | | 12.4 |
+| cave | | 12.8 |
 
 ## Open questions
 
