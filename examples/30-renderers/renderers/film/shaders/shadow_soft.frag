@@ -37,7 +37,6 @@ SAMPLER2D(gPos, 0);
 SAMPLER2D(gNormal, 1);
 SAMPLER2D(gAlbedo, 2);
 SAMPLER2D(gDirect, 3);
-SAMPLER2D(gFace, 4);
 SAMPLER2D(gSoftNormal, 7);
 
 #define SOFT_SEARCH_TAPS 16
@@ -50,29 +49,16 @@ SAMPLER2D(gSoftNormal, 7);
 
 // Foliage (plan D14, filmLook.w its glow's strength; 0: off) -- Santa Fe's leaf light, for this look. A leaf wraps
 // the sun round its terminator (FILM_LEAF_WRAP), and glows with the light through it: its colour, warmed
-// (FILM_LEAF_TINT), most looking toward the sun through it, a little from anywhere, brighter at its voxel face's rim
-// on the sun's side (light in at the far side reaches the near face's edge first). The glow's visibility is the
+// (FILM_LEAF_TINT), only looking toward the sun through it (FILM_LEAF_LOBE: none with the sun behind the camera),
+// and the same over the whole leaf (no shape within a voxel, which read as cubes). The glow's visibility is the
 // G-buffer's (from the voxel's centre: its far side's sun), or that of the lit leaves within FILM_LEAF_SPREAD at
 // about its depth, if better: light the crown's edge finds carries on into it.
 #define FILM_LEAF_WRAP 0.5
 #define FILM_LEAF_TINT vec3(1.3, 1.08, 0.55)
+#define FILM_LEAF_LOBE 4.0           // the forward lobe's power: half strength 33 degrees from the sun
 #define FILM_LEAF_SPREAD 15.0        // finest voxels
 #define FILM_LEAF_SPREAD_SHARE 0.6   // of the best neighbour's visibility
 #define FILM_LEAF_SPREAD_TAPS 12
-
-// Where P sits on its voxel face, as a glow multiplier: 0.7 in the middle to 1 at the rim, the sun's side brighter.
-float filmLeafRim(vec3 P, vec3 N, vec3 faceCentre, float edge, vec3 toSun) {
-    vec3 d = P - faceCentre;
-    d -= N * dot(d, N);
-    float halfEdge = max(edge * 0.5, 1e-6);
-    vec3 an = abs(N);
-    vec3 t = abs(d) / halfEdge;
-    float rim = clamp(max(max(t.x * (1.0 - an.x), t.y * (1.0 - an.y)), t.z * (1.0 - an.z)), 0.0, 1.0);
-    vec3 Lt = toSun - N * dot(toSun, N);
-    float along = dot(d, Lt) / max(halfEdge * length(Lt), 1e-6);
-    float ramp = rim * rim * mix(0.45, 1.0, clamp(0.5 + 0.5 * along, 0.0, 1.0));
-    return mix(0.7, 1.0, clamp(ramp, 0.0, 1.0));
-}
 
 // The i-th of n points of a golden-angle spiral filling the unit disc, turned by `turn`.
 vec2 softDisc(int i, int n, float turn) {
@@ -112,10 +98,8 @@ void main() {
         float raw = dot(shadingN, toSun);
         float wrapped = max((raw + FILM_LEAF_WRAP) / (1.0 + FILM_LEAF_WRAP), 0.0);
         sunLit += ab.rgb / 3.14159265 * SUN_COLOR * max(wrapped - max(raw, 0.0), 0.0);
-        vec4 face = texelFetch(gFace, p, 0);
-        float rim = face.w > 0.0 ? filmLeafRim(P, N, face.xyz, face.w, toSun) : 1.0;
         float toward = max(dot(normalize(P - pjvViewPosition()), toSun), 0.0);
-        glow = ab.rgb * FILM_LEAF_TINT * SUN_COLOR * (toward * toward * toward + 0.22) * rim * filmLook.w;
+        glow = ab.rgb * FILM_LEAF_TINT * SUN_COLOR * pow(toward, FILM_LEAF_LOBE) * filmLook.w;
     }
 
     // The sun's visibility: the G-buffer's, softened over the penumbra (below).

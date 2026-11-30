@@ -24,6 +24,7 @@
 #include "critters.h"
 #include "island.h"
 #include "tools.h"
+#include "voxel_renderer.h"   // WithCamera: the tool in hand
 
 namespace fx {
     using projv::Entity;
@@ -169,6 +170,9 @@ namespace fx {
             handles.push_back(h);
         }
         projv::utils::updateScene(scene);
+        // What is in hand is drawn where the camera is: film's generated frames keep it there on screen.
+        auto& withCamera = world.ctx().insert_or_assign(voxel_renderer::WithCamera{});
+        for (auto& [entity, component] : link) withCamera.components.push_back(component);
         for (auto& [entity, component] : link) *entity = projv::runtime::spawnComponent(world, component);
         for (projv::ComponentHandle h : handles) {
             Particle p;

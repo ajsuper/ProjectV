@@ -50,6 +50,12 @@ camera:   pose N   pose now  pose N+1   pose now
    moves less than the nearer lamp casting it. (Unwarped, the glow stayed where the lamp was and dominated the
    error on an emissive view; with the pixel's own move it tore off the lamp's edge.)
 
+8. **What is drawn where the camera is stays put.** A tool in hand is a chunk placed in front of the eye each
+   real frame; warped as scenery it was left behind by the camera's turn and caught up on the next real frame,
+   which read as lag. A program lists such components in `voxel_renderer::WithCamera`; `uploadPoses` sends
+   their chunks' poses with w = 2, the G-buffer writes 1 to gMotion.z for them, and framegen leaves them where
+   they are on screen (the island's pickaxe, chisel and block).
+
 ## As built (2026-11-29)
 
 Checked against real renders: `GALLERY_WOBBLE=2` (the camera strafes 41 pixels a frame at 1280x720, much faster

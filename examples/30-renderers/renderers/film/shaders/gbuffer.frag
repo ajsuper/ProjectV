@@ -24,7 +24,8 @@ $input v_texcoord0
 //   5 gRot     the chunk's rotation
 //   6 gMotion  xy where the hit was on screen last frame minus where it is now (uv; jitter-free: both are
 //              projections of the hit itself), through its chunk's own motion and the camera's -- the motion
-//              vectors the resolve reprojects by and the motion blur follows
+//              vectors the resolve reprojects by and the motion blur follows. z 1 where the chunk is drawn
+//              where the camera is (a tool in hand), for framegen
 //
 // Input: prevPoses (resource, slot 0): every chunk's pose last frame (film_trace.sc).
 
@@ -99,6 +100,7 @@ void main() {
     float visible = 0.0;
     float blocker = -1.0;
     vec3 previous = pjvPrevViewPosition() + direction * 1.0e4;   // the sky: moves with the camera's turn only
+    float withCamera = 0.0;
     // Foliage (D14, filmLook.w > 0): a leaf's sun ray leaves from its voxel's centre, past its own body, so a leaf
     // seen from its shaded side knows whether the sun strikes its far side; a ray stopped by foliage lets some
     // through; and then a third ray, from the same call site, goes on past that foliage to see what is beyond.
@@ -127,6 +129,7 @@ void main() {
             face = hit.face;
             rotation = hit.rotation;
             previous = hit.previous;
+            withCamera = hit.withCamera ? 1.0 : 0.0;
             facing = dot(normal, toSun);
             if (facing <= 0.0 && !leaf) break;
             origin = position.xyz + normal * filmSettings.y;
@@ -170,5 +173,5 @@ void main() {
     bool thenInFront;
     vec2 now = filmWorldToUV(position.xyz, pjvViewPosition(), pjvViewDirection(), passTargetRes.xy, nowInFront);
     vec2 then = filmWorldToUV(previous, pjvPrevViewPosition(), pjvPrevViewDirection(), passTargetRes.xy, thenInFront);
-    gl_FragData[6] = vec4(thenInFront ? then - now : vec2(0.0, 0.0), 0.0, 0.0);
+    gl_FragData[6] = vec4(thenInFront ? then - now : vec2(0.0, 0.0), withCamera, 0.0);
 }

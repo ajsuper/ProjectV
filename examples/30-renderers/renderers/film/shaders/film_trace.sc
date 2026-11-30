@@ -63,6 +63,8 @@ struct FilmHit {
     vec4  face;       // camera rays only: the hit face's centre, w = the voxel's edge (0: no hit)
     vec4  rotation;   // camera rays only: the chunk's rotation (the voxel's own axes)
     vec3  previous;   // camera rays, with FILM_MOTION: where the hit point was last frame (its chunk's motion)
+    bool  withCamera; // camera rays, with FILM_MOTION: its chunk is drawn where the camera is (a tool in hand:
+                      // prevPoses w = 2), so a generated frame keeps it where it is on screen
 };
 
 #ifdef FILM_MOTION
@@ -80,6 +82,15 @@ vec3 filmPreviousPoint(vec3 P, uint slot, vec3 position, vec4 rotation) {
     vec4 wasRotation = texelFetch(prevPoses, at + ivec2(1, 0), 0);
     vec3 local = (P - position) * pjvRotationFromQuat(rotation);   // row-vector product: R^T (P - position)
     return was.xyz + pjvRotationFromQuat(wasRotation) * local;
+}
+
+// Whether the chunk in header slot `slot` moves with the camera (voxel_renderer::WithCamera: prevPoses w = 2).
+bool filmWithCamera(uint slot) {
+    int width = int(textureSize(prevPoses, 0).x);
+    int texel = int(slot) * 2;
+    ivec2 at = ivec2(texel % width, texel / width);
+    if (at.y >= int(textureSize(prevPoses, 0).y)) return false;
+    return texelFetch(prevPoses, at, 0).w > 1.5;
 }
 #endif
 
@@ -123,6 +134,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     h.inside = found.foundBox.size >= 0.0 && found.rayT <= 0.0;
     h.face = vec4(0.0, 0.0, 0.0, 0.0);
     h.rotation = vec4(0.0, 0.0, 0.0, 1.0);
+    h.withCamera = false;
     h.previous = origin + direction * 1.0e4;   // a miss: a point far along the ray (moves with the camera only)
     // The sun's ray from a leaf (D14) asks what stopped it, or what it started in: foliage lets some through.
     if (kind == FILM_KIND_SHADOW && found.foundBox.size >= 0.0) h.transmission = pjvFetchVoxelMaterialFromHit(found).transmission;
@@ -153,6 +165,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
 #ifdef FILM_MOTION
         PjvChunkHeader header = pjvHeader(int(found.headerIndex));
         h.previous = filmPreviousPoint(h.previous, found.headerIndex, vec3(header.positionX, header.positionY, header.positionZ), h.rotation);
+        h.withCamera = filmWithCamera(found.headerIndex);
 #endif
     }
     return h;

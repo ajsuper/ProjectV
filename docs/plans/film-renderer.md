@@ -167,8 +167,10 @@ spare bits (`filmPackTransmission`); `filmLook.w` is the glow's strength (0: all
   Then a **third ray, from the same call site**, goes on past that voxel: open, the light stands; more foliage,
   half; anything else, shadow -- a bush in a hill's shade casts no bright shadow.
 - **Shading** (`shadow_soft`): leaves wrap the sun round their terminator (0.5); and glow -- albedo x a warm tint
-  (1.3, 1.08, 0.55) x the sun x (cos^3 of the view toward the sun + 0.22) x the rim of the voxel face (0.7 to 1,
-  the sun's side brighter) x strength (0.6). The glow's visibility is its own, or 0.6 of the best lit leaf's
+  (1.3, 1.08, 0.55) x the sun x cos^4 of the view toward the sun (half strength 33 degrees from it; none with
+  the sun behind the camera) x strength (0.6). (First built with a floor of 0.22 from any direction and a rim
+  term brightening each voxel face's edge: leaves glowed with the sun nowhere near, and the rim drew every
+  voxel as a cube-shaped gradient. Both are gone.) The glow's visibility is its own, or 0.6 of the best lit leaf's
   within 15 finest voxels at about its depth (12 screen taps, the nearer counting more): light the crown's edge
   finds carries into it. Out as one visibility and one light, so the penumbra blur takes both.
 - **Not ported**: Santa Fe's far-field crowns (film has no far field) and its smoothed leaf normals.

@@ -63,6 +63,23 @@ namespace voxel_renderer {
         std::vector<uint64_t> thenWho, nowWho;
     };
 
+    // Components drawn where the camera is (a tool in hand): their chunks' poses are sent with w = 2, so a
+    // renderer that warps a frame to a newer camera pose (film's frame generation) keeps them where they are
+    // on screen instead of leaving them behind in the world. Children of a listed component count too.
+    struct WithCamera {
+        std::vector<projv::ComponentHandle> components;
+    };
+
+    inline bool movesWithCamera(const projv::Scene& scene, const WithCamera* withCamera, projv::ComponentHandle c) {
+        if (!withCamera || withCamera->components.empty()) return false;
+        for (int depth = 0; depth < 16 && c != projv::INVALID_COMPONENT_HANDLE && size_t(c) < scene.components.size(); depth++) {
+            for (projv::ComponentHandle listed : withCamera->components)
+                if (listed == c) return true;
+            c = scene.components[c].parent;
+        }
+        return false;
+    }
+
     inline uint64_t poseOwner(const projv::Chunk& chunk) {
         return (uint64_t(chunk.header.chunkID) << 32) | uint64_t(uint32_t(chunk.componentHandle));
     }
@@ -78,13 +95,15 @@ namespace voxel_renderer {
         const size_t slots = std::min<size_t>(scene->chunks.size(), size_t(Poses::WIDTH / 2) * Poses::HEIGHT);
         poses.now.assign(slots * 8, 0.0f);
         poses.nowWho.assign(slots, 0);
+        const WithCamera* withCamera = world.ctx().find<WithCamera>();
         for (size_t h = 0; h < slots; h++) {
             const projv::Chunk& chunk = scene->chunks[h];
             if (!chunk.alive) continue;
             const projv::core::vec3 p = chunk.header.position;
             const projv::core::quat q = chunk.header.rotation;
             float* out = &poses.now[h * 8];
-            out[0] = p.x; out[1] = p.y; out[2] = p.z; out[3] = 1.0f;
+            out[0] = p.x; out[1] = p.y; out[2] = p.z;
+            out[3] = movesWithCamera(*scene, withCamera, chunk.componentHandle) ? 2.0f : 1.0f;
             out[4] = q.x; out[5] = q.y; out[6] = q.z; out[7] = q.w;
             poses.nowWho[h] = poseOwner(chunk);
         }
@@ -92,7 +111,10 @@ namespace voxel_renderer {
         std::vector<float> sent = poses.now;
         for (size_t h = 0; h < slots && h < poses.thenWho.size(); h++)
             if (poses.thenWho[h] == poses.nowWho[h] && poses.then[h * 8 + 3] > 0.5f)
+            {
                 std::copy(&poses.then[h * 8], &poses.then[h * 8] + 8, &sent[h * 8]);
+                sent[h * 8 + 3] = poses.now[h * 8 + 3];   // with the camera or not: as it is now
+            }
         const uint32_t perRow = Poses::WIDTH / 2;
         const uint32_t rows = uint32_t((slots + perRow - 1) / perRow);
         if (rows > 0) {

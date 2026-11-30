@@ -13,8 +13,9 @@ $input v_texcoord0
 // farthest candidate fills the hole, the background a disocclusion reveals.
 //
 // Inputs: 0 mbColor (the real frame's image, before the display chain), 1 gPos (xyz the point, w its distance,
-// < 0 the sky), 2 gMotion (xy then - now, uv). Output: genColor -- rgb the image, a where each pixel was read
-// its glow from (an offset, packed: display.sc's filmGenOffset).
+// < 0 the sky), 2 gMotion (xy then - now, uv; z 1: drawn where the camera is, so it stays put on screen).
+// Output: genColor -- rgb the image, a where each pixel was read its glow from (an offset, packed:
+// display.sc's filmGenOffset).
 
 #include <bgfx_shader.sh>
 #include <pjv_camera.sc>
@@ -51,6 +52,8 @@ vec3 filmGenWhere(vec2 uv, vec2 res) {
                                     pjvViewTanHalfFov(), inFront);
         return vec3(inFront ? now : vec2(-10.0, -10.0), 1.0e9);
     }
+    // Drawn where the camera is (a tool in hand, gMotion.z): it stays where it is on screen.
+    if (texelFetch(gMotion, g, 0).z > 0.5) return vec3(uv, s.w);
     vec2 now = filmWorldToUV(s.xyz, pjvViewPosition(), pjvViewDirection(), res, inFront);
     vec2 atReal = pjvPrevViewUV(s.xyz, res, wasInFront);
     if (!inFront || !wasInFront) return vec3(-10.0, -10.0, s.w);
