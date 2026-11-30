@@ -60,6 +60,7 @@ struct FilmHit {
     float transparency;
     float transmission;   // camera rays and the sun's (FILM_KIND_SHADOW): light through it (foliage, D14)
     bool  inside;     // the ray started inside a voxel (the engine reads that as a miss: hit stays false)
+    float edge;       // the voxel it stopped at (hit or inside): its edge, world units
     vec4  face;       // camera rays only: the hit face's centre, w = the voxel's edge (0: no hit)
     vec4  rotation;   // camera rays only: the chunk's rotation (the voxel's own axes)
     vec3  previous;   // camera rays, with FILM_MOTION: where the hit point was last frame (its chunk's motion)
@@ -131,7 +132,9 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     h.metallic = 0.0;
     h.transparency = 0.0;
     h.transmission = 0.0;
-    h.inside = found.foundBox.size >= 0.0 && found.rayT <= 0.0;
+    // Inside: the march found a voxel at the origin (rayT 0, or no face entered: the normal is zero).
+    h.inside = found.foundBox.size >= 0.0 && (found.rayT <= 0.0 || dot(found.normal, found.normal) < 0.5);
+    h.edge = max(found.foundBox.size, 0.0);
     h.face = vec4(0.0, 0.0, 0.0, 0.0);
     h.rotation = vec4(0.0, 0.0, 0.0, 1.0);
     h.withCamera = false;

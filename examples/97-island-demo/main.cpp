@@ -14,11 +14,13 @@
 //   ISLAND_CAPTURE=/tmp/i ./island_demo --seed 42   240 frames into play saved as /tmp/i.tga, then it exits (no save)
 //                                  (ISLAND_VIEW=overview: from high above the shore; =butterflies: by the
 //                                  busiest meadow, following a butterfly, no HUD; =backlit: a tree's crown
-//                                  with the sun behind it, no HUD)
+//                                  with the sun behind it, no HUD; =cave: in a chamber the sun cannot reach,
+//                                  looking up toward the sun's side of its roof, no HUD)
 //   ISLAND_RECORD=/tmp/r ./island_demo --seed 42   every frame from the 120th of play saved as /tmp/r-00000.tga..,
 //                                  ISLAND_RECORD_FRAMES of them (600), their times in /tmp/r.times; then it exits
 //                                  (ISLAND_MENU=pause|graphics: that menu open)
 //                                  (ISLAND_SLOT=n: hotbar slot n in hand, as 6 for stone)
+//                                  (FILM_VIEW=n: film's view n, 2 the direct light alone)
 //                                  (ISLAND_WOBBLE=degrees: the view swings, through its pose every 20th frame)
 //
 // Controls: W/A/S/D walk, Space jump, the mouse looks; Esc the menu (resume, save and quit);
@@ -380,6 +382,8 @@ namespace {
         // The renderer and film's settings (restir-pt's preset, below, is kept either way).
         if (j.contains("renderer") && j["renderer"].is_string()) d.film = j["renderer"] != "restir-pt";
         if (j.contains("film") && j["film"].is_object()) filmFromJson(j["film"], d.filmSettings);
+        // FILM_VIEW=n: one of film's views (2 the direct light alone; film::Settings::view), for checks.
+        if (const char* v = std::getenv("FILM_VIEW")) d.filmSettings.view = std::clamp(std::atoi(v), 0, film::VIEWS - 1);
         if (!j.contains("graphics") || !j["graphics"].is_string()) return;
         const std::string name = j["graphics"].get<std::string>();
         if (name != "quality" && name != "performance" && name != "custom") return;
@@ -1274,6 +1278,52 @@ namespace {
             eye = vec3(island::CENTRE - 30.0f, 85.0f, -55.0f);
             look = glm::normalize(vec3(island::CENTRE, 10.0f, island::CENTRE * 0.9f) - eye);
         }
+        // ISLAND_VIEW=cave: inside a chamber the sun cannot reach, looking up toward the sun's side of its roof
+        // (for checking that no sun leaks in: vines hang from cave roofs). Found from the island's density: air
+        // with ground above it and walls round it, the sun's ray from it blocked; the most roofed of them.
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "cave" && playing(world)) {
+            static bool chosen = false;
+            static vec3 standAt{0.0f}, lookAt{0.0f};
+            if (!chosen) {
+                chosen = true;
+                const float sunAngle = world.ctx().get<Drawing>().sun;
+                const vec3 toSun = glm::normalize(vec3(std::cos(sunAngle) * -0.6402f, std::sin(sunAngle), std::cos(sunAngle) * 0.7682f));
+                const vec3 flat = glm::normalize(vec3(toSun.x, 0.0f, toSun.z));
+                const uint32_t seed = world.ctx().get<Island>().seed;
+                const vec3 start = world.ctx().get<Player>().eye;
+                const projv::Scene& scene = world.ctx().get<projv::Scene>();
+                float best = 0.0f;
+                standAt = start;
+                lookAt = start + flat;
+                for (float x = start.x - 150.0f; x <= start.x + 150.0f; x += 2.0f)
+                    for (float z = start.z - 150.0f; z <= start.z + 150.0f; z += 2.0f) {
+                        const island::Base b = island::baseAt(x, z, seed);
+                        if (b.carve <= 0.0f) continue;
+                        const auto solid = [&](float px, float py, float pz) {
+                            return island::density(island::baseAt(px, pz, seed), px, py, pz, seed) > 0.0f;
+                        };
+                        const float top = island::surfaceAt(x, z, seed);
+                        for (float y = top - 3.0f; y > island::bandLow(b); y -= 0.5f) {
+                            if (solid(x, y, z) || solid(x, y + 0.5f, z) || !solid(x, y - 1.7f, z)) continue;   // stood on a floor
+                            float roof = 0.0f;
+                            for (float k = 1.0f; y + k < top; k += 0.5f) if (solid(x, y + k, z)) roof += 0.5f;
+                            int walls = 0;
+                            for (const vec3 d : {vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 0, 1), vec3(0, 0, -1)})
+                                for (float r = 1.0f; r <= 8.0f; r += 1.0f)
+                                    if (solid(x + d.x * r, y, z + d.z * r)) { walls++; break; }
+                            if (walls < 3 || roof <= best) continue;
+                            const vec3 at(x, y, z);
+                            if (!projv::utils::pickVoxel(scene, at, toSun, 120.0f).hit) continue;
+                            best = roof;
+                            standAt = at;
+                            lookAt = at + flat * 4.0f + vec3(0.0f, 2.0f, 0.0f);
+                        }
+                    }
+                projv::core::info("island: cave view from {:.1f}, {:.1f}, {:.1f} ({:.1f} m of roof)", standAt.x, standAt.y, standAt.z, best);
+            }
+            eye = standAt;
+            look = glm::normalize(lookAt - standAt);
+        }
         // ISLAND_VIEW=backlit: a tree's crown with the sun behind it (for judging the leaf light): stood 9 m from
         // the first crown near the start whose middle the eye sees, on its far side from the sun.
         if (const char* view = std::getenv("ISLAND_VIEW"); view && std::string(view) == "backlit" && playing(world)) {
@@ -1510,7 +1560,7 @@ namespace {
 
     // The HUD (ui/hud.rml, D9): the compass, the crosshair, the prompt, the hotbar.
     void openHud(projv::Application& app) {
-        if (const char* view = std::getenv("ISLAND_VIEW"); view && (std::string(view) == "butterflies" || std::string(view) == "backlit")) return;   // a clean view
+        if (const char* view = std::getenv("ISLAND_VIEW"); view && (std::string(view) == "butterflies" || std::string(view) == "backlit" || std::string(view) == "cave")) return;   // a clean view
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
     }
 

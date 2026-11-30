@@ -132,6 +132,20 @@ bool filmIsWater(float packed) { return ((uint(packed) >> 16u) & 1u) != 0u; }
 #define FILM_LEAF_FROM 0.25
 #define FILM_GRASS_REACH 25.0   // finest voxels: a blade this near lets 55% of the sun through (soft grass shadows)
 #define FILM_CROWN_DEPTH 18.0   // finest voxels: how far light gets into a crown (it falls as exp(-depth / this))
+#define FILM_FOLIAGE_RAYS 5     // the sun's rays through foliage at most, past which it is dark
+
+// What of the sun a foliage voxel the sun's ray met lets through (D14). `transmission` the voxel's (0: solid,
+// none), `leaf` whether the receiver is a leaf, `index` which ray met it (0 the first), `depth` how far along
+// the sun from where the rays began (world units). A blade within FILM_GRASS_REACH: 55% (soft grass shadows),
+// further: none. The first leaf a leaf's own ray meets is its own crown: 0.3 x exp(-depth / FILM_CROWN_DEPTH);
+// anything else's, a crown overhead: 0.18 x exp(-depth / 3 FILM_CROWN_DEPTH). Every further leaf: half.
+float filmFoliageThrough(float transmission, bool leaf, int index, float depth, float finest) {
+    if (transmission <= 0.0) return 0.0;
+    if (transmission < FILM_LEAF_FROM) return depth < FILM_GRASS_REACH * finest ? 0.55 : 0.0;
+    float reach = (leaf ? 1.0 : 3.0) * FILM_CROWN_DEPTH * finest;
+    if (index == 0) return (leaf ? 0.3 : 0.18) * exp(-depth / reach);
+    return 0.5;
+}
 float filmPackTransmission(float transmission) { return floor(clamp(transmission, 0.0, 1.0) * 63.0 + 0.5) * FILM_TRANSMISSION_UNIT; }
 float filmTransmission(float packed) { return float((uint(packed) >> 17u) & 63u) / 63.0; }
 

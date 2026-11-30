@@ -163,10 +163,15 @@ foliage SSS (santa-fe-reference.md S16-S18), adapted. Foliage is a material with
 spare bits (`filmPackTransmission`); `filmLook.w` is the glow's strength (0: all of it off).
 - **A leaf's sun ray leaves from its voxel's centre**, 0.95 of an edge along the sun, whichever way the face
   points: a leaf seen from its shaded side knows whether the sun strikes its far side.
-- **Foliage lets some sun through**: a blade within 25 finest voxels, 55% (soft grass shadows); a leaf's ray
-  stopped in its own crown, 0.3 x exp(-depth / 18 voxels); anything else under leaves, 0.18 x exp(-depth / 54).
-  Then a **third ray, from the same call site**, goes on past that voxel: open, the light stands; more foliage,
-  half; anything else, shadow -- a bush in a hill's shade casts no bright shadow.
+- **Foliage lets some sun through** (`filmFoliageThrough`): a blade within 25 finest voxels, 55% (soft grass
+  shadows); the first leaf a leaf's ray meets, its own crown, 0.3 x exp(-depth / 18 voxels); the first a non-leaf's
+  meets, a crown overhead, 0.18 x exp(-depth / 54); every further leaf, half. The sun's ray **carries on from past
+  each foliage voxel it meets, from the same call site**, until open sky (the light stands), anything solid (none),
+  under 1% left, or 5 rays (none: still in foliage). A ray that starts inside a voxel -- another model's laid over
+  the surface (a plant on the ground), or the next leaf -- has met it. (First built with one ray past the first
+  foliage, which stopped at the second and kept half: a column of vines under a cave's roof kept 15% of the sun and
+  never saw the rock, so caves' vines glowed. `ISLAND_VIEW=cave FILM_VIEW=2`, the direct light alone, in a chamber
+  under 18 m of rock: the vines lit before, black after. The gallery's San Miguel the same image, 0.12 of 65535.)
 - **Shading** (`shadow_soft`): leaves wrap the sun round their terminator (0.5); and glow -- albedo / pi x a warm
   tint (1.3, 1.08, 0.55) x the sun x cos^4 of the view toward the sun (half strength 33 degrees from it; none with
   the sun behind the camera) x how square the face is turned from the sun (0.35 edge-on to 1) x 1.5 x strength
@@ -442,3 +447,8 @@ and kept 64 frames (32). The reservoirs' temporal reuse (gi_sample, di_sample) r
 motion lands on, which through foliage was often another voxel, so the history was dropped: it takes the nearest of
 that texel's 3x3 on the same surface. M's cap 20 -> 32; the resolve keeps 24 frames under a moving camera (16).
 `ISLAND_WOBBLE=degrees` swings the island's view for comparing a moving frame with a still one.
+
+**Foliage's sun rays through to the end (2026-11-29).** The leak in caves (D14's "Foliage lets some sun
+through"). Cost, the island world as the user's play left it (`--bench`, 2560x1440, `GALLERY_SUN=-12`): 17.09 /
+17.13 ms leaf light off / on before, 17.04 / 17.12 after -- the same; the world, re-saved, now costs 17 ms
+whichever (it was 15.3 / 16.5 before it was played in). Evertides Mall 15.83 (15.68 at D14): the 3x3 reuse search.
