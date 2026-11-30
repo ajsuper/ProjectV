@@ -54,6 +54,9 @@ namespace film {
     constexpr float FAR_REACH_VOXELS = 512.0f;
     constexpr float SPECULAR_BLUR = 1.0f;            // the glossy reflection's spread, times the lobe's own
     constexpr int   DI_CANDIDATES = 8;               // emitters drawn a texel a frame (di_sample; D13)
+    // The least light an emitter may give a point to be drawn there, as a share of what the sun gives a white
+    // surface (di_light.sc's filmLightTargetAt): one glowing voxel reaches ~10 m in daylight, any distance at night.
+    constexpr float DI_FLOOR = 1.0e-4f;
     // Every material's least glossiness: a little specular everywhere -- the sun's highlight and the sky's
     // sheen. Under reflect.frag's 0.3, so it adds no screen-space reflections (from 0.3 every texel reflects,
     // and pays for it).
@@ -384,7 +387,10 @@ namespace film {
                 lastPoses = poses;
             }
         emittersMoving = movingFrames > 0;
+        // The sun's light on a white surface (pjv_sun_sky.sc's pjvSunColorClear: 8 at noon, none below the horizon).
+        const float sunUp = std::clamp((frame.sunDirection.y + 0.05f) / 0.2f, 0.0f, 1.0f);
+        const float sunOnWhite = 8.0f * sunUp * sunUp * (3.0f - 2.0f * sunUp) / 3.14159265f;
         set("filmLights", vec4{s.emitters && uploadedTo == renderer.get() ? float(emitters.count) : 0.0f, emitters.totalPower,
-                               float(DI_CANDIDATES), 0.0f});
+                               float(DI_CANDIDATES), DI_FLOOR * sunOnWhite});
     }
 }

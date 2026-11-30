@@ -13,7 +13,8 @@
 #ifndef FILM_DI_LIGHT_SC
 #define FILM_DI_LIGHT_SC
 
-uniform vec4 filmLights;   // x the lights' count (0: none, DI off), y their total power, z candidates a texel, w -
+uniform vec4 filmLights;   // x the lights' count (0: none, DI off), y their total power, z candidates a texel, w the
+                           // least light a light may give a point to be drawn there (filmLightTargetAt)
 
 struct FilmLight {
     vec3  centre;     // the merged voxels' centroid
@@ -75,6 +76,14 @@ vec3 filmLightContribution(FilmLight l, vec3 P, vec3 N) {
     float cosHere = dot(N, w);
     if (cosHere <= 0.0) return vec3(0.0, 0.0, 0.0);
     return l.emission * (filmLightProjected(l, -w) * l.edge * l.edge / d2) * (cosHere / FILM_PI);
+}
+
+// The target ReSTIR DI draws a light by at P: the luminance of its light there unshadowed -- 0 under filmLights.w
+// (a share of the sun's: film.h's DI_FLOOR). On the island 6399 glowing mushrooms in caves were drawn for every
+// sunlit texel, each a long shadow ray through the ground, for light that could not show (1.25 ms at 2560x1440).
+float filmLightTargetAt(FilmLight l, vec3 P, vec3 N) {
+    float target = filmLum(filmLightContribution(l, P, N));
+    return target < filmLights.w ? 0.0 : target;
 }
 
 // The point a shadow ray aims at: the centroid, half a voxel out along the axis that faces P most.

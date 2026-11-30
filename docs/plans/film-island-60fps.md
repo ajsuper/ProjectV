@@ -1,6 +1,6 @@
 # Film on the island at 60 fps, no frame generation
 
-Status: **in progress** (2026-11-29): agreed; P1 built. Asked for: the island drawn with film at 60 fps with frame generation off.
+Status: **in progress** (2026-11-29): agreed; P1 built, P2 and P3 tried (P3's emitter floor built). Asked for: the island drawn with film at 60 fps with frame generation off.
 
 ## Where it is
 
@@ -66,6 +66,21 @@ Each milestone one commit, with its numbers here.
 a coarse hit reads the nearest voxel's material in its brick; the plants are their own model, so a brick of leaves
 never holds rock): 6.12 -> 5.88. Leaf light off: 5.05. The whole frame 18.7 -> 17.95 ms; leaf light's cost 1.6 ->
 0.8 ms (not the 3 ms first read: noise). `ISLAND_VIEW=cave FILM_VIEW=2` still black (its brightest pixel 0).
+
+**P2 (2026-11-29): the G-buffer's rays -- tried, nothing kept.** The sun ray coarse past 32 voxels (64): the
+same (5.86 / 5.88 ms). Camera rays coarse by footprint (`FILM_CAMERA_FOOTPRINT`, off since F1): slower, 5.88 ->
+6.12. The G-buffer's camera rays alone (no sun rays: a test) cost 3.8 ms of its 5.9 -- about 240 M rays a second,
+the march's own speed; what is left there is the traversal.
+
+**P3 (2026-11-29): the lighting's rays.** `FILM_SKY_LOD` and `FILM_SHADOW_INDIRECT_LOD` 16 -> 8: gi_candidate
+-0.15 ms, the rest the same -- not kept (bricks close openings: the indirect light through them darkens). gi_spatial
+without its rays costs 0.20 ms of its 2.2: the rays are the cost, not their pass. Of them, the emitters' shadow
+rays were 1.25 ms: the island's 6399 lights are glowing mushrooms in its caves, and every sunlit texel drew one and
+traced to it through the ground. **Built:** an emitter whose unshadowed light at a point is under 1e-4 of what
+the sun gives a white surface is not drawn there (`filmLightTargetAt`, film.h's `DI_FLOOR` in `filmLights.w`; none
+at night). gi_spatial 2.22 -> 1.18 ms, di_sample 0.54 -> 0.43; the start view 17.95 -> 16.9 ms. A cave by day
+(the mushrooms' light): no light visibly lost (1e-5 and 1e-4 against none). (Skipping the ray where the light was
+under 2% of the texel's sky light instead: 0.15 ms -- a pass costs what its slowest rays cost.)
 
 ## Open questions
 

@@ -57,7 +57,7 @@ void main() {
         if (k >= count) break;
         int index = filmLightPick(pjvRandomUnit(state));
         FilmLight l = filmLightAt(index);
-        float target = filmLum(filmLightContribution(l, P, N));
+        float target = filmLightTargetAt(l, P, N);
         float pdf = l.power / max(filmLights.y, 1e-12);
         float w = pdf > 0.0 ? target / pdf : 0.0;
         wSum += w;
@@ -89,7 +89,7 @@ void main() {
             {
                 float cap = frameCount.z > 0.5 ? min(filmRestir.z, 4.0) : filmRestir.z;
                 float m = min(h.z, cap);
-                float target = filmLum(filmLightContribution(filmLightAt(int(h.x)), P, N));
+                float target = filmLightTargetAt(filmLightAt(int(h.x)), P, N);
                 float w = target * h.y * m;
                 wSum += w;
                 M += m;

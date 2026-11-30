@@ -76,7 +76,7 @@ void main() {
     float diM = 0.0;
     bool di = filmLights.x > 0.5;
     if (di && diOwn.x >= 0.0) {
-        float target = filmLum(filmLightContribution(filmLightAt(int(diOwn.x)), P, N));
+        float target = filmLightTargetAt(filmLightAt(int(diOwn.x)), P, N);
         diSum = target * diOwn.y * diOwn.z;
         diM = diOwn.z;
         if (diSum > 0.0) { diLight = diOwn.x; diTarget = target; }
@@ -129,7 +129,7 @@ void main() {
             if (dot(nq, N) < 0.9 || !filmSameSurfaceGi(sq.xyz, nq, P, N, t)) continue;
             vec4 h = texelFetch(diRes, q, 0);
             if (h.x < 0.0 || h.y <= 0.0) continue;
-            float target = filmLum(filmLightContribution(filmLightAt(int(h.x)), P, N));
+            float target = filmLightTargetAt(filmLightAt(int(h.x)), P, N);
             float w = target * h.y * h.z;
             diSum += w;
             diM += h.z;
