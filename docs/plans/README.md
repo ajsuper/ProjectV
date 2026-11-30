@@ -104,6 +104,7 @@ The twelve shader experiments:
 | [fast-renderer.md](fast-renderer.md) | built (F1) | The gallery's fast renderer at half resolution, rebuilt by face identity, with TAA |
 | [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
 | [film-renderer.md](film-renderer.md) | in progress (F1, F2 built; F3 tuning next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
+| [film-island-60fps.md](film-island-60fps.md) | proposed | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
 
 ## Platforms
 

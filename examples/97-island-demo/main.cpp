@@ -21,6 +21,7 @@
 //                                  (ISLAND_MENU=pause|graphics: that menu open)
 //                                  (ISLAND_SLOT=n: hotbar slot n in hand, as 6 for stone)
 //                                  (FILM_VIEW=n: film's view n, 2 the direct light alone)
+//   ISLAND_BENCH=1 ./island_demo --seed 42   film's passes' GPU times at 2560x1440, no frame generation; then it exits
 //                                  (ISLAND_WOBBLE=degrees: the view swings, through its pose every 20th frame)
 //
 // Controls: W/A/S/D walk, Space jump, the mouse looks; Esc the menu (resume, save and quit);
@@ -1433,6 +1434,44 @@ namespace {
             if (played == 240) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
             if (played == 245) app.closeRequested = true;
         }
+        // ISLAND_BENCH=1: each pass's GPU time over play frames 120..360 (the rest: the HUD's views), the whole
+        // frame's GPU time and its wall time, at 2560x1440 with no frame generation; then it exits.
+        if (std::getenv("ISLAND_BENCH") && playing(world)) {
+            static double passMs[256] = {}, gpuMs = 0.0, wallMs = 0.0;
+            static int samples = 0;
+            static auto lastFrame = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
+            if (played == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
+            const bgfx::Stats* stats = bgfx::getStats();
+            if (played > 120 && played <= 360 && stats && stats->gpuTimerFreq > 0) {
+                const double toMs = 1000.0 / double(stats->gpuTimerFreq);
+                gpuMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
+                wallMs += std::chrono::duration<double, std::milli>(now - lastFrame).count();
+                for (uint16_t v = 0; v < stats->numViews; v++)
+                    passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
+                samples++;
+            }
+            lastFrame = now;
+            if (played == 361) {
+                const Drawing& d = world.ctx().get<Drawing>();
+                const projv::RendererSpecification& spec =
+                    world.ctx().get<projv::graphics::RenderInstance>().getRendererSpecification(d.film ? 2u : 1u);
+                std::string line = fmt::format("ISLAND BENCH {}: gpu {:.2f} ms, wall {:.2f} ms |", d.film ? "film" : "restir-pt",
+                                               gpuMs / std::max(samples, 1), wallMs / std::max(samples, 1));
+                const auto& passes = spec.dependencyGraph.renderPasses;
+                double rest = 0.0;
+                for (size_t v = 0; v < 256; v++) {
+                    if (v >= passes.size()) { rest += passMs[v]; continue; }
+                    std::string name = std::to_string(passes[v].shaderID);
+                    for (const projv::Shader& shader : spec.resources.shaders)
+                        if (shader.shaderID == passes[v].shaderID) name = std::filesystem::path(shader.filePath).stem().string();
+                    line += fmt::format(" {} {:.2f}", name, passMs[v] / std::max(samples, 1));
+                }
+                line += fmt::format(" | other views {:.2f}", rest / std::max(samples, 1));
+                projv::core::info("{}", line);
+                app.closeRequested = true;
+            }
+        }
         // ISLAND_RECORD=/tmp/r: every frame (generated ones too) from the 120th of play, and when each was drawn.
         if (const char* record = std::getenv("ISLAND_RECORD"); record && playing(world)) {
             static const uint64_t frames = std::getenv("ISLAND_RECORD_FRAMES") ? std::strtoull(std::getenv("ISLAND_RECORD_FRAMES"), nullptr, 10) : 600u;
@@ -1456,8 +1495,10 @@ namespace {
         auto& renderInstance = world.ctx().emplace<projv::graphics::RenderInstance>();
         // A recording is made at one fixed size (a tiling window manager would fit the window to its layout).
         const bool recording = std::getenv("ISLAND_RECORD") != nullptr;
-        renderInstance.resizable = !recording;
+        const bool benching = std::getenv("ISLAND_BENCH") != nullptr;   // the film budget's size: 2560x1440
+        renderInstance.resizable = !recording && !benching;
         if (recording) renderInstance.initialize(1920, 1080, "ProjectV Island");
+        else if (benching) renderInstance.initialize(2560, 1440, "ProjectV Island");
         else renderInstance.initialize(1600, 900, "ProjectV Island");
         projv::graphics::installPlatform(app, renderInstance);
         projv::ui::installUi(app, renderInstance);
@@ -1512,7 +1553,8 @@ namespace {
         // choose for themselves and keep nothing.
         Graphics& graphics = world.ctx().emplace<Graphics>();
         readGraphics(graphics, restir);
-        const bool unattended = std::getenv("ISLAND_CAPTURE") || std::getenv("ISLAND_START_CAPTURE") || world.ctx().get<SelfTest>().on;
+        const bool unattended = std::getenv("ISLAND_CAPTURE") || std::getenv("ISLAND_START_CAPTURE") || std::getenv("ISLAND_BENCH") ||
+                                world.ctx().get<SelfTest>().on;
         restir.unattended = unattended;
         if (!options.renderer.empty()) restir.film = options.renderer == "film";
         if (!restir.use(renderInstance)) std::exit(1);

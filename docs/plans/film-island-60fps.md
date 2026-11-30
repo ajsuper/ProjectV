@@ -1,0 +1,60 @@
+# Film on the island at 60 fps, no frame generation
+
+Status: **proposed** (2026-11-29). Asked for: the island drawn with film at 60 fps with frame generation off.
+
+## Where it is
+
+`ISLAND_BENCH=1 ./island_demo --seed 42` (new: each pass's GPU time over 240 frames of play, 2560x1440, frame
+generation off), every effect on (leaf light, bloom, soft shadows, depth of field, motion blur, grain), the
+world as played in:
+
+| view (`ISLAND_VIEW`) | GPU ms | gbuffer | gi_spatial | gi_candidate | reconstruct | shadow_soft | sky_probes |
+|---|---|---|---|---|---|---|---|
+| start (the forest) | **20.31** | 6.55 | 2.52 | 1.89 | 1.79 | 0.94 | 0.82 |
+| butterflies (a meadow) | **19.55** | 5.37 | 2.68 | 1.87 | 1.79 | 1.01 | 0.95 |
+| backlit (a crown) | 13.98 | 3.81 | 1.50 | 1.27 | 1.58 | 0.32 | 0.60 |
+| cave | 13.93 | 3.00 | 1.20 | 1.71 | 1.69 | 0.49 | 0.51 |
+
+The rest, together, about 4.5 ms and nearly the same on every view: the sky filters 1.2, dof 0.5, di_sample 0.55,
+resolve 0.4, normal_blur 0.3, display 0.28, motion blur 0.2-0.4, ssao 0.2, the HUD 0.05-0.2. Wall time is the GPU's
+plus 0.6 ms: GPU-bound.
+
+On the start view: leaf light off 17.27 ms (on: 20.31; G-buffer 5.12 -> 6.55, shadow_soft 0.62 -> 0.94, the
+rest noise or the lighting's own rays seeing more lit texels); soft shadows off saves only shadow_soft (0.9).
+Moving the plants model away (a test: is the overlap of two models what the rays pay for?) changed nothing.
+
+## Target
+
+The two heavy views at **15.5 ms or less** (16.6 less a millisecond for what the bench does not do: breaking,
+debris, a full HUD, the critters at their busiest). About 5 ms off the forest view.
+
+## Decisions
+
+1. **Measured on the island, per view, every effect on.** `ISLAND_BENCH` on the four views before and after each
+   step; the gallery's mall and San Miguel benches too, so the island is not paid for elsewhere.
+2. **The image is kept, checked by captures.** Each step: captures of the four views against before (the
+   `FILM_VIEW=2` direct light where a step touches shadows), and the user's eye on what changes. Stability over
+   detail stays (the reuse just raised is not cut back for time).
+3. **Coarser before fewer.** Rays that only ask "is anything in the way?" or "how open is the sky?" get coarser
+   voxels sooner (the engine's LOD ramp) before any are dropped: a level coarser costs little in the image and a
+   lot less in the march.
+4. **Resolution last.** A lower render scale would do it at once and soften everything; only if the steps below
+   fall short, and then asked first.
+
+## Milestones (in order of what each is expected to save)
+
+| | What | Expected | Proven by |
+|---|---|---|---|
+| **P1** | Leaf light: the sun's rays through foliage past the leaf's own crown marched coarse (a crown as bricks), stop at 5% left (1%), at most 3 rays (5) | 3.0 -> ~1 ms | bench; `ISLAND_VIEW=cave FILM_VIEW=2` still black; backlit captures |
+| **P2** | The G-buffer's sun ray: coarse past 32 finest voxels (64); the camera ray's own cost looked at (the island's march: steps per ray, by kind of cell) | ~1 ms | bench; penumbra captures (start, meadow) |
+| **P3** | gi_spatial's visibility ray and gi_candidate's sky rays: coarse sooner (`FILM_SHADOW_INDIRECT_LOD`, `FILM_SKY_LOD` 16 -> 8); sky_probes the same | ~1-1.5 ms | bench; the sky light (`FILM_VIEW=1`) under trees and in the cave |
+| **P4** | The post at window resolution: reconstruct (1.8: fetch-bound -- fewer, packed reads), the sky filters (1.2: a level fewer?), dof | ~1 ms | bench; captures |
+| **P5** | Only if still over: ask -- a render scale step, or leaf light off by default on the heavy views | | |
+
+Each milestone one commit, with its numbers here.
+
+## Open questions
+
+1. Is 2560x1440 the size to hold 60 at (the monitor here), or larger?
+2. Leaf light is the largest single cost. If P1 falls short, is it acceptable as an option the "quality" preset
+   turns on, rather than always on?
