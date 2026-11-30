@@ -132,7 +132,8 @@ bool filmIsWater(float packed) { return ((uint(packed) >> 16u) & 1u) != 0u; }
 #define FILM_LEAF_FROM 0.25
 #define FILM_GRASS_REACH 25.0   // finest voxels: a blade this near lets 55% of the sun through (soft grass shadows)
 #define FILM_CROWN_DEPTH 18.0   // finest voxels: how far light gets into a crown (it falls as exp(-depth / this))
-#define FILM_FOLIAGE_RAYS 5     // the sun's rays through foliage at most, past which it is dark
+#define FILM_FOLIAGE_RAYS 3     // the sun's rays through foliage at most, past which it is dark
+#define FILM_FOLIAGE_LEFT 0.05  // the sun's share left under which it is dark
 
 // What of the sun a foliage voxel the sun's ray met lets through (D14). `transmission` the voxel's (0: solid,
 // none), `leaf` whether the receiver is a leaf, `index` which ray met it (0 the first), `depth` how far along

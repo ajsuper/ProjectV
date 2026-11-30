@@ -167,7 +167,8 @@ spare bits (`filmPackTransmission`); `filmLook.w` is the glow's strength (0: all
   shadows); the first leaf a leaf's ray meets, its own crown, 0.3 x exp(-depth / 18 voxels); the first a non-leaf's
   meets, a crown overhead, 0.18 x exp(-depth / 54); every further leaf, half. The sun's ray **carries on from past
   each foliage voxel it meets, from the same call site**, until open sky (the light stands), anything solid (none),
-  under 1% left, or 5 rays (none: still in foliage). A ray that starts inside a voxel -- another model's laid over
+  under 5% left, or 3 rays (none: still in foliage); the rays past the first foliage marched as bricks
+  (`FILM_KIND_SHADOW_THROUGH`; film-island-60fps.md P1). A ray that starts inside a voxel -- another model's laid over
   the surface (a plant on the ground), or the next leaf -- has met it. (First built with one ray past the first
   foliage, which stopped at the second and kept half: a column of vines under a cave's roof kept 15% of the sun and
   never saw the rock, so caves' vines glowed. `ISLAND_VIEW=cave FILM_VIEW=2`, the direct light alone, in a chamber

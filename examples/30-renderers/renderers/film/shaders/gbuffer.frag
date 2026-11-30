@@ -148,10 +148,11 @@ void main() {
         if (i == 1) blocker = hit.hit ? hit.t : -1.0;
         if (!hit.hit && !hit.inside) break;   // open: the light stands
         visible *= filmLook.w > 0.0 ? filmFoliageThrough(hit.transmission, leaf, i - 1, travelled + t, finest) : 0.0;
-        if (visible < 0.01 || i == rays - 1) { visible = 0.0; break; }
+        if (visible < FILM_FOLIAGE_LEFT || i == rays - 1) { visible = 0.0; break; }
         float step = t + max(hit.edge * 1.8, 1.8 * finest);   // on, from past that voxel
         origin += toSun * step;
         travelled += step;
+        kind = FILM_KIND_SHADOW_THROUGH;   // on past foliage: as bricks
     }
     gl_FragData[0] = position;
     gl_FragData[1] = vec4(normal, blocker);

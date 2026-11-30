@@ -1,6 +1,6 @@
 # Film on the island at 60 fps, no frame generation
 
-Status: **proposed** (2026-11-29). Asked for: the island drawn with film at 60 fps with frame generation off.
+Status: **in progress** (2026-11-29): agreed; P1 built. Asked for: the island drawn with film at 60 fps with frame generation off.
 
 ## Where it is
 
@@ -19,7 +19,13 @@ The rest, together, about 4.5 ms and nearly the same on every view: the sky filt
 resolve 0.4, normal_blur 0.3, display 0.28, motion blur 0.2-0.4, ssao 0.2, the HUD 0.05-0.2. Wall time is the GPU's
 plus 0.6 ms: GPU-bound.
 
-On the start view: leaf light off 17.27 ms (on: 20.31; G-buffer 5.12 -> 6.55, shadow_soft 0.62 -> 0.94, the
+**The bench's noise.** The first run after a rebuild is up to 2 ms slow (the G-buffer 8 ms where it is 6: the
+driver's pipelines warming); later runs agree within 0.2 ms. The table above was taken over several sessions and
+reads 1-2 ms high: three runs of the start view after one discarded read 18.7 ms (G-buffer 6.56). Every number
+below: the first run after a build discarded, three runs, their middle. The start view's pose is the same each
+run (the bench prints it as an `ISLAND_LOOK`).
+
+On the start view (a single early run, so high): leaf light off 17.27 ms (on: 20.31; G-buffer 5.12 -> 6.55, shadow_soft 0.62 -> 0.94, the
 rest noise or the lighting's own rays seeing more lit texels); soft shadows off saves only shadow_soft (0.9).
 Moving the plants model away (a test: is the overlap of two models what the rays pay for?) changed nothing.
 
@@ -45,13 +51,21 @@ debris, a full HUD, the critters at their busiest). About 5 ms off the forest vi
 
 | | What | Expected | Proven by |
 |---|---|---|---|
-| **P1** | Leaf light: the sun's rays through foliage past the leaf's own crown marched coarse (a crown as bricks), stop at 5% left (1%), at most 3 rays (5) | 3.0 -> ~1 ms | bench; `ISLAND_VIEW=cave FILM_VIEW=2` still black; backlit captures |
+| **P1** | Leaf light: the sun's rays through foliage past the leaf's own crown marched coarse (a crown as bricks), stop at 5% left (1%), at most 3 rays (5) | 1.6 -> ~0.8 ms (built) | bench; `ISLAND_VIEW=cave FILM_VIEW=2` still black; backlit captures |
 | **P2** | The G-buffer's sun ray: coarse past 32 finest voxels (64); the camera ray's own cost looked at (the island's march: steps per ray, by kind of cell) | ~1 ms | bench; penumbra captures (start, meadow) |
 | **P3** | gi_spatial's visibility ray and gi_candidate's sky rays: coarse sooner (`FILM_SHADOW_INDIRECT_LOD`, `FILM_SKY_LOD` 16 -> 8); sky_probes the same | ~1-1.5 ms | bench; the sky light (`FILM_VIEW=1`) under trees and in the cave |
 | **P4** | The post at window resolution: reconstruct (1.8: fetch-bound -- fewer, packed reads), the sky filters (1.2: a level fewer?), dof | ~1 ms | bench; captures |
 | **P5** | Only if still over: ask -- a render scale step, or leaf light off by default on the heavy views | | |
 
 Each milestone one commit, with its numbers here.
+
+## As built
+
+**P1 (2026-11-29): leaf light.** At most 3 rays through foliage (5), dark under 5% left (1%): the G-buffer 6.56 ->
+6.12 ms on the start view. The rays past the first foliage marched as bricks from the start (`FILM_KIND_SHADOW_THROUGH`:
+a coarse hit reads the nearest voxel's material in its brick; the plants are their own model, so a brick of leaves
+never holds rock): 6.12 -> 5.88. Leaf light off: 5.05. The whole frame 18.7 -> 17.95 ms; leaf light's cost 1.6 ->
+0.8 ms (not the 3 ms first read: noise). `ISLAND_VIEW=cave FILM_VIEW=2` still black (its brightest pixel 0).
 
 ## Open questions
 

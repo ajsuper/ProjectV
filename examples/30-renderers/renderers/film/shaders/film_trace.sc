@@ -24,6 +24,9 @@
                              // voxels (the receiver's own surroundings), 4x4x4 bricks past that; its caller stops
                              // it FILM_LIGHT_MARGIN voxels short of the light, so the light's own brick is not in
                              // its way. Exact the whole way cost 1.9 ms on a mall interior at 2560x1440
+#define FILM_KIND_SHADOW_THROUGH 8   // the sun's ray carried on past foliage (gbuffer, D14): FILM_KIND_SHADOW's
+                                     // question, marched as bricks from the start -- the light left is a few
+                                     // tenths at most, and a crown as bricks is a crown
 #define FILM_LIGHT_MARGIN 6.0
 #define FILM_STEPS 512u
 #ifndef FILM_SKY_LOD
@@ -99,9 +102,11 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     PjvRay ray;
     ray.origin = origin;
     ray.direction = direction;
-    bool shadow = kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_INDIRECT || kind == FILM_KIND_FAR || kind == FILM_KIND_LIGHT;
+    bool shadow = kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_INDIRECT || kind == FILM_KIND_FAR || kind == FILM_KIND_LIGHT ||
+                  kind == FILM_KIND_SHADOW_THROUGH;
     PjvRayQuery query = shadow ? pjvShadowQuery(FILM_STEPS, maxDistance) : pjvPrimaryQuery(FILM_STEPS);
     if (kind == FILM_KIND_LIGHT) pjvQueryLinearLOD(query, 1u, 16u);
+    if (kind == FILM_KIND_SHADOW_THROUGH) pjvQueryLinearLOD(query, 1u, 1u);
     if (kind == FILM_KIND_SKY || kind == FILM_KIND_FAR) {
         query.maxDistance = maxDistance;
         pjvQueryLinearLOD(query, 1u, uint(FILM_SKY_LOD));
@@ -140,7 +145,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     h.withCamera = false;
     h.previous = origin + direction * 1.0e4;   // a miss: a point far along the ray (moves with the camera only)
     // The sun's ray from a leaf (D14) asks what stopped it, or what it started in: foliage lets some through.
-    if (kind == FILM_KIND_SHADOW && found.foundBox.size >= 0.0) h.transmission = pjvFetchVoxelMaterialFromHit(found).transmission;
+    if ((kind == FILM_KIND_SHADOW || kind == FILM_KIND_SHADOW_THROUGH) && found.foundBox.size >= 0.0) h.transmission = pjvFetchVoxelMaterialFromHit(found).transmission;
     // The engine's own miss test, as every renderer writes it.
     if (found.foundBox.size < 0.0 || found.rayT <= 0.0 || dot(found.normal, found.normal) < 0.5) return h;
     h.hit = true;

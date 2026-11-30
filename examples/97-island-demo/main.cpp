@@ -1416,6 +1416,11 @@ namespace {
             const float yaw = glm::radians(float(std::atof(wobble))) * std::sin(played * 6.2831853f / 40.0f);
             look = glm::angleAxis(yaw, vec3(0.0f, 1.0f, 0.0f)) * look;
         }
+        // The bench's pose, at its first measured frame (ISLAND_LOOK puts it back).
+        if (std::getenv("ISLAND_BENCH") && playing(world) && app.frameCount - world.ctx().get<Session>().playFrame == 121) {
+            const vec3 to = eye + look * 10.0f;
+            projv::core::info("island: bench pose ISLAND_LOOK={:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}", eye.x, eye.y, eye.z, to.x, to.y, to.z);
+        }
         world.ctx().get<Drawing>().draw(world, renderInstance, gpu, eye, look);
         if (renderInstance.shouldClose) app.closeRequested = true;
 
