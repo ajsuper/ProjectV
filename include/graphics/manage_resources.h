@@ -105,6 +105,16 @@ namespace projv::graphics {
     bool resizeRenderTargets(ConstructedTextures& textures, ConstructedFramebuffers& frameBuffers, int renderWidth, int renderHeight);
 
     /**
+    * Multiplies the scale of every relative target smaller than the output (declared scale below 1) by
+    * `factor`, leaving the output-sized ones (scale 1 and up) alone: a renderer that works at half its
+    * output and reconstructs up to it then works at `factor` of that, and still writes a full-size
+    * image. What a headset needs (xr/): its eyes' images large and sharp, the lighting under them cheap.
+    * Takes effect at the next resizeRenderTargets. Passes must size what they read from passTargetRes
+    * and passInputRes, not by assuming a ratio.
+    */
+    void scaleReducedTargets(ConstructedTextures& textures, float factor);
+
+    /**
     * The pixel size a render pass writing to `frameBufferID` must rasterize at: the size of that
     * framebuffer's attachments, or the back buffer's size for the default framebuffer (ID -1).
     *

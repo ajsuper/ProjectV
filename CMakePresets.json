@@ -27,6 +27,17 @@
             }
         },
         {
+            "name": "xr",
+            "inherits": "dev",
+            "displayName": "VR (OpenXR)",
+            "description": "The dev build with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run. No install rules yet.",
+            "binaryDir": "${sourceDir}/build-xr",
+            "cacheVariables": {
+                "PROJV_XR": "ON",
+                "PROJV_INSTALL": "OFF"
+            }
+        },
+        {
             "name": "clang",
             "inherits": "dev",
             "displayName": "Clang (the golden recording on a second compiler)",
@@ -74,6 +85,7 @@
     "buildPresets": [
         { "name": "dev",     "configurePreset": "dev" },
         { "name": "release", "configurePreset": "release" },
+        { "name": "xr",      "configurePreset": "xr" },
         { "name": "clang",   "configurePreset": "clang" },
         { "name": "windows", "configurePreset": "windows" },
         { "name": "windows-examples", "configurePreset": "windows-examples" },
@@ -81,6 +93,8 @@
     ],
     "testPresets": [
         { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true },
+          "filter": { "exclude": { "label": "soak|net" } } },
+        { "name": "xr", "configurePreset": "xr", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },
         { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },

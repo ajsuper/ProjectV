@@ -58,6 +58,13 @@ namespace projv::graphics {
     std::shared_ptr<ConstructedRenderer> createBasicRenderer();
 
     /**
+     * Sets the basic renderer's look (its uniforms) from `options`, for the next frame it draws.
+     * drawBasicRenderer does this; a program that drives the renderer itself (a headset's eyes,
+     * xr::installXr) calls it before each draw.
+     */
+    void setBasicRendererUniforms(const std::shared_ptr<ConstructedRenderer>& renderer, const BasicRendererOptions& options = {});
+
+    /**
      * Draws one frame from `camera` and submits it (bgfx::frame). Uploads nothing: flush the scene's
      * changes first (flushSceneUpdates).
      */

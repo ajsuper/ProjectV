@@ -26,5 +26,10 @@ uniform vec4 pjvCameraJitter;     // xy this frame's sub-pixel jitter, zw the pr
 uniform vec4 pjvPrevCameraPos;
 uniform vec4 pjvPrevCameraDir;
 uniform vec4 pjvPrevCameraLens;
+uniform vec4 pjvCameraUp;         // xyz the image's up for a camera that rolls; w 1 when set, 0: no roll
+uniform vec4 pjvCameraFrustum;    // tangents to the left, right, top, bottom edges; all 0: centred
+uniform vec4 pjvPrevCameraUp;
+uniform vec4 pjvPrevCameraFrustum;
+uniform vec4 pjvCameraFoveation;  // x this camera's foveation (atan-warped image axes; 0 none), y the previous camera's
 
 #endif

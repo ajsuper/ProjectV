@@ -55,6 +55,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 option(PROJV_BUILD_EXAMPLES "Build the bundled examples" OFF)
 option(PROJV_INSTALL        "Generate the install and export rules" ON)
+option(PROJV_XR             "Build the OpenXR module (xr/): VR through a headset runtime, Vulkan only" OFF)
 
 # --- Logging categories (all ON by default) -----------------------------------------
 option(PROJV_LOG_TRACE  "Enable trace logging"             ON)
@@ -131,7 +132,36 @@ else()
     set(BGFX_BUILD_TOOLS_TEXTURE  OFF CACHE BOOL "" FORCE)
     set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
     set(BGFX_INSTALL        ${PROJV_INSTALL} CACHE BOOL "" FORCE)
+    if(PROJV_XR)
+        # Two renderers (a headset's eyes) of film's size hold ~100 framebuffers, and a resize briefly holds a
+        # renderer's old ones and its new ones at once (bgfx frees at the end of the frame). Past bgfx's default
+        # 128, createFrameBuffer fails and the passes whose targets it was making draw into the window instead.
+        set(BGFX_CONFIG_MAX_FRAME_BUFFERS 512 CACHE STRING "" FORCE)
+        # One patch to the submodule for OpenXR: hooks that let the runtime create bgfx's VkInstance
+        # and VkDevice (XR_KHR_vulkan_enable2), and bgfx::getNativeTexture, the VkImage behind a
+        # texture, for copying each eye into the headset's swapchain (src/xr/). Unset, the hooks
+        # change nothing. Applied here when it is not already.
+        set(PROJV_BGFX_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-vulkan-hooks.patch")
+        find_package(Git REQUIRED)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_BGFX_PATCH}"
+                        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx"
+                        RESULT_VARIABLE PROJV_BGFX_PATCHED OUTPUT_QUIET ERROR_QUIET)
+        if(NOT PROJV_BGFX_PATCHED EQUAL 0)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${PROJV_BGFX_PATCH}"
+                            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx"
+                            RESULT_VARIABLE PROJV_BGFX_PATCH_FAILED)
+            if(PROJV_BGFX_PATCH_FAILED)
+                message(FATAL_ERROR "Could not apply ${PROJV_BGFX_PATCH} to external/bgfx: is the "
+                                    "submodule at the pinned commit (`git submodule update external/bgfx`)?")
+            endif()
+            message(STATUS "Applied cmake/patches/bgfx-vulkan-hooks.patch to external/bgfx")
+        endif()
+    endif()
     add_subdirectory(external/bgfx.cmake)
+endif()
+if(PROJV_XR AND bgfx_FOUND)
+    message(FATAL_ERROR "PROJV_XR needs the submodule bgfx (cmake/patches/bgfx-vulkan-hooks.patch); "
+                        "an installed bgfx package lacks the Vulkan hooks.")
 endif()
 
 # bgfx.cmake names its libraries `bgfx`, `bx` and `bimg` with no namespace; the installed
@@ -500,6 +530,49 @@ set_source_files_properties(src/runtime/physics.cpp src/runtime/fracture.cpp PRO
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>")
 # Link only: Jolt's compile flags and defines stay on projv_physics.
 target_link_libraries(projectV PRIVATE $<LINK_ONLY:Jolt::Jolt>)
+
+# OpenXR (xr/, PROJV_XR): VR through a headset runtime, on the Vulkan backend. Compiled apart, as the
+# UI is, so OpenXR's and Vulkan's headers reach src/xr/ and no other file. The Khronos SDK (headers
+# and loader) is fetched, pinned, when no installed OpenXR package is found; Vulkan's headers and
+# loader are the system's (bgfx loads the same libvulkan at run time).
+if(PROJV_XR)
+    if(PROJV_INSTALL)
+        message(FATAL_ERROR "PROJV_XR does not have install rules yet: configure with -DPROJV_INSTALL=OFF "
+                            "(the `xr` preset does).")
+    endif()
+    find_package(Vulkan REQUIRED)
+    find_package(OpenXR CONFIG QUIET)
+    if(NOT TARGET OpenXR::openxr_loader)
+        include(FetchContent)
+        set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(openxr
+            GIT_REPOSITORY https://github.com/KhronosGroup/OpenXR-SDK.git
+            GIT_TAG        release-1.1.54
+            GIT_SHALLOW    TRUE)
+        FetchContent_MakeAvailable(openxr)
+        if(NOT TARGET OpenXR::openxr_loader)
+            add_library(OpenXR::openxr_loader ALIAS openxr_loader)
+        endif()
+    endif()
+    add_library(projv_xr OBJECT src/xr/xr.cpp)
+    target_include_directories(projv_xr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_features(projv_xr PRIVATE cxx_std_20)
+    target_compile_definitions(projv_xr PRIVATE ${PROJV_LOG_DEFS})
+    if(PROJV_USE_X11)
+        target_compile_definitions(projv_xr PRIVATE PROJV_USE_X11)
+    endif()
+    target_compile_options(projv_xr PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wno-missing-field-initializers>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        ${PROJV_OPTIMISED_BUILD_FLAGS}
+    )
+    target_link_libraries(projv_xr PRIVATE OpenXR::openxr_loader Vulkan::Vulkan bgfx::bgfx bgfx::bx
+        ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT ${PROJV_GLFW_TARGET})
+    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_xr>)
+    target_link_libraries(projectV PRIVATE $<LINK_ONLY:OpenXR::openxr_loader> $<LINK_ONLY:Vulkan::Vulkan>)
+    target_compile_definitions(projectV PUBLIC PROJV_XR)
+endif()
 
 # The UI (docs/plans/ui.md): the host now; the dev layer (Dear ImGui) and the user layer (RmlUi) join it,
 # each the only code that includes its library (the `layering` test enforces it). Compiled apart so

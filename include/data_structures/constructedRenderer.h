@@ -58,9 +58,8 @@ namespace projv {
         bgfx::UniformHandle pjvMotionSets;
         bgfx::UniformHandle pjvAnimTime;    // (seconds, 0, 0, 0)
         // The camera (CameraView) and the one this renderer last drew from, engine-owned like the
-        // rest: pjvCameraPos, pjvCameraDir, pjvCameraLens, pjvCameraJitter, pjvPrevCameraPos,
-        // pjvPrevCameraDir, pjvPrevCameraLens, in graphics::cameraUniformValues' order.
-        bgfx::UniformHandle pjvCamera[7];
+        // rest, in graphics::cameraUniformValues' order (CAMERA_UNIFORM_COUNT, camera_view.h).
+        bgfx::UniformHandle pjvCamera[CAMERA_UNIFORM_COUNT];
     };
 
     // vec4 slots in the pjvMotionSets array: two per set, MAX_MOTION_SETS sets. Named here rather
