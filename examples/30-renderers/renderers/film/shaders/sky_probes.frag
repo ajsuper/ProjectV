@@ -52,7 +52,8 @@ void main() {
     filmBasis(N, T, B);
     vec3 origin = P + N * filmSettings.y;
     vec4 sh = vec4(0.0, 0.0, 0.0, 0.0);
-    int rays = min(int(filmSettings.x), FILM_PROBE_RAYS);   // a uniform bound: one call site, not unrolled
+    // A uniform bound: one call site, not unrolled. filmProbes.w, when set, asks for more (headsets' lean light).
+    int rays = filmProbes.w > 0.5 ? int(filmProbes.w) : min(int(filmSettings.x), FILM_PROBE_RAYS);
     for (int i = 0; i < rays; i++) {
         float u1 = pjvRandomUnit(state);
         float u2 = pjvRandomUnit(state);

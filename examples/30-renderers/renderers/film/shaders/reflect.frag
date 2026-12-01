@@ -65,7 +65,7 @@ vec4 filmScreenReflection(vec3 origin, vec3 face, vec3 R, inout float reach) {
         vec3 before = Q;
         Q += R * stride;
         bool inFront;
-        vec2 uv = filmWorldToUV(Q, pjvViewPosition(), pjvViewDirection(), res, inFront);
+        vec2 uv = pjvViewUV(Q, res, inFront);
         if (!inFront || uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) break;
         vec4 seen = texelFetch(gPos, ivec2(uv * res), 0);
         if (seen.w < 0.0 || length(Q - pjvViewPosition()) <= seen.w) { stride *= FILM_SSR_GROWTH; continue; }
@@ -73,11 +73,11 @@ vec4 filmScreenReflection(vec3 origin, vec3 face, vec3 R, inout float reach) {
         vec3 lo = before, hi = Q;
         for (int k = 0; k < FILM_SSR_REFINE; k++) {
             vec3 mid = 0.5 * (lo + hi);
-            vec2 m = filmWorldToUV(mid, pjvViewPosition(), pjvViewDirection(), res, inFront);
+            vec2 m = pjvViewUV(mid, res, inFront);
             vec4 sm = texelFetch(gPos, ivec2(clamp(m, vec2(0.0, 0.0), vec2(0.9999, 0.9999)) * res), 0);
             if (sm.w >= 0.0 && length(mid - pjvViewPosition()) > sm.w) hi = mid; else lo = mid;
         }
-        uv = filmWorldToUV(hi, pjvViewPosition(), pjvViewDirection(), res, inFront);
+        uv = pjvViewUV(hi, res, inFront);
         ivec2 q = ivec2(clamp(uv, vec2(0.0, 0.0), vec2(0.9999, 0.9999)) * res);
         seen = texelFetch(gPos, q, 0);
         float behind = length(hi - pjvViewPosition()) - seen.w;

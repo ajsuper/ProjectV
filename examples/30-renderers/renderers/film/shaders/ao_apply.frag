@@ -84,8 +84,8 @@ vec3 filmShaftsHere(ivec2 p, float t) {
     // The sun's point on screen, in GI pixels (or the antisolar point's).
     vec3 toSun = normalize(SUN_DIR);
     bool inFront;
-    vec2 sunUV = filmWorldToUV(pjvViewPosition() + toSun * 1.0e4, pjvViewPosition(), pjvViewDirection(), res, inFront);
-    if (!inFront) sunUV = filmWorldToUV(pjvViewPosition() - toSun * 1.0e4, pjvViewPosition(), pjvViewDirection(), res, inFront);
+    vec2 sunUV = pjvViewUV(pjvViewPosition() + toSun * 1.0e4, res, inFront);
+    if (!inFront) sunUV = pjvViewUV(pjvViewPosition() - toSun * 1.0e4, res, inFront);
     vec2 here = f + 0.5;
     vec2 toward = sunUV * res - here;
     float reach = sqrt(dot(toward, toward));
