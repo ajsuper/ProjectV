@@ -120,7 +120,9 @@ namespace projv::xr {
         };
 
         std::atomic<bool> g_captureRequested{false};   // set by SIGUSR1: a signal handler can reach nothing else
+#ifdef SIGUSR1
         void onCaptureSignal(int) { g_captureRequested = true; }
+#endif
 
         // Writes an eye's bgfx texture (as copyEye left it: in the layout bgfx tracks) to a binary PPM.
         float halfToFloat(uint16_t h) {
@@ -1186,8 +1188,12 @@ namespace projv::xr {
         if (const char* v = std::getenv("PROJV_XR_ALWAYS_RENDER")) rt.alwaysRender = v[0] == '1';
         if (const char* v = std::getenv("PROJV_XR_CAPTURE")) {
             rt.captureDirectory = v;
+#ifdef SIGUSR1
             std::signal(SIGUSR1, onCaptureSignal);
             core::info("xr: SIGUSR1 writes the eyes to {}", rt.captureDirectory);
+#else
+            core::warn("xr: PROJV_XR_CAPTURE needs SIGUSR1, which this platform does not have: no captures");
+#endif
         }
         if (rt.refreshRateExtension) requestRefreshRate(rt);
 

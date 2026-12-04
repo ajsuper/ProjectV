@@ -70,6 +70,14 @@
             "cacheVariables": { "PROJV_BUILD_EXAMPLES": "ON" }
         },
         {
+            "name": "windows-xr",
+            "inherits": "windows",
+            "displayName": "Windows with the xr module",
+            "description": "The windows preset with PROJV_XR and the examples (73-vr among them). Needs Vulkan's headers and loader where find_package(Vulkan) looks: the Vulkan SDK, or vcpkg install vulkan-headers vulkan-loader on CMAKE_PREFIX_PATH.",
+            "binaryDir": "${sourceDir}/build-windows-xr",
+            "cacheVariables": { "PROJV_XR": "ON", "PROJV_BUILD_EXAMPLES": "ON" }
+        },
+        {
             "name": "vcpkg",
             "displayName": "vcpkg (installable)",
             "description": "Resolves every dependency through find_package from a vcpkg toolchain, which is the configuration that can actually be installed and exported. Requires VCPKG_ROOT to be set.",
@@ -88,6 +96,7 @@
         { "name": "clang",   "configurePreset": "clang" },
         { "name": "windows", "configurePreset": "windows" },
         { "name": "windows-examples", "configurePreset": "windows-examples" },
+        { "name": "windows-xr", "configurePreset": "windows-xr" },
         { "name": "vcpkg",   "configurePreset": "vcpkg" }
     ],
     "testPresets": [

@@ -182,7 +182,7 @@ grid) lit through walls. Asked for: a flood fill that respects walls, and the le
 
 Later: porting the remaining renderers' cameras.
 
-## Sculpt (S2..S7) -- S2..S6 built (2026-12-03); S7 next; then `xr` merges into `main`
+## Sculpt (S2..S7) -- S2..S7 built (2026-12-04); S7's Windows job waits for its first CI run; then `xr` merges into `main`
 
 Asked for: "a sculpt program, where there is a voxel brush in one hand, a voxel eraser in the other, and some
 basic menus for changing brush colour and size"; in the sandbox's arena; the controllers drawn as voxels; and,
@@ -284,7 +284,15 @@ off). A fetched OpenXR loader installs itself (`lib/cmake/openxr/OpenXRConfig.cm
 dependencies do, and `ProjectVConfig.cmake` finds `Vulkan` and `OpenXR` when the module was built in. Checked
 with a consumer project against an install in a scratch prefix: it configures, `PROJV_XR` reaches it, it links the
 installed loader and runs. Getting there showed that no submodule install can be consumed today, xr or not (ENet
-and RmlUi missing from it): known-latent-issues 33. The Windows job is next.
+and RmlUi missing from it): known-latent-issues 33.
+
+### As built (S7, Windows) -- written, not yet run
+
+A `windows-xr` preset (`windows` with `PROJV_XR` and the examples) and a third job in
+`.github/workflows/windows.yml`, `xr`: Vulkan's headers and loader from vcpkg beside GLFW, OpenXR's loader fetched,
+the `vr` target built with MSVC, nothing run. For it, `xr.cpp` keeps `SIGUSR1` (capture) to platforms that have it
+-- Windows has none; `PROJV_XR_CAPTURE` says so there -- and `projv_xr` gets `NOMINMAX` and `WIN32_LEAN_AND_MEAN`
+as `projectV`'s sources do. CI runs on a push or pull request to `main`: the job's first run is the check.
 
 ### Open (sculpt)
 

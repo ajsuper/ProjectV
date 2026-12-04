@@ -102,7 +102,7 @@ The twelve shader experiments:
 | [ui.md](ui.md) | in progress (U0-U5 built, U6 not started) | Two UI levels on one host: Dear ImGui for developers, RmlUi for players |
 | [gallery-ui.md](gallery-ui.md) | built (G1, G2) | The renderer gallery cut to restir-pt, pt-reference and fast, switched and tuned from the dev layer |
 | [fast-renderer.md](fast-renderer.md) | built (F1) | The gallery's fast renderer at half resolution, rebuilt by face identity, with TAA |
-| [xr.md](xr.md) | in progress | ProjectV in a headset through OpenXR (WiVRn, Quest 3): the bgfx hooks, eye cameras, film in VR, the sculptor and its docs; install rules and Windows next |
+| [xr.md](xr.md) | in progress | ProjectV in a headset through OpenXR (WiVRn, Quest 3): the bgfx hooks, eye cameras, film in VR, the sculptor, its docs and install rules; the Windows job written, waiting for its first CI run |
 | [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
 | [film-renderer.md](film-renderer.md) | in progress (F1, F2 built; F3 tuning next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
 | [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |

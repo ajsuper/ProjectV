@@ -90,7 +90,7 @@ cmake --preset dev -DPROJV_BUILD_MANUAL_TESTS=ON
 
 Presets: `dev` (default), `release` (`PROJV_LOG_MINIMAL=ON`, `PROJV_PHYSICS_ASSERTS=OFF`,
 `PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, in `build-xr/`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
-tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `vcpkg`
+tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `windows-xr` (with `PROJV_XR` and the examples), `vcpkg`
 (every dependency through `find_package`, so the install carries only ProjectV rather than the
 vendored copies too).
 
