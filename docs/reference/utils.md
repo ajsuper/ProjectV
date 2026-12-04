@@ -157,10 +157,11 @@ Plan: [world-loading](../plans/world-loading.md). The entity side: [`runtime/loa
 
 | Name | What |
 |---|---|
-| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`) |
+| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse`, `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock` |
 | `SceneLoader` | Drives it: `open`, `setRule`, `setViewers`, `update(scene)`, `settle`, `stats` |
 | `LoadPolicy`, `loadEverything()`, `loadNear(active, kept, margin)`, `loadInside(box, presence)` | Ready-made rules; or write a `LoadRule` |
-| `Presence` | `Absent`, `Kept`, `Active` |
+| `loadByDistance(bands, margin)`, `DetailBand{radius, lod, presence}` | Detail by distance: full near, 4x coarser per axis per level farther out, a margin on each band edge |
+| `Presence`, `LoadDecision{presence, lod}` | `Absent`, `Kept`, `Active`; a rule returns a `LoadDecision` (implicit from a `Presence`). `lod > 0` is drawn only: no body, edits dropped, not saved; Active is always lod 0 |
 | `Viewer`, `LoadCandidate`, `LoadHint`, `LoaderConfig`, `LoaderStats`, `WorldBox` | Rule inputs and settings |
 | `residentVoxelBytes(scene)` | What is in memory |
 

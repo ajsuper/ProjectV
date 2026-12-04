@@ -339,7 +339,7 @@ namespace projv::runtime {
                 for (const utils::Viewer& v : viewers) anyNear = anyNear || utils::distanceToBox(c.bounds, v.position) <= policy.hint.radius;
                 if (!anyNear) return utils::Presence::Absent;
             }
-            return policy.rule(c, viewers);
+            return policy.rule(c, viewers).presence;
         }
 
         // The rule for each client: its blocks (every few frames, and at once when it joins), sending

@@ -5,7 +5,7 @@ coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a p
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
 192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU
 copy, a first build that streams; the island enters with no GPU time on the main thread (was 1.8 s).
-S3 next.
+**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. S4 next.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -270,6 +270,22 @@ new world); the main thread spends 0.22 s of it.
 
 Docs updated with each milestone: `docs/reference/formats/data-file.md` (v5), `docs/reference/utils.md`
 and `graphics.md` (the new API), `world-loading.md` (detail, pointing here).
+
+**S3** (2026-12-04).
+
+| | |
+|---|---|
+| Rule | `LoadDecision{presence, lod}`, implicit from a `Presence`; `LoadCandidate::currentLod`; `loadByDistance(bands, margin)`, a block keeps its band until `margin` past its edge, either way. The loader reads an Active lod as 0 and clamps a lod to the block's 4^3 floor |
+| Coarse block | A chunk at `resolutionAtLOD`, `voxelScale` x4^lod, the same cube; `Chunk::loadLod`. Listed only in `SceneGrid::coarseCells` / `Scene::coarseChunks`, which only `syncSceneTables` reads (a cell with a full-detail chunk draws that). So D5 holds by construction: physics (`collectChunks`), edits, picking, saving and the runtime's entities see the block as not loaded -- an entity whose blocks are all coarse is unloaded |
+| Swaps (D4) | The new level is installed, then the old freed: coarse over fine keeps the fine block's edits (downsampled from it, then the fine unloaded and kept); fine over coarse frees the coarse copy after |
+| D6, D7 | A coarse copy comes from the kept copy (memory or spill file, left kept), else the loaded block, else a shared blob keyed `(source, level)`, else a read. Reads at lod > 0 read v4's full block and downsample on the worker (`readCoarseBlock`); envelopes are dropped coarse |
+| Example | `world_loading` rule 4 (`bands()`): full to 192 m, level 1 to 384 m, level 2 to 768 m. `--headless-check`: 84 full + 722 coarse blocks, peak 3.2 MB resident (29% of the world) with everything within 768 m drawn; `WORLD_LOADING_RULE`, `WORLD_LOADING_CAPTURE` |
+| Tests | `coarse blocks:` (3) and two `loader:` cases in `test_scene_loading.cpp`; `physics loading: a block drawn coarse has no body` |
+
+Seen: the downsample keeps a coarse voxel's first voxel in Z-order, often an interior one: far grass
+shows as dirt in places. A coarse level built for looks (S4 writes levels; S6 generates them) should
+prefer what is seen. A coarse cell in a grid that an edit later grows is not drawn until it reloads
+(`coarseCells` is only read while it matches `cellToChunk` in size).
 
 ## Open questions
 

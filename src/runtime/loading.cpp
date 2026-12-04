@@ -79,7 +79,7 @@ namespace projv::runtime {
                 if (!anyNear) return utils::Presence::Absent;
             }
             (void)loader;
-            return policy.rule(c, viewers);
+            return policy.rule(c, viewers).presence;
         }
 
         struct Policy {

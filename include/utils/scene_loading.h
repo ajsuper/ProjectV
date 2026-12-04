@@ -32,6 +32,11 @@
 // A block changed since it was read is kept when unloaded (in memory, then in a session file past a
 // limit) and comes back as it was left. Cells an edit makes are blocks too, kept the same way.
 //
+// The rule can also ask for a block coarse: `lod` levels below full detail, each 4x coarser per axis
+// (loadByDistance; docs/plans/scene-optimization.md). A coarse block is for drawing only. Its chunk is
+// listed in SceneGrid::coarseCells or Scene::coarseChunks and nowhere else, so to everything but the
+// renderer -- physics, edits, picking, saving -- its block is not loaded. Active is always full detail.
+//
 // No EnTT, no GPU: the renderer and physics see blocks come and go as chunks being made and freed.
 namespace projv::utils {
     using BlockId = uint32_t;   // a block's place in SceneBlocks, fixed for as long as it is open
@@ -67,6 +72,31 @@ namespace projv::utils {
 
         // Whether loading it reads its .data: not loaded, not kept, not shared with a loaded copy.
         bool needsRead(const Scene& scene, BlockId id) const;
+
+        // ---- Coarse blocks (Chunk::loadLod) ----
+        static constexpr uint8_t NOT_LOADED = 0xFF;
+        // The level the block is drawn at: 0 when loaded, its coarse level when only a coarse copy is,
+        // NOT_LOADED when neither. A block whose full detail has loaded keeps no coarse copy.
+        uint8_t loadedLod(BlockId id) const;
+        ChunkHandle coarseChunk(BlockId id) const { return blocks_[id].coarse; }   // or INVALID_CHUNK_HANDLE
+        // `lod` as it can be: no coarser than a 4^3 block (clampRenderLOD).
+        uint8_t clampLod(BlockId id, uint8_t lod) const;
+        // Whether a coarse load at `lod` reads its .data: not kept, not loaded at full detail (both are
+        // downsampled instead), not shared with another instance at the same level.
+        bool needsCoarseRead(const Scene& scene, BlockId id, uint8_t lod) const;
+        // Loads the block `lod` levels coarse (0: load()). Reads and downsamples here when it must.
+        bool loadAt(Scene& scene, BlockId id, uint8_t lod);
+        // The coarse copy at clampLod(lod), made from `data` -- what readCoarseBlock gave, already at
+        // that level -- or from the kept copy, the loaded block, or a shared one when `data` is null.
+        // Replaces a coarse copy at another level; leaves the full-detail block, if loaded, alone.
+        bool installCoarse(Scene& scene, BlockId id, uint8_t lod, DataBlock* data);
+        // Frees the coarse copy, if any.
+        void unloadCoarse(Scene& scene, BlockId id);
+        // Frees the coarse copies of blocks whose component was deleted.
+        void dropDeadCoarse(Scene& scene);
+        // The block read and made `lod` levels coarse, for installCoarse: what a worker does. A v4 file
+        // holds full detail only, so this reads it whole and downsamples (D3: v5 stores the levels).
+        static DataBlock readCoarseBlock(const SceneBlockSource& source, uint8_t lod);
         // Reads the block (or takes back the kept copy) and makes its chunk. True when it is loaded
         // afterwards; false when its component was deleted, its place is taken, or the read failed.
         bool load(Scene& scene, BlockId id);
@@ -102,6 +132,8 @@ namespace projv::utils {
         struct Block {
             ComponentRef component;
             ChunkHandle  chunk = INVALID_CHUNK_HANDLE;
+            ChunkHandle  coarse = INVALID_CHUNK_HANDLE;   // the coarse copy, drawing only
+            uint8_t      coarseLod = 0;
             uint64_t     readStamp = 0;   // the blob's content stamp as loaded
             bool         edited = false;  // came back from kept_, or made at runtime: stays edited
         };
@@ -118,6 +150,8 @@ namespace projv::utils {
 
         bool alive(const Scene& scene, BlockId id) const;
         bool takeKept(BlockId id, GeometryBlob& out);
+        bool keptTiles(BlockId id, TileTable& out) const;   // the kept copy's voxels, leaving it kept
+        void freeCoarseRow(Scene& scene, ChunkHandle handle);
         void keep(BlockId id, GeometryBlob&& blob);
         void spill();
 
@@ -139,12 +173,24 @@ namespace projv::utils {
     // gives them their meaning for bodies (world-loading.md).
     enum class Presence : uint8_t { Absent, Kept, Active };
 
+    // The rule's answer: whether the block is wanted, and how coarse. `lod` counts levels below full
+    // detail, each 4x coarser per axis, as renderLOD does; a block coarser than 0 is drawn only (see
+    // the top of this file). Active is always full detail: the loader reads an Active lod as 0.
+    // Implicit from a Presence, so a rule that returns one still compiles.
+    struct LoadDecision {
+        Presence presence = Presence::Absent;
+        uint8_t  lod = 0;
+        LoadDecision(Presence p = Presence::Absent, uint8_t l = 0) : presence(p), lod(l) {}
+        bool operator==(const LoadDecision&) const = default;
+    };
+
     struct LoadCandidate {
         BlockId         id = 0;
         WorldBox        bounds;
         ComponentHandle component = INVALID_COMPONENT_HANDLE;
         core::ivec3     cell{0};                     // grid coordinate; (0,0,0) for a single block
         Presence        current = Presence::Absent;  // what the rule said last time: for hysteresis
+        uint8_t         currentLod = 0;              // and the level it said
         uint32_t        entity = 0xFFFFFFFFu;        // an entity being judged (runtime/loading.h), as its
                                                      // integer id; ~0u for a block
     };
@@ -154,7 +200,7 @@ namespace projv::utils {
         uint32_t   id = 0;
     };
 
-    using LoadRule = std::function<Presence(const LoadCandidate&, std::span<const Viewer>)>;
+    using LoadRule = std::function<LoadDecision(const LoadCandidate&, std::span<const Viewer>)>;
     // radius > 0: a block farther than this from every viewer is Absent without calling the rule.
     struct LoadHint {
         float radius = 0.0f;
@@ -171,6 +217,18 @@ namespace projv::utils {
     LoadPolicy loadNear(float active, float kept, float margin = 0.1f);
     // Blocks touching `box` get `inside`; the rest are Absent.
     LoadPolicy loadInside(WorldBox box, Presence inside = Presence::Active);
+
+    // One band of loadByDistance: blocks within `radius` metres of a viewer (and outside the bands
+    // before it) get `presence` at `lod`.
+    struct DetailBand {
+        float    radius = 0.0f;
+        uint8_t  lod = 0;
+        Presence presence = Presence::Kept;
+    };
+    // Detail by distance: { {64, 0, Active}, {256, 0}, {1024, 1}, {4096, 2} } is full detail and
+    // physics near, coarser with distance, Absent past the last band. A block keeps its band until it is
+    // `margin` (a fraction) past the band's edge, so one on an edge does not flicker between levels.
+    LoadPolicy loadByDistance(std::span<const DetailBand> bands, float margin = 0.1f);
 
     // ---- The loader -------------------------------------------------------------------------------
 
@@ -193,6 +251,7 @@ namespace projv::utils {
         size_t loaded = 0;
         size_t wanted = 0;          // the rule says Kept or Active
         size_t pendingReads = 0;
+        size_t coarse = 0;          // drawn from a coarse copy only
         size_t kept = 0, spilled = 0;
         uint64_t ruleCalls = 0;     // since open
     };
@@ -226,6 +285,8 @@ namespace projv::utils {
         void settle(Scene& scene);
 
         Presence presence(BlockId id) const { return want_[id]; }
+        // The level the rule wants the block at (clamped as the block allows); see SceneBlocks::loadedLod.
+        uint8_t lod(BlockId id) const { return wantLod_[id]; }
         LoaderStats stats() const;
         SceneBlocks&       blocks() { return blocks_; }
         const SceneBlocks& blocks() const { return blocks_; }
@@ -244,6 +305,8 @@ namespace projv::utils {
         std::vector<Viewer>     viewers_;
         std::vector<Viewer>     askedFrom_;   // the viewers at the last full pass
         std::vector<Presence>   want_;
+        std::vector<uint8_t>    wantLod_;
+        std::vector<uint8_t>    readingLod_;  // the level the queued read is for
         std::vector<WorldBox>   bounds_;
         std::vector<uint8_t>    reading_;     // a read is queued or done and not installed
         std::vector<uint32_t>   readSerial_;  // bumped when a read is no longer wanted

@@ -11,14 +11,14 @@ Explained in: [The scene](../concepts/scene.md), [Voxel data](../concepts/voxel-
 
 | Name | What |
 |---|---|
-| `Scene` | `components`, `chunks`, `grids`, `looseChunks`, `geometryPool`, `attachments`, `slots`, `deletions`, `documentPath` |
+| `Scene` | `components`, `chunks`, `grids`, `looseChunks`, `coarseChunks`, `geometryPool`, `attachments`, `slots`, `deletions`, `documentPath` |
 | `ComponentRecord` | One component: `kind`, `name`, `localId`, `parent`/`children`, local transform, `materialPalette`, `editQueue`, `generation` |
 | `ComponentKind` | `Chunk`, `Grid`, `Asset` |
 | `ComponentHandle`, `ChunkHandle` | Row indices; `INVALID_COMPONENT_HANDLE`, `INVALID_CHUNK_HANDLE` |
 | `ComponentRef` | Handle + generation: safe across frames |
-| `Chunk`, `ChunkHeader` | A placed cube of voxels; `geometryPoolIndex`, `gridIndex`/`cellIndex`, `alive`, `requestedLOD` |
+| `Chunk`, `ChunkHeader` | A placed cube of voxels; `geometryPoolIndex`, `gridIndex`/`cellIndex`, `alive`, `requestedLOD`, `loadLod` (a coarse block, drawn only) |
 | `GPUChunkHeader` | The packed header row the shader reads (`GPU_HEADER_TEXELS` texels) |
-| `SceneGrid` | `origin`, `cellSize`, `dims`, `rotation`, `cellToChunk`, `originCellCoord`, `rendered` |
+| `SceneGrid` | `origin`, `cellSize`, `dims`, `rotation`, `cellToChunk`, `originCellCoord`, `rendered`, `coarseCells` (coarse blocks, read by the renderer only) |
 | `GeometryBlob` | `voxelForm`, `treeNodes`, `treeMaterials`, `tiles`, `derivedStamp` (read and write through [`utils/blob_voxels.h`](../../include/utils/blob_voxels.h)), `envelope`, `brickMap`, `refCount`, `contentStamp`, `dirty`, `renderLOD` |
 | `Material` | Four GPU words + `name` + `physics`; `pack*` / `material*` accessors, `setMaterialAnimation` |
 | `Mutability` | `Locked`, `Direct`, `Copy` |

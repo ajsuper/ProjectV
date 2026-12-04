@@ -16,11 +16,13 @@
 //   ./world_loading --headless-check  no window: fly the self-test's course with the loader alone
 //
 // Controls: W/S/A/D move, R/F up/down, Shift fast, mouse looks (Esc releases, click recaptures).
-// 1: loadNear(96, 192)   2: loadNear(32, 64)   3: loadEverything   -- stats are logged each second.
+// 1: loadNear(96, 192)   2: loadNear(32, 64)   3: loadEverything   4: loadByDistance, the whole terrain
+// drawn, coarser with distance (bands())   -- stats are logged each second.
 //
 // WORLD_LOADING_SELFTEST=1 flies a fixed course with rule 1 and checks that resident memory stays
 // bounded and every block near the camera is loaded when it gets there; prints WORLDTEST lines and
-// exits 0 or 1.
+// exits 0 or 1. WORLD_LOADING_RULE=n starts with rule n; WORLD_LOADING_CAPTURE=path saves frame 400 as
+// path.tga and exits.
 
 #include <algorithm>
 #include <chrono>
@@ -51,6 +53,23 @@
 #include "utils/voxel_math.h"
 
 using projv::core::vec3;
+
+// Rule 4: full detail and physics within 96 m, full detail to 192 m, then 4x coarser per axis to 384 m
+// and 16x to 768 m -- the whole terrain in view, at a fraction of its memory.
+projv::utils::LoadPolicy bands() {
+    static const projv::utils::DetailBand list[] = {
+        {96.0f, 0, projv::utils::Presence::Active}, {192.0f, 0}, {384.0f, 1}, {768.0f, 2}};
+    return projv::utils::loadByDistance(list);
+}
+
+projv::utils::LoadPolicy ruleNumber(int n) {
+    switch (n) {
+        case 2: return projv::utils::loadNear(32.0f, 64.0f);
+        case 3: return projv::utils::loadEverything();
+        case 4: return bands();
+        default: return projv::utils::loadNear(96.0f, 192.0f);
+    }
+}
 
 // -----------------------------------------------------------------------------------------
 // The terrain, written once
@@ -194,9 +213,10 @@ void cameraSystem(projv::Application& app) {
         if (input.down(projv::Key::R)) camera.position.y += speed;
         if (input.down(projv::Key::F)) camera.position.y -= speed;
 
-        if (input.pressed(projv::Key::Num1)) projv::runtime::setLoadRule(app.world, projv::utils::loadNear(96.0f, 192.0f));
-        if (input.pressed(projv::Key::Num2)) projv::runtime::setLoadRule(app.world, projv::utils::loadNear(32.0f, 64.0f));
-        if (input.pressed(projv::Key::Num3)) projv::runtime::setLoadRule(app.world, projv::utils::loadEverything());
+        if (input.pressed(projv::Key::Num1)) projv::runtime::setLoadRule(app.world, ruleNumber(1));
+        if (input.pressed(projv::Key::Num2)) projv::runtime::setLoadRule(app.world, ruleNumber(2));
+        if (input.pressed(projv::Key::Num3)) projv::runtime::setLoadRule(app.world, ruleNumber(3));
+        if (input.pressed(projv::Key::Num4)) projv::runtime::setLoadRule(app.world, ruleNumber(4));
     }
     // The camera is the viewer. A game would more likely give its player entity a LoadViewer.
     projv::runtime::setViewers(app.world, {{camera.position, 0}});
@@ -227,12 +247,17 @@ void statsSystem(projv::Application& app) {
     stats.windowStart += app.time().unscaledDelta;
     if (stats.windowStart >= 1.0) {
         projv::utils::LoaderStats s = projv::runtime::worldLoader(app.world).stats();
-        projv::core::info("World loading: {}/{} blocks loaded, {} wanted, {} reading, {:.1f} MB resident, worst frame {:.1f} ms",
-                          s.loaded, s.blocks, s.wanted, s.pendingReads, resident / 1048576.0, stats.worstFrameMs);
+        projv::core::info("World loading: {}/{} blocks loaded, {} coarse, {} wanted, {} reading, {:.1f} MB resident, worst frame {:.1f} ms",
+                          s.loaded, s.blocks, s.coarse, s.wanted, s.pendingReads, resident / 1048576.0, stats.worstFrameMs);
         stats.windowStart = 0.0;
         stats.worstFrameMs = 0.0;
     }
 
+    static int frame = 0;
+    if (const char* capture = std::getenv("WORLD_LOADING_CAPTURE")) {
+        if (++frame == 400) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+        if (frame == 404) app.closeRequested = true;
+    }
     if (!test.on) return;
     test.frame++;
     test.peakResident = std::max(test.peakResident, resident);
@@ -282,7 +307,8 @@ void startup(projv::Application& app) {
     if (test.on) test.wholeWorld = projv::utils::residentVoxelBytes(projv::utils::loadComposeFromDisk(folder.string()));
 
     projv::runtime::WorldLoadingConfig config;
-    config.policy = projv::utils::loadNear(96.0f, 192.0f);
+    const char* rule = std::getenv("WORLD_LOADING_RULE");
+    config.policy = ruleNumber(rule ? std::atoi(rule) : 1);
     if (!projv::runtime::openWorld(app, folder.string(), config)) std::exit(1);
 
     // The engine's basic renderer. Blocks that arrived are new chunks, blocks that went are freed ones:
@@ -344,6 +370,53 @@ int headlessCheck() {
                 loader.blocks().size(), peak / 1048576.0, whole / 1048576.0, 100.0 * double(peak) / double(whole),
                 worstUpdateMs, seconds);
     if (double(peak) > 0.5 * double(whole)) failed = true;
+
+    // The same course with rule 4: the whole terrain drawn, coarse past 192 m, full detail near.
+    {
+        projv::Scene banded;
+        projv::utils::SceneLoader bandLoader;
+        if (!bandLoader.open(banded, folder.string())) return 1;
+        bandLoader.setRule(bands());
+        size_t bandPeak = 0, mostCoarse = 0;
+        double worstBandMs = 0.0;
+        for (int frame = 0; frame < 60 * 25; frame++) {
+            vec3 at = coursePoint(float(frame) / 60.0f);
+            bandLoader.setViewers({{at, 0}});
+            auto t0 = std::chrono::steady_clock::now();
+            bandLoader.update(banded);
+            worstBandMs = std::max(worstBandMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            bandPeak = std::max(bandPeak, projv::utils::residentVoxelBytes(banded));
+            mostCoarse = std::max(mostCoarse, bandLoader.stats().coarse);
+            if (frame > 120 && frame % 60 == 0) {
+                for (projv::utils::BlockId id = 0; id < bandLoader.blocks().size(); id++) {
+                    if (projv::utils::distanceToBox(bandLoader.blocks().bounds(banded, id), at) <= 64.0f &&
+                        bandLoader.blocks().loadedLod(id) != 0) {
+                        std::printf("WORLDTEST: bands: frame %d: block %u within 64 m not at full detail\n", frame, id);
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        bandLoader.setViewers({{coursePoint(0.0f), 0}});
+        bandLoader.settle(banded);
+        const projv::utils::LoaderStats st = bandLoader.stats();
+        std::printf("WORLDTEST: bands: %zu full, %zu coarse of %zu blocks at the start; peak resident %.1f MB "
+                    "(%.0f%% of the whole world, all within 768 m drawn), %zu coarse at most, worst update %.2f ms\n",
+                    st.loaded, st.coarse, st.blocks, bandPeak / 1048576.0, 100.0 * double(bandPeak) / double(whole),
+                    mostCoarse, worstBandMs);
+        if (st.coarse == 0) failed = true;
+        for (projv::utils::BlockId id = 0; id < bandLoader.blocks().size(); id++) {
+            if (projv::utils::distanceToBox(bandLoader.blocks().bounds(banded, id), coursePoint(0.0f)) <= 768.0f &&
+                bandLoader.blocks().loadedLod(id) == projv::utils::SceneBlocks::NOT_LOADED) {
+                std::printf("WORLDTEST: bands: block %u within 768 m not drawn\n", id);
+                failed = true;
+                break;
+            }
+        }
+        if (double(bandPeak) > 0.5 * double(whole)) failed = true;
+    }
 
     // The same course with physics: the terrain one static collider, rebuilt as its blocks come and
     // go. What a frame costs then -- loader, rebuilds and the step together.

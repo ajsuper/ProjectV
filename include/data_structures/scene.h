@@ -440,6 +440,12 @@ namespace projv{
         // problem -- it has very little effect on render cost. The same warning, at length and with
         // what to look at instead, is at the top of the PjvRayQuery struct in shaders/include/pjv_scene.sc.
         uint32_t requestedLOD = 0;
+        // A coarse block (utils::SceneBlocks, docs/plans/scene-optimization.md D4, D5): the levels below
+        // full detail it was loaded at, each 4x coarser per axis; its header.resolution is already the
+        // coarse one. Such a chunk is for drawing only, listed in Scene::coarseChunks or
+        // SceneGrid::coarseCells and nowhere else, so physics, edits, picking and saving see its block
+        // as not loaded. 0 for every other chunk.
+        uint8_t loadLod = 0;
         // Instancing: when >= 0, this chunk's geometry lives once in Scene.geometryPool[idx]
         // (shared across every instance of the same .data block) and geometryData above is left
         // empty. -1 = unpooled (interned into the pool by internChunkGeometry before any GPU work;
@@ -591,6 +597,10 @@ namespace projv{
         // itself reads through both. Consumed by syncSceneTables (which emits every cell as empty
         // while this is false) and by picking's visibility mask, and by nothing else.
         bool rendered = true;
+        // Coarse blocks drawn in cells that are not loaded (Chunk::loadLod): empty, or one entry per
+        // cell as cellToChunk, -1 where there is none. Read by syncSceneTables only -- a cell with a
+        // chunk in cellToChunk draws that one -- so everything else sees the cell as not loaded.
+        std::vector<int32_t> coarseCells;
     };
 
     struct Scene {
@@ -605,6 +615,9 @@ namespace projv{
         // Derived count of loose chunks, kept only so the legacy no-grid GPU fallback still works;
         // ordering of Scene.chunks is no longer load-bearing. Prefer looseChunks.size().
         uint32_t looseChunkCount = 0;
+        // Coarse blocks of single-block components (Chunk::loadLod): drawn as loose chunks, and listed
+        // nowhere else -- the component's chunkHandle stays invalid.
+        std::vector<ChunkHandle> coarseChunks;
         // Shared geometry for .data blocks; chunks reference entries via Chunk.geometryPoolIndex.
         // Refcounted (GeometryBlob.refCount); empty slots recycled via blobFreeList.
         std::vector<GeometryBlob> geometryPool;
@@ -675,6 +688,7 @@ namespace projv{
             , grids(std::move(other.grids))
             , looseChunks(std::move(other.looseChunks))
             , looseChunkCount(other.looseChunkCount)
+            , coarseChunks(std::move(other.coarseChunks))
             , geometryPool(std::move(other.geometryPool))
             , blobFreeList(std::move(other.blobFreeList))
             , components(std::move(other.components))
@@ -692,6 +706,7 @@ namespace projv{
             grids = std::move(other.grids);
             looseChunks = std::move(other.looseChunks);
             looseChunkCount = other.looseChunkCount;
+            coarseChunks = std::move(other.coarseChunks);
             geometryPool = std::move(other.geometryPool);
             blobFreeList = std::move(other.blobFreeList);
             components = std::move(other.components);
@@ -709,6 +724,7 @@ namespace projv{
             , grids(other.grids)
             , looseChunks(other.looseChunks)
             , looseChunkCount(other.looseChunkCount)
+            , coarseChunks(other.coarseChunks)
             , geometryPool(other.geometryPool)
             , blobFreeList(other.blobFreeList)
             , components(other.components)
@@ -726,6 +742,7 @@ namespace projv{
             grids = other.grids;
             looseChunks = other.looseChunks;
             looseChunkCount = other.looseChunkCount;
+            coarseChunks = other.coarseChunks;
             geometryPool = other.geometryPool;
             blobFreeList = other.blobFreeList;
             components = other.components;

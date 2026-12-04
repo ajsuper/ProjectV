@@ -922,12 +922,14 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // treats all live chunks as loose.
         std::vector<uint32_t> computeLooseList(const projv::Scene& scene) {
             std::vector<uint32_t> loose;
-            if (scene.grids.empty() && scene.looseChunks.empty()) {
+            if (scene.grids.empty() && scene.looseChunks.empty() && scene.coarseChunks.empty()) {
                 for (uint32_t h = 0; h < scene.chunks.size(); h++)
                     if (scene.chunks[h].alive) loose.push_back(h);
             } else {
                 loose.assign(scene.looseChunks.begin(), scene.looseChunks.end());
             }
+            // Coarse blocks of single-block components draw as loose chunks (Chunk::loadLod).
+            loose.insert(loose.end(), scene.coarseChunks.begin(), scene.coarseChunks.end());
             return loose;
         }
 
@@ -1023,8 +1025,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 // SceneGrid::rendered, and note that everything reading geometry reads through it.
                 // A cell whose chunk has no geometry (carved to nothing) is uploaded as empty: the
                 // shader would read a tree from the start of its empty range, which is someone else's.
+                // A cell with no chunk of its own draws its coarse block, if it has one (Chunk::loadLod).
+                const bool coarse = g.coarseCells.size() == g.cellToChunk.size();
                 for (size_t i = 0; i < g.cellToChunk.size(); i++) {
                     int32_t c = g.rendered ? g.cellToChunk[i] : -1;
+                    if (c < 0 && coarse && g.rendered) c = g.coarseCells[i];
                     if (c >= 0 && !utils::chunkHasGeometry(scene, ChunkHandle(c))) c = -1;
                     cellMapData[base + i] = c < 0 ? 0xFFFFFFFFu : static_cast<uint32_t>(c);
                 }

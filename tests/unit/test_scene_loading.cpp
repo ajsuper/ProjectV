@@ -588,3 +588,213 @@ TEST_CASE("loader: a cell an edit makes is a block, kept when it unloads") {
     CHECK(utils::getComponentVoxelCount(scene, floor) == voxels);
     CHECK(loader.stats().kept == 0);
 }
+
+// ---- Coarse blocks (docs/plans/scene-optimization.md D1-D7) ----
+
+TEST_CASE("coarse blocks: a coarse load is the downsample of the full block, drawn only") {
+    TempDir dir("coarse_equal");
+    writeScene(dir.path);
+    projv::Scene scene;
+    utils::SceneBlocks blocks;
+    REQUIRE(blocks.open(scene, dir.path.string()));
+    ComponentHandle ground = named(scene, "ground"), crate = named(scene, "crate");
+    const utils::BlockId cell = blockOf(blocks, ground, ivec3(1, 0, 1)), crateBlock = blockOf(blocks, crate);
+
+    // Full detail first, for the reference.
+    REQUIRE(blocks.load(scene, cell));
+    REQUIRE(blocks.load(scene, crateBlock));
+    const utils::TileTable cellFull = utils::blobTiles(blobOf(scene, blocks.chunk(cell)));
+    const utils::TileTable crateFull = utils::blobTiles(blobOf(scene, blocks.chunk(crateBlock)));
+    const projv::ChunkHeader fineHeader = scene.chunks[blocks.chunk(cell)].header;
+    blocks.unload(scene, cell);
+    blocks.unload(scene, crateBlock);
+
+    // Coarse, read from disk. Level 2 of a 16^3 block is clamped to 1 (4^3).
+    CHECK(blocks.clampLod(cell, 2) == 1);
+    REQUIRE(blocks.needsCoarseRead(scene, cell, 1));
+    REQUIRE(blocks.loadAt(scene, cell, 2));
+    REQUIRE(blocks.loadAt(scene, crateBlock, 1));
+    CHECK_FALSE(blocks.loaded(cell));
+    CHECK(blocks.loadedLod(cell) == 1);
+    const projv::Chunk& coarse = scene.chunks[blocks.coarseChunk(cell)];
+    CHECK(coarse.loadLod == 1);
+    CHECK(coarse.header.resolution == 4);
+    CHECK(coarse.header.scale == doctest::Approx(fineHeader.scale));
+    CHECK(coarse.header.voxelScale == doctest::Approx(fineHeader.voxelScale * 4.0f));
+    CHECK(glm::distance(coarse.header.position, fineHeader.position) < 1e-4f);
+    const utils::TileTable expect = utils::downsampleTileTable(cellFull, 1);
+    CHECK(utils::blobTiles(blobOf(scene, blocks.coarseChunk(cell))).texels == expect.texels);
+    CHECK(utils::blobTiles(blobOf(scene, blocks.coarseChunk(cell))).materials == expect.materials);
+    CHECK(utils::blobTiles(blobOf(scene, blocks.coarseChunk(crateBlock))).texels == utils::downsampleTileTable(crateFull, 1).texels);
+
+    // Listed where only the renderer looks: the cell and the component read as not loaded.
+    const projv::SceneGrid& grid = scene.grids[size_t(scene.components[ground].gridIndex)];
+    CHECK(std::count(grid.cellToChunk.begin(), grid.cellToChunk.end(), projv::CELL_NOT_LOADED) == 9);
+    CHECK(std::count(grid.coarseCells.begin(), grid.coarseCells.end(), int32_t(blocks.coarseChunk(cell))) == 1);
+    CHECK(scene.components[crate].chunkHandle == INVALID_CHUNK_HANDLE);
+    CHECK(scene.coarseChunks == std::vector<projv::ChunkHandle>{blocks.coarseChunk(crateBlock)});
+    CHECK(utils::getComponentVoxelCount(scene, ground) == 0);
+
+    // The copy of the crate shares its coarse blob (D7); full detail replaces the coarse copy.
+    const utils::BlockId copyBlock = blockOf(blocks, named(scene, "crate copy"));
+    CHECK_FALSE(blocks.needsCoarseRead(scene, copyBlock, 1));
+    REQUIRE(blocks.loadAt(scene, copyBlock, 1));
+    CHECK(scene.chunks[blocks.coarseChunk(copyBlock)].geometryPoolIndex == scene.chunks[blocks.coarseChunk(crateBlock)].geometryPoolIndex);
+    REQUIRE(blocks.loadAt(scene, cell, 0));
+    CHECK(blocks.loadedLod(cell) == 0);
+    CHECK(blocks.coarseChunk(cell) == INVALID_CHUNK_HANDLE);
+    CHECK(std::count(grid.coarseCells.begin(), grid.coarseCells.end(), -1) == int(grid.coarseCells.size()));
+
+    // Everything coarse unloaded: nothing resident but the full cell.
+    blocks.unloadCoarse(scene, crateBlock);
+    blocks.unloadCoarse(scene, copyBlock);
+    CHECK(scene.coarseChunks.empty());
+    blocks.unload(scene, cell);
+    CHECK(utils::residentVoxelBytes(scene) == 0);
+}
+
+TEST_CASE("coarse blocks: an edit shows coarse, from the loaded block and from the kept copy") {
+    TempDir dir("coarse_edit");
+    writeScene(dir.path);
+    projv::Scene scene;
+    utils::SceneBlocks blocks;
+    REQUIRE(blocks.open(scene, dir.path.string()));
+    ComponentHandle ground = named(scene, "ground");
+    const utils::BlockId cell = blockOf(blocks, ground, ivec3(1, 0, 1));
+    REQUIRE(blocks.load(scene, cell));
+    utils::queueVoxelAdd(scene, ground, box({16, 8, 16}, {19, 11, 19}, true, 0x0FF003FFu));   // a 4^3 brick in the air
+    utils::updateScene(scene);
+    const utils::TileTable edited = utils::blobTiles(blobOf(scene, blocks.chunk(cell)));
+    const utils::TileTable expect = utils::downsampleTileTable(edited, 1);
+    CHECK(utils::tileTableVoxel(expect, ivec3(0, 2, 0)));   // the brick, one coarse voxel
+
+    // From the block as loaded: no read.
+    CHECK_FALSE(blocks.needsCoarseRead(scene, cell, 1));
+    REQUIRE(blocks.installCoarse(scene, cell, 1, nullptr));
+    CHECK(utils::blobTiles(blobOf(scene, blocks.coarseChunk(cell))).texels == expect.texels);
+
+    // Full detail unloaded: kept, being edited. Coarse again, from the kept copy.
+    blocks.unload(scene, cell);
+    blocks.unloadCoarse(scene, cell);
+    REQUIRE(blocks.keptBlocks() == 1);
+    REQUIRE(blocks.loadAt(scene, cell, 1));
+    CHECK(utils::blobTiles(blobOf(scene, blocks.coarseChunk(cell))).texels == expect.texels);
+    CHECK(blocks.keptBlocks() == 1);   // still kept: the coarse copy only read it
+
+    // And spilled to a file, the same.
+    blocks.unloadCoarse(scene, cell);
+    blocks.setKeptLimit(0);
+    REQUIRE(blocks.spilledBlocks() == 1);
+    REQUIRE(blocks.loadAt(scene, cell, 1));
+    CHECK(utils::blobTiles(blobOf(scene, blocks.coarseChunk(cell))).texels == expect.texels);
+}
+
+TEST_CASE("coarse blocks: an edit to a block drawn coarse is dropped, and a save is refused") {
+    TempDir dir("coarse_drop");
+    writeScene(dir.path);
+    projv::Scene scene;
+    utils::SceneBlocks blocks;
+    REQUIRE(blocks.open(scene, dir.path.string()));
+    ComponentHandle ground = named(scene, "ground"), crate = named(scene, "crate");
+    const utils::BlockId cell = blockOf(blocks, ground, ivec3(0, 0, 0)), crateBlock = blockOf(blocks, crate);
+    REQUIRE(blocks.loadAt(scene, cell, 1));
+    REQUIRE(blocks.loadAt(scene, crateBlock, 1));
+    const uint64_t cellStamp = blobOf(scene, blocks.coarseChunk(cell)).contentStamp;
+    const uint64_t crateStamp = blobOf(scene, blocks.coarseChunk(crateBlock)).contentStamp;
+
+    utils::queueVoxelAdd(scene, ground, box({0, 5, 0}, {0, 5, 0}, true));
+    utils::queueVoxelAdd(scene, crate, box({0, 0, 0}, {0, 0, 0}, true));
+    utils::updateScene(scene);
+    const projv::SceneGrid& grid = scene.grids[size_t(scene.components[ground].gridIndex)];
+    CHECK(grid.cellToChunk[0] == projv::CELL_NOT_LOADED);
+    CHECK(scene.components[crate].chunkHandle == INVALID_CHUNK_HANDLE);
+    CHECK(blobOf(scene, blocks.coarseChunk(cell)).contentStamp == cellStamp);
+    CHECK(blobOf(scene, blocks.coarseChunk(crateBlock)).contentStamp == crateStamp);
+
+    TempDir out("coarse_drop_out");
+    CHECK_FALSE(utils::saveComposeToDisk(scene, INVALID_COMPONENT_HANDLE, out.path.string()));
+}
+
+TEST_CASE("loader: loadByDistance draws far blocks coarse, swaps levels in place, and does not flicker") {
+    TempDir dir("loader_bands");
+    writeFloor(dir.path);
+    utils::LoaderConfig config = unthreaded();
+    config.viewerMoveRecheck = 0.1f;
+    utils::SceneLoader loader(config);
+    projv::Scene scene;
+    REQUIRE(loader.open(scene, dir.path.string()));
+    const utils::DetailBand bands[] = {{10.0f, 0, utils::Presence::Active}, {30.0f, 1}};
+    loader.setRule(utils::loadByDistance(bands, 0.1f));
+
+    // From the floor's corner: the near cells full detail, the rest coarse, nothing farther.
+    loader.setViewers({{vec3(-1.0f, 0.25f, -1.0f)}});
+    loader.settle(scene);
+    const utils::SceneBlocks& blocks = loader.blocks();
+    size_t full = 0, coarse = 0, absent = 0;
+    for (utils::BlockId id = 0; id < blocks.size(); id++) {
+        const float d = utils::distanceToBox(blocks.bounds(scene, id), vec3(-1.0f, 0.25f, -1.0f));
+        INFO("block " << id << " at " << d << " m");
+        const uint8_t lod = blocks.loadedLod(id);
+        if (d <= 10.0f) CHECK(lod == 0);
+        else if (d <= 30.0f) CHECK(lod == 1);
+        else CHECK(lod == utils::SceneBlocks::NOT_LOADED);
+        full += lod == 0;
+        coarse += lod == 1;
+        absent += lod == utils::SceneBlocks::NOT_LOADED;
+    }
+    CHECK(full > 0);
+    CHECK(coarse > 0);
+    CHECK(absent > 0);
+    CHECK(loader.stats().coarse == coarse);
+    CHECK(scene.grids[0].coarseCells.size() == scene.grids[0].cellToChunk.size());
+
+    // Block 0 (x in [0, 8], z in [0, 8]) across the 10 m edge, walking along -x: a margin on each side.
+    REQUIRE(blocks.source(0).entry.gridX == 0);
+    REQUIRE(blocks.source(0).entry.gridZ == 0);
+    auto standAt = [&](float distance) {
+        loader.setViewers({{vec3(-distance, 0.25f, 4.0f)}});
+        loader.settle(scene);
+        return blocks.loadedLod(0);
+    };
+    CHECK(standAt(9.5f) == 0);
+    CHECK(standAt(10.5f) == 0);   // past the edge, within the margin: stays full
+    CHECK(standAt(9.9f) == 0);
+    CHECK(standAt(10.9f) == 0);
+    CHECK(standAt(11.2f) == 1);   // out: coarse, and the full block gone
+    CHECK(blocks.coarseChunk(0) != INVALID_CHUNK_HANDLE);
+    CHECK_FALSE(blocks.loaded(0));
+    CHECK(standAt(10.5f) == 1);   // coming back, the margin keeps it coarse
+    CHECK(standAt(9.9f) == 0);    // in: full, and the coarse copy gone
+    CHECK(blocks.coarseChunk(0) == INVALID_CHUNK_HANDLE);
+    CHECK(standAt(32.5f) == 1);   // the outer edge has its margin too
+    CHECK(standAt(33.5f) == utils::SceneBlocks::NOT_LOADED);
+    // Out of every band: nothing resident, coarse or not.
+    CHECK(utils::residentVoxelBytes(scene) == 0);
+    CHECK(loader.stats().coarse == 0);
+    CHECK(std::count(scene.grids[0].coarseCells.begin(), scene.grids[0].coarseCells.end(), -1) ==
+          int(scene.grids[0].coarseCells.size()));
+}
+
+TEST_CASE("loader: coarse reads on the worker give what reads in update give") {
+    TempDir dir("loader_bands_worker");
+    writeFloor(dir.path);
+    const utils::DetailBand bands[] = {{6.0f, 0, utils::Presence::Active}, {100.0f, 1}};
+    projv::Scene a, b;
+    utils::SceneLoader threaded, inUpdate(unthreaded());
+    REQUIRE(threaded.open(a, dir.path.string()));
+    REQUIRE(inUpdate.open(b, dir.path.string()));
+    for (utils::SceneLoader* l : {&threaded, &inUpdate}) {
+        l->setRule(utils::loadByDistance(bands));
+        l->setViewers({{vec3(4.0f, 0.25f, 4.0f)}});
+    }
+    threaded.settle(a);
+    inUpdate.settle(b);
+    for (utils::BlockId id = 0; id < threaded.blocks().size(); id++) {
+        REQUIRE(threaded.blocks().loadedLod(id) == inUpdate.blocks().loadedLod(id));
+        const projv::ChunkHandle ca = threaded.blocks().loaded(id) ? threaded.blocks().chunk(id) : threaded.blocks().coarseChunk(id);
+        const projv::ChunkHandle cb = inUpdate.blocks().loaded(id) ? inUpdate.blocks().chunk(id) : inUpdate.blocks().coarseChunk(id);
+        REQUIRE(ca != INVALID_CHUNK_HANDLE);
+        CHECK(utils::blobTiles(blobOf(a, ca)).texels == utils::blobTiles(blobOf(b, cb)).texels);
+    }
+    CHECK(threaded.stats().coarse > 0);
+}

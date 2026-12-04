@@ -69,7 +69,7 @@ namespace projv::utils {
 
             // A scene with neither route populated is a legacy one that predates both; the renderer
             // treats every live chunk as loose, so a ray must too.
-            if (scene.grids.empty() && scene.looseChunks.empty()) {
+            if (scene.grids.empty() && scene.looseChunks.empty() && scene.coarseChunks.empty()) {
                 for (size_t handle = 0; handle < scene.chunks.size(); handle++) {
                     visible[handle] = scene.chunks[handle].alive;
                 }

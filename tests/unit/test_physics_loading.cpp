@@ -297,3 +297,31 @@ TEST_CASE("physics loading: a frozen body survives snapshot, restore and replay"
     ReplayResult replay = PhysicsWorld::replay(physics.recording());
     CHECK(replay.matched);
 }
+
+TEST_CASE("physics loading: a block drawn coarse has no body; full detail gives it one") {
+    TempDir dir("physics_loading_coarse");
+    writeWorld(dir.path, {floorAndCrate()[0]});
+    // Everything coarse: drawn, and nothing to stand on.
+    const utils::DetailBand coarse[] = {{1000.0f, 1}};
+    World w(dir.path, utils::loadByDistance(coarse));
+    projv::World& world = w.app.world;
+    w.viewFrom(vec3(4.0f, 1.0f, 4.0f));
+    w.frames(2);
+    const auto stats = runtime::worldLoader(world).stats();
+    CHECK(stats.loaded == 0);
+    CHECK(stats.coarse == stats.blocks);
+    // A component drawn only coarse is not loaded, to the runtime as to physics: its entity is out.
+    CHECK(w.named("floor") == projv::NullEntity);
+
+    // The near cells at full detail: the floor has a body, of them alone.
+    const utils::DetailBand near[] = {{10.0f, 0, utils::Presence::Active}, {1000.0f, 1}};
+    runtime::setLoadRule(world, utils::loadByDistance(near));
+    runtime::settleWorld(world);
+    w.frames(2);
+    Entity floor = w.named("floor");
+    REQUIRE(floor != projv::NullEntity);
+    CHECK(runtime::hasBody(world, floor));
+    CHECK(runtime::worldLoader(world).stats().loaded > 0);
+    CHECK(runtime::worldLoader(world).stats().coarse > 0);
+    CHECK(w.refused.empty());
+}
