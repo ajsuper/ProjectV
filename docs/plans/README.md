@@ -26,6 +26,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 | [voxel-collision-shape.md](voxel-collision-shape.md) | Phases 1–3 built | Bodies collide as their tile tables, read in place. Phase 4 (the default) not started |
 | [teardown-physics.md](teardown-physics.md) | draft | Converted Teardown levels as physics scenes: props, holes, joints |
 | [world-loading.md](world-loading.md) | built (L0–L3) | One rule decides what is loaded: blocks, entities, physics under loading |
+| [scene-optimization.md](scene-optimization.md) | in progress (S0) | Bigger worlds in the same memory: the rule picks detail, `.data` v5 pyramids, one paged voxel pool with a program-set budget, an ultra-res demo |
 | [networking.md](networking.md) | built (N0–N7) | Server-authoritative on the deterministic simulation: transport, replication, prediction, interest, a hundred clients |
 | [runtime-spine-entt.md](runtime-spine-entt.md) | built (P1–P4) | EnTT registry, stages and scheduler, `Time`, `Events`, the Scene bridge. P5 unscheduled |
 | [authored-entities.md](authored-entities.md) | built | Gameplay data saved as ECS components in `entities.json` |

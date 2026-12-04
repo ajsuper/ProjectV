@@ -1,0 +1,196 @@
+# Scene optimization: bigger worlds in the same memory
+
+Status: **approved**, 2026-12-04. S0 (measure) in progress.
+
+Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
+allocate the voxel textures properly, including the split between geometry and materials; make the
+voxel parts of the engine handle larger worlds. Then a demo that generates a world at runtime and
+uploads it at the highest resolution that fits in about 5 GB of VRAM.
+
+## Goals
+
+| # | Goal | Check |
+|---|---|---|
+| G1 | **The rule picks detail as well as presence.** `loadNear` keeps working unchanged | A rule that asks for coarse far blocks: far blocks are read, held and drawn coarse |
+| G2 | **A coarse block costs coarse memory everywhere**: disk read, CPU and GPU | Headless: bytes read and resident for a far block are about 1/16 of full detail per level |
+| G3 | **Voxel memory is one budget the program sets**, not 85% of what happens to be free | Set 5 GB and see the textures sized to it; stats report the fill |
+| G4 | **No single-texture ceiling.** Today one texture is capped at 2 GB, and 4 GB wraps bgfx's uint32 size | A scene of more than 4 GB of voxels draws |
+| G5 | **No split to tune** between geometry and materials, and no stall when the pool grows | `kGeomByteShare` is gone; growing the pool doesn't stall a frame for seconds |
+| G6 | **Image and frame time unchanged** for a scene that fit before | `projv_imgdiff` on gallery captures; bench within 2% |
+
+## Where it stands
+
+| What | Today | Where |
+|---|---|---|
+| Load rule | Returns `Presence` (Absent / Kept / Active) only | `utils/scene_loading.h` |
+| Disk | `.data` v4: one tile table per block, full detail. A block table makes one block readable alone | `docs/reference/formats/data-file.md` |
+| LOD | `GeometryBlob::renderLOD` / `requestChunkLOD`: **GPU-only** coarsening. The CPU keeps full detail, and the upload downsamples (`downsampleTileTable`), 4x per axis per level. A far block loaded from disk is read and held at full detail | `scene.h`, `gpu_interface.cpp` `effectiveBlobTiles` |
+| Coarse native chunks | Already work: `replaceChunkGeometry` installs a chunk at a lower `header.resolution` (the terrain generator's rings) | `scene.h` |
+| Textures | Two data textures: tree (RGBA32U, 16 B) and material IDs (RGBA8U, 4 B) | `gpu_interface.cpp` |
+| Budget | 85% of reported free VRAM (`kVramFraction`), 256 MB fallback before the first frame. First build: 4x the scene (`kFirstBuildHeadroom`) | same |
+| Split | Fixed 82% geometry / 18% materials in bytes (`kGeomByteShare`), measured once on uniform-leaf content | same |
+| Ceiling | 2 GB per texture (`kMaxTextureBytes`); >= 4 GB wraps and draws nothing | same |
+| Growth | When an upload no longer fits, the textures are recreated and **every blob repacked from the CPU** | `growDataTextures` |
+| First build | 2.7 s of the island's 3.1 s world entry, on the main thread | island-demo.md D16 |
+
+## Decisions
+
+### The rule and loading
+
+**D1. The rule returns a decision, not just a presence.**
+
+```cpp
+struct LoadDecision {
+    Presence presence = Presence::Absent;
+    uint8_t  lod      = 0;               // levels below full detail; each is 4x coarser per axis
+    LoadDecision(Presence p = Presence::Absent, uint8_t l = 0);   // implicit: old rules still compile
+};
+using LoadRule = std::function<LoadDecision(const LoadCandidate&, std::span<const Viewer>)>;
+// LoadCandidate gains `currentLod`, for hysteresis, beside `current`.
+```
+
+*Why:* the rule already sees the block and the viewers, so it is the place that knows the distance.
+`lod` counts levels, as `requestChunkLOD` and `renderLOD` do, and each level is 4x per axis because the
+tile table's levels are 4x apart (open question 2). The implicit constructor keeps every existing rule
+and `loadNear` source-compatible.
+
+**D2. A distance-band policy.**
+
+```cpp
+LoadPolicy loadByDistance(std::span<const DetailBand> bands, float margin = 0.1f);
+struct DetailBand { float radius; uint8_t lod; Presence presence = Presence::Kept; };
+// { {64, 0, Active}, {256, 0}, {1024, 1}, {4096, 2} }: Active near, coarser with distance, Absent past the last band
+```
+
+It sets its own `LoadHint` from the last radius and keeps a margin on each band edge, as `loadNear`
+already does, so blocks don't flicker between levels.
+
+**D3. Coarse levels are stored on disk: `.data` v5.** Each block holds a pyramid: level 0 is today's
+tile table, and each further level is 4x coarser, down to a 4^3 floor. The block table gains an offset
+and size per level, so a coarse load reads only its level. A level costs about 1/16 of the one above,
+so the whole pyramid adds roughly 7% to the file. `writeDataFile` builds the levels with
+`downsampleTileTable`. **v4 files are still read:** a coarse load of a v4 block reads level 0 and
+downsamples on the worker. That is correct, just not cheap. *Why:* without stored levels, G2 fails at
+the disk and in CPU memory, which is where a large world runs out first. With 4x bands, each band holds
+about 16x the blocks of the one inside it, and a stored level costs about 1/16 of the level above, so
+**each band reads about the same bytes**. Deriving levels at load reads every block at full detail, so
+**each band reads about 16x the one inside it**: with four bands, the far band reads ~4000x the near
+one, and the reads and downsampling land exactly where the world is biggest. Storing the levels costs
+~7% of the file and is written once.
+
+**D4. A coarse block is a chunk at a coarse native resolution.** `header.resolution` is divided by
+4^lod and `scale` multiplied by 4^lod, which is the path `replaceChunkGeometry` already supports. A
+change of level swaps the blob in place: the old level stays drawn until the new one is installed, so
+nothing pops out. `renderLOD` stays, for programs that hold full detail and only want to save VRAM.
+
+**D5. Physics and edits need level 0.** A block loaded at `lod > 0` is for drawing only:
+- **Physics:** it has no body. Support treats it as an unloaded block (W4: a voxel touching it is anchored).
+- **Edits:** an edit to it is dropped and logged, as an edit to an unloaded block is today.
+- **The rule's job:** the play area must be lod 0. `loadByDistance` makes Active bands lod 0.
+
+*Why:* bodies and edits built from coarse voxels would be wrong in ways nobody would see until
+something fell through the ground.
+
+**D6. Edits show at a distance.** An edited block keeps full detail in the overlay. A coarse load of an
+edited block downsamples the overlay copy on the worker. Loading never loses an edit (world-loading
+G4), at any level.
+
+**D7. Shared blobs are keyed by (source block, level).** Two instances of one block at the same level
+share a blob; at different levels they don't.
+
+### Textures and memory
+
+**D8. One voxel pool: materials move into the RGBA32U texture.** Geometry and materials share one
+allocator, so there is no split to tune (G5), and `kGeomByteShare` goes. Material offsets stay in
+bytes; the shader fetches the 16-byte texel and picks the byte. **Gate:** the bench must stay within 2%.
+If the extra fetch width costs more than that, the fallback is two pools whose split follows the
+measured demand at each grow. *Why:* a fixed split is wrong for any content unlike what it was measured
+on (sparse materials, debris, the island's foliage). Overflowing the material side drops bytes and
+draws wrong colours while geometry space sits free.
+
+**D9. The pool is a 2D texture array of fixed-size pages.** A page is 2^25 texels (8192 x 4096
+RGBA32U, 512 MB), and no range crosses a page. A header's 32-bit start index addresses up to 64 GB:
+the high bits are the layer, the low bits the place in the page. One shift and one mask in the shader,
+with no branch, so the march keeps its single call site. *Why:* this lifts the 2 GB / 4 GB
+single-texture wall (G4) without a texture per page and a branch to pick one. Needs
+`BGFX_CAPS_TEXTURE_2D_ARRAY` (Vulkan, D3D11/12).
+
+**D10. The budget is the program's.**
+
+```cpp
+struct VoxelMemory { uint64_t budgetBytes = 0; };  // 0: today's rule (85% of free, capped)
+graphics::setVoxelMemory(gpuData, {5ull << 30});
+graphics::voxelMemoryStats(gpuData);                // pages, used, free, fragmentation, bytes per level
+```
+
+With a budget set, the array is created at that size once and never grows. Without one, it grows by
+pages: a new array is made and the old layers are copied across **on the GPU** (`bgfx::blit`). The CPU
+repack goes, and growth is capped so the old and new arrays together stay within the budget. *Why:* the
+engine supplies the mechanism and the program sets the number (mechanism, not policy). Growing by copy
+removes the multi-second repack.
+
+**D11. The loader rebalances under memory pressure.** The loader reads the pool's fill. Past a high
+mark (90%), it coarsens the farthest blocks one level at a time until the fill is below a low mark
+(80%). It never coarsens a block the rule made Active. Below the low mark, it lets blocks go back to
+what the rule asked for. The rule says the most detail wanted; the budget may give less. *Why:* this is
+the rebalancing. A world that doesn't fit degrades at the horizon, not by dropping material bytes.
+
+**D12. The first build streams.** `createTexturesForScene` makes the pool and queues the blobs.
+Tile tables are packed on workers and uploaded within a byte budget per frame, nearest first. *Why:*
+the island's 2.7 s frozen frame (D16 there) and any world bigger than it.
+
+**D13. Compaction only if measured.** Freed ranges fragment the pages. If stats show more than 15% of
+the pool lost to fragmentation in the streaming tests, compact a page at a time by GPU copy. Otherwise
+it's not built.
+
+### The demo
+
+**D14. `examples/98-ultra-res-demo` (`ultra_res_demo`).** Agreed with the user (2026-12-04):
+- **A very fine voxel near the viewer, coarser levels (4x each) to the horizon** (reading (b)).
+- **The world is dense 3D noise with colours.** It is generated at runtime on worker threads straight
+  into blobs, with no disk.
+- **Coarse levels are generated directly** at their own resolution, prefiltered (octaves finer than
+  the voxel dropped, as the mountains' D5 does), not downsampled from full detail. So a far block
+  costs its coarse voxels to make, as well as to hold.
+- **For this machine** (Radeon 860M, shared memory). `--vram-gb N` sets `VoxelMemory`, default 5.
+  The finest voxel is the finest whose near band fits the budget, with D11 coarsening the far bands.
+- **On screen:** the stats (fill, voxels resident, bytes per level).
+- Draws with film, as the island does. `ULTRA_SELFTEST=1` checks it headlessly where it can.
+
+What 5 GB buys, estimated from the tile table's costs (to be measured in S0): a partly filled 4^3
+brick is a 16 B leaf plus 1 B of material (uniform) or 64 B (not); 96% are uniform. Flattish ground
+then costs ~1.5 B per surface voxel; rough ground 2-3x that.
+
+| Finest voxel | Full detail everywhere: flattish area in 5 GB | With D2's levels (4x per level) |
+|---|---|---|
+| 5 cm | ~2.9 km square | Full detail near, coarse to the horizon; most of the budget goes to the near band |
+| 2.5 cm | ~1.5 km square | |
+| 1 cm | ~580 m square | |
+
+## Milestones
+
+| # | What | Done when |
+|---|---|---|
+| S0 | **Measure.** Bytes per surface voxel, pool fill, material share and padding on the island, Voxel Mayhem, mountains. A shader bench for the material fetch | Numbers in this plan; D8's gate decided on them |
+| S1 | **Pages and one pool** (D8, D9) | Image unchanged (imgdiff) on gallery captures; bench within 2%; island and Mayhem self-tests pass |
+| S2 | **Budget, stats, growth by copy, streamed first build** (D10, D12) | A scene over 4 GB draws; growth doesn't stall a frame; the island enters a world without the 2.7 s freeze |
+| S3 | **The rule picks detail** (D1, D2, D4-D7), v4 files downsampled on the worker | Unit tests: a coarse load equals a downsample of the full block; an edited block shows its edit coarse; no body at lod > 0; edits to coarse blocks dropped; no flicker on band edges |
+| S4 | **`.data` v5 pyramid** (D3) | Round trip v5; v4 still read; `world_loading --headless-check` with `loadByDistance` reads about 1/16 the bytes per level for far blocks |
+| S5 | **Rebalancing** (D11) | Headless: a world twice the budget settles under the high mark; it coarsens far first, never Active blocks, and refines back when the viewer leaves |
+| S6 | **The ultra-res demo** (D14) | Runs within 5 GB on the target GPU; the user judges the detail |
+| S7 | Compaction (D13), only if S2-S5 measure the need | Fragmentation under 15% after a long fly |
+
+Docs updated with each milestone: `docs/reference/formats/data-file.md` (v5), `docs/reference/utils.md`
+and `graphics.md` (the new API), `world-loading.md` (detail, pointing here).
+
+## Open questions
+
+1. ~~The demo's world~~: answered in D14 (2026-12-04).
+2. ~~4x or 2x per level~~: **4x** (the user, 2026-12-04).
+3. **Page size.** 512 MB is proposed; smaller pages waste less at the end of the budget but cost more
+   layers. Measure in S1.
+4. **v4 files:** downsample on load only (proposed), or also ship a tool that upgrades them to v5?
+5. **Coarse blocks merged?** A block at level L is a chunk of its own, so a band's chunk count grows
+   16x per level (a 4 km band of 32 m blocks: ~65k chunks). Merging 4^L blocks a side into one coarse
+   chunk would keep the count flat per band, as a clipmap does, but ties a coarse chunk to blocks that
+   load and edit separately. Measure header and loader cost in S3; merge only if it shows.
