@@ -1,6 +1,7 @@
 # Scene optimization: bigger worlds in the same memory
 
-Status: **approved**, 2026-12-04. S0 (measure) in progress.
+Status: **approved**, 2026-12-04. **S0 done** (2026-12-04): the split is wrong everywhere measured, and buried
+coloured bricks are most of the island (D15, new). S1 next.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -139,6 +140,16 @@ the rebalancing. A world that doesn't fit degrades at the horizon, not by droppi
 Tile tables are packed on workers and uploaded within a byte budget per frame, nearest first. *Why:*
 the island's 2.7 s frozen frame (D16 there) and any world bigger than it.
 
+**D15. Buried voxels reach the GPU as one material** (added after S0). A brick that is solid, of more
+than one material, and has no voxel facing an empty one inside its chunk is uploaded as a full tile of
+its most common material. The CPU keeps every voxel, so physics, saving and edits are unchanged; an
+edit re-uploads its blob anyway, so a brick opened by an edit shows its real colours. Bricks on the
+chunk's faces count as exposed (no neighbour lookups across chunks), and so does any brick holding a
+material that light passes through (transmission, film's leaf light) or that emits. *Why:* S0 measured
+the island's ground as 78% solid mixed-colour leaves, and those buried were 103 MB of its 184 MB: a
+leaf and 64 bytes of colour each, for voxels no ray can reach. Coloured 3D noise, the demo's content,
+is the same case.
+
 **D13. Compaction only if measured.** Freed ranges fragment the pages. If stats show more than 15% of
 the pool lost to fragmentation in the streaming tests, compact a page at a time by GPU copy. Otherwise
 it's not built.
@@ -157,22 +168,43 @@ it's not built.
 - **On screen:** the stats (fill, voxels resident, bytes per level).
 - Draws with film, as the island does. `ULTRA_SELFTEST=1` checks it headlessly where it can.
 
-What 5 GB buys, estimated from the tile table's costs (to be measured in S0): a partly filled 4^3
-brick is a 16 B leaf plus 1 B of material (uniform) or 64 B (not); 96% are uniform. Flattish ground
-then costs ~1.5 B per surface voxel; rough ground 2-3x that.
+What 5 GB buys: S0 measured 1.5-2.2 B per surface voxel on the converted maps and 9.2 B on the
+island, whose buried colours D15 removes (about 4 B after it). Coloured noise is all surface and
+colour, so ~2.5-4 B per surface voxel: **about 1.3-2 billion surface voxels** in 5 GB, most of them in
+the near band.
 
-| Finest voxel | Full detail everywhere: flattish area in 5 GB | With D2's levels (4x per level) |
-|---|---|---|
-| 5 cm | ~2.9 km square | Full detail near, coarse to the horizon; most of the budget goes to the near band |
-| 2.5 cm | ~1.5 km square | |
-| 1 cm | ~580 m square | |
+## S0 results (2026-12-04)
+
+`projv_voxel_report <compose folder>... [--levels N]` (`tools/voxel_report/`, CPU only) reports, per scene,
+what the data textures would hold. Scenes on disk; Voxel Mayhem's maps and the mountains are generated at
+runtime and were not measured.
+
+| Scene | Geometry | Materials | **Material share** | Uniform leaves | Solid mixed leaves | B / surface voxel | Padding | Level 1 / level 0 |
+|---|---|---|---|---|---|---|---|---|
+| island-42 (saved world) | 43.1 MB | 140.5 MB | **76.5%** | 6.2% | 78.1% | 9.16 | +20.7% | 2.0% |
+| leechemicals | 83.8 MB | 110.5 MB | **56.9%** | 32.7% | 6.7% | 1.81 | +12.4% | 3.6% |
+| villagordon | 56.8 MB | 66.1 MB | **53.8%** | 43.6% | 9.3% | 2.24 | +8.7% | 4.4% |
+| castle | 15.0 MB | 14.4 MB | **48.9%** | 50.7% | -- | 2.01 | +6.7% | 5.1% |
+| muratoribeach | 12.3 MB | 10.0 MB | **44.8%** | 53.6% | -- | 1.53 | +4.6% | 5.4% |
+
+- **The fixed split is wrong everywhere measured.** `kGeomByteShare` gives materials 18% of the bytes;
+  they take 45-77%. Its comment's 96% uniform leaves holds for none of these (6-54%). On the island the
+  material texture fills at about a quarter of the budget while geometry's sits mostly empty. D8 stands,
+  now on measurement rather than argument.
+- **Buried colour is most of the island**: 1.37 M buried solid mixed bricks, 103 MB of 184 MB. On the
+  converted maps the same costs 6-8 MB (4-5%). New decision D15.
+- **A stored level costs 2-5% of the one above**, not the 1/16 assumed: the interior goes, only the
+  surface stays, and it shrinks 16x. A pyramid adds ~3-6% to a file, not 7%.
+- **Padding costs 5-21%**, most on the island (big blobs, each padded 25% for edits). Revisit with D10's
+  allocator: pad the blobs an edit has reached, not every big one.
+- The shader cost of D8 (one fetch of 16 bytes rather than 4) is measured in S1 on the GPU.
 
 ## Milestones
 
 | # | What | Done when |
 |---|---|---|
 | S0 | **Measure.** Bytes per surface voxel, pool fill, material share and padding on the island, Voxel Mayhem, mountains. A shader bench for the material fetch | Numbers in this plan; D8's gate decided on them |
-| S1 | **Pages and one pool** (D8, D9) | Image unchanged (imgdiff) on gallery captures; bench within 2%; island and Mayhem self-tests pass |
+| S1 | **Pages and one pool** (D8, D9), and buried bricks as tiles (D15) | Image unchanged (imgdiff) on gallery captures; bench within 2%; island and Mayhem self-tests pass |
 | S2 | **Budget, stats, growth by copy, streamed first build** (D10, D12) | A scene over 4 GB draws; growth doesn't stall a frame; the island enters a world without the 2.7 s freeze |
 | S3 | **The rule picks detail** (D1, D2, D4-D7), v4 files downsampled on the worker | Unit tests: a coarse load equals a downsample of the full block; an edited block shows its edit coarse; no body at lod > 0; edits to coarse blocks dropped; no flicker on band edges |
 | S4 | **`.data` v5 pyramid** (D3) | Round trip v5; v4 still read; `world_loading --headless-check` with `loadByDistance` reads about 1/16 the bytes per level for far blocks |

@@ -241,7 +241,7 @@ Full version: `CONTRIBUTING.md`.
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |
 | `tools/docs/` | The docs site build (MkDocs hook, Doxygen config and comment filter) and the link checker. |
-| `tools/` | `shader_sizes.py` (every compiled shader's size, or the change since a saved table) and `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance). |
+| `tools/` | `shader_sizes.py` (every compiled shader's size, or the change since a saved table), `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance) and `voxel_report/` (`projv_voxel_report`: what a scene's voxels cost in the data textures, per level). |
 | `docs/plans/` | Design notes, delivery logs, and `known-latent-issues.md` / `test-suite-notes.md`. Plans live here, in the repo -- never outside it -- and are kept current as work lands. |
 
 Two documents worth reading before changing engine behaviour:

@@ -611,6 +611,13 @@ if((PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES) AND EXISTS "${PROJV_STB_DIR}/stb_
     target_compile_features(projv_imgdiff PRIVATE cxx_std_20)
 endif()
 
+# projv_voxel_report: what a scene's voxels cost in the data textures (docs/plans/scene-optimization.md).
+if(PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES)
+    add_executable(projv_voxel_report tools/voxel_report/main.cpp)
+    target_link_libraries(projv_voxel_report PRIVATE projectV)
+    target_compile_features(projv_voxel_report PRIVATE cxx_std_20)
+endif()
+
 # Documentation: the `docs` target (web site + API reference) and the `docs` link-check test.
 include(ProjectVDocs)
 
