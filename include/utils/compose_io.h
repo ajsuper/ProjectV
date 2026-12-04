@@ -54,6 +54,16 @@ namespace projv::utils {
     DataBlock readDataBlock(const std::string& path, uint32_t blockIndex);
 
     /**
+     * One block `lod` levels coarse (each 4x per axis; clamped to the 4^3 floor): its tile table only,
+     * no envelope. A v5 file stores the levels, and only that level's bytes are read; an older file
+     * is read whole and downsampled (downsampleTileTable gives the same table). 0 is readDataBlock.
+     */
+    DataBlock readDataBlockLevel(const std::string& path, const BlockEntry& entry, uint32_t lod);
+
+    /** Bytes of voxel arrays read from .data files by this process so far (every reader above). */
+    uint64_t dataBytesRead();
+
+    /**
      * Parses a compose.json file into a ComposeDoc. Line/block comments are permitted.
      * @param composeJsonPath The path of the compose.json file to parse.
      * @return A ComposeDoc. Empty (version 0) on error.

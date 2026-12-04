@@ -317,18 +317,9 @@ namespace projv::utils {
     }
 
     DataBlock SceneBlocks::readCoarseBlock(const SceneBlockSource& source, uint8_t lod) {
-        DataBlock data = readDataBlock(source.path, source.entry);
-        if (data.tiles.texels.empty() && !data.geometry.empty())
-            data.tiles = buildTileTable(data.geometry, data.materialIDs, source.resolution);
-        if (data.tiles.resolution == 0) data.tiles.resolution = source.resolution;
-        data.geometry = {};
-        data.materialIDs = {};
-        // An envelope describes the block at full detail; a coarse copy is drawn without one.
-        data.envelope = {};
-        data.envelopeMotion = {};
-        const uint8_t steps = uint8_t(clampRenderLOD(std::max(source.resolution, 1u), lod));
-        if (steps > 0 && !data.tiles.texels.empty()) data.tiles = downsampleTileTable(data.tiles, steps);
-        return data;
+        BlockEntry entry = source.entry;
+        if (entry.resolution == 0) entry.resolution = source.resolution;
+        return readDataBlockLevel(source.path, entry, lod);
     }
 
     bool SceneBlocks::keptTiles(BlockId id, TileTable& out) const {
@@ -605,6 +596,7 @@ namespace projv::utils {
             }
             // One block in the engine's own container: the format already holds everything a blob is.
             DataFile file;
+            file.writeLevels = false;   // read back whole, never coarse
             file.resolution = sources_[id].resolution;
             file.voxelScale = sources_[id].voxelScale;
             DataBlock block;

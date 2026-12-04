@@ -27,6 +27,8 @@ folders and `.data` files.
 | `parseComposeJson`, `writeComposeJson` | `compose.json` ↔ `ComposeDoc` |
 | `readDataFile`, `writeDataFile` | `.data` ↔ `DataFile` |
 | `readDataFileHeader`, `readDataBlock` | Block table only, then one block: for streaming. A v4 block is checked (`tileTableWellFormed`) as it is read. |
+| `readDataBlockLevel(path, entry, lod)` | One block `lod` levels coarse: a v5 file's stored level alone, an older file's block downsampled |
+| `dataBytesRead()` | Bytes of voxel arrays read from `.data` files so far |
 | `dataFileFromComponent(scene, handle)` | A Chunk/Grid component's live voxels as a `DataFile` |
 
 ## `utils/scene_query.h`

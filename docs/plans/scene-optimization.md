@@ -5,7 +5,7 @@ coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a p
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
 192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU
 copy, a first build that streams; the island enters with no GPU time on the main thread (was 1.8 s).
-**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. S4 next.
+**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. S5 next.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -287,13 +287,23 @@ shows as dirt in places. A coarse level built for looks (S4 writes levels; S6 ge
 prefer what is seen. A coarse cell in a grid that an edit later grows is not drawn until it reloads
 (`coarseCells` is only read while it matches `cellToChunk` in size).
 
+**S4** (2026-12-04).
+
+| | |
+|---|---|
+| Format | v5: the block entry grows to 136 bytes -- a level count and four `(offset, table words, material bytes)` slots; the levels follow the block's own arrays. Levels are built each from the one before (the same table as downsampling level 0, tested) down to the 4^3 floor, at most 4. `DataFile::writeLevels = false` skips them (the loader's spill files) |
+| Read | `readDataBlockLevel(path, entry, lod)`: a stored level's bytes alone, checked (`tileTableWellFormed`); a v2-v4 block is read whole and downsampled, so old files load coarse, just not cheaply (open question 4: no upgrade tool; re-saving writes v5). `SceneBlocks::readCoarseBlock` reads through it. `dataBytesRead()` counts what is read |
+| Cost | 72 bytes more an entry; levels add 4-5% to a file (S0's 2-5% a level) |
+| Measured | `world_loading` terrain (64^3 blocks): 15.1 KB a block at full detail, 0.67 KB at level 1 (1/23), 0.11 KB at level 2 (1/139). The example rewrites a terrain older than v5 |
+| Tests | `.data v5: each block stores its coarser levels...` (levels equal downsamples; a coarse read reads its level's bytes only; no levels falls back), `.data v4 still reads, whole and coarse` (a v4 file written by hand) |
+
 ## Open questions
 
 1. ~~The demo's world~~: answered in D14 (2026-12-04).
 2. ~~4x or 2x per level~~: **4x** (the user, 2026-12-04).
 3. ~~Page size~~: **256 MB** (S1): 4096 x 4096 keeps a layer under bgfx's 16-bit dimensions with room
    to spare, wastes at most a page a bank, and layers cost nothing measurable.
-4. **v4 files:** downsample on load only (proposed), or also ship a tool that upgrades them to v5?
+4. ~~v4 files~~: downsampled on load (S4); a save writes v5. No upgrade tool until one is asked for.
 5. **Coarse blocks merged?** A block at level L is a chunk of its own, so a band's chunk count grows
    16x per level (a 4 km band of 32 m blocks: ~65k chunks). Merging 4^L blocks a side into one coarse
    chunk would keep the count flat per band, as a clipmap does, but ties a coarse chunk to blocks that

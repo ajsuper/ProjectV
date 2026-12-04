@@ -6,6 +6,7 @@
 
 #include <bit>
 #include <filesystem>
+#include <fstream>
 #include <random>
 #include <vector>
 
@@ -388,7 +389,7 @@ TEST_CASE(".data v4: a block given as a tree is written as its tile table and re
     REQUIRE(projv::utils::writeDataFile(path, file));
     projv::DataFile back = projv::utils::readDataFile(path);
     std::filesystem::remove(path);
-    CHECK(back.version == 4);
+    CHECK(back.version == 5);
     REQUIRE(back.blocks.size() == 1);
     CHECK(back.blocks[0].geometry.empty());
     const projv::utils::TileTable expected = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(resolution));
@@ -426,6 +427,84 @@ TEST_CASE(".data v4: a tile table round-trips byte for byte, through the whole f
     CHECK(one.tiles.texels == block.tiles.texels);
     CHECK(one.tiles.materials == block.tiles.materials);
     CHECK(one.tiles.fullBlocks == block.tiles.fullBlocks);
+}
+
+TEST_CASE(".data v5: each block stores its coarser levels, and a coarse read reads only its level") {
+    const int resolution = 256;
+    BuiltTree tree = buildTree(resolution, [](int x, int y, int z) {
+        return y < 40 + (x * 7 + z * 3) % 23 || ((x / 9 + z / 5) % 4 == 0 && y < 120);
+    }, [](int x, int y, int z) { return (x / 4 + y / 8 + z / 16) % 5; });
+    projv::DataFile file;
+    file.resolution = uint32_t(resolution);
+    file.voxelScale = 0.5f;
+    projv::DataBlock block;
+    block.tiles = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(resolution));
+    file.blocks.push_back(block);
+    const std::string path = (std::filesystem::temp_directory_path() / "projv_tiles_v5.data").string();
+    REQUIRE(projv::utils::writeDataFile(path, file));
+    const projv::DataFileHeader header = projv::utils::readDataFileHeader(path);
+    REQUIRE(header.blocks.size() == 1);
+    const projv::BlockEntry& entry = header.blocks[0];
+    CHECK(header.version == 5);
+    CHECK(entry.levelCount == 3);   // 256 -> 64 -> 16 -> 4
+
+    const uint64_t full = uint64_t(entry.geometryLength) * 4 + entry.materialLength;
+    for (uint32_t lod = 1; lod <= 4; lod++) {
+        INFO("level " << lod);
+        const uint64_t before = projv::utils::dataBytesRead();
+        projv::DataBlock coarse = projv::utils::readDataBlockLevel(path, entry, lod);
+        const uint64_t read = projv::utils::dataBytesRead() - before;
+        const projv::utils::TileTable expect = projv::utils::downsampleTileTable(block.tiles, lod);
+        CHECK(coarse.tiles.resolution == expect.resolution);
+        CHECK(coarse.tiles.texels == expect.texels);
+        CHECK(coarse.tiles.materials == expect.materials);
+        CHECK(coarse.tiles.partialBricks == expect.partialBricks);
+        const uint32_t stored = std::min(lod, 3u) - 1;
+        CHECK(read == uint64_t(entry.levels[stored].tableLength) * 4 + entry.levels[stored].materialLength);
+        CHECK(read * 4 < full);   // the level, not the block
+    }
+    // Level 0 is the block itself; the whole file reads as before.
+    CHECK(projv::utils::readDataBlockLevel(path, entry, 0).tiles.texels == block.tiles.texels);
+    CHECK(projv::utils::readDataFile(path).blocks[0].tiles.texels == block.tiles.texels);
+
+    // Without levels (a spill file), a coarse read falls back to the block, downsampled.
+    file.writeLevels = false;
+    REQUIRE(projv::utils::writeDataFile(path, file));
+    const projv::BlockEntry bare = projv::utils::readDataFileHeader(path).blocks[0];
+    CHECK(bare.levelCount == 0);
+    CHECK(projv::utils::readDataBlockLevel(path, bare, 2).tiles.texels == projv::utils::downsampleTileTable(block.tiles, 2).texels);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE(".data v4 still reads, whole and coarse") {
+    // A v4 file as v4 wrote it: the 24-byte header, a 64-byte entry, the table's words, its bytes.
+    const int resolution = 64;
+    BuiltTree tree = buildTree(resolution, [](int x, int y, int z) { return y < 10 + (x + z) % 7; },
+                               [](int x, int, int z) { return (x + z) % 3; });
+    const projv::utils::TileTable table = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(resolution));
+    const std::string path = (std::filesystem::temp_directory_path() / "projv_tiles_v4_hand.data").string();
+    {
+        std::ofstream out(path, std::ios::binary);
+        auto put = [&](const auto& v) { out.write(reinterpret_cast<const char*>(&v), sizeof(v)); };
+        out.write("PVDT", 4);
+        put(uint32_t(4)); put(uint32_t(0)); put(uint32_t(1)); put(uint32_t(resolution)); put(0.5f);
+        const uint64_t geomOff = 24 + 64, matOff = geomOff + table.texels.size() * 4;
+        put(int32_t(0)); put(int32_t(0)); put(int32_t(0)); put(uint32_t(0));
+        put(geomOff); put(uint32_t(table.texels.size()));
+        put(matOff); put(uint32_t(table.materials.size()));
+        put(uint64_t(0)); put(uint32_t(0)); put(uint64_t(0)); put(uint32_t(0));
+        out.write(reinterpret_cast<const char*>(table.texels.data()), std::streamsize(table.texels.size() * 4));
+        out.write(reinterpret_cast<const char*>(table.materials.data()), std::streamsize(table.materials.size()));
+    }
+    const projv::DataFileHeader header = projv::utils::readDataFileHeader(path);
+    REQUIRE(header.blocks.size() == 1);
+    CHECK(header.version == 4);
+    CHECK(header.blocks[0].levelCount == 0);
+    CHECK(projv::utils::readDataFile(path).blocks[0].tiles.texels == table.texels);
+    const projv::DataBlock coarse = projv::utils::readDataBlockLevel(path, header.blocks[0], 1);
+    CHECK(coarse.tiles.texels == projv::utils::downsampleTileTable(table, 1).texels);
+    CHECK(coarse.tiles.materials == projv::utils::downsampleTileTable(table, 1).materials);
+    std::filesystem::remove(path);
 }
 
 TEST_CASE(".data v3 still reads: as a tree, which builds the same voxels as tiles") {

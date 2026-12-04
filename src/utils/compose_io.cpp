@@ -1,3 +1,4 @@
+#include <atomic>
 #include "utils/blob_voxels.h"
 #include "utils/compose_io.h"
 #include "utils/material.h"
@@ -27,7 +28,9 @@ namespace projv::utils {
         // to a v2 one apart from the wider block table -- see readDataFile's version branch.
         // v4 stores each block's geometry as its tile table (utils/tile_table.h): the geometry words are
         // the table's texels, the material bytes its own. The layout is otherwise v3's.
-        constexpr uint32_t PVDT_VERSION = 4;
+        // v5 adds each block's coarser levels (BlockEntry::levels), so a block loaded coarse reads only
+        // its level: 72 more bytes an entry, the levels after the block's own arrays.
+        constexpr uint32_t PVDT_VERSION = 5;
         constexpr uint32_t PVDT_VERSION_MIN = 2;   // oldest version still readable
         constexpr uint32_t COMPOSE_VERSION = 1;
         // With geometry instancing, a repeated .data block costs only one shared pool entry plus a
@@ -45,9 +48,13 @@ namespace projv::utils {
         // of the blob region, which reads as corrupt geometry rather than as a version error.
         constexpr uint32_t BLOCK_ENTRY_SIZE_V2 = 40;
         constexpr uint32_t BLOCK_ENTRY_SIZE_V3 = 64;
+        constexpr uint32_t BLOCK_ENTRY_SIZE_V5 = 64 + 8 + DATA_MAX_LEVELS * 16;
         constexpr uint32_t blockEntrySize(uint32_t version) {
-            return version >= 3 ? BLOCK_ENTRY_SIZE_V3 : BLOCK_ENTRY_SIZE_V2;
+            return version >= 5 ? BLOCK_ENTRY_SIZE_V5 : version >= 3 ? BLOCK_ENTRY_SIZE_V3 : BLOCK_ENTRY_SIZE_V2;
         }
+
+        // Bytes of blocks read from .data files, for dataBytesRead().
+        std::atomic<uint64_t> g_bytesRead{0};
 
         // Header `flags` bit 0. Purely an index: it lets a streamer know whether a file carries any
         // animation at all without walking the block table. The per-block lengths remain the
@@ -87,6 +94,15 @@ namespace projv::utils {
                 e.envelopeLength = readPod<uint32_t>(in);
                 e.envelopeMotionOffset = readPod<uint64_t>(in);
                 e.envelopeMotionLength = readPod<uint32_t>(in);
+            }
+            if (version >= 5) {
+                e.levelCount = std::min(readPod<uint32_t>(in), DATA_MAX_LEVELS);
+                (void)readPod<uint32_t>(in);   // padding
+                for (uint32_t l = 0; l < DATA_MAX_LEVELS; l++) {
+                    e.levels[l].offset = readPod<uint64_t>(in);
+                    e.levels[l].tableLength = readPod<uint32_t>(in);
+                    e.levels[l].materialLength = readPod<uint32_t>(in);
+                }
             }
             e.version = version;
             return e;
@@ -130,6 +146,8 @@ namespace projv::utils {
                 in.seekg(static_cast<std::streamoff>(e.envelopeMotionOffset), std::ios::beg);
                 in.read(reinterpret_cast<char*>(b.envelopeMotion.data()), e.envelopeMotionLength);
             }
+            g_bytesRead += uint64_t(e.geometryLength) * 4u + e.materialLength + uint64_t(e.envelopeLength) * 4u +
+                           e.envelopeMotionLength;
         }
     }
 
@@ -167,13 +185,34 @@ namespace projv::utils {
             tilesOf[i] = &built[i];
         }
 
+        // Each block's coarser levels (v5), down to the 4^3 floor: each from the one before, which is
+        // the same table as downsampling level 0 that far (the first voxel in Z-order of a group of
+        // groups is the first of the whole).
+        std::vector<std::vector<TileTable>> levels(blockCount);
+        if (data.writeLevels) {
+            for (uint32_t i = 0; i < blockCount; i++) {
+                const TileTable& t = *tilesOf[i];
+                if (t.texels.empty()) continue;
+                const uint32_t res = t.resolution ? t.resolution : data.resolution;
+                const uint32_t count = std::min(clampRenderLOD(std::max(res, 1u), DATA_MAX_LEVELS), DATA_MAX_LEVELS);
+                const TileTable* from = &t;
+                for (uint32_t l = 0; l < count; l++) {
+                    TileTable source = *from;
+                    if (source.resolution == 0) source.resolution = res >> (2u * l);
+                    levels[i].push_back(downsampleTileTable(source, 1));
+                    from = &levels[i].back();
+                }
+            }
+        }
+
         // Compute blob-region offsets. The blob starts right after the block table.
-        uint64_t cursor = HEADER_SIZE + static_cast<uint64_t>(blockCount) * BLOCK_ENTRY_SIZE_V3;
+        uint64_t cursor = HEADER_SIZE + static_cast<uint64_t>(blockCount) * BLOCK_ENTRY_SIZE_V5;
         struct BlobLoc {
             uint64_t geomOff; uint32_t geomLen;
             uint64_t matOff;  uint32_t matLen;
             uint64_t envOff;  uint32_t envLen;
             uint64_t motOff;  uint32_t motLen;
+            BlockEntry::Level level[DATA_MAX_LEVELS];
         };
         std::vector<BlobLoc> locs(blockCount);
         for (uint32_t i = 0; i < blockCount; i++) {
@@ -211,6 +250,12 @@ namespace projv::utils {
                 locs[i].motLen = 0;
                 locs[i].motOff = 0;
             }
+            for (size_t l = 0; l < levels[i].size(); l++) {
+                locs[i].level[l].offset = cursor;
+                locs[i].level[l].tableLength = uint32_t(levels[i][l].texels.size());
+                locs[i].level[l].materialLength = uint32_t(levels[i][l].materials.size());
+                cursor += uint64_t(locs[i].level[l].tableLength) * 4u + locs[i].level[l].materialLength;
+            }
         }
 
         // Header.
@@ -221,8 +266,9 @@ namespace projv::utils {
         writePod(out, data.resolution);
         writePod(out, data.voxelScale);
 
-        // Block table, BLOCK_ENTRY_SIZE_V3 bytes each: 3xint32 grid, 4 pad, then four
-        // (u64 offset, u32 length) pairs -- geometry, materialIDs, envelope, envelopeMotion.
+        // Block table, BLOCK_ENTRY_SIZE_V5 bytes each: 3xint32 grid, 4 pad, then four
+        // (u64 offset, u32 length) pairs -- geometry, materialIDs, envelope, envelopeMotion -- then the
+        // level count, 4 pad, and DATA_MAX_LEVELS (u64 offset, u32 table words, u32 material bytes).
         for (uint32_t i = 0; i < blockCount; i++) {
             const DataBlock& b = data.blocks[i];
             writePod(out, b.gridX);
@@ -238,6 +284,13 @@ namespace projv::utils {
             writePod(out, locs[i].envLen);
             writePod(out, locs[i].motOff);
             writePod(out, locs[i].motLen);
+            writePod(out, uint32_t(levels[i].size()));
+            writePod(out, pad);
+            for (uint32_t l = 0; l < DATA_MAX_LEVELS; l++) {
+                writePod(out, locs[i].level[l].offset);
+                writePod(out, locs[i].level[l].tableLength);
+                writePod(out, locs[i].level[l].materialLength);
+            }
         }
 
         // Blob region, in the same order the offsets were computed.
@@ -256,6 +309,10 @@ namespace projv::utils {
             }
             if (!b.envelopeMotion.empty()) {
                 out.write(reinterpret_cast<const char*>(b.envelopeMotion.data()), b.envelopeMotion.size());
+            }
+            for (const TileTable& level : levels[i]) {
+                out.write(reinterpret_cast<const char*>(level.texels.data()), level.texels.size() * sizeof(uint32_t));
+                if (!level.materials.empty()) out.write(reinterpret_cast<const char*>(level.materials.data()), level.materials.size());
             }
         }
 
@@ -379,6 +436,53 @@ namespace projv::utils {
         readBlockBlobs(in, entry, b);
         return b;
     }
+
+    DataBlock readDataBlockLevel(const std::string& path, const BlockEntry& entry, uint32_t lod) {
+        const uint32_t res = std::max(entry.resolution, 1u);
+        lod = clampRenderLOD(res, lod);
+        if (lod == 0) return readDataBlock(path, entry);
+        // Stored (v5): that level's arrays alone.
+        if (lod <= entry.levelCount) {
+            const BlockEntry::Level& level = entry.levels[lod - 1];
+            DataBlock b;
+            b.gridX = entry.gridX;
+            b.gridY = entry.gridY;
+            b.gridZ = entry.gridZ;
+            std::ifstream in(path, std::ios::binary);
+            if (!in) {
+                core::error("readDataBlockLevel: Failed to open file for reading: {}", path);
+                return b;
+            }
+            b.tiles.texels.resize(level.tableLength);
+            b.tiles.materials.resize(level.materialLength);
+            in.seekg(static_cast<std::streamoff>(level.offset), std::ios::beg);
+            in.read(reinterpret_cast<char*>(b.tiles.texels.data()), std::streamsize(level.tableLength) * 4);
+            if (level.materialLength) in.read(reinterpret_cast<char*>(b.tiles.materials.data()), level.materialLength);
+            g_bytesRead += uint64_t(level.tableLength) * 4u + level.materialLength;
+            b.tiles.resolution = resolutionAtLOD(res, lod);
+            b.tiles.leafStart = b.tiles.texels.empty() ? 0u : uint32_t(tileTableLayout(b.tiles).leafStart);
+            if (!in || !tileTableWellFormed(b.tiles)) {
+                core::error("readDataBlockLevel: block ({}, {}, {})'s level {} is malformed; it is dropped",
+                            entry.gridX, entry.gridY, entry.gridZ, lod);
+                b.tiles = TileTable{};
+                return b;
+            }
+            tileTableRecount(b.tiles);
+            return b;
+        }
+        // Not stored (v2-v4): the whole block, downsampled here.
+        DataBlock b = readDataBlock(path, entry);
+        if (b.tiles.texels.empty() && !b.geometry.empty()) b.tiles = buildTileTable(b.geometry, b.materialIDs, res);
+        if (b.tiles.resolution == 0) b.tiles.resolution = res;
+        if (!b.tiles.texels.empty()) b.tiles = downsampleTileTable(b.tiles, lod);
+        b.geometry = {};
+        b.materialIDs = {};
+        b.envelope = {};
+        b.envelopeMotion = {};
+        return b;
+    }
+
+    uint64_t dataBytesRead() { return g_bytesRead.load(); }
 
     DataBlock readDataBlock(const std::string& path, uint32_t blockIndex) {
         DataFileHeader hdr = readDataFileHeader(path);

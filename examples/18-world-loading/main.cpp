@@ -56,6 +56,12 @@ using projv::core::vec3;
 
 // Rule 4: full detail and physics within 96 m, full detail to 192 m, then 4x coarser per axis to 384 m
 // and 16x to 768 m -- the whole terrain in view, at a fraction of its memory.
+// The terrain on disk is written again when missing, or older than the stored coarse levels (.data v5).
+bool terrainStale(const std::filesystem::path& folder) {
+    if (!std::filesystem::exists(folder / "compose.json")) return true;
+    return projv::utils::readDataFileHeader((folder / "terrain.data").string()).version < 5;
+}
+
 projv::utils::LoadPolicy bands() {
     static const projv::utils::DetailBand list[] = {
         {96.0f, 0, projv::utils::Presence::Active}, {192.0f, 0}, {384.0f, 1}, {768.0f, 2}};
@@ -298,7 +304,7 @@ void startup(projv::Application& app) {
     if (!test.on) projv::graphics::setCursorCaptured(app, renderInstance, true);
 
     const std::filesystem::path folder = here / "terrain";
-    if (g_regenerate || !std::filesystem::exists(folder / "compose.json")) {
+    if (g_regenerate || terrainStale(folder)) {
         if (!terrain::write(folder)) {
             projv::core::error("World loading: could not write the terrain");
             std::exit(1);
@@ -336,7 +342,7 @@ void shutdown(projv::Application& app) {
 // only wants the voxels (a server, a tool) would use it.
 int headlessCheck() {
     const std::filesystem::path folder = projv::core::executableDirectory() / "terrain";
-    if (!std::filesystem::exists(folder / "compose.json") && !terrain::write(folder)) return 1;
+    if (terrainStale(folder) && !terrain::write(folder)) return 1;
     const size_t whole = projv::utils::residentVoxelBytes(projv::utils::loadComposeFromDisk(folder.string()));
 
     projv::Scene scene;
@@ -373,6 +379,21 @@ int headlessCheck() {
 
     // The same course with rule 4: the whole terrain drawn, coarse past 192 m, full detail near.
     {
+        // What a level costs on disk, from the block table: the bytes a block is read in at each level.
+        const projv::DataFileHeader header = projv::utils::readDataFileHeader((folder / "terrain.data").string());
+        uint64_t perLevel[3] = {0, 0, 0};
+        for (const projv::BlockEntry& e : header.blocks) {
+            perLevel[0] += uint64_t(e.geometryLength) * 4 + e.materialLength;
+            for (uint32_t l = 0; l < 2 && l < e.levelCount; l++)
+                perLevel[l + 1] += uint64_t(e.levels[l].tableLength) * 4 + e.levels[l].materialLength;
+        }
+        std::printf("WORLDTEST: bands: a block reads %.1f KB at full detail, %.2f KB at level 1 (1/%.0f), %.2f KB at "
+                    "level 2 (1/%.0f)\n", perLevel[0] / 1024.0 / header.blocks.size(),
+                    perLevel[1] / 1024.0 / header.blocks.size(), double(perLevel[0]) / std::max<uint64_t>(perLevel[1], 1),
+                    perLevel[2] / 1024.0 / header.blocks.size(), double(perLevel[0]) / std::max<uint64_t>(perLevel[2], 1));
+        if (perLevel[1] * 8 > perLevel[0]) failed = true;   // a level reads far less than the block
+
+        const uint64_t readBefore = projv::utils::dataBytesRead();
         projv::Scene banded;
         projv::utils::SceneLoader bandLoader;
         if (!bandLoader.open(banded, folder.string())) return 1;
@@ -407,6 +428,8 @@ int headlessCheck() {
                     st.loaded, st.coarse, st.blocks, bandPeak / 1048576.0, 100.0 * double(bandPeak) / double(whole),
                     mostCoarse, worstBandMs);
         if (st.coarse == 0) failed = true;
+        std::printf("WORLDTEST: bands: %.1f MB read for the course, the whole world is %.1f MB\n",
+                    (projv::utils::dataBytesRead() - readBefore) / 1048576.0, perLevel[0] / 1048576.0);
         for (projv::utils::BlockId id = 0; id < bandLoader.blocks().size(); id++) {
             if (projv::utils::distanceToBox(bandLoader.blocks().bounds(banded, id), coursePoint(0.0f)) <= 768.0f &&
                 bandLoader.blocks().loadedLod(id) == projv::utils::SceneBlocks::NOT_LOADED) {

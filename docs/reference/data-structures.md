@@ -49,8 +49,8 @@ the files. Formats: [compose.json](formats/compose-json.md), [.data](formats/dat
 | Name | What |
 |---|---|
 | `ComposeDoc`, `ComposeComponent`, `ComponentType` | A parsed `compose.json` |
-| `DataFile`, `DataBlock` | A parsed `.data`: resolution, voxelScale, blocks (a tile table, or a v2–v3 tree64 + material bytes; envelope) |
-| `DataFileHeader`, `BlockEntry` | The block table alone, for streaming |
+| `DataFile`, `DataBlock` | A parsed `.data`: resolution, voxelScale, blocks (a tile table, or a v2–v3 tree64 + material bytes; envelope); `writeLevels` (v5's coarse levels, on by default) |
+| `DataFileHeader`, `BlockEntry` | The block table alone, for streaming; `levelCount`, `levels[DATA_MAX_LEVELS]` (v5) |
 
 ## `data_structures/gpuData.h`
 

@@ -83,7 +83,13 @@ namespace projv {
         uint32_t resolution = 0;      // edge resolution, shared by all blocks
         float    voxelScale = 0.0f;   // world size of one voxel at `resolution`
         std::vector<DataBlock> blocks;
+        // writeDataFile stores each block's coarser levels too (v5), unless this is false: a file only
+        // ever read whole (the loader's spill files) need not pay for them.
+        bool     writeLevels = true;
     };
+
+    // Coarse levels a v5 block stores at most: 4^4 = 256 times coarser per axis.
+    constexpr uint32_t DATA_MAX_LEVELS = 4;
 
     // One entry of a .data block table: a block's grid coordinate and where its arrays live in the file.
     // Read cheaply (without the blob region) via readDataFileHeader, so a streamer can decide what to
@@ -100,6 +106,16 @@ namespace projv {
         uint32_t envelopeLength = 0;              // length in uint32 units (0 if absent)
         uint64_t envelopeMotionOffset = 0;        // byte offset of the envelopeMotion uint8[]
         uint32_t envelopeMotionLength = 0;        // length in BYTES (0 if absent)
+        // v5: the block's coarser levels, level l + 1 at levels[l], each 4x coarser per axis than the
+        // one before -- downsampleTileTable's -- down to the 4^3 floor. Each is a tile table's words
+        // (tableLength uint32s) and then its material bytes (materialLength), from `offset`.
+        struct Level {
+            uint64_t offset = 0;
+            uint32_t tableLength = 0;
+            uint32_t materialLength = 0;
+        };
+        uint32_t levelCount = 0;
+        Level    levels[DATA_MAX_LEVELS];
         // The file's version and resolution, which say what the geometry words are: from v4, a tile
         // table of that resolution and the material bytes its own; before, a tree64.
         uint32_t version = 0;
