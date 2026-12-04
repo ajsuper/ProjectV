@@ -14,9 +14,15 @@ $input v_texcoord0
 //
 // Per pixel: the surface point -- this pixel's own ray at the distance the G-buffer found under it, sharper
 // than the G-buffer texel's centre -- projected into the other eye's camera; its colour there kept only where
-// the other eye's G-buffer saw the same surface (its distance to that point within FILM_STEREO_TOLERANCE),
-// weighed by how settled the other eye's history is, and less on glossy surfaces, whose reflection differs
-// between the eyes; none on water and mirrors. Sky passes through.
+// the other eye's G-buffer saw the same surface (its distance to that point within FILM_STEREO_TOLERANCE)
+// across all the texels the colour is read from, and where this eye's G-buffer is one surface round the
+// pixel too; weighed by how settled the other eye's history is, and less on glossy surfaces, whose reflection
+// differs between the eyes; none on water and mirrors. Sky passes through.
+//
+// Why the whole footprint: the G-buffers are half the window, so one texel's distance stands for four pixels,
+// and the colour's kernel spans two to three texels. Checking one texel let an edge's other side through -- a
+// ghost of a near object (the VR sculptor's hand tools) a few centimetres to its side, kept alive by each eye
+// taking it from the other.
 //
 // Inputs (resourceTexturesIDs, each by itself): 0 reconstructed, 1 gPos, 2 the other eye's resolved, 3 the
 // other eye's gPos, 4 gDirect. The other eye's two are its textures, aliased in by film::linkStereo.
@@ -46,6 +52,18 @@ uniform vec4 filmOtherFrustum;  // the tangents to its image's left, right, top 
 float filmCatmullRom(float x) {
     x = abs(x);
     return x < 1.0 ? 1.5 * x * x * x - 2.5 * x * x + 1.0 : x < 2.0 ? -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0 : 0.0;
+}
+
+// Whether every G-buffer texel from lo to hi (inclusive, clamped to the image) holds a surface at distance d,
+// within the tolerance: one surface under the whole footprint, not an edge.
+bool filmOneSurface(sampler2D positions, ivec2 lo, ivec2 hi, float d) {
+    ivec2 last = textureSize(positions, 0) - ivec2(1, 1);
+    for (int y = lo.y; y <= hi.y; y++)
+        for (int x = lo.x; x <= hi.x; x++) {
+            float w = texelFetch(positions, clamp(ivec2(x, y), ivec2(0, 0), last), 0).w;
+            if (w < 0.0 || abs(w - d) > FILM_STEREO_TOLERANCE * d) return false;
+        }
+    return true;
 }
 
 vec4 filmOtherColour(vec2 uv) {
@@ -85,6 +103,10 @@ void main() {
     vec4 surface = texelFetch(gPos, texel, 0);
     if (surface.w < 0.0) return;   // sky
 
+    // This pixel's G-buffer texel stands for it and its neighbours: at an edge the pixel may be the other side.
+    ivec2 own = ivec2(floor(uv * vec2(gSize) - 0.5));
+    if (!filmOneSurface(gPos, own, own + ivec2(1, 1), surface.w)) return;
+
     float packed = texelFetch(gDirect, texel, 0).a;
     float gloss = filmUnpackMaterial(packed).x;
     if (filmIsWater(packed) || gloss >= FILM_MIRROR_GLOSSINESS) return;
@@ -97,10 +119,14 @@ void main() {
     bool inFront;
     vec2 otherUV = pjvFrustumUV(P, filmOtherPos.xyz, other, filmOtherFrustum, filmStereo.w, inFront);
     if (!inFront || otherUV.x <= 0.0 || otherUV.y <= 0.0 || otherUV.x >= 1.0 || otherUV.y >= 1.0) return;
-    ivec2 oSize = textureSize(otherPos, 0);
-    vec4 otherSurface = texelFetch(otherPos, min(ivec2(otherUV * vec2(oSize)), oSize - ivec2(1, 1)), 0);
+    // The colour's 4x4 Catmull-Rom footprint, from its window texels to the other G-buffer's.
+    vec2 window = vec2(textureSize(otherResolved, 0));
+    vec2 toG = vec2(textureSize(otherPos, 0)) / window;
+    ivec2 first = ivec2(floor(otherUV * window - 0.5)) - ivec2(1, 1);
     float distance = length(P - filmOtherPos.xyz);
-    if (otherSurface.w < 0.0 || abs(otherSurface.w - distance) > FILM_STEREO_TOLERANCE * distance) return;
+    if (!filmOneSurface(otherPos, ivec2(floor((vec2(first) + 0.5) * toG)), ivec2(floor((vec2(first + ivec2(3, 3)) + 0.5) * toG)),
+                        distance))
+        return;
 
     vec4 seen = filmOtherColour(otherUV);
     float settled = clamp(seen.a / max(filmStereo.z, 1.0), 0.0, 1.0);
