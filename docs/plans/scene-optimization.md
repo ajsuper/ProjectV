@@ -5,7 +5,7 @@ coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a p
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
 192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU
 copy, a first build that streams; the island enters with no GPU time on the main thread (was 1.8 s).
-**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. **S5 done** (2026-12-04): a detail budget coarsens far blocks first. S6 next.
+**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. **S5 done** (2026-12-04): a detail budget coarsens far blocks first. **S6 done** (2026-12-04): the ultra-res demo, a 1 mm diorama. S7 only if measured.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -307,6 +307,17 @@ prefer what is seen. A coarse cell in a grid that an edit later grows is not dra
 | Measured | world_loading, budget 0.70 MB (half the bands' 1.40): settles at 0.56 MB, 251 blocks coarser than the rule asks; within 64 m always full detail |
 | Shared blobs | Counted once a block: instances sharing a blob (D7) over-count, so the budget errs coarse. Not worth a refcount walk until a scene shows it |
 | Tests | `loader: past the detail budget far blocks coarsen first, never Active ones, and refine when the viewer leaves` (twice the budget: settles under the low mark, far first, stable over 40 updates, refines to full when two blocks remain, Kept to the floor and Active kept at a budget of one byte); world_loading's `budget` pass |
+
+**S6** (2026-12-04).
+
+| | |
+|---|---|
+| D14 as built | Changed with the user after two looks. First 2 cm voxels over 2.6 km with levels to the horizon: "not that many voxels" and LOD rings showed, and the lattice held nothing shorter than 8 voxels. Then 2 mm over 16 m. Then, at the user's ask, **a diorama at 1 mm, every block at full detail**: a warped floating island, ~60 blobs, holes, rings; grass, flowers, mushrooms, pebbles, crystals, vines, bushes and trees as primitives drawn into voxels (`examples/98-ultra-res-demo/diorama.h`). The bands ask full detail everywhere; the budget still coarsens if the world outgrows it |
+| Engine | `utils::TileTableBuilder` (a table a 16^3 block at a time); `GeneratedGrid` + `SceneLoader::openGenerated` (blocks made by a callback at the level asked, on `LoaderConfig::workerThreads`); a made block is never downsampled unless edited; `voxelBytesAt` falls back to what a level has measured (a made world has no block table); `nearBlocks` clamps its walk to the index. `tileTableBounds` by tiles and leaf masks, not voxels (a 1024^3 solid block: 540M voxels visited, 16 s) |
+| Generator | Lipschitz-culled: a region, block, octant or brick whose centre is farther from the surface than the slope bound allows is whole or empty; surface bricks are the brick-corner lattice (octaves of 16 voxels and longer), trilinear, plus the shorter octaves per voxel down to two voxels. Whole bricks take one colour (a buried colour a voxel cost 2x the bytes) |
+| Measured | Default diorama: 6 x 7 x 6 cells of 1.02 m, 252 blocks, **1.44 GB** planned, all at full detail, ~25 s to make and load on 14 threads; settled, 10-30 ms a frame with the fast renderer on the Radeon 860M |
+| Found | (1) `addComponent` clamps a chunk to 256^3 (an editing limit), so `openGenerated` sets the grid's cell size itself. (2) The fast renderer's TAA fades a newly drawn block in over 64 frames: the demo restarts the history when what is drawn changes. (3) Loading still stalls 1-2 s a frame while full-detail blocks upload: `sealBuriedBricks` allocates and clears an occupancy array over the whole brick box (134 MB for a 1024^3 block), and the pool pads Locked blobs by 25% for growth they never do -- both for S7 or a fix of their own |
+| Tests | `tile table builder: a block at a time gives what buildTileTable gives`, `tile table: its bounds by boxes are its solid voxels' bounds`, `generated world: blocks are made at the level they are drawn at, on worker threads`; `ultra_res_demo --headless-check` |
 
 ## Open questions
 

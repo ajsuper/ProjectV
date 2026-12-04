@@ -51,6 +51,22 @@ namespace projv::utils {
 
     // ---- Blocks ---------------------------------------------------------------------------------
 
+    // A world made as it is needed rather than read: one grid component of `dims` cells, each a block
+    // of `resolution` voxels of `voxelScale`, its corner at `origin`. `cells` lists the cells that can
+    // hold voxels (empty: all of them); the rest are empty for good. `generate` makes a block's voxels
+    // at a level, on the loader's worker threads. The palette is the program's: set it on the
+    // component openGenerated returns.
+    struct GeneratedGrid {
+        std::string              name = "generated";
+        core::vec3               origin{0.0f};
+        core::ivec3              dims{1};
+        uint32_t                 resolution = 64;
+        float                    voxelScale = 1.0f;
+        std::vector<core::ivec3> cells;
+        Mutability               mutability = Mutability::Locked;
+        BlockGenerator           generate;
+    };
+
     // The blocks of a scene opened lazily, each loaded or not. The mechanism SceneLoader drives; usable
     // alone to load blocks by hand.
     class SceneBlocks {
@@ -58,6 +74,12 @@ namespace projv::utils {
         // Opens the compose folder into `scene`, replacing what it held, with no block loaded.
         // False (and `scene` empty) if the folder did not load.
         bool open(Scene& scene, const std::string& folder);
+        // Makes `scene` the generated grid, replacing what it held, with no block loaded; its blocks are
+        // made by grid.generate where others are read. Returns the grid's component, or
+        // INVALID_COMPONENT_HANDLE (bad resolution or scale, no generator). A generated block is made at
+        // each level it is drawn at, never downsampled from another, unless edited; unloaded unedited,
+        // it is made again when next wanted.
+        ComponentHandle openGenerated(Scene& scene, const GeneratedGrid& grid);
 
         size_t size() const { return blocks_.size(); }
         // Where the block is on disk. `path` is empty for a block made at runtime (adopt()).
@@ -93,12 +115,14 @@ namespace projv::utils {
         // Frees the coarse copy, if any.
         void unloadCoarse(Scene& scene, BlockId id);
         // Bytes of voxels the block holds at `lod` (clamped): its blob's when it is resident at that level,
-        // else its block table's (a v5 level's size; before v5, full detail / 16 a level), else 0.
+        // else its block table's (a v5 level's size; before v5, full detail / 16 a level), else what it
+        // held when last made at that level, else the mean of the blocks made at that level, else 0.
         size_t voxelBytesAt(const Scene& scene, BlockId id, uint8_t lod) const;
         // Frees the coarse copies of blocks whose component was deleted.
         void dropDeadCoarse(Scene& scene);
-        // The block read and made `lod` levels coarse, for installCoarse: what a worker does. A v5 file's
-        // stored level is read alone; an older file's block is read whole and downsampled.
+        // The block read (or generated) `lod` levels coarse, for installCoarse, or at full detail for
+        // install when `lod` is 0: what a worker does. A v5 file's stored level is read alone; an older
+        // file's block is read whole and downsampled.
         static DataBlock readCoarseBlock(const SceneBlockSource& source, uint8_t lod);
         // Reads the block (or takes back the kept copy) and makes its chunk. True when it is loaded
         // afterwards; false when its component was deleted, its place is taken, or the read failed.
@@ -139,6 +163,7 @@ namespace projv::utils {
             uint8_t      coarseLod = 0;
             uint64_t     readStamp = 0;   // the blob's content stamp as loaded
             bool         edited = false;  // came back from kept_, or made at runtime: stays edited
+            uint32_t     seenBytes[8] = {}; // what it held at each level when last made there
         };
         // A block's voxels, already in the pool for another instance of the same source.
         struct Shared {
@@ -168,6 +193,9 @@ namespace projv::utils {
         std::string                             spillFolder_;
         bool                                    spillFolderMade_ = false;
         size_t                                  adoptGrid_ = 0, adoptCell_ = 0;
+        uint64_t                                levelBytes_[8] = {}, levelBlocks_[8] = {};
+        void reset();
+        void noteBytes(const Scene& scene, BlockId id, uint8_t lod, ChunkHandle chunk);
     };
 
     // ---- The rule ---------------------------------------------------------------------------------
@@ -244,7 +272,9 @@ namespace projv::utils {
         float    viewerMoveRecheck = 2.0f;   // a viewer this far (m) from where blocks were last asked
                                              // from has them all asked again (within the hint)
         float    indexCell = 64.0f;          // the spatial index's cell, metres
-        bool     threaded = true;            // reads on a worker thread; false: in update()
+        bool     threaded = true;            // reads on worker threads; false: in update()
+        uint32_t workerThreads = 1;          // how many: more for a generated world, whose blocks cost
+                                             // their making rather than a read
         // The detail budget (D11): bytes of voxels the wanted blocks may hold at the levels they are
         // given (SceneBlocks::voxelBytesAt), 0 for none. Past budgetHigh of it, the farthest Kept blocks
         // go one level coarser at a time until it is under budgetLow; under budgetLow, the nearest
@@ -285,6 +315,8 @@ namespace projv::utils {
         SceneLoader& operator=(const SceneLoader&) = delete;
 
         bool open(Scene& scene, const std::string& folder);
+        // A generated world (SceneBlocks::openGenerated); its component, or INVALID_COMPONENT_HANDLE.
+        ComponentHandle openGenerated(Scene& scene, const GeneratedGrid& grid);
         void setRule(LoadPolicy policy);
         void setRule(LoadRule rule, LoadHint hint = {}) { setRule(LoadPolicy{std::move(rule), hint}); }
         void setViewers(std::vector<Viewer> viewers) { viewers_ = std::move(viewers); }
@@ -310,6 +342,7 @@ namespace projv::utils {
 
     private:
         struct Worker;
+        void opened(Scene& scene);
         void evaluate(const Scene& scene, BlockId id);
         void index(BlockId id);
         void reindex(const Scene& scene);
@@ -335,6 +368,7 @@ namespace projv::utils {
         std::vector<uint8_t>    failed_;      // its load failed: not tried again until setRule
         std::vector<BlockId>    prevNear_;    // within the hint at the last update
         std::unordered_map<uint64_t, std::vector<BlockId>> grid_;
+        core::ivec3             indexLo_{0}, indexHi_{-1};   // the index's extent, in cells
         uint32_t                updateCount_ = 0;
         size_t                  sliceCursor_ = 0;
         bool                    fullPass_ = true;

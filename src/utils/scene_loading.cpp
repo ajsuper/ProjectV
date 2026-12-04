@@ -15,6 +15,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include "core/log.h"
+#include "utils/editing.h"
 #include "utils/scene_query.h"
 #include "utils/voxel_management.h"
 
@@ -90,7 +91,7 @@ namespace projv::utils {
         }
     }
 
-    bool SceneBlocks::open(Scene& scene, const std::string& folder) {
+    void SceneBlocks::reset() {
         sources_.clear();
         blocks_.clear();
         shared_.clear();
@@ -101,11 +102,82 @@ namespace projv::utils {
         keptOrder_.clear();
         byChunk_.clear();
         adoptGrid_ = adoptCell_ = 0;
+        std::fill(std::begin(levelBytes_), std::end(levelBytes_), 0);
+        std::fill(std::begin(levelBlocks_), std::end(levelBlocks_), 0);
+    }
+
+    bool SceneBlocks::open(Scene& scene, const std::string& folder) {
+        reset();
         scene = openComposeFromDisk(folder, sources_);
         if (scene.components.empty()) return false;
         blocks_.resize(sources_.size());
         for (size_t i = 0; i < sources_.size(); i++) blocks_[i].component = refOf(scene, sources_[i].component);
         return true;
+    }
+
+    ComponentHandle SceneBlocks::openGenerated(Scene& scene, const GeneratedGrid& g) {
+        reset();
+        scene = Scene{};
+        if (!g.generate || glm::any(glm::lessThan(g.dims, core::ivec3(1)))) return INVALID_COMPONENT_HANDLE;
+        const ComponentHandle comp = addComponent(scene, ComponentKind::Chunk, g.name, INVALID_COMPONENT_HANDLE, g.resolution, g.voxelScale);
+        if (comp == INVALID_COMPONENT_HANDLE) return comp;
+        setComponentTransform(scene, comp, g.origin, core::quat(1.0f, 0.0f, 0.0f, 0.0f), 1.0f);
+        convertChunkToGrid(scene, comp);
+        ComponentRecord& rec = scene.components[comp];
+        SceneGrid& grid = scene.grids[size_t(rec.gridIndex)];
+        // The chunk the component was made with goes: the cells are the blocks.
+        const ChunkHandle first = ChunkHandle(grid.cellToChunk[0]);
+        freeCoarseRow(scene, first);
+        scene.chunks[first].gridIndex = -1;
+        scene.chunks[first].cellIndex = -1;
+        rec.chunkHandle = INVALID_CHUNK_HANDLE;
+        // A block's size is the generator's resolution: addComponent caps a chunk it makes at 256 (an
+        // editing limit), and the blocks are made here, not through it.
+        grid.cellSize = grid.nativeCellSize = createChunkScaleFromVoxelScaleAndResolution(g.voxelScale, int(g.resolution));
+        grid.dims = g.dims;
+        grid.cellToChunk.assign(size_t(g.dims.x) * size_t(g.dims.y) * size_t(g.dims.z), -1);
+
+        auto generator = std::make_shared<const BlockGenerator>(g.generate);
+        auto addCell = [&](core::ivec3 c) {
+            if (glm::any(glm::lessThan(c, core::ivec3(0))) || glm::any(glm::greaterThanEqual(c, g.dims))) return;
+            int32_t& cell = grid.cellToChunk[size_t(c.x) + size_t(g.dims.x) * (size_t(c.y) + size_t(g.dims.y) * size_t(c.z))];
+            if (cell == CELL_NOT_LOADED) return;   // listed twice
+            cell = CELL_NOT_LOADED;
+            SceneBlockSource src;
+            src.component = comp;
+            src.path = "generated:" + g.name;
+            src.entry.gridX = c.x;
+            src.entry.gridY = c.y;
+            src.entry.gridZ = c.z;
+            src.entry.resolution = g.resolution;
+            src.resolution = g.resolution;
+            src.voxelScale = g.voxelScale;
+            src.mutability = g.mutability;
+            src.generator = generator;
+            sources_.push_back(std::move(src));
+        };
+        if (g.cells.empty()) {
+            for (int z = 0; z < g.dims.z; z++)
+                for (int y = 0; y < g.dims.y; y++)
+                    for (int x = 0; x < g.dims.x; x++) addCell({x, y, z});
+        } else {
+            for (core::ivec3 c : g.cells) addCell(c);
+        }
+        blocks_.resize(sources_.size());
+        for (size_t i = 0; i < sources_.size(); i++) blocks_[i].component = refOf(scene, comp);
+        return comp;
+    }
+
+    void SceneBlocks::noteBytes(const Scene& scene, BlockId id, uint8_t lod, ChunkHandle chunk) {
+        if (id >= blocks_.size() || lod >= 8 || chunk >= scene.chunks.size()) return;
+        const int32_t pool = scene.chunks[chunk].geometryPoolIndex;
+        if (pool < 0 || size_t(pool) >= scene.geometryPool.size()) return;
+        const size_t bytes = blobBytes(scene.geometryPool[size_t(pool)]);
+        uint32_t& seen = blocks_[id].seenBytes[lod];
+        if (seen == 0) levelBlocks_[lod]++;
+        else levelBytes_[lod] -= seen;
+        seen = uint32_t(std::min<size_t>(bytes, 0xFFFFFFFFu - 1)) + 1;   // + 1: 0 means never made
+        levelBytes_[lod] += seen;
     }
 
     bool SceneBlocks::alive(const Scene& scene, BlockId id) const {
@@ -147,7 +219,7 @@ namespace projv::utils {
 
     bool SceneBlocks::load(Scene& scene, BlockId id) {
         if (!needsRead(scene, id)) return install(scene, id, nullptr);
-        DataBlock data = readDataBlock(sources_[id].path, sources_[id].entry);
+        DataBlock data = readCoarseBlock(sources_[id], 0);
         return install(scene, id, &data);
     }
 
@@ -188,13 +260,13 @@ namespace projv::utils {
             scene.geometryPool[size_t(pool)].refCount++;
             block.edited = false;
         } else {
-            if (!data || (data->geometry.empty() && data->tiles.texels.empty())) {
+            if (!data || (data->geometry.empty() && data->tiles.texels.empty() && !s.generator)) {
                 core::error("SceneBlocks: block ({}, {}, {}) of {} could not be read", s.entry.gridX,
                             s.entry.gridY, s.entry.gridZ, s.path);
                 return false;
             }
             GeometryBlob blob;
-            if (!data->tiles.texels.empty()) setBlobTiles(blob, std::move(data->tiles));
+            if (!data->tiles.texels.empty() || s.generator) setBlobTiles(blob, std::move(data->tiles));
             else setBlobTree(blob, std::move(data->geometry), std::move(data->materialIDs));
             if (s.foldedSlot != INVALID_MATERIAL)   // a 256th palette entry's voxels, moved (ComposeComponent::foldedSlot)
                 remapSlotBytes(editBlobMaterials(blob), INVALID_MATERIAL, s.foldedSlot);
@@ -232,6 +304,7 @@ namespace projv::utils {
             scene.looseChunkCount = uint32_t(scene.looseChunks.size());
         }
         byChunk_[block.chunk] = id;
+        noteBytes(scene, id, 0, block.chunk);
         blockResidencyCounter++;
         return true;
     }
@@ -314,17 +387,23 @@ namespace projv::utils {
         }
         const BlockEntry& e = sources_[id].entry;
         const size_t full = size_t(e.geometryLength) * 4 + e.materialLength + size_t(e.envelopeLength) * 4 + e.envelopeMotionLength;
-        if (lod == 0) return full;
-        if (lod <= e.levelCount) return size_t(e.levels[lod - 1].tableLength) * 4 + e.levels[lod - 1].materialLength;
-        return std::max<size_t>(full >> (4 * lod), 64);   // before v5: a surface's share, 1/16 a level
+        if (full > 0) {
+            if (lod == 0) return full;
+            if (lod <= e.levelCount) return size_t(e.levels[lod - 1].tableLength) * 4 + e.levels[lod - 1].materialLength;
+            return std::max<size_t>(full >> (4 * lod), 64);   // before v5: a surface's share, 1/16 a level
+        }
+        // Generated, or made at runtime: what it was, or what blocks at this level are.
+        if (lod >= 8) return 0;
+        if (b.seenBytes[lod]) return b.seenBytes[lod] - 1;
+        return levelBlocks_[lod] ? size_t(levelBytes_[lod] / levelBlocks_[lod]) : 0;
     }
 
     bool SceneBlocks::needsCoarseRead(const Scene& scene, BlockId id, uint8_t lod) const {
         if (id >= blocks_.size() || !alive(scene, id)) return false;
         lod = clampLod(id, lod);
         if (lod == 0) return needsRead(scene, id);
-        if (loaded(id) || kept_.count(id)) return false;
         const SceneBlockSource& s = sources_[id];
+        if (kept_.count(id) || (loaded(id) && (!s.generator || edited(scene, id)))) return false;
         if (s.path.empty()) return false;
         auto it = shared_.find(coarseKey(s, lod));
         return !(it != shared_.end() && it->second.pool >= 0 && size_t(it->second.pool) < scene.geometryPool.size() &&
@@ -333,6 +412,14 @@ namespace projv::utils {
     }
 
     DataBlock SceneBlocks::readCoarseBlock(const SceneBlockSource& source, uint8_t lod) {
+        if (source.generator) {
+            DataBlock data = (*source.generator)(source, uint8_t(clampRenderLOD(std::max(source.resolution, 1u), lod)));
+            data.gridX = source.entry.gridX;
+            data.gridY = source.entry.gridY;
+            data.gridZ = source.entry.gridZ;
+            return data;
+        }
+        if (lod == 0) return readDataBlock(source.path, source.entry);
         BlockEntry entry = source.entry;
         if (entry.resolution == 0) entry.resolution = source.resolution;
         return readDataBlockLevel(source.path, entry, lod);
@@ -389,7 +476,7 @@ namespace projv::utils {
         TileTable kept;
         if (keptTiles(id, kept)) {
             blob = fromTiles(kept);
-        } else if (loaded(id)) {
+        } else if (loaded(id) && (!s.generator || edited(scene, id))) {
             const int32_t fine = scene.chunks[block.chunk].geometryPoolIndex;
             if (fine < 0 || size_t(fine) >= scene.geometryPool.size()) return false;
             blob = fromTiles(blobTiles(scene.geometryPool[size_t(fine)]));
@@ -398,7 +485,7 @@ namespace projv::utils {
             pool = shared_[coarseKey(s, lod)].pool;
             scene.geometryPool[size_t(pool)].refCount++;
         } else {
-            if (!data || data->tiles.texels.empty()) {
+            if (!data || (data->tiles.texels.empty() && !s.generator)) {
                 core::error("SceneBlocks: block ({}, {}, {}) of {} could not be read at level {}", s.entry.gridX,
                             s.entry.gridY, s.entry.gridZ, s.path, int(lod));
                 return false;
@@ -444,6 +531,7 @@ namespace projv::utils {
         block.coarse = handle;
         block.coarseLod = lod;
         if (old != INVALID_CHUNK_HANDLE) freeCoarseRow(scene, old);
+        noteBytes(scene, id, lod, handle);
         return true;
     }
 
@@ -731,13 +819,15 @@ namespace projv::utils {
         std::vector<Result>     results;
         size_t                  inFlight = 0;   // queued or being read
         bool                    stop = false;
-        std::thread             thread;
+        std::vector<std::thread> threads;
 
-        Worker() : thread([this] { run(); }) {}
+        explicit Worker(uint32_t count) {
+            for (uint32_t i = 0; i < std::max(count, 1u); i++) threads.emplace_back([this] { run(); });
+        }
         ~Worker() {
             { std::lock_guard lock(mutex); stop = true; }
             wake.notify_all();
-            thread.join();
+            for (std::thread& t : threads) t.join();
         }
         void run() {
             for (;;) {
@@ -749,8 +839,7 @@ namespace projv::utils {
                     job = std::move(jobs.front());
                     jobs.pop_front();
                 }
-                DataBlock data = job.lod > 0 ? SceneBlocks::readCoarseBlock(job.source, job.lod)
-                                             : readDataBlock(job.source.path, job.source.entry);
+                DataBlock data = SceneBlocks::readCoarseBlock(job.source, job.lod);
                 {
                     std::lock_guard lock(mutex);
                     results.push_back({job.id, job.serial, std::move(data), job.lod});
@@ -771,7 +860,20 @@ namespace projv::utils {
     bool SceneLoader::open(Scene& scene, const std::string& folder) {
         worker_.reset();
         blocks_.setKeptLimit(config_.keptMemoryBytes, config_.spillFolder);
-        bool ok = blocks_.open(scene, folder);
+        const bool ok = blocks_.open(scene, folder);
+        opened(scene);
+        return ok;
+    }
+
+    ComponentHandle SceneLoader::openGenerated(Scene& scene, const GeneratedGrid& grid) {
+        worker_.reset();
+        blocks_.setKeptLimit(config_.keptMemoryBytes, config_.spillFolder);
+        const ComponentHandle comp = blocks_.openGenerated(scene, grid);
+        opened(scene);
+        return comp;
+    }
+
+    void SceneLoader::opened(Scene& scene) {
         size_t n = blocks_.size();
         want_.assign(n, Presence::Absent);
         wantLod_.assign(n, 0);
@@ -788,8 +890,7 @@ namespace projv::utils {
         fullPass_ = true;
         askedFrom_.clear();
         reindex(scene);
-        if (config_.threaded) worker_ = std::make_unique<Worker>();
-        return ok;
+        if (config_.threaded) worker_ = std::make_unique<Worker>(config_.workerThreads);
     }
 
     void SceneLoader::setRule(LoadPolicy policy) {
@@ -816,6 +917,8 @@ namespace projv::utils {
         const WorldBox& box = bounds_[id];
         if (box.empty()) return;
         core::ivec3 lo(glm::floor(box.min / config_.indexCell)), hi(glm::floor(box.max / config_.indexCell));
+        indexLo_ = grid_.empty() ? lo : glm::min(indexLo_, lo);
+        indexHi_ = grid_.empty() ? hi : glm::max(indexHi_, hi);
         for (int z = lo.z; z <= hi.z; z++)
             for (int y = lo.y; y <= hi.y; y++)
                 for (int x = lo.x; x <= hi.x; x++) grid_[cellKey({x, y, z})].push_back(id);
@@ -832,20 +935,31 @@ namespace projv::utils {
 
     void SceneLoader::nearBlocks(std::vector<std::pair<BlockId, bool>>& out) {
         const float r = policy_.hint.radius;
+        if (grid_.empty()) return;
         for (const Viewer& v : viewers_) {
-            core::ivec3 lo(glm::floor((v.position - r) / config_.indexCell));
-            core::ivec3 hi(glm::floor((v.position + r) / config_.indexCell));
+            auto visit = [&](const std::vector<BlockId>& ids) {
+                for (BlockId id : ids) {
+                    if (nearStamp_[id] == updateCount_) continue;
+                    if (distanceToBox(bounds_[id], v.position) > r) continue;
+                    out.push_back({id, nearStamp_[id] + 1 != updateCount_});
+                    nearStamp_[id] = updateCount_;
+                }
+            };
+            // The index's cells within reach, clamped to where it has any; past as many cells as it holds,
+            // its cells one by one instead.
+            const core::ivec3 lo = glm::max(core::ivec3(glm::floor((v.position - r) / config_.indexCell)), indexLo_);
+            const core::ivec3 hi = glm::min(core::ivec3(glm::floor((v.position + r) / config_.indexCell)), indexHi_);
+            if (glm::any(glm::lessThan(hi, lo))) continue;
+            const core::vec3 span = core::vec3(hi - lo + core::ivec3(1));
+            if (double(span.x) * span.y * span.z > double(grid_.size())) {
+                for (const auto& [key, ids] : grid_) visit(ids);
+                continue;
+            }
             for (int z = lo.z; z <= hi.z; z++)
                 for (int y = lo.y; y <= hi.y; y++)
                     for (int x = lo.x; x <= hi.x; x++) {
                         auto it = grid_.find(cellKey({x, y, z}));
-                        if (it == grid_.end()) continue;
-                        for (BlockId id : it->second) {
-                            if (nearStamp_[id] == updateCount_) continue;
-                            if (distanceToBox(bounds_[id], v.position) > r) continue;
-                            out.push_back({id, nearStamp_[id] + 1 != updateCount_});
-                            nearStamp_[id] = updateCount_;
-                        }
+                        if (it != grid_.end()) visit(it->second);
                     }
         }
     }

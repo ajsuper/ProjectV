@@ -782,3 +782,80 @@ TEST_CASE("sealed tiles: nothing to seal leaves the table as it is") {
     CHECK_FALSE(projv::utils::sealBuriedBricks(projv::utils::buildTileTable(mixed.geometry, mixed.materialIDs, uint32_t(res)), std::bitset<256>{}, out));
     CHECK_FALSE(projv::utils::sealBuriedBricks(projv::utils::TileTable{}, sealable, out));
 }
+
+TEST_CASE("tile table builder: a block at a time gives what buildTileTable gives for the same voxels") {
+    for (int resolution : {4, 16, 64}) {
+        CAPTURE(resolution);
+        // Sparse noise above a solid floor of one slot (whole solid blocks at 64), the slots mixed above.
+        std::mt19937 random(uint32_t(resolution) * 31u);
+        std::vector<int> slots(size_t(resolution) * resolution * resolution, -1);
+        auto index = [&](int x, int y, int z) { return size_t(x) + size_t(resolution) * (size_t(y) + size_t(resolution) * z); };
+        for (int z = 0; z < resolution; ++z)
+            for (int y = 0; y < resolution; ++y)
+                for (int x = 0; x < resolution; ++x) {
+                    if (y < resolution / 2 && resolution >= 64) slots[index(x, y, z)] = 7;
+                    else if (random() % 5 == 0) slots[index(x, y, z)] = int(random() % 4);
+                }
+        const BuiltTree tree = buildTree(resolution, [&](int x, int y, int z) { return slots[index(x, y, z)] >= 0; },
+                                         [&](int x, int y, int z) { return slots[index(x, y, z)]; });
+        const projv::utils::TileTable expected = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(resolution));
+
+        projv::utils::TileTableBuilder builder{uint32_t(resolution)};
+        const int blocks = std::max(resolution / 16, 1);
+        for (int bz = 0; bz < blocks; ++bz)
+            for (int by = 0; by < blocks; ++by)
+                for (int bx = 0; bx < blocks; ++bx) {
+                    if (resolution >= 64 && by * 16 + 15 < resolution / 2) {   // under the floor's top
+                        builder.addSolid({bx, by, bz}, 7);
+                        continue;
+                    }
+                    projv::utils::TileBlockCells cells{};
+                    for (int z = 0; z < 16; ++z)
+                        for (int y = 0; y < 16; ++y)
+                            for (int x = 0; x < 16; ++x) {
+                                const ivec3 v(bx * 16 + x, by * 16 + y, bz * 16 + z);
+                                if (v.x >= resolution || v.y >= resolution || v.z >= resolution) {
+                                    cells[size_t(x + 16 * (y + 16 * z))] = 1;   // outside the cube: ignored
+                                    continue;
+                                }
+                                const int slot = slots[index(v.x, v.y, v.z)];
+                                cells[size_t(x + 16 * (y + 16 * z))] = uint16_t(slot + 1);
+                            }
+                    builder.add({bx, by, bz}, cells);
+                }
+        builder.add({blocks, 0, 0}, projv::utils::TileBlockCells{});   // outside: ignored
+        const projv::utils::TileTable built = builder.finish();
+        CHECK(built.texels == expected.texels);
+        CHECK(built.materials == expected.materials);
+        CHECK(built.leafStart == expected.leafStart);
+        CHECK(built.fullBlocks == expected.fullBlocks);
+        CHECK(projv::utils::tileTableWellFormed(built));
+        CHECK(builder.finish().texels.empty());   // empty after
+    }
+}
+
+TEST_CASE("tile table: its bounds by boxes are its solid voxels' bounds") {
+    for (int resolution : {4, 16, 64}) {
+        for (int trial = 0; trial < 4; ++trial) {
+            CAPTURE(resolution);
+            CAPTURE(trial);
+            std::mt19937 random(uint32_t(resolution * 101 + trial));
+            const ivec3 lo(int(random() % uint32_t(resolution)), int(random() % uint32_t(resolution)), int(random() % uint32_t(resolution)));
+            const ivec3 hi = glm::min(lo + ivec3(int(random() % 40u)), ivec3(resolution - 1));
+            // A box, solid where trial says: whole (tiles), or sparse (leaves).
+            const BuiltTree tree = buildTree(resolution, [&](int x, int y, int z) {
+                if (x < lo.x || y < lo.y || z < lo.z || x > hi.x || y > hi.y || z > hi.z) return false;
+                return trial % 2 == 0 || ((x * 7 + y * 13 + z * 3) % 5) == 0 || ivec3(x, y, z) == lo || ivec3(x, y, z) == hi;
+            }, [&](int, int, int) { return trial == 2 ? 1 : 0; });
+            const projv::utils::TileTable table = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(resolution));
+            ivec3 wantLow(1 << 20), wantHigh(-1);
+            projv::utils::forEachTileVoxel(table, [&](ivec3 p, uint8_t) { wantLow = glm::min(wantLow, p); wantHigh = glm::max(wantHigh, p); });
+            ivec3 low, high;
+            REQUIRE(projv::utils::tileTableBounds(table, low, high));
+            CHECK(low == wantLow);
+            CHECK(high == wantHigh);
+        }
+    }
+    ivec3 low, high;
+    CHECK_FALSE(projv::utils::tileTableBounds(projv::utils::TileTable{}, low, high));
+}

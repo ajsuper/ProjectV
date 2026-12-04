@@ -1,8 +1,10 @@
 #ifndef PROJECTV_TILE_TABLE_H
 #define PROJECTV_TILE_TABLE_H
 
+#include <array>
 #include <bitset>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "core/math.h"
@@ -73,6 +75,33 @@ namespace projv::utils {
     // contains, and which the table cannot represent (they are dropped).
     TileTable buildTileTable(const std::vector<uint32_t>& tree64, const std::vector<uint8_t>& materialIDs,
                              uint32_t resolution, uint32_t* strayLeaves = nullptr);
+
+    // One 16^3 block's voxels as a dense grid, x-fastest: 0 empty, slot + 1 solid (16 bits, so slot 255
+    // is not empty).
+    using TileBlockCells = std::array<uint16_t, 4096>;
+
+    // A table built a 16^3 block at a time, for code that makes voxels rather than editing them (a world
+    // generator): each block is encoded as it is added, so only encoded blocks are held. Gives the table
+    // buildTileTable gives for the same voxels. In a table of resolution 4, only cells x, y, z < 4 of
+    // block (0, 0, 0) count.
+    class TileTableBuilder {
+    public:
+        explicit TileTableBuilder(uint32_t resolution);
+        ~TileTableBuilder();
+        TileTableBuilder(TileTableBuilder&&) noexcept;
+        TileTableBuilder& operator=(TileTableBuilder&&) noexcept;
+        // Block `block` (in 16^3 blocks, inside the table's cube) is `cells`; added again, the last wins.
+        // An empty block is dropped.
+        void add(core::ivec3 block, const TileBlockCells& cells);
+        // Block `block` solid, all `slot`.
+        void addSolid(core::ivec3 block, uint8_t slot);
+        // The table; the builder is empty after.
+        TileTable finish();
+    private:
+        struct Blocks;
+        uint32_t resolution_;
+        std::unique_ptr<Blocks> blocks_;
+    };
 
     // Whether voxel `v` is set, looked up the way the shader does: region, block, then a tile or a leaf.
     // On a hit, `slot` is its palette slot.

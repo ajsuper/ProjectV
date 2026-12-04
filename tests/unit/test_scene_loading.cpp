@@ -4,6 +4,7 @@
 #include "utils/blob_voxels.h"
 #include "doctest/doctest.h"
 
+#include <atomic>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -888,4 +889,101 @@ TEST_CASE("loader: past the detail budget far blocks coarsen first, never Active
         if (loader.presence(id) == utils::Presence::Active) CHECK(blocks.loadedLod(id) == 0);
         else if (loader.presence(id) == utils::Presence::Kept) CHECK(blocks.loadedLod(id) == 2);
     }
+}
+
+namespace {
+    // A generated world of 4x2x4 blocks of 64^3 at 0.25 m: a floor two voxels thick in the bottom row of
+    // cells (whatever the level), its slot the level + 1, so a test can see which level it was made at.
+    // The top row is listed and makes nothing. Counts its calls per level.
+    struct Floors {
+        std::atomic<int> calls[8] = {};
+        utils::GeneratedGrid grid() {
+            utils::GeneratedGrid g;
+            g.name = "floors";
+            g.origin = vec3(-8.0f, 0.0f, -8.0f);
+            g.dims = ivec3(4, 2, 4);
+            g.resolution = 64;
+            g.voxelScale = 0.25f;
+            g.generate = [this](const projv::utils::SceneBlockSource& s, uint8_t lod) {
+                calls[lod]++;
+                projv::DataBlock data;
+                const uint32_t res = projv::resolutionAtLOD(s.resolution, lod);
+                projv::utils::TileTableBuilder builder(res);
+                if (s.entry.gridY == 0) {
+                    projv::utils::TileBlockCells cells{};
+                    for (int z = 0; z < 16; z++)
+                        for (int x = 0; x < 16; x++)
+                            for (int y = 0; y < 2; y++) cells[size_t(x + 16 * (y + 16 * z))] = uint16_t(lod + 2);
+                    const int blocks = int(std::max(res / 16, 1u));
+                    for (int bz = 0; bz < blocks; bz++)
+                        for (int bx = 0; bx < blocks; bx++) builder.add({bx, 0, bz}, cells);
+                }
+                data.tiles = builder.finish();
+                data.tiles.resolution = res;
+                return data;
+            };
+            return g;
+        }
+    };
+}
+
+TEST_CASE("generated world: blocks are made at the level they are drawn at, on worker threads") {
+    Floors floors;
+    projv::Scene scene;
+    utils::LoaderConfig config;
+    config.workerThreads = 4;
+    config.viewerMoveRecheck = 0.1f;
+    utils::SceneLoader loader(config);
+    const ComponentHandle comp = loader.openGenerated(scene, floors.grid());
+    REQUIRE(comp != INVALID_COMPONENT_HANDLE);
+    REQUIRE(scene.components[comp].kind == projv::ComponentKind::Grid);
+    CHECK(loader.blocks().size() == 32);
+    CHECK(utils::residentVoxelBytes(scene) == 0);
+    const projv::SceneGrid& grid = scene.grids[size_t(scene.components[comp].gridIndex)];
+    CHECK(grid.cellSize == doctest::Approx(16.0f));
+    CHECK(std::count(grid.cellToChunk.begin(), grid.cellToChunk.end(), projv::CELL_NOT_LOADED) == 32);
+
+    // Full detail near the corner, a level coarser beyond.
+    const utils::DetailBand bands[] = {{12.0f, 0, utils::Presence::Active}, {200.0f, 1}};
+    loader.setRule(utils::loadByDistance(bands));
+    const vec3 corner(-8.0f, 1.0f, -8.0f);
+    loader.setViewers({{corner}});
+    loader.settle(scene);
+    const utils::SceneBlocks& blocks = loader.blocks();
+    size_t full = 0, coarse = 0;
+    for (utils::BlockId id = 0; id < blocks.size(); id++) {
+        const uint8_t lod = blocks.loadedLod(id);
+        REQUIRE(lod != utils::SceneBlocks::NOT_LOADED);
+        const projv::ChunkHandle c = lod == 0 ? blocks.chunk(id) : blocks.coarseChunk(id);
+        const utils::TileTable& t = utils::blobTiles(blobOf(scene, c));
+        CHECK(t.resolution == projv::resolutionAtLOD(64, lod));
+        if (blocks.source(id).entry.gridY == 0) {
+            REQUIRE_FALSE(t.materials.empty());
+            CHECK(t.materials[0] == lod + 1);   // made at its level, not downsampled
+            CHECK(blocks.voxelBytesAt(scene, id, lod) > 0);
+        } else {
+            CHECK(t.texels.empty());   // made nothing: an empty block, not a failed one
+        }
+        full += lod == 0;
+        coarse += lod == 1;
+    }
+    CHECK(full > 0);
+    CHECK(coarse > 0);
+    CHECK(floors.calls[0] == int(full));
+    CHECK(floors.calls[1] == int(coarse));
+
+    // Walking away: the near blocks are made again coarse (a call each), not downsampled from the full
+    // ones; their size is known before they are, from what was made at that level.
+    for (utils::BlockId id = 0; id < blocks.size(); id++)
+        if (blocks.loadedLod(id) == 0 && blocks.source(id).entry.gridY == 0)
+            CHECK(blocks.voxelBytesAt(scene, id, 1) > 0);
+    loader.setViewers({{vec3(100.0f, 1.0f, 100.0f)}});
+    loader.settle(scene);
+    for (utils::BlockId id = 0; id < blocks.size(); id++) CHECK(blocks.loadedLod(id) == 1);
+    CHECK(floors.calls[1] == 32);
+
+    // And back: made again at full detail.
+    loader.setViewers({{corner}});
+    loader.settle(scene);
+    CHECK(floors.calls[0] == int(2 * full));
 }

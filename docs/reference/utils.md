@@ -106,12 +106,13 @@ components, never interpreted by the engine.
 | `TileTable` | `resolution`, `texels`, `leafStart`, `materials`, counts |
 | `TileLayout`, `tileTableLayout(table)` | Where the arrays are, from the header texel; `regionIndex`, `blockIndex` |
 | `buildTileTable(tree64, materials, res)` | From a tree (old files, the brick-map path) |
+| `TileTableBuilder(res)`, `add(block, cells)`, `addSolid(block, slot)`, `finish()`; `TileBlockCells` | A table a 16³ block at a time, from cells of slot + 1 (0 empty): what a generator builds without a whole grid in memory |
 | `tileTableVoxel(table, v, &slot)` | One voxel, looked up as the shader does |
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
 | `downsampleTileTable(table, steps)` | Storage LOD, 4× per axis a step |
 | `sealBuriedBricks(table, sealable, out)` | The table the GPU is given: solid bricks of mixed slots that no ray reaches become one-slot tiles ([scene-optimization](../plans/scene-optimization.md) D15) |
 | `tileTableWellFormed`, `tileTableRecount` | Check an untrusted table; recompute its counts |
-| `tileTableVoxelCount`, `tileTableBounds` | Size and box |
+| `tileTableVoxelCount`, `tileTableBounds` | Size and box (the box by tiles and leaf masks, not by voxel) |
 | `forEachTileVoxel`, `forEachTileVoxelIn` | Visit voxels |
 
 ## `utils/blob_voxels.h`
@@ -159,13 +160,14 @@ Plan: [world-loading](../plans/world-loading.md). The entity side: [`runtime/loa
 
 | Name | What |
 |---|---|
-| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse`, `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock`; `voxelBytesAt(id, lod)` (resident, or from the block table) |
-| `SceneLoader` | Drives it: `open`, `setRule`, `setViewers`, `update(scene)`, `settle`, `stats`; `lod(id)` the level given, `ruleLod(id)` the rule's |
+| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse`, `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock`; `voxelBytesAt(id, lod)` (resident, or from the block table, else what that level of the block or its level's blocks have measured) |
+| `SceneLoader` | Drives it: `open` (or `openGenerated`), `setRule`, `setViewers`, `update(scene)`, `settle`, `stats`; `lod(id)` the level given, `ruleLod(id)` the rule's |
 | `LoaderConfig::detailBudgetBytes`, `budgetHigh`, `budgetLow`; `SceneLoader::setDetailBudget` | The detail budget: past 90% of it the farthest Kept blocks go a level coarser at a time to under 80%, and come back nearest first when there is room. Active blocks never coarsen. `LoaderStats::plannedBytes`, `budgetCoarsened` |
 | `LoadPolicy`, `loadEverything()`, `loadNear(active, kept, margin)`, `loadInside(box, presence)` | Ready-made rules; or write a `LoadRule` |
 | `loadByDistance(bands, margin)`, `DetailBand{radius, lod, presence}` | Detail by distance: full near, 4x coarser per axis per level farther out, a margin on each band edge |
 | `Presence`, `LoadDecision{presence, lod}` | `Absent`, `Kept`, `Active`; a rule returns a `LoadDecision` (implicit from a `Presence`). `lod > 0` is drawn only: no body, edits dropped, not saved; Active is always lod 0 |
-| `Viewer`, `LoadCandidate`, `LoadHint`, `LoaderConfig`, `LoaderStats`, `WorldBox` | Rule inputs and settings |
+| `GeneratedGrid`, `BlockGenerator`; `SceneLoader::openGenerated`, `SceneBlocks::openGenerated` | A world made, not read: one grid whose listed cells are blocks made by `generate(source, lod)` at the level asked, on the loader's workers. Made blocks are not downsampled from full detail; an edited one is |
+| `Viewer`, `LoadCandidate`, `LoadHint`, `LoaderConfig`, `LoaderStats`, `WorldBox` | Rule inputs and settings; `LoaderConfig::workerThreads` (1) reads or makes blocks on that many threads |
 | `residentVoxelBytes(scene)` | What is in memory |
 
 A block out reads `CELL_NOT_LOADED` (empty to everything that draws or collides); edits to it are

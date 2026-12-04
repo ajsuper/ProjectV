@@ -47,9 +47,10 @@ cd build/examples/explosion_demo    && ./explosion_demo --map city|house|forest 
 cd build/examples/party_demo        && ./party_demo         # hosts a party with bots; --host joins one (party_demo_server: dedicated; selftest.sh)
 cd build/examples/playground_demo   && ./playground_demo    # a sandbox to break things in together; --host joins one (playground_demo_server; selftest.sh)
 cd build/examples/island_demo       && ./island_demo        # a generated island to break, gather and build with; ISLAND_SELFTEST=1 checks it; --graphics performance
+cd build/examples/ultra_res_demo    && ./ultra_res_demo     # a 1 mm diorama, all at full detail; --headless-check checks it; --voxel-mm 2
 ```
 
-Examples live in `examples/`, numbered in reading order (`00-hello-voxel` .. `97-island-demo`).
+Examples live in `examples/`, numbered in reading order (`00-hello-voxel` .. `98-ultra-res-demo`).
 Two kinds: **feature examples** (`00`-`72`) teach one part of the engine and draw with
 the engine's basic renderer (one pass: albedo under a fixed sun; `graphics::installBasicRenderer`, `graphics/basic_renderer.h`), unless
 rendering is what they teach (`30-renderers`, `40-advanced-renderer`, the scene editor's viewport), or the
@@ -236,7 +237,7 @@ Full version: `CONTRIBUTING.md`.
 | `include/` `src/` | The engine. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`. |
 | `shaders/` | The engine's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
 | `cmake/` | `ProjectVConfig.cmake.in`, plus the `projv_compile_shaders()` and `projv_add_example()` helpers. |
-| `examples/` | Fourteen feature examples and five `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
+| `examples/` | Fourteen feature examples and six `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
 | `tests/unit/` | The automated suite (doctest, ctest). CPU only. |
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |

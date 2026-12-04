@@ -1,6 +1,8 @@
 #ifndef PROJECTV_COMPOSE_IO_H
 #define PROJECTV_COMPOSE_IO_H
 
+#include <functional>
+#include <memory>
 #include <vector>
 #include <string>
 
@@ -79,7 +81,14 @@ namespace projv::utils {
      */
     Scene loadComposeFromDisk(const std::string& folderPath);
 
-    // Where one block of a data component is on disk, as openComposeFromDisk lists it.
+    struct SceneBlockSource;
+    // Makes a block's voxels at a level (0 full detail, each level 4x coarser per axis) instead of
+    // reading them: a tile table of resolutionAtLOD(source.resolution, lod), empty for no voxels. Called
+    // on the loader's worker threads, so it must be safe to call concurrently.
+    using BlockGenerator = std::function<DataBlock(const SceneBlockSource& source, uint8_t lod)>;
+
+    // Where one block of a data component is on disk, as openComposeFromDisk lists it -- or, with a
+    // generator, how it is made (SceneBlocks::openGenerated).
     struct SceneBlockSource {
         ComponentHandle component = INVALID_COMPONENT_HANDLE;
         std::string     path;                 // the .data, canonical
@@ -88,6 +97,7 @@ namespace projv::utils {
         float           voxelScale = 0.0f;    // the file's, before any transform
         Mutability      mutability = Mutability::Locked;
         uint8_t         foldedSlot = INVALID_MATERIAL;   // ComposeComponent::foldedSlot: slot 255's voxels go there
+        std::shared_ptr<const BlockGenerator> generator;  // set: made, not read; `path` only names it
     };
 
     // loadComposeFromDisk without the voxels: every component, palette, attachment and transform,

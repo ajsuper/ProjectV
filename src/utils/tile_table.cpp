@@ -86,7 +86,7 @@ namespace projv::utils {
                 std::array<uint16_t, 4096> t{};
                 for (uint32_t zr = 0; zr < 64; ++zr)
                     for (uint32_t z = 0; z < 64; ++z)
-                        t[zr * 64 + z] = uint16_t(cellIndex(reverseZOrderIndex(zr) * 4 + reverseZOrderIndex(z)));
+                        t[zr * 64 + z] = uint16_t(cellIndex(tile_detail::childAt(zr) * 4 + tile_detail::childAt(z)));
                 return t;
             }();
             return table;
@@ -273,7 +273,7 @@ namespace projv::utils {
                         t.texels[L.regionStarts * 4 + rl] = uint32_t(t.materials.size());
                         const BlockData* here[64] = {};
                         for (uint32_t zb = 0; zb < 64; ++zb) {
-                            auto it = blocks.find(keyOf(r * 4 + reverseZOrderIndex(zb)));
+                            auto it = blocks.find(keyOf(r * 4 + tile_detail::childAt(zb)));
                             if (it != blocks.end()) here[zb] = &it->second;
                         }
                         for (uint32_t zb = 0; zb < 64; ++zb) {
@@ -287,7 +287,7 @@ namespace projv::utils {
                         for (uint32_t zb = 0; zb < 64; ++zb) {
                             const BlockData* d = here[zb];
                             if (!d || d->solid) continue;
-                            const size_t bl = size_t(L.blockIndex(r * 4 + reverseZOrderIndex(zb)));
+                            const size_t bl = size_t(L.blockIndex(r * 4 + tile_detail::childAt(zb)));
                             uint32_t* block = &t.texels[(L.blockMasks + bl) * 4];
                             uint32_t* start = &t.texels[L.blockStarts * 4 + bl * 2];
                             block[0] = d->occupied[0]; block[1] = d->occupied[1]; block[2] = d->full[0]; block[3] = d->full[1];
@@ -321,7 +321,7 @@ namespace projv::utils {
                         const uint32_t* region = &t.texels[(L.regionMasks + size_t(L.regionIndex(r))) * 4];
                         for (uint32_t zb = 0; zb < 64; ++zb) {
                             if (!maskBit(region[0], region[1], zb)) continue;
-                            const core::ivec3 b = r * 4 + reverseZOrderIndex(zb);
+                            const core::ivec3 b = r * 4 + tile_detail::childAt(zb);
                             BlockData d = readBlock(t, L, b);
                             if (!d.empty) out.emplace(keyOf(b), std::move(d));
                         }
@@ -337,6 +337,55 @@ namespace projv::utils {
         if (t.texels.size() < 4) return TileLayout{};
         return layoutFor(unpack3(t.texels[0]), unpack3(t.texels[1]) + core::ivec3(1),
                          unpack3(t.texels[2]), unpack3(t.texels[3]) + core::ivec3(1));
+    }
+
+    struct TileTableBuilder::Blocks {
+        std::map<BlockKey, BlockData> map;
+    };
+
+    TileTableBuilder::TileTableBuilder(uint32_t resolution) : resolution_(resolution), blocks_(std::make_unique<Blocks>()) {}
+    TileTableBuilder::~TileTableBuilder() = default;
+    TileTableBuilder::TileTableBuilder(TileTableBuilder&&) noexcept = default;
+    TileTableBuilder& TileTableBuilder::operator=(TileTableBuilder&&) noexcept = default;
+
+    void TileTableBuilder::add(core::ivec3 block, const TileBlockCells& cells) {
+        const int blocks = int(std::max(resolution_ / 16, 1u));
+        if (glm::any(glm::lessThan(block, core::ivec3(0))) || glm::any(glm::greaterThanEqual(block, core::ivec3(blocks)))) return;
+        BlockData d;
+        if (resolution_ < 16) {
+            TileBlockCells inside{};
+            for (int z = 0; z < int(resolution_); ++z)
+                for (int y = 0; y < int(resolution_); ++y)
+                    for (int x = 0; x < int(resolution_); ++x) inside[cellIndex({x, y, z})] = cells[cellIndex({x, y, z})];
+            d = encodeBlock(inside);
+        } else {
+            d = encodeBlock(cells);
+        }
+        if (d.empty) blocks_->map.erase(keyOf(block));
+        else blocks_->map[keyOf(block)] = std::move(d);
+    }
+
+    void TileTableBuilder::addSolid(core::ivec3 block, uint8_t slot) {
+        if (resolution_ < 16) {
+            TileBlockCells cells;
+            cells.fill(uint16_t(slot + 1));
+            add(block, cells);
+            return;
+        }
+        const int blocks = int(resolution_ / 16);
+        if (glm::any(glm::lessThan(block, core::ivec3(0))) || glm::any(glm::greaterThanEqual(block, core::ivec3(blocks)))) return;
+        BlockData d;
+        d.empty = false;
+        d.solid = true;
+        d.solidSlot = slot;
+        d.occupied[0] = d.occupied[1] = d.full[0] = d.full[1] = 0xFFFFFFFFu;
+        blocks_->map[keyOf(block)] = std::move(d);
+    }
+
+    TileTable TileTableBuilder::finish() {
+        TileTable t = emitTable(resolution_, blocks_->map);
+        blocks_->map.clear();
+        return t;
     }
 
     TileTable buildTileTable(const std::vector<uint32_t>& tree64, const std::vector<uint8_t>& materialIDs,
@@ -391,7 +440,7 @@ namespace projv::utils {
                 if (childSize == 4) {
                     if (child < nodeCount) bricks.push_back({z, tree64[child * 3], tree64[child * 3 + 1], tree64[child * 3 + 2]});
                 } else {
-                    stack.push_back({child, at.origin + reverseZOrderIndex(z) * int(childSize), childSize});
+                    stack.push_back({child, at.origin + tile_detail::childAt(z) * int(childSize), childSize});
                 }
             }
             if (childSize == 4) addBlock(at.origin / 16);
@@ -434,7 +483,7 @@ namespace projv::utils {
                                                                         int(r / size_t(L.regionDims.x) % size_t(L.regionDims.y)),
                                                                         int(r / (size_t(L.regionDims.x) * size_t(L.regionDims.y))));
                     for (uint32_t z = (r == rl ? zb + 1 : 0); z < 64; ++z) {
-                        const core::ivec3 c = rc * 4 + reverseZOrderIndex(z);
+                        const core::ivec3 c = rc * 4 + tile_detail::childAt(z);
                         if (!hasRun(r, z)) continue;
                         const uint32_t* st = blockStart(size_t(L.blockIndex(c)));
                         if (r == rl) { pRun = st[1]; materialFound = true; }
@@ -640,10 +689,10 @@ namespace projv::utils {
             uint32_t fullBlock = t.texels[L.regionStarts * 4 + rl];
             for (uint32_t zb = 0; zb < 64; ++zb) {
                 if (!maskBit(region[0], region[1], zb)) continue;
-                const core::ivec3 b = r * 4 + reverseZOrderIndex(zb);
+                const core::ivec3 b = r * 4 + tile_detail::childAt(zb);
                 if (maskBit(region[2], region[3], zb)) {   // a solid tile: every brick its one slot
                     const uint8_t slot = slotAt(fullBlock++);
-                    for (uint32_t zr = 0; zr < (wholeBlocks ? 1u : 64u); ++zr) visitBrick(b * 4 + reverseZOrderIndex(zr), slot);
+                    for (uint32_t zr = 0; zr < (wholeBlocks ? 1u : 64u); ++zr) visitBrick(b * 4 + tile_detail::childAt(zr), slot);
                     continue;
                 }
                 const int64_t bl = L.blockIndex(b);
@@ -655,7 +704,7 @@ namespace projv::utils {
                     if (!maskBit(block[0], block[1], zr)) continue;
                     const size_t first = maskBit(block[2], block[3], zr) ? fullBrick++
                                                                          : tree64LeafMatOffset(t.texels[size_t(leaf++) * 4 + 2]);
-                    visitBrick(b * 4 + reverseZOrderIndex(zr), slotAt(first));
+                    visitBrick(b * 4 + tile_detail::childAt(zr), slotAt(first));
                     if (wholeBlocks) break;
                 }
             }
@@ -709,13 +758,13 @@ namespace projv::utils {
             const core::ivec3 b = blockOf(key);
             if (d.solid) {
                 if (!sealable.test(d.solidSlot)) continue;
-                for (uint32_t zr = 0; zr < 64; ++zr) solid[size_t(brickIndex(b * 4 + reverseZOrderIndex(zr)))] = ~0ull;
+                for (uint32_t zr = 0; zr < 64; ++zr) solid[size_t(brickIndex(b * 4 + tile_detail::childAt(zr)))] = ~0ull;
                 continue;
             }
             uint32_t fullIndex = 0, leafIndex = 0;
             for (uint32_t zr = 0; zr < 64; ++zr) {
                 if (!maskBit(d.occupied[0], d.occupied[1], zr)) continue;
-                const size_t at = size_t(brickIndex(b * 4 + reverseZOrderIndex(zr)));
+                const size_t at = size_t(brickIndex(b * 4 + tile_detail::childAt(zr)));
                 if (maskBit(d.full[0], d.full[1], zr)) {
                     if (sealable.test(d.fullMaterials[fullIndex++])) solid[at] = ~0ull;
                     continue;
@@ -737,7 +786,7 @@ namespace projv::utils {
                 if (mask == ~0ull && !uniform) {
                     uint8_t best = 0;
                     for (int s = 1; s < 256; ++s) if (histogram[s] > histogram[best]) best = uint8_t(s);
-                    candidates.push_back({b * 4 + reverseZOrderIndex(zr), zr, best});
+                    candidates.push_back({b * 4 + tile_detail::childAt(zr), zr, best});
                 }
             }
         }
@@ -797,7 +846,7 @@ namespace projv::utils {
                     if (uint64_t(t.texels[L.regionStarts * 4 + rl]) + pop(region[2], region[3]) > materials) return false;
                     for (uint32_t zb = 0; zb < 64; ++zb)   // an occupied block that is not a tile lies in the block box
                         if (maskBit(region[0], region[1], zb) && !maskBit(region[2], region[3], zb) &&
-                            L.blockIndex(r * 4 + reverseZOrderIndex(zb)) < 0)
+                            L.blockIndex(r * 4 + tile_detail::childAt(zb)) < 0)
                             return false;
                 }
         for (size_t bl = 0; bl < L.blockCount; ++bl) {
@@ -840,15 +889,62 @@ namespace projv::utils {
         return total;
     }
 
+    // By boxes, not voxels: a full block or brick adds its box, a leaf the extent of its set bits. (A
+    // voxel walk visited every solid voxel: half a billion in a 1024^3 block of solid ground.)
     bool tileTableBounds(const TileTable& t, core::ivec3& low, core::ivec3& high) {
         bool any = false;
         low = core::ivec3(0);
         high = core::ivec3(-1);
-        forEachTileVoxel(t, [&](core::ivec3 p, uint8_t) {
-            low = any ? glm::min(low, p) : p;
-            high = any ? glm::max(high, p) : p;
+        auto add = [&](core::ivec3 lo, core::ivec3 hi) {
+            low = any ? glm::min(low, lo) : lo;
+            high = any ? glm::max(high, hi) : hi;
             any = true;
-        });
+        };
+        if (t.texels.empty()) return false;
+        const TileLayout L = tileTableLayout(t);
+        for (size_t rl = 0; rl < L.regionCount; ++rl) {
+            const core::ivec3 r = L.regionOrigin + core::ivec3(int(rl % size_t(L.regionDims.x)),
+                                                              int(rl / size_t(L.regionDims.x) % size_t(L.regionDims.y)),
+                                                              int(rl / (size_t(L.regionDims.x) * size_t(L.regionDims.y))));
+            const uint32_t* region = &t.texels[(L.regionMasks + rl) * 4];
+            for (uint32_t zb = 0; zb < 64; ++zb) {
+                if (!maskBit(region[0], region[1], zb)) continue;
+                const core::ivec3 b = r * 4 + tile_detail::childAt(zb);
+                if (maskBit(region[2], region[3], zb)) {
+                    add(b * 16, b * 16 + core::ivec3(15));
+                    continue;
+                }
+                const int64_t bl = L.blockIndex(b);
+                if (bl < 0) continue;
+                // A box already inside the bounds adds nothing: skip it (a block's leaves are still counted).
+                auto inside = [&](core::ivec3 lo, core::ivec3 hi) {
+                    return any && glm::all(glm::greaterThanEqual(lo, low)) && glm::all(glm::lessThanEqual(hi, high));
+                };
+                if (inside(b * 16, b * 16 + core::ivec3(15))) continue;
+                const uint32_t* block = &t.texels[(L.blockMasks + size_t(bl)) * 4];
+                uint32_t leaf = t.leafStart + t.texels[L.blockStarts * 4 + size_t(bl) * 2];
+                for (uint32_t zr = 0; zr < 64; ++zr) {
+                    if (!maskBit(block[0], block[1], zr)) continue;
+                    const core::ivec3 origin = b * 16 + tile_detail::childAt(zr) * 4;
+                    if (maskBit(block[2], block[3], zr)) {
+                        add(origin, origin + core::ivec3(3));
+                        continue;
+                    }
+                    const uint32_t* l = &t.texels[size_t(leaf++) * 4];
+                    if (inside(origin, origin + core::ivec3(3))) continue;
+                    uint64_t mask = (uint64_t(l[0]) << 32) | uint64_t(l[1]);
+                    core::ivec3 lo(4), hi(-1);
+                    while (mask) {
+                        const uint32_t z = uint32_t(std::countl_zero(mask));
+                        mask &= ~(1ull << (63u - z));
+                        const core::ivec3 v = tile_detail::childAt(z);
+                        lo = glm::min(lo, v);
+                        hi = glm::max(hi, v);
+                    }
+                    if (hi.x >= 0) add(origin + lo, origin + hi);
+                }
+            }
+        }
         return any;
     }
 

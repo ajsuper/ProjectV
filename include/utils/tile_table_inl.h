@@ -9,6 +9,13 @@
 
 namespace projv::utils {
     namespace tile_detail {
+        // reverseZOrderIndex for a child's Z-order inside its 4^3 parent (0..63), inline: x from bits
+        // 0 and 3, y from 1 and 4, z from 2 and 5.
+        inline core::ivec3 childAt(uint32_t z) {
+            return core::ivec3(int((z & 1u) | ((z >> 2) & 2u)), int(((z >> 1) & 1u) | ((z >> 3) & 2u)),
+                               int(((z >> 2) & 1u) | ((z >> 4) & 2u)));
+        }
+
         template <typename Visit>
         void visitBrick(core::ivec3 origin, uint64_t mask, bool uniform, uint32_t offset,
                         const std::vector<uint8_t>& materials, Visit& visit) {
@@ -16,7 +23,7 @@ namespace projv::utils {
             for (uint32_t z = 0; z < 64; ++z) {
                 if ((mask & (1ull << (63u - z))) == 0) continue;
                 const uint32_t i = uniform ? offset : cursor++;
-                visit(origin + reverseZOrderIndex(z), i < materials.size() ? materials[i] : uint8_t(0));
+                visit(origin + childAt(z), i < materials.size() ? materials[i] : uint8_t(0));
             }
         }
     }
@@ -38,10 +45,10 @@ namespace projv::utils {
                     for (uint32_t zb = 0; zb < 64; ++zb) {
                         const uint64_t bit = 1ull << (63u - zb);
                         if ((occupied & bit) == 0) continue;
-                        const core::ivec3 b = r * 4 + reverseZOrderIndex(zb);
+                        const core::ivec3 b = r * 4 + tile_detail::childAt(zb);
                         if (full & bit) {   // a solid 16^3 tile: every brick full, one material
                             for (uint32_t zr = 0; zr < 64; ++zr)
-                                tile_detail::visitBrick(b * 16 + reverseZOrderIndex(zr) * 4, ~0ull, true, fullBlockMaterial,
+                                tile_detail::visitBrick(b * 16 + tile_detail::childAt(zr) * 4, ~0ull, true, fullBlockMaterial,
                                                         t.materials, visit);
                             ++fullBlockMaterial;
                             continue;
@@ -55,7 +62,7 @@ namespace projv::utils {
                         for (uint32_t zr = 0; zr < 64; ++zr) {
                             const uint64_t brickBit = 1ull << (63u - zr);
                             if ((bricks & brickBit) == 0) continue;
-                            const core::ivec3 origin = b * 16 + reverseZOrderIndex(zr) * 4;
+                            const core::ivec3 origin = b * 16 + tile_detail::childAt(zr) * 4;
                             if (fullBricks & brickBit) {
                                 tile_detail::visitBrick(origin, ~0ull, true, fullMaterial++, t.materials, visit);
                             } else {
