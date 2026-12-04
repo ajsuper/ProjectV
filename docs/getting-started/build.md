@@ -43,7 +43,7 @@ and shaderc.
 |---|---|---|
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
-| `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). No install rules yet. |
+| `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
 | `vcpkg` | `build-vcpkg/` | Every dependency through `find_package` from a vcpkg toolchain. Needs `VCPKG_ROOT`. |
 

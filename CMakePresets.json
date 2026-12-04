@@ -30,11 +30,10 @@
             "name": "xr",
             "inherits": "dev",
             "displayName": "VR (OpenXR)",
-            "description": "The dev build with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run. No install rules yet.",
+            "description": "The dev build with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run.",
             "binaryDir": "${sourceDir}/build-xr",
             "cacheVariables": {
-                "PROJV_XR": "ON",
-                "PROJV_INSTALL": "OFF"
+                "PROJV_XR": "ON"
             }
         },
         {

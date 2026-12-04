@@ -442,3 +442,21 @@ candidate's `exitDistance < entryDistance` rejection does not reject it, and the
 Not triggered by the editor or the demos (their rays are never exactly axis-aligned through a face); 73-vr tilts its
 ray by 1e-4 instead. Fix: treat a zero direction component as its own case in `intersectBox` (inside the slab: the
 whole ray; outside: no hit), and a test with a ray along each axis from a chunk's face.
+
+## 33. A submodule build's install cannot be consumed: ENet and RmlUi are not in it
+
+Found 2026-12-04, checking the xr module's install rules with a consumer project (`find_package(ProjectV)`, link
+`ProjectV::projectV`) against a `dev`-style install (submodules, not vcpkg); on `main` too, not the xr branch's.
+Two gaps, each enough to stop the consumer:
+
+- **ENet**: `external/enet` is added `EXCLUDE_FROM_ALL` and never installed, but `ProjectVConfig.cmake` asks for
+  `find_dependency(unofficial-enet CONFIG)`, which fails; and the export names the library by its build-tree
+  target, so a consumer links a bare `-lenet` that is not in the prefix.
+- **RmlUi** (`PROJV_BUILD_UI`, on by default): the export's link interface names `RmlUi::Core`, which the config
+  never finds (no `find_dependency(RmlUi)`), so configuring the consumer fails.
+
+A vcpkg build has neither (every dependency is a package). With `PROJV_BUILD_UI=OFF`, a stand-in ENet package and
+`-L` to the build tree's `libenet.a`, the consumer builds, links and runs -- so the rest of the install, the xr
+module's included, holds. Fix: install ENet as the other vendored dependencies are (a target in an export set and
+an `unofficial-enetConfig.cmake` for it), and the same, or a `find_dependency`, for RmlUi; then a ctest that
+installs to a temporary prefix and builds a consumer, so it stays fixed.

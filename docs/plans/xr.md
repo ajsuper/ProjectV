@@ -277,6 +277,15 @@ rows for what the engine gained -- `graphics.md` (`setFrameOutput`, the GPU ids,
 its row in `examples/README.md`; the `xr` preset and `PROJV_XR` in `getting-started/build.md` and `AGENTS.md`;
 `pickVoxel`'s NaN in `known-latent-issues.md` (32).
 
+### As built (S7, install)
+
+`PROJV_XR` installs: the guard that refused `PROJV_INSTALL` is gone (and the `xr` preset no longer turns install
+off). A fetched OpenXR loader installs itself (`lib/cmake/openxr/OpenXRConfig.cmake`, the library), as the vendored
+dependencies do, and `ProjectVConfig.cmake` finds `Vulkan` and `OpenXR` when the module was built in. Checked
+with a consumer project against an install in a scratch prefix: it configures, `PROJV_XR` reaches it, it links the
+installed loader and runs. Getting there showed that no submodule install can be consumed today, xr or not (ENet
+and RmlUi missing from it): known-latent-issues 33. The Windows job is next.
+
 ### Open (sculpt)
 
 - Save and load a sculpture (compose.json beside the binary)? Not asked for; small to add after S4.

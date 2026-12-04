@@ -534,12 +534,9 @@ target_link_libraries(projectV PRIVATE $<LINK_ONLY:Jolt::Jolt>)
 # OpenXR (xr/, PROJV_XR): VR through a headset runtime, on the Vulkan backend. Compiled apart, as the
 # UI is, so OpenXR's and Vulkan's headers reach src/xr/ and no other file. The Khronos SDK (headers
 # and loader) is fetched, pinned, when no installed OpenXR package is found; Vulkan's headers and
-# loader are the system's (bgfx loads the same libvulkan at run time).
+# loader are the system's (bgfx loads the same libvulkan at run time). Installed, a fetched loader installs
+# itself (OpenXRConfig.cmake, as the vendored dependencies do), and ProjectVConfig finds both again.
 if(PROJV_XR)
-    if(PROJV_INSTALL)
-        message(FATAL_ERROR "PROJV_XR does not have install rules yet: configure with -DPROJV_INSTALL=OFF "
-                            "(the `xr` preset does).")
-    endif()
     find_package(Vulkan REQUIRED)
     find_package(OpenXR CONFIG QUIET)
     if(NOT TARGET OpenXR::openxr_loader)
