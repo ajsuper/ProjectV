@@ -41,6 +41,7 @@ cd build/examples/santa_fe          && ./santa_fe           # the same mountains
 cd build/examples/scene_editor      && ./scene_editor
 cd build/examples/mp_server         && ./mp_server          # then ./mp_client in build/examples/mp_client (selftest.sh: all headless)
 cd build/examples/user_interface    && ./user_interface     # the player's UI (RmlUi); UI_CAPTURE=/tmp/ui saves a frame
+cd build-xr/examples/vr             && ./vr                 # VR sculptor (xr preset; a headset through OpenXR); PROJV_XR_SIMULATE=1 VR_SELFTEST=1: no headset
 # Demos (_demo: many features at once, the full renderers)
 cd build/examples/voxel_mayhem_demo && ./voxel_mayhem_demo  # MAYHEM_SELFTEST=1 checks it; MAYHEM_BENCH=cannon times a break
 cd build/examples/explosion_demo    && ./explosion_demo --map city|house|forest --graphics 1|2|3
@@ -50,11 +51,12 @@ cd build/examples/island_demo       && ./island_demo        # a generated island
 ```
 
 Examples live in `examples/`, numbered in reading order (`00-hello-voxel` .. `97-island-demo`).
-Two kinds: **feature examples** (`00`-`72`) teach one part of the engine and draw with
+Two kinds: **feature examples** (`00`-`73`) teach one part of the engine and draw with
 the engine's basic renderer (one pass: albedo under a fixed sun; `graphics::installBasicRenderer`, `graphics/basic_renderer.h`), unless
 rendering is what they teach (`30-renderers`, `40-advanced-renderer`, the scene editor's viewport), or the
 look is the point (`50-terrain-generator` draws with the gallery's restir-pt, its uniforms in
-`shared/restir_pt.h`; `55-mountains` and `56-santa-fe` draw with their own `renderer/`).
+`shared/restir_pt.h`; `55-mountains` and `56-santa-fe` draw with their own `renderer/`; `73-vr` draws each eye with
+the gallery's film).
 **Demos** (`80`+, `_demo` suffix on the folder and the target) combine many features to show them off, and
 draw with the full renderers (`shared/voxelRenderer`, the explosion's `nightRenderer`; Voxel Mayhem
 draws with the gallery's restir-pt, its uniforms in `shared/restir_pt.h`, `MAYHEM_RENDERER=voxel` the voxel renderer;
@@ -87,13 +89,14 @@ cmake --preset dev -DPROJV_BUILD_MANUAL_TESTS=ON
 ```
 
 Presets: `dev` (default), `release` (`PROJV_LOG_MINIMAL=ON`, `PROJV_PHYSICS_ASSERTS=OFF`,
-`PROJV_DEV_UI_DEFAULT=OFF`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
+`PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, in `build-xr/`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
 tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `vcpkg`
 (every dependency through `find_package`, so the install carries only ProjectV rather than the
 vendored copies too).
 
 Options: `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
-`PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface` and `97-island-demo`), `PROJV_DEV_UI_DEFAULT`
+`PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
+through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and
 export rules), `PROJV_USE_X11`, `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
 The log switches (`PROJV_ENABLE_<CATEGORY>`), `PROJV_USE_X11` and `PROJV_BUILD_UI` (`PROJV_UI`) are
@@ -233,10 +236,10 @@ Full version: `CONTRIBUTING.md`.
 
 | Path | What |
 |---|---|
-| `include/` `src/` | The engine. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`. |
+| `include/` `src/` | The engine. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`, `xr/` (`PROJV_XR`; only `src/xr/xr.cpp` includes OpenXR and Vulkan). |
 | `shaders/` | The engine's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
 | `cmake/` | `ProjectVConfig.cmake.in`, plus the `projv_compile_shaders()` and `projv_add_example()` helpers. |
-| `examples/` | Fourteen feature examples and five `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
+| `examples/` | Sixteen feature examples and five `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
 | `tests/unit/` | The automated suite (doctest, ctest). CPU only. |
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |

@@ -27,6 +27,8 @@ bgfx, and the active renderer.
 | `resetFlags`, `setVsync(bool)` | The back buffer's bgfx reset flags, used at `initialize` and every resize (default none: no vsync); `setVsync` changes them and resets now. Frame generation needs vsync |
 | `addOverlay(order, fn)`, `drawOverlays(size)` | Drawn over the frame after the renderer's passes (the UI's layers); ascending `order` |
 | `wantFrameTexture(bool)`, `frameRedirected()`, `frameTexture()`, `markFrameConsumed()` | The frame as a texture (ui.md D18): while wanted, passes that write the window write an engine RGBA8 texture instead; a reader writes the window from it and says so, else `endFrame` copies it (`FRAME_COPY_VIEW`, 63). The user layer asks while a document is shown |
+| `setFrameOutput(target, mirror)`, `clearFrameOutput()` | An external output ([xr](xr.md)): while set, the passes that write the window write `target` (a headset eye's image) and `endFrame` copies `mirror` to the window. Takes precedence over the frame texture; whoever sets it clears it after `endFrame` |
+| `Config::gpuVendorId`, `Config::gpuDeviceId` | The GPU `initialize` asks bgfx for (default: bgfx chooses); `xr::prepareXr` sets the headset's |
 | `windowTarget(size)`, `finishFrame(size)`, `releaseFrameTexture()` | Its plumbing: the framebuffer a window pass writes (`performRenderPasses`), the copy (`endFrame`), freeing it before bgfx goes (the UI's shutdown) |
 
 ## `graphics/input.h`
@@ -63,7 +65,7 @@ the same arithmetic as [`pjv_camera.sc`](shader-library.md) on the GPU.
 | `cameraBasis(forward)` | `{forward, right, up}`: no roll; world up +y, or +z within 0.999 of vertical |
 | `cameraRayOrigin`, `cameraRayDirection(camera, uv, resolution)` | The ray through a pixel (uv top-left origin); orthographic rays start on the plane `orthographicBackoff` behind the camera |
 | `cameraWorldToUV(camera, point, resolution, &inFront)` | Where a point lands: the ray's inverse |
-| `cameraUniformValues(camera, previous)` | The seven `pjvCamera*` uniforms' values, in order; `pjvCameraLens.w` is `tan(fov / 2)`, in double precision |
+| `cameraUniformValues(camera, previous)` | The `CAMERA_UNIFORM_COUNT` (12) `pjvCamera*`/`pjvPrevCamera*` uniforms' values, in order; `pjvCameraLens.w` is `tan(fov / 2)`, in double precision. With `CameraView::up`, `frustum` and `foveation` (a headset eye) also the roll, the off-centre frustum and the foveation, this frame's and the last |
 
 ```cpp
 projv::CameraView view;
@@ -85,6 +87,7 @@ sky; its shader is embedded (`basic`, below). Guide: [Draw a scene](../guides/dr
 | `BasicRenderer` | The `world.ctx()` resource: `renderer`, `options` (change any time) |
 | `createBasicRenderer()` | → `std::shared_ptr<ConstructedRenderer>`, or nullptr (logged); bgfx must be up |
 | `drawBasicRenderer(renderInstance, renderer, gpu, view, options)` | One frame, submitted; uploads nothing |
+| `setBasicRendererUniforms(renderer, options)` | Just the look's uniforms, for a program that drives the renderer itself (a headset's eyes: [xr](xr.md)) |
 
 ```cpp
 graphics::installBasicRenderer(app, window);
@@ -124,6 +127,7 @@ description into GPU objects, and keeping render targets sized.
 | `constructRendererSpecification(spec, vertexShader)` | → `std::shared_ptr<ConstructedRenderer>` |
 | `resizeRenderTargets(textures, framebuffers, w, h)` | Bring relative targets to `scale × (w, h)`; true if any changed (drop history) |
 | `resolveTargetSize(textures, framebuffers, fboID, backBufferSize)` | The size a pass writing `fboID` draws at |
+| `scaleReducedTargets(textures, factor)` | Every relative target below the output's size (declared scale under 1) scaled by `factor`, the output-sized ones left: a headset eye's image sharp, the light under it cheap. At the next resize; passes must size what they read from `passTargetRes`/`passInputRes` |
 | `constructTextures`, `constructFramebuffers`, `constructUniforms`, `constructShaders`, `constructRenderPasses`, `createShaderProgram`, `getTextureAttachments` | The steps |
 
 ## `graphics/perform_renderer.h`

@@ -113,6 +113,7 @@ nav:
       - runtime: reference/runtime.md
       - net: reference/net.md
       - ui: reference/ui.md
+      - xr: reference/xr.md
       - Shader library: reference/shader-library.md
       - File formats:
           - reference/formats/README.md

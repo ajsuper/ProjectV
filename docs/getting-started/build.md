@@ -43,6 +43,7 @@ and shaderc.
 |---|---|---|
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
+| `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). No install rules yet. |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
 | `vcpkg` | `build-vcpkg/` | Every dependency through `find_package` from a vcpkg toolchain. Needs `VCPKG_ROOT`. |
 
@@ -69,6 +70,7 @@ cmake --preset release && cmake --build --preset release -j$(nproc)
 | `PROJV_PHYSICS_ASSERTS` | `ON` (`OFF` in `release`) | Jolt's own assertions |
 | `PROJV_INSTALL` | `ON` | Install and export rules |
 | `PROJV_USE_X11` | `OFF` | X11 instead of Wayland for GLFW |
+| `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR, Vulkan only. Defines `PROJV_XR` for consumers; builds `73-vr` |
 | `PROJV_LOG_MINIMAL` | `OFF` | Compile out every log category except `WARN` and `ERROR` |
 | `PROJV_LOG_TRACE` `PERF` `EDIT` `RENDER` `INFO` `WARN` `ERROR` | `ON` | One switch per [log category](../guides/logging.md) |
 

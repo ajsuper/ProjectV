@@ -431,3 +431,14 @@ are gone`, on a change that touched only rendering. Step 21 checks `gather::Gath
 frames after the gather (step 20); the pull is timed in seconds, so a slow frame or two (a first frame of a pass,
 the driver) leaves a piece still in flight. Fix: wait on the pull's own time, or until `pulling` empties with a
 frame limit.
+
+## 32. `pickVoxel` returns a hit at a NaN distance for a ray along an axis from a chunk's face
+
+Found 2026-12-03 by `examples/73-vr`'s `findSpawn`: a ray straight down, `(0, -1, 0)`, through the arena's centre
+came back as a hit with a NaN distance. The path read from the code (not traced in a debugger): `pickVoxel`'s slab test (`intersectBox`, `src/utils/picking.cpp`) takes
+`1 / direction`, infinity on a zero component ("intended"), and multiplies it by `bound - origin`: for a ray whose
+origin lies on a chunk's face on that axis, `0 * inf` is NaN. Every comparison with NaN is false, so the
+candidate's `exitDistance < entryDistance` rejection does not reject it, and the DDA starts from a NaN entry point.
+Not triggered by the editor or the demos (their rays are never exactly axis-aligned through a face); 73-vr tilts its
+ray by 1e-4 instead. Fix: treat a zero direction component as its own case in `intersectBox` (inside the slab: the
+whole ray; outside: no hit), and a test with a ray along each axis from a chunk's face.

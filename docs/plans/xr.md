@@ -182,7 +182,7 @@ grid) lit through walls. Asked for: a flood fill that respects walls, and the le
 
 Later: porting the remaining renderers' cameras.
 
-## Sculpt (S2..S7) -- S2..S5 built (2026-12-03); S6, S7 next; then `xr` merges into `main`
+## Sculpt (S2..S7) -- S2..S6 built (2026-12-03); S7 next; then `xr` merges into `main`
 
 Asked for: "a sculpt program, where there is a voxel brush in one hand, a voxel eraser in the other, and some
 basic menus for changing brush colour and size"; in the sandbox's arena; the controllers drawn as voxels; and,
@@ -267,6 +267,15 @@ Then `xr` merges into `main` (it is on `main`'s tip now).
   made and queued in 1.2 s at start; ahead of the spawn, its rim at 85 cm. `Sculpture::load` sets it outside any
   stroke: undo cannot take it, Clear can (and undoing Clear brings it back). `--empty` starts without it; so does the
   self-test, whose checks count from nothing. 72 Hz in the headset with it.
+
+### As built (S6)
+
+`docs/reference/xr.md` (the module, its environment variables; the link checker's `MODULE_PAGES` has `xr`); the
+rows for what the engine gained -- `graphics.md` (`setFrameOutput`, the GPU ids, `scaleReducedTargets`,
+`setBasicRendererUniforms`, twelve camera uniforms), `data-structures.md` (`CameraView`'s `up`, `frustum`,
+`foveation`), `shader-library.md` (`pjv_camera.sc`'s frustum and foveation functions); `examples/73-vr/README.md` and
+its row in `examples/README.md`; the `xr` preset and `PROJV_XR` in `getting-started/build.md` and `AGENTS.md`;
+`pickVoxel`'s NaN in `known-latent-issues.md` (32).
 
 ### Open (sculpt)
 
