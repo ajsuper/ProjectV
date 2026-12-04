@@ -1,44 +1,53 @@
-// ProjectV VR
+// ProjectV VR: a voxel sculptor
 //
-// hello_voxel in a headset: a voxel diorama, in metres, around the play space, drawn by the basic
-// renderer for each eye through OpenXR (xr/xr.h). Connect the headset first (WiVRn: `quest-vr`).
+// Sculpt in a headset: a voxel brush in the right hand, an eraser in the left, and a menu of colours and
+// sizes over the left hand. It starts in the sandbox's arena (16-sandbox/scene, staged here as arena/), drawn
+// for each eye through OpenXR (xr/xr.h). Connect the headset first (WiVRn: `quest-vr`). Plan: docs/plans/xr.md.
 //
-// What it shows, beyond hello_voxel:
+// What it shows:
 //
-//   1. xr::prepareXr before RenderInstance::initialize: the runtime creates bgfx's Vulkan device,
-//      on the GPU the headset is wired to.
-//   2. Two basic renderers, one per eye, handed to xr::installXr with a setup callback that gives
-//      each its look (setBasicRendererUniforms).
-//   3. Reading xr::Headset in Update for the controllers, and moving the player by its Rig.
+//   1. xr::prepareXr before RenderInstance::initialize: the runtime creates bgfx's Vulkan device, on the GPU the
+//      headset is wired to; two renderers, one per eye, handed to xr::installXr.
+//   2. Reading xr::Headset in Update for the controllers, and moving the player by its Rig.
+//   3. Editing voxels from the hands: the sculpture is its own component, changed through the edit queue
+//      (queueVoxelAdd / queueVoxelRemove, then updateScene; the XR module uploads the change before it draws).
+//      What it holds, the strokes and their undo are sculpt.h's, apart from the engine and unit-tested.
+//   4. Things that follow the hands -- the tools, the menu, the pointer -- as components of their own, moved every
+//      frame by their transform and rebuilt by the voxels that change.
 //
-// The window mirrors the left eye. Without a headset the program says why and runs flat, drawn by
-// the basic renderer from a fixed camera.
+// Without a headset the program says why and shows the arena flat, from a fixed camera, with the basic renderer.
 //
 // Controls (Touch controllers):
-//   Left stick   — fly along the floor, the way you are looking, 30 m/s (click: 3x)
-//   Right stick  — left/right turns, up/down rises and sinks
-//   Right trigger — teleport to where the right controller points (maps)
-//   A / X        — back to the start
+//   Right trigger  paint (the dotted sphere at the controller's tip is the brush)
+//   Left trigger   erase
+//   Y              the menu, over the left hand: point with the right hand, pull its trigger to pick a colour,
+//                  the brush's or the eraser's size, Undo or Clear
+//   B              undo the last stroke (32 kept)
+//   Right stick    left/right turns; up/down grows and shrinks the brush
+//   Left stick     flies along the floor the way you look (click: 3x); with the left grip held, up/down rises and sinks
+//   A / X          back to the start
 //
 // Arguments:
-//   ./vr                       the diorama
-//   ./vr <compose folder>      a scene instead, e.g. a Teardown map from TeardownConverter
-//                              (10 world units per metre, its default); you start on whatever is
-//                              under the map's centre
-//   --renderer <name>          film-fast (the default): the gallery's film with its lean light (the sky
-//                              from filtered probes, the lamps flood-filled through the walls), one per
-//                              eye; film: film's own light (ReSTIR GI, reflections), costing about
-//                              twice as much; basic: the engine's one-pass renderer
+//   ./vr                       the arena
+//   ./vr <compose folder>      a scene instead, e.g. a Teardown map from TeardownConverter (10 world units per metre,
+//                              its default); you start on whatever is under the map's centre
+//   --renderer <name>          film-fast (the default): the gallery's film with its lean light (the sky from filtered
+//                              probes, the lamps flood-filled through the walls), one per eye; film: film's own light
+//                              (ReSTIR GI, reflections), costing about twice as much; basic: the engine's one-pass renderer
 //   --scale <f>                each eye's resolution as a fraction of the headset's (default 1; film: 0.6)
 //   --foveation <k>            each eye drawn dense in the middle, sparse at the edges (film: 1; 0 off)
 //   --sharpen <f>              the eyes' contrast-adaptive sharpening, 0 (off) to 1 (default 0.5)
 //   --no-stereo                film without its stereo reprojection (each eye's TAA its own samples only)
-//   --film-internal <f>        film's lighting (its G-buffer) as a fraction of each eye's image (default
-//                              0.5, film's own); the image itself stays at --scale
-//   --units-per-metre <f>      for a scene at another scale
+//   --film-internal <f>        film's lighting (its G-buffer) as a fraction of each eye's image (default 0.5, film's
+//                              own); the image itself stays at --scale
+//   --units-per-metre <f>      for a scene at another scale (the arena: 1; a folder: 10)
 //   Close the window, or quit from the headset's menu, to exit
+//
+// Testing without a headset: PROJV_XR_SIMULATE=1 VR_SELFTEST=1 ./vr --renderer basic -- scripted hands paint, erase,
+// use the menu and undo, each step checked; the exit status says whether all passed.
 
 #include <algorithm>
+#include <csignal>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -60,103 +69,25 @@
 #include "graphics/render_instance.h"
 #include "utils/blob_voxels.h"
 #include "utils/compose_io.h"
+#include "utils/editing.h"
 #include "utils/picking.h"
+#include "utils/scene_query.h"
 #include "utils/material.h"
 #include "utils/voxel_management.h"
 #include "xr/xr.h"
 
 #include "film.h"   // examples/shared: the gallery's film renderer's uniforms
+#include "sculpt.h"
 
 namespace {
 
-constexpr int   CHUNK_RESOLUTION = 64;     // a power of four (tree64)
-constexpr float VOXEL_SCALE      = 0.05f;  // metres: the chunk is 3.2 m on a side
-
-// The diorama: a floor, a ring of pillars around the play space, and hello_voxel's sphere and axes
-// floating at eye height in front of you. The chunk's corner sits so its floor's top is at y = 0
-// (the real floor, in the STAGE space) and the play space's centre is the chunk's.
-projv::Scene buildScene() {
-    projv::Scene scene;
-
-    const float size = CHUNK_RESOLUTION * VOXEL_SCALE;
-    projv::Chunk chunk;
-    chunk.header.chunkID = 1;
-    chunk.header.position = projv::core::vec3(-size * 0.5f, -VOXEL_SCALE, -size * 0.5f);
-    chunk.header.scale = size;
-    chunk.header.voxelScale = VOXEL_SCALE;
-    chunk.header.resolution = CHUNK_RESOLUTION;
-    chunk.header.rotation = projv::core::quat(1.0f, 0.0f, 0.0f, 0.0f);
-    chunk.requestedLOD = 0;
-    chunk.alive = true;
-    chunk.componentHandle = 0;
-
-    scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/vr", false, {}, -1});
-    projv::ComponentRecord& component = scene.components[0];
-    auto material = [&](const char* name, uint8_t r, uint8_t g, uint8_t b) {
-        return projv::utils::internMaterial(scene, component, name, projv::packColor({r, g, b}));
-    };
-    const uint8_t grassLight = material("grass light", 96, 160, 72);
-    const uint8_t grassDark  = material("grass dark", 78, 138, 60);
-    const uint8_t stone      = material("stone", 150, 146, 140);
-    const uint8_t white      = material("white", 230, 230, 230);
-    const uint8_t red        = material("red", 220, 60, 60);
-    const uint8_t green      = material("green", 70, 190, 90);
-    const uint8_t blue       = material("blue", 70, 120, 220);
-    const uint8_t gold       = material("gold", 235, 185, 60);
-
-    auto bricks = projv::utils::createVoxelBrickMap(projv::utils::computeBrickDims(CHUNK_RESOLUTION));
-    auto set = [&](int x, int y, int z, uint8_t m) {
-        if (x >= 0 && y >= 0 && z >= 0 && x < CHUNK_RESOLUTION && y < CHUNK_RESOLUTION && z < CHUNK_RESOLUTION)
-            projv::utils::brickMapSetVoxel(*bricks, x, y, z, m);
-    };
-    // Voxel index of a point in the play space, metres.
-    auto cell = [&](float metres) { return int(std::floor(metres / VOXEL_SCALE + CHUNK_RESOLUTION * 0.5f)); };
-    const int floorY = 0;   // the layer whose top is the floor
-
-    // Floor: a 25 cm checker.
-    for (int z = 0; z < CHUNK_RESOLUTION; ++z)
-        for (int x = 0; x < CHUNK_RESOLUTION; ++x)
-            set(x, floorY, z, ((x / 5 + z / 5) & 1) ? grassLight : grassDark);
-
-    // Eight pillars on a 1.3 m circle, 1.5 m tall, gold-topped.
-    for (int i = 0; i < 8; ++i) {
-        const float angle = float(i) * 3.14159265f / 4.0f;
-        const int cx = cell(1.3f * std::cos(angle)), cz = cell(1.3f * std::sin(angle));
-        for (int y = 1; y <= 30; ++y)
-            for (int dz = -1; dz <= 1; ++dz)
-                for (int dx = -1; dx <= 1; ++dx) set(cx + dx, y, cz + dz, y == 30 ? gold : stone);
-    }
-
-    // hello_voxel's shell and axes: 40 cm across, 1.3 m up, 80 cm in front (-z is forward).
-    const int sx = cell(0.0f), sy = cell(1.3f) - CHUNK_RESOLUTION / 2 + 1, sz = cell(-0.8f);
-    const float radius = 8.0f;
-    for (int z = -9; z <= 9; ++z)
-        for (int y = -9; y <= 9; ++y)
-            for (int x = -9; x <= 9; ++x) {
-                const float d = std::sqrt(float(x * x + y * y + z * z));
-                if (d < radius && d > radius - 1.5f) set(sx + x, sy + y, sz + z, white);
-            }
-    for (int i = 0; i < 12; ++i) {
-        set(sx + i, sy, sz, red);
-        set(sx, sy + i, sz, green);
-        set(sx, sy, sz + i, blue);
-    }
-
-    projv::utils::updateChunkFromBrickMap(chunk, *bricks);
-    std::vector<uint8_t> baked;
-    projv::utils::bakeMaterialsFromBrickMap(chunk.geometryData, baked, *bricks);
-    const int32_t blob = projv::internChunkGeometry(scene, chunk, std::move(bricks));
-    if (blob >= 0 && size_t(blob) < scene.geometryPool.size())
-        projv::utils::setBlobTreeMaterials(scene.geometryPool[blob], std::move(baked));
-    scene.chunks.push_back(std::move(chunk));
-    scene.looseChunks.push_back(0);
-    scene.looseChunkCount = 1;
-    return scene;
-}
+using projv::core::quat;
+using projv::core::vec2;
+using projv::core::vec3;
 
 // What the command line asked for.
 struct Arguments {
-    std::string scenePath;              // empty: the diorama
+    std::string scenePath;              // empty: the arena
     bool film = true;                   // else the basic renderer
     bool stereo = true;                 // film's stereo reprojection (--no-stereo: off)
     bool lean = true;                   // film-fast: film's lean light (--renderer film: film's own, ReSTIR GI and all)
@@ -165,14 +96,13 @@ struct Arguments {
     float resolutionScale = 0.0f;       // 0: the renderer's default
     float filmInternal = 0.5f;          // film's G-buffer, of each eye's image (its own ratio: its reconstruction and
                                         // TAA are built for 2x; 0.25 under a headset was soft and unstable)
-    float unitsPerMetre = 10.0f;        // a loaded scene's; the diorama is in metres
+    float unitsPerMetre = 0.0f;         // 0: the arena's 1 (it is in metres), a folder's 10 (Teardown's maps)
 };
 Arguments g_arguments;
 
 // Whether the program is in the headset or flat on the desktop, and where the player starts.
 struct Mode {
     bool vr = false;
-    bool teleportHeld = false;  // the right trigger is down
     projv::xr::Rig start;
 };
 
@@ -254,6 +184,402 @@ void setupFilmEye(projv::Application& app, int eye, const std::shared_ptr<projv:
     }
 }
 
+// ---- The sculptor -------------------------------------------------------------------------------
+
+using VoxelMap = std::unordered_map<projv::core::ivec3, uint32_t, sculpt::VoxelHash>;
+
+constexpr float SCULPT_VOXEL  = 0.025f;   // metres: the sculpture's voxels
+constexpr float TIP           = 0.08f;    // metres out along the controller's aim: where a tool works
+constexpr float HANDLE_VOXEL  = 0.005f;   // the handle, HANDLE of these (8 cm): from the aim to the tip
+constexpr float PANEL_VOXEL   = 0.006f;   // the menu, PANEL of these (38 cm)
+constexpr float POINTER_VOXEL = 0.008f;   // the pointer, up to POINTER - 1 of these (50 cm)
+constexpr int   POINTER       = 64;
+
+// A component that follows something -- a hand, the menu -- and the voxels it shows, rebuilt by the ones that change.
+struct Model {
+    projv::ComponentHandle handle = projv::INVALID_COMPONENT_HANDLE;
+    VoxelMap shown;
+};
+
+struct Sculptor {
+    sculpt::Sculpture sculpture;
+    projv::ComponentHandle component = projv::INVALID_COMPONENT_HANDLE;   // the sculpture's voxels
+    vec3 origin{0.0f};       // where its voxel (0, 0, 0)'s corner is, world units
+    float voxel = 1.0f;      // its voxel, world units
+    float metres = 1.0f;     // world units a metre
+    std::array<Model, 2> handles, tools;   // by HandSide
+    Model menu, pointer;
+    float brushRadius = sculpt::SIZES[1];  // sculpture voxels
+    float eraserRadius = sculpt::SIZES[1];
+    sculpt::MenuState menuState{0, 1, 1, -1};
+    bool menuOpen = false;
+    float pointerLength = 0.0f;            // world units to what the pointer is on, 0 when nothing
+    std::array<bool, 2> stroking{false, false};
+    std::array<vec3, 2> lastTip{vec3(0.0f), vec3(0.0f)};   // sculpture voxels
+    bool lastY = false, lastB = false, lastTrigger = false;
+};
+
+// Queues `changes` into a component's edit queue; updateScene applies them, the XR module uploads them.
+void queueChanges(projv::Scene& scene, projv::ComponentHandle handle, const std::vector<sculpt::Change>& changes) {
+    if (changes.empty()) return;
+    std::vector<projv::PendingVoxelOp> removes;
+    const std::vector<projv::PendingVoxelOp> adds = sculpt::toOps(changes, &removes);
+    if (!adds.empty()) projv::utils::queueVoxelAdd(scene, handle, adds);
+    if (!removes.empty()) projv::utils::queueVoxelRemove(scene, handle, removes);
+}
+
+Model newModel(projv::Scene& scene, const char* name, uint32_t resolution, float voxel) {
+    return Model{projv::utils::addComponent(scene, projv::ComponentKind::Chunk, name, projv::INVALID_COMPONENT_HANDLE, resolution, voxel), {}};
+}
+
+void show(projv::Scene& scene, Model& model, VoxelMap next) {
+    queueChanges(scene, model.handle, sculpt::diff(model.shown, next));
+    model.shown = std::move(next);
+}
+
+void place(projv::Scene& scene, const Model& model, vec3 position, quat rotation, float scale = 1.0f) {
+    projv::utils::setComponentTransform(scene, model.handle, position, rotation, scale);
+}
+
+// The sculpture and the models that follow the hands, all empty, in the scene before its first upload.
+void createSculptor(projv::Application& app, projv::Scene& scene, const projv::xr::Rig& start) {
+    Sculptor& s = app.world.ctx().emplace<Sculptor>();
+    s.metres = start.worldUnitsPerMetre;
+    s.voxel = SCULPT_VOXEL * s.metres;
+    s.origin = start.position;
+    // A 16-voxel chunk that the edit queue turns into a grid of them as the sculpture grows past it, either way.
+    s.component = projv::utils::addComponent(scene, projv::ComponentKind::Chunk, "sculpture", projv::INVALID_COMPONENT_HANDLE, 16, s.voxel);
+    projv::utils::setComponentTransform(scene, s.component, s.origin, quat(1.0f, 0.0f, 0.0f, 0.0f), 1.0f);
+    const char* handleNames[2] = {"left handle", "right handle"};
+    const char* toolNames[2] = {"eraser", "brush"};
+    for (int i = 0; i < 2; ++i) {
+        s.handles[i] = newModel(scene, handleNames[i], sculpt::HANDLE, HANDLE_VOXEL * s.metres);
+        s.tools[i] = newModel(scene, toolNames[i], sculpt::TOOL, s.voxel);
+    }
+    s.menu = newModel(scene, "menu", sculpt::PANEL, PANEL_VOXEL * s.metres);
+    s.pointer = newModel(scene, "pointer", POINTER, POINTER_VOXEL * s.metres);
+}
+
+// Where a tool works: TIP out along the controller's aim.
+vec3 tipOf(const projv::xr::Hand& hand, float metres) {
+    return hand.aimPosition + hand.aimOrientation * vec3(0.0f, 0.0f, -TIP * metres);
+}
+
+// The menu's panel over the left hand: standing in the controller's grip plane, its face (+z) toward you, its
+// lowest row 5 cm above the grip.
+struct PanelPose {
+    vec3 origin{0.0f};
+    quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    float voxel = 1.0f;
+};
+
+PanelPose panelPose(const Sculptor& s, const projv::xr::Hand& left) {
+    PanelPose pose;
+    pose.voxel = PANEL_VOXEL * s.metres;
+    pose.rotation = left.gripOrientation;
+    pose.origin = left.gripPosition +
+                  pose.rotation * vec3(-sculpt::PANEL * 0.5f * pose.voxel, 0.05f * s.metres - sculpt::PLATE_BOTTOM * pose.voxel, 0.0f);
+    return pose;
+}
+
+// A point on the panel's face (panel voxels) in the world: the buttons' face is z = 2.
+vec3 panelPoint(const PanelPose& pose, vec2 p) {
+    return pose.origin + pose.rotation * (vec3(p, 2.0f) * pose.voxel);
+}
+
+// Where a ray meets the panel's face, in panel voxels, and how far along it (world units). False when it points away.
+bool pointAt(const PanelPose& pose, vec3 origin, vec3 direction, vec2& point, float& distance) {
+    const quat inverse = glm::inverse(pose.rotation);
+    const vec3 o = inverse * (origin - pose.origin) / pose.voxel;
+    const vec3 d = inverse * direction;
+    if (d.z > -1e-4f) return false;
+    const float t = (2.0f - o.z) / d.z;
+    if (t <= 0.0f) return false;
+    point = vec2(o + d * t);
+    distance = t * pose.voxel;
+    return true;
+}
+
+void select(projv::Application& app, Sculptor& s, int index) {
+    const sculpt::Button& button = sculpt::menuButtons()[size_t(index)];
+    projv::Scene& scene = app.world.ctx().get<projv::Scene>();
+    switch (button.kind) {
+        case sculpt::ButtonKind::Colour: s.menuState.colour = button.index; break;
+        case sculpt::ButtonKind::BrushSize:
+            s.brushRadius = sculpt::SIZES[size_t(button.index)];
+            s.menuState.brushSize = button.index;
+            break;
+        case sculpt::ButtonKind::EraserSize:
+            s.eraserRadius = sculpt::SIZES[size_t(button.index)];
+            s.menuState.eraserSize = button.index;
+            break;
+        case sculpt::ButtonKind::Undo: queueChanges(scene, s.component, s.sculpture.undo()); break;
+        case sculpt::ButtonKind::Clear: queueChanges(scene, s.component, s.sculpture.clear()); break;
+    }
+    projv::xr::vibrate(app, projv::xr::HandSide::Right, 0.4f, 0.03f);
+}
+
+// The hands' tools and handles, the menu and the pointer: placed every frame, rebuilt when what they show changes.
+void updateModels(Sculptor& s, projv::Scene& scene, const projv::xr::Headset& headset) {
+    const uint32_t eraserColour = projv::packColor({240, 110, 140});
+    const uint32_t handleColour = projv::packColor({60, 62, 70});
+    for (int i = 0; i < 2; ++i) {
+        const projv::xr::Hand& hand = headset.hands[i];
+        if (!hand.tracked) {
+            show(scene, s.handles[i], {});
+            show(scene, s.tools[i], {});
+            continue;
+        }
+        const bool brush = i == int(projv::xr::HandSide::Right);
+        const uint32_t colour = brush ? sculpt::paletteColour(s.menuState.colour) : eraserColour;
+        const vec3 tip = tipOf(hand, s.metres);
+        // The handle: from the tip back along +z to the aim's origin, centred on the aim's axis.
+        const float hv = HANDLE_VOXEL * s.metres;
+        show(scene, s.handles[i], sculpt::handleVoxels(handleColour, colour));
+        place(scene, s.handles[i], tip + hand.aimOrientation * vec3(-8.0f * hv, -8.0f * hv, 0.0f), hand.aimOrientation);
+        // The tool: rings the tool's radius, scaled from TOOL_SHELL voxels of the sculpture's size.
+        const float radius = brush ? s.brushRadius : s.eraserRadius;
+        const float scale = radius / sculpt::TOOL_SHELL;
+        show(scene, s.tools[i], sculpt::toolVoxels(colour, colour));
+        place(scene, s.tools[i], tip - vec3(sculpt::TOOL * 0.5f) * s.voxel * scale, quat(1.0f, 0.0f, 0.0f, 0.0f), scale);
+    }
+
+    const projv::xr::Hand& left = headset.hand(projv::xr::HandSide::Left);
+    const projv::xr::Hand& right = headset.hand(projv::xr::HandSide::Right);
+    if (s.menuOpen && left.tracked) {
+        show(scene, s.menu, sculpt::menuVoxels(s.menuState));
+        const PanelPose pose = panelPose(s, left);
+        place(scene, s.menu, pose.origin, pose.rotation);
+    } else {
+        show(scene, s.menu, {});
+    }
+    if (s.menuOpen && right.tracked) {
+        // A line out of the right hand's aim, to what it is on (or 30 cm), yellow over a button.
+        const float pv = POINTER_VOXEL * s.metres;
+        const int length = std::clamp(int(s.pointerLength > 0.0f ? s.pointerLength / pv : 0.3f * s.metres / pv), 1, POINTER - 1);
+        const uint32_t colour = s.menuState.hovered >= 0 ? projv::packColor({255, 220, 60}) : projv::packColor({240, 240, 240});
+        VoxelMap line;
+        for (int k = 0; k < length; ++k) line[projv::core::ivec3(POINTER / 2, POINTER / 2, POINTER - 1 - k)] = colour;
+        show(scene, s.pointer, std::move(line));
+        place(scene, s.pointer, right.aimPosition + right.aimOrientation * vec3(-(POINTER / 2 + 0.5f) * pv, -(POINTER / 2 + 0.5f) * pv, -POINTER * pv),
+              right.aimOrientation);
+    } else {
+        show(scene, s.pointer, {});
+    }
+}
+
+// "sculpt", Update: the tools, the menu and undo, from the controllers.
+void sculptSystem(projv::Application& app) {
+    const Mode& mode = app.world.ctx().get<Mode>();
+    Sculptor* sculptor = app.world.ctx().find<Sculptor>();
+    if (!mode.vr || !sculptor) return;
+    Sculptor& s = *sculptor;
+    projv::Scene& scene = app.world.ctx().get<projv::Scene>();
+    const projv::xr::Headset& headset = app.world.ctx().get<projv::xr::Headset>();
+    const projv::xr::Hand& left = headset.hand(projv::xr::HandSide::Left);
+    const projv::xr::Hand& right = headset.hand(projv::xr::HandSide::Right);
+    const float dt = float(app.time().delta);
+    const bool input = headset.focused;
+
+    // Y opens and closes the menu; B undoes.
+    const bool y = input && left.secondaryButton, b = input && right.secondaryButton;
+    if (y && !s.lastY) {
+        s.menuOpen = !s.menuOpen;
+        projv::xr::vibrate(app, projv::xr::HandSide::Left, 0.3f, 0.03f);
+    }
+    if (b && !s.lastB) {
+        queueChanges(scene, s.component, s.sculpture.undo());
+        projv::xr::vibrate(app, projv::xr::HandSide::Right, 0.3f, 0.03f);
+    }
+    s.lastY = y;
+    s.lastB = b;
+
+    // The right stick's y grows and shrinks the brush, by 4.5x a second at full tilt.
+    if (input && std::abs(right.thumbstick.y) > 0.3f) {
+        s.brushRadius = std::clamp(s.brushRadius * std::exp(right.thumbstick.y * 1.5f * dt), sculpt::MIN_RADIUS, sculpt::MAX_RADIUS);
+        s.menuState.brushSize = -1;
+    }
+
+    // The trigger, with some hysteresis so a half-pull does not flicker.
+    const bool trigger = input && right.trigger > (s.lastTrigger ? 0.4f : 0.6f);
+    const bool pressed = trigger && !s.lastTrigger;
+    s.lastTrigger = trigger;
+
+    // Over the menu the right hand points; its trigger picks.
+    s.menuState.hovered = -1;
+    s.pointerLength = 0.0f;
+    if (s.menuOpen && left.tracked && right.tracked) {
+        const PanelPose pose = panelPose(s, left);
+        vec2 point;
+        float distance = 0.0f;
+        if (pointAt(pose, right.aimPosition, right.aimOrientation * vec3(0.0f, 0.0f, -1.0f), point, distance) &&
+            distance < 2.0f * s.metres) {
+            s.menuState.hovered = sculpt::menuHit(point);
+            if (point.x >= 0.0f && point.y >= float(sculpt::PLATE_BOTTOM) && point.x < float(sculpt::PANEL) && point.y < float(sculpt::PANEL))
+                s.pointerLength = distance;
+        }
+        if (pressed && s.menuState.hovered >= 0) select(app, s, s.menuState.hovered);
+    }
+
+    // Strokes: the right hand paints, the left erases, each a sphere at its tip and along the way since last frame.
+    // Both at once are one stroke: one undo.
+    const bool active[2] = {input && !s.menuOpen && left.tracked && left.trigger > 0.5f,
+                            input && !s.menuOpen && right.tracked && trigger};
+    if ((active[0] || active[1]) && !s.sculpture.inStroke()) s.sculpture.beginStroke();
+    std::vector<sculpt::Change> changes;
+    for (int i = 0; i < 2; ++i) {
+        if (!active[i]) {
+            s.stroking[i] = false;
+            continue;
+        }
+        const bool brush = i == int(projv::xr::HandSide::Right);
+        const vec3 tip = (tipOf(headset.hands[i], s.metres) - s.origin) / s.voxel;
+        const float radius = brush ? s.brushRadius : s.eraserRadius;
+        const uint32_t colour = brush ? sculpt::paletteColour(s.menuState.colour) : 0u;
+        std::vector<sculpt::Change> c = s.stroking[i] ? s.sculpture.segment(s.lastTip[i], tip, radius, colour)
+                                                      : s.sculpture.stamp(tip, radius, colour);
+        if (!c.empty()) projv::xr::vibrate(app, projv::xr::HandSide(i), 0.08f, 0.02f);
+        changes.insert(changes.end(), c.begin(), c.end());
+        s.stroking[i] = true;
+        s.lastTip[i] = tip;
+    }
+    if (!active[0] && !active[1] && s.sculpture.inStroke()) s.sculpture.endStroke();
+    queueChanges(scene, s.component, changes);
+
+    updateModels(s, scene, headset);
+    projv::utils::updateScene(scene);   // the XR module uploads what changed before it draws
+}
+
+// ---- The self-test (VR_SELFTEST=1, with PROJV_XR_SIMULATE=1) -----------------------------------
+//
+// Scripted hands, written into Headset before "sculpt" reads it: a stroke, half of it erased, the menu opened, a
+// colour, a size and Undo picked from it, the menu closed, a stroke in the new colour, B to undo it. Each step is
+// checked against the sculpture -- what sculpt.h holds, and what the engine's component holds.
+
+struct SelfTest {
+    int frame = 0;
+    int failures = 0;
+    int checks = 0;
+    size_t painted = 0, erased = 0;
+    double strokeMs = 0.0, strokeWorstMs = 0.0;   // frame times during the big stroke
+};
+int g_exitCode = 0;
+
+void expect(SelfTest& t, bool ok, const char* what) {
+    ++t.checks;
+    if (ok) {
+        projv::core::info("selftest: ok   {}", what);
+    } else {
+        ++t.failures;
+        projv::core::error("selftest: FAIL {}", what);
+    }
+}
+
+void selfTestSystem(projv::Application& app) {
+    SelfTest* test = app.world.ctx().find<SelfTest>();
+    Sculptor* sculptor = app.world.ctx().find<Sculptor>();
+    if (!test || !sculptor || !app.world.ctx().get<Mode>().vr) return;
+    SelfTest& t = *test;
+    Sculptor& s = *sculptor;
+    projv::xr::Headset& headset = app.world.ctx().get<projv::xr::Headset>();
+    const projv::Scene& scene = app.world.ctx().get<projv::Scene>();
+    const int f = t.frame++;
+    const float m = s.metres;
+    const vec3 head = headset.headPosition;
+    const quat level(1.0f, 0.0f, 0.0f, 0.0f);
+
+    headset.focused = true;
+    projv::xr::Hand& left = headset.hands[size_t(projv::xr::HandSide::Left)];
+    projv::xr::Hand& right = headset.hands[size_t(projv::xr::HandSide::Right)];
+    left = projv::xr::Hand{};
+    right = projv::xr::Hand{};
+    left.tracked = right.tracked = true;
+    left.gripPosition = left.aimPosition = head + vec3(-0.2f, -0.35f, -0.35f) * m;
+    right.gripPosition = right.aimPosition = head + vec3(0.2f, -0.3f, -0.4f) * m;
+
+    const uint32_t engineCount = projv::utils::getComponentVoxelCount(scene, s.component);
+    auto pointAtButton = [&](sculpt::ButtonKind kind, int index) {
+        const auto& buttons = sculpt::menuButtons();
+        for (const sculpt::Button& b : buttons)
+            if (b.kind == kind && b.index == index) {
+                const PanelPose pose = panelPose(s, left);
+                const vec2 centre = (vec2(b.lo) + vec2(b.hi) + 1.0f) * 0.5f;
+                right.aimOrientation = right.gripOrientation = pose.rotation;
+                right.aimPosition = right.gripPosition = panelPoint(pose, centre) + pose.rotation * vec3(0.0f, 0.0f, 0.3f * m);
+            }
+    };
+    auto stroke = [&](projv::xr::Hand& hand, float from, float to, float height, int first, int last) {
+        const float a = float(f - first) / float(last - first);
+        hand.aimPosition = hand.gripPosition = head + vec3(glm::mix(from, to, a), height, -0.5f) * m;
+        hand.trigger = 1.0f;
+    };
+
+    if (f >= 30 && f < 60) stroke(right, -0.2f, 0.2f, -0.2f, 30, 59);
+    if (f == 62) {
+        t.painted = s.sculpture.size();
+        expect(t, t.painted > 0, "the right trigger paints");
+        bool white = true;
+        for (const auto& [v, colour] : s.sculpture.voxels()) white = white && colour == sculpt::paletteColour(0);
+        expect(t, white, "in the first colour");
+        expect(t, engineCount == t.painted, "the engine's component holds the stroke");
+        expect(t, projv::utils::getComponentVoxelCount(scene, s.tools[1].handle) > 0, "the brush is drawn");
+        expect(t, projv::utils::getComponentVoxelCount(scene, s.handles[0].handle) > 0, "the left hand is drawn");
+    }
+    if (f >= 70 && f < 90) stroke(left, 0.0f, 0.25f, -0.2f, 70, 89);
+    if (f == 92) {
+        t.erased = s.sculpture.size();
+        expect(t, t.erased > 0 && t.erased < t.painted, "the left trigger erases part of it");
+        expect(t, engineCount == t.erased, "the engine's component lost the erased voxels");
+    }
+    if (f == 100) left.secondaryButton = true;
+    if (f == 105) {
+        expect(t, s.menuOpen, "Y opens the menu");
+        expect(t, engineCount == t.erased, "...without painting");
+        expect(t, projv::utils::getComponentVoxelCount(scene, s.menu.handle) > 0, "the menu is drawn");
+    }
+    if (f >= 110 && f < 116) pointAtButton(sculpt::ButtonKind::Colour, 4);
+    if (f == 112) right.trigger = 1.0f;
+    if (f == 116) expect(t, s.menuState.colour == 4, "pointing at a colour and pulling the trigger picks it");
+    if (f >= 120 && f < 126) pointAtButton(sculpt::ButtonKind::BrushSize, 3);
+    if (f == 121) expect(t, s.menuState.hovered >= 0, "the pointer is on a button");
+    if (f == 122) right.trigger = 1.0f;
+    if (f == 126) expect(t, s.brushRadius == sculpt::SIZES[3], "...and a size");
+    if (f >= 130 && f < 136) pointAtButton(sculpt::ButtonKind::Undo, 0);
+    if (f == 132) right.trigger = 1.0f;
+    if (f == 138) expect(t, s.sculpture.size() == t.painted && engineCount == t.painted, "the menu's Undo puts the erased voxels back");
+    if (f == 140) left.secondaryButton = true;
+    if (f == 145) {
+        expect(t, !s.menuOpen, "Y closes the menu");
+        expect(t, projv::utils::getComponentVoxelCount(scene, s.menu.handle) == 0, "...and it is no longer drawn");
+    }
+    if (f >= 150 && f < 170) stroke(right, -0.2f, 0.2f, -0.45f, 150, 169);
+    if (f > 150 && f <= 171) {   // the frames that drew the stroke's edits
+        const double ms = app.time().unscaledDelta * 1000.0;
+        t.strokeMs += ms / 21.0;
+        t.strokeWorstMs = std::max(t.strokeWorstMs, ms);
+    }
+    if (f == 172) {
+        size_t red = 0;
+        for (const auto& [v, colour] : s.sculpture.voxels()) red += colour == sculpt::paletteColour(4);
+        expect(t, red > 0 && s.sculpture.size() > t.painted, "a stroke in the picked colour");
+        expect(t, s.sculpture.size() - t.painted > t.painted, "...at the picked size, thicker than the first");
+        expect(t, engineCount == s.sculpture.size(), "the engine's component holds it");
+    }
+    if (f == 180) right.secondaryButton = true;
+    if (f == 184) expect(t, s.sculpture.size() == t.painted && engineCount == t.painted, "B undoes the stroke");
+#ifdef SIGUSR1
+    // With PROJV_XR_CAPTURE=<dir>, both eyes saved with the menu open and pointed at (VR_SELFTEST_CAPTURE_LATE=1: after
+    // the second stroke).
+    if (f == (std::getenv("VR_SELFTEST_CAPTURE_LATE") ? 175 : 124) && std::getenv("PROJV_XR_CAPTURE")) std::raise(SIGUSR1);
+#endif
+    if (f == 190) {
+        projv::core::info("selftest: frames during the 30 cm stroke {:.2f} ms average, {:.2f} ms worst", t.strokeMs, t.strokeWorstMs);
+        projv::core::info("selftest: {} of {} checks passed", t.checks - t.failures, t.checks);
+        g_exitCode = t.failures == 0 ? 0 : 1;
+        app.closeRequested = true;
+    }
+}
+
 // Where to stand in a loaded scene: on whatever a ray straight down through its centre meets first.
 projv::core::vec3 findSpawn(const projv::Scene& scene) {
     const SceneExtent extent = measure(scene);
@@ -295,16 +621,16 @@ void startup(projv::Application& app) {
 
     auto& scene = app.world.ctx().emplace<projv::Scene>();
     auto& gpuData = app.world.ctx().emplace<projv::GPUData>();
-    if (g_arguments.scenePath.empty()) {
-        scene = buildScene();
-    } else {
-        projv::core::info("Loading {}", g_arguments.scenePath);
-        scene = projv::utils::loadComposeFromDisk(g_arguments.scenePath);
-        mode.start.worldUnitsPerMetre = g_arguments.unitsPerMetre;
-        mode.start.position = findSpawn(scene);
-        projv::core::info("Starting at ({:.1f}, {:.1f}, {:.1f})", mode.start.position.x, mode.start.position.y,
-                          mode.start.position.z);
-    }
+    const bool arena = g_arguments.scenePath.empty();
+    const std::string path = arena ? std::string("arena/") : g_arguments.scenePath;
+    projv::core::info("Loading {}", path);
+    scene = projv::utils::loadComposeFromDisk(path);
+    if (scene.chunks.empty()) projv::core::warn("{} has no voxels: sculpting in the void", path);
+    mode.start.worldUnitsPerMetre = g_arguments.unitsPerMetre > 0.0f ? g_arguments.unitsPerMetre : arena ? 1.0f : 10.0f;
+    mode.start.position = findSpawn(scene);
+    projv::core::info("Starting at ({:.1f}, {:.1f}, {:.1f})", mode.start.position.x, mode.start.position.y,
+                      mode.start.position.z);
+    createSculptor(app, scene, mode.start);
     gpuData = projv::graphics::createTexturesForScene(scene);
 
     const projv::graphics::BasicRendererOptions look;
@@ -394,7 +720,8 @@ void startup(projv::Application& app) {
     camera.forward = projv::core::vec3(0.0f, -0.2f, -1.0f);
 }
 
-// Thumbstick locomotion: walk with the left stick, snap-turn with the right, A/X to reset.
+// Thumbstick locomotion: fly with the left stick (rise and sink with the left grip held), turn with the right's
+// x (its y is the brush's size: sculptSystem), A/X to go back to the start.
 void move(projv::Application& app) {
     auto& mode = app.world.ctx().get<Mode>();
     if (!mode.vr) return;
@@ -409,44 +736,29 @@ void move(projv::Application& app) {
         return;
     }
 
-    // Teleport: the right trigger puts your feet where the right controller's ray meets the scene.
-    if (!mode.teleportHeld && right.tracked && right.trigger > 0.8f) {
-        mode.teleportHeld = true;
-        const projv::core::vec3 aim = right.aimOrientation * projv::core::vec3(0.0f, 0.0f, -1.0f);
-        const projv::utils::VoxelPick hit = projv::utils::pickVoxel(app.world.ctx().get<projv::Scene>(), right.aimPosition, aim,
-                                                                    200.0f * rig.worldUnitsPerMetre);
-        if (hit.hit) {
-            // Keep where you stand within the play space: move the rig so the head lands over the hit.
-            projv::core::vec3 offset = headset.headPosition - rig.position;
-            offset.y = 0.0f;
-            const float voxel = app.world.ctx().get<projv::Scene>().chunks[hit.chunk].header.voxelScale;
-            rig.position = hit.worldPosition + projv::core::vec3(0.0f, voxel * 0.5f, 0.0f) - offset;
-            projv::xr::vibrate(app, projv::xr::HandSide::Right, 0.5f, 0.05f);
-        }
-    } else if (right.trigger < 0.5f) {
-        mode.teleportHeld = false;
-    }
-
-    // Fly: the left stick moves along the floor, the way you are looking (its +y forward); clicked, three
-    // times as fast. The right stick turns you (x) and lifts you (y).
+    // Fly: the left stick moves along the floor, the way you are looking (its +y forward), 3 m/s; clicked, three
+    // times as fast. With the left grip held its y rises and sinks instead.
     const float dt = float(app.time().delta);
     const float metres = rig.worldUnitsPerMetre;
-    projv::core::vec3 forward = headset.headOrientation * projv::core::vec3(0.0f, 0.0f, -1.0f);
-    forward.y = 0.0f;
-    if (glm::dot(forward, forward) > 1e-6f) {
-        forward = glm::normalize(forward);
-        const projv::core::vec3 sideways(-forward.z, 0.0f, forward.x);
-        const float speed = 30.0f * metres * (left.thumbstickClick ? 3.0f : 1.0f);   // 30 m/s
-        rig.position += (forward * left.thumbstick.y + sideways * left.thumbstick.x) * speed * dt;
+    const float speed = 3.0f * metres * (left.thumbstickClick ? 3.0f : 1.0f);
+    if (left.squeeze > 0.5f) {
+        rig.position.y += left.thumbstick.y * speed * dt;
+    } else {
+        vec3 forward = headset.headOrientation * vec3(0.0f, 0.0f, -1.0f);
+        forward.y = 0.0f;
+        if (glm::dot(forward, forward) > 1e-6f) {
+            forward = glm::normalize(forward);
+            const vec3 sideways(-forward.z, 0.0f, forward.x);
+            rig.position += (forward * left.thumbstick.y + sideways * left.thumbstick.x) * speed * dt;
+        }
     }
-    rig.position.y += right.thumbstick.y * 15.0f * metres * dt;   // 15 m/s up or down
 
     // Smooth turn about the head, not the play space's centre, so the view turns in place.
-    const float x = std::abs(right.thumbstick.x) > 0.15f ? right.thumbstick.x : 0.0f;   // a dead zone
+    const float x = std::abs(right.thumbstick.x) > 0.3f ? right.thumbstick.x : 0.0f;   // a dead zone
     if (x != 0.0f) {
         const float step = -x * glm::radians(90.0f) * dt;   // 90 degrees a second at full tilt
-        const projv::core::quat turn = glm::angleAxis(step, projv::core::vec3(0.0f, 1.0f, 0.0f));
-        const projv::core::vec3 head = headset.headPosition;
+        const quat turn = glm::angleAxis(step, vec3(0.0f, 1.0f, 0.0f));
+        const vec3 head = headset.headPosition;
         rig.position = head + turn * (rig.position - head);
         rig.yaw += step;
     }
@@ -533,9 +845,14 @@ int main(int argc, char** argv) {
     }
     projv::Application app;
     app.addSystem(projv::Stage::Startup, "startup", startup);
+    if (const char* v = std::getenv("VR_SELFTEST"); v && v[0] == '1') {
+        app.world.ctx().emplace<SelfTest>();
+        app.addSystem(projv::Stage::Update, "selftest", selfTestSystem, {.before = "sculpt"});
+    }
     app.addSystem(projv::Stage::Update, "move", move);
+    app.addSystem(projv::Stage::Update, "sculpt", sculptSystem);
     app.addSystem(projv::Stage::Update, "frame stats", frameStats);
     app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
-    return 0;
+    return g_exitCode;
 }

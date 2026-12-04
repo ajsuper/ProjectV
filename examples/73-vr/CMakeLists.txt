@@ -13,3 +13,11 @@ add_custom_command(TARGET vr POST_BUILD
     COMMENT "Staging film for vr"
     VERBATIM
 )
+
+# The sandbox's arena, where the sculptor starts: its compose.json and voxels (its entities are the sandbox's own,
+# and not read here).
+add_custom_command(TARGET vr POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/../16-sandbox/scene" "${CMAKE_BINARY_DIR}/examples/vr/arena"
+    COMMENT "Staging the sandbox's arena for vr"
+    VERBATIM
+)

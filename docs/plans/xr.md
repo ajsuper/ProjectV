@@ -181,6 +181,82 @@ grid) lit through walls. Asked for: a flood fill that respects walls, and the le
 
 Later: porting the remaining renderers' cameras.
 
+## Sculpt (S2..S7) -- S2..S5 built (2026-12-03); S6, S7 next; then `xr` merges into `main`
+
+Asked for: "a sculpt program, where there is a voxel brush in one hand, a voxel eraser in the other, and some
+basic menus for changing brush colour and size"; in the sandbox's arena; the controllers drawn as voxels; and,
+before the merge, docs, Windows CI, a self-test and install rules.
+
+### Decisions
+
+1. **73-vr becomes the sculpt program.** The diorama goes; the arena (`16-sandbox/scene`, staged beside the binary)
+   is where it starts. A compose folder on the command line still loads instead (a Teardown map to sculpt in).
+   Flat, without a headset, it still opens from a fixed camera, as now.
+2. **The sculpture is its own component**, an empty loose chunk at 2.5 cm voxels (40 to the metre; the arena's are
+   1 m) placed in the arena's middle; an edit past its cube turns it into a grid (`updateScene` already does). The
+   arena is `locked` and is neither painted on nor erased: the eraser cannot dig the floor out from under you.
+3. **Edits through the edit queue**: `queueVoxelAdd` / `queueVoxelRemove`, `updateScene`, `flushSceneUpdates` --
+   the engine's path, so palette interning, grid growth and the tile tables are its. A stroke is a sphere stamped
+   at the tool's tip each frame, and along the segment from last frame's tip (spaced at a third of the radius) so a
+   fast hand leaves a line, not dots. Only voxels whose state changes are queued.
+4. **Right hand brush, left hand eraser, both on the trigger.** Each tool's tip is a fixed distance out along the
+   controller's aim (8 cm): you see what you touch. Each has its own radius, 1 to 32 voxels (2.5 to 80 cm).
+5. **Voxel hands**: each controller is a small loose chunk -- a handle, and at the tip a sphere of the tool's
+   radius, the brush's in its colour, the eraser's as a hollow lattice -- moved every frame with
+   `updateChunkHeader` (no blob traffic). A size or colour change rebuilds that chunk only. Hands are skipped by
+   picking and are not part of the sculpture.
+6. **The menu is voxels too**, a panel over the left hand, opened with Y: a 4x4 grid of colour swatches, a row of
+   sizes, Undo, and Clear. The right hand's aim ray (a thin line of voxels to what it points at) picks with the
+   trigger, which does not paint while the menu is open. Voxels, not RmlUi: every renderer and both eyes already
+   draw them, with no texture in the world to add to the renderers.
+7. **Undo**: each stroke keeps the voxels it changed and what they were (B undoes, the menu's Undo too), 32
+   strokes deep.
+8. **Locomotion keeps the sticks and loses the trigger**: left stick flies (as now), right stick x turns; right
+   stick y is the brush's size, and the left stick, pushed while the left grip is held, rises and sinks. Teleport
+   goes (the trigger is the brush). A / X back to the start, as now.
+9. **A self-test with no headset** (`VR_SELFTEST=1` with `PROJV_XR_SIMULATE=1`): scripted hands (`xr::Headset`'s
+   hands written by the test before Update) draw a stroke, erase half of it, open the menu, pick a colour and a
+   size, undo; each step checked against the sculpture's voxel count and colours; the exit status says. The stroke
+   rasterisation (sphere, segment, changed-only) is a header the unit suite tests on its own.
+10. **Windows**: `PROJV_XR` off must change nothing there (CI's existing jobs); with it on, the module builds with
+    MSVC (Vulkan SDK in CI, a second job), nothing run. **Install rules**: `projv_xr` exported with the library,
+    the config package finding OpenXR and Vulkan when the module was built in.
+
+### Milestones
+
+| | What | Checked by |
+|---|---|---|
+| S2 | Arena, the sculpture component, brush and eraser strokes (no hands drawn yet) | unit tests (stroke rasterisation); simulated run |
+| S3 | Voxel hands and the aim ray | simulated capture; headset |
+| S4 | The menu: colours, sizes, undo, clear; stick shortcuts | self-test |
+| S5 | `VR_SELFTEST` | `PROJV_XR_SIMULATE=1 VR_SELFTEST=1 ./vr` |
+| S6 | Docs: `reference/xr.md`, `examples/README.md`, the build page's `xr` preset, `pickVoxel` in known-latent-issues | `ctest -R docs` |
+| S7 | Install rules; Windows (MSVC job with `PROJV_XR`) | `cmake --install`, CI |
+
+Then `xr` merges into `main` (it is on `main`'s tip now).
+
+### As built (S2..S5)
+
+- `examples/73-vr/sculpt.h`: the sculpture (`Sculpture`: stamp, segment, strokes, undo, clear), the menu's layout,
+  hit test and voxels, the tools' and handles' voxels, and `diff` -- pure CPU, `tests/unit/test_vr_sculpt.cpp` (eight
+  cases, one through the edit queue on a sculpture that outgrows its chunk toward negative coordinates).
+- The example: `Sculptor` in `world.ctx()`, "sculpt" in Update. Every model (each hand's handle and tool, the menu,
+  the pointer) is a component of its own, its voxels changed by `diff` and placed by `setComponentTransform` every
+  frame; hidden is empty, not moved away.
+- Changed from the decisions: a tool is **three rings** (64 voxels across, scaled), not a dotted shell -- at 30 cm a
+  shell's dots were 4 cm cubes in front of the eyes; the eraser's size is the menu's only (no stick of its own); flying
+  is 3 m/s, not 30 (a sculptor's scale, not a map's).
+- `VR_SELFTEST=1` (with `PROJV_XR_SIMULATE=1`): 20 checks, exit status 0 when all pass, with basic and film-fast.
+  `PROJV_XR_CAPTURE=<dir>` saves both eyes with the menu open (`VR_SELFTEST_CAPTURE_LATE=1`: after the second stroke).
+- Measured (RTX 3070, simulated headset, film-fast, 60% eyes): a frame 8.3 ms average, 8.8 worst, while a 30 cm
+  brush strokes -- the edits and their upload fit; the open question below is answered.
+
+### Open (sculpt)
+
+- Save and load a sculpture (compose.json beside the binary)? Not asked for; small to add after S4.
+- ~~Does each frame's `flushSceneUpdates` during a stroke fit 72 Hz with film-fast?~~ Yes (as built, above).
+- To be judged in the headset: the panel's place over the left grip, the tip's 8 cm, the sizes, how strokes feel.
+
 ## Open questions
 
 - Is the window worth a present at all in the headset, or should it be a key away?
