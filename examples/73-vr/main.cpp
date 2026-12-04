@@ -1,7 +1,8 @@
 // ProjectV VR: a voxel sculptor
 //
 // Sculpt in a headset: a voxel brush in the right hand, an eraser in the left, and a menu of colours and
-// sizes over the left hand. It starts in the sandbox's arena (16-sandbox/scene, staged here as arena/), drawn
+// sizes over the left hand. A small floating island waits in front of you, generated (terrain.h) in the
+// sculpture's own voxels, to carve and paint. It starts in the sandbox's arena (16-sandbox/scene, staged here as arena/), drawn
 // for each eye through OpenXR (xr/xr.h). Connect the headset first (WiVRn: `quest-vr`). Plan: docs/plans/xr.md.
 //
 // What it shows:
@@ -41,12 +42,14 @@
 //   --film-internal <f>        film's lighting (its G-buffer) as a fraction of each eye's image (default 0.5, film's
 //                              own); the image itself stays at --scale
 //   --units-per-metre <f>      for a scene at another scale (the arena: 1; a folder: 10)
+//   --empty                    no island: start from nothing
 //   Close the window, or quit from the headset's menu, to exit
 //
 // Testing without a headset: PROJV_XR_SIMULATE=1 VR_SELFTEST=1 ./vr --renderer basic -- scripted hands paint, erase,
 // use the menu and undo, each step checked; the exit status says whether all passed.
 
 #include <algorithm>
+#include <chrono>
 #include <csignal>
 #include <cmath>
 #include <cstdio>
@@ -78,6 +81,7 @@
 
 #include "film.h"   // examples/shared: the gallery's film renderer's uniforms
 #include "sculpt.h"
+#include "terrain.h"
 
 namespace {
 
@@ -97,6 +101,7 @@ struct Arguments {
     float filmInternal = 0.5f;          // film's G-buffer, of each eye's image (its own ratio: its reconstruction and
                                         // TAA are built for 2x; 0.25 under a headset was soft and unstable)
     float unitsPerMetre = 0.0f;         // 0: the arena's 1 (it is in metres), a folder's 10 (Teardown's maps)
+    bool island = true;                 // the starting island (--empty: none; the self-test starts empty)
 };
 Arguments g_arguments;
 
@@ -194,6 +199,9 @@ constexpr float HANDLE_VOXEL  = 0.005f;   // the handle, HANDLE of these (8 cm):
 constexpr float PANEL_VOXEL   = 0.006f;   // the menu, PANEL of these (38 cm)
 constexpr float POINTER_VOXEL = 0.008f;   // the pointer, up to POINTER - 1 of these (50 cm)
 constexpr int   POINTER       = 64;
+// The starting island (terrain.h), in sculpture voxels: its rim this high above the floor, its near coast this far ahead.
+constexpr int   ISLAND_RIM_HEIGHT = 85;
+constexpr int   ISLAND_REACH      = 25;
 
 // A component that follows something -- a hand, the menu -- and the voxels it shows, rebuilt by the ones that change.
 struct Model {
@@ -250,6 +258,18 @@ void createSculptor(projv::Application& app, projv::Scene& scene, const projv::x
     // A 64-voxel chunk (64 cm) that the edit queue turns into a grid of them as the sculpture grows past it, either way.
     s.component = projv::utils::addComponent(scene, projv::ComponentKind::Chunk, "sculpture", projv::INVALID_COMPONENT_HANDLE, 64, s.voxel);
     projv::utils::setComponentTransform(scene, s.component, s.origin, quat(1.0f, 0.0f, 0.0f, 0.0f), 1.0f);
+    if (g_arguments.island) {
+        // The island ahead of where you stand (-z), its rim at your waist, its near coast within reach.
+        const auto started = std::chrono::steady_clock::now();
+        const sculpt::IslandShape shape;
+        const sculpt::ivec3 place(0, ISLAND_RIM_HEIGHT - shape.rim, -(shape.radius + ISLAND_REACH));
+        VoxelMap piece;
+        for (const auto& [v, colour] : sculpt::islandVoxels(shape)) piece.emplace(v + place, colour);
+        queueChanges(scene, s.component, s.sculpture.load(piece));
+        projv::utils::updateScene(scene);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        projv::core::info("The island: {} voxels in {:.0f} ms", s.sculpture.size(), ms);
+    }
     const char* handleNames[2] = {"left handle", "right handle"};
     const char* toolNames[2] = {"eraser", "brush"};
     for (int i = 0; i < 2; ++i) {
@@ -827,6 +847,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--no-stereo") g_arguments.stereo = false;
+        else if (arg == "--empty") g_arguments.island = false;
         else if (arg == "--foveation" && i + 1 < argc) g_arguments.foveation = std::strtof(argv[++i], nullptr);
         else if (arg == "--sharpen" && i + 1 < argc) g_arguments.sharpen = std::strtof(argv[++i], nullptr);
         else if (arg == "--film-internal" && i + 1 < argc) g_arguments.filmInternal = std::strtof(argv[++i], nullptr);
@@ -847,6 +868,7 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Startup, "startup", startup);
     if (const char* v = std::getenv("VR_SELFTEST"); v && v[0] == '1') {
         app.world.ctx().emplace<SelfTest>();
+        g_arguments.island = false;   // its checks count the sculpture's voxels from nothing
         app.addSystem(projv::Stage::Update, "selftest", selfTestSystem, {.before = "sculpt"});
     }
     app.addSystem(projv::Stage::Update, "move", move);

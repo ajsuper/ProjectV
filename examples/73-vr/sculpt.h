@@ -146,6 +146,25 @@ public:
         return out;
     }
 
+    /**
+     * Sets these voxels as a starting piece (0 erases): not part of any stroke and not an undo step -- undo cannot
+     * take the piece away, though Clear can (and its undo puts it back). In a fixed order, as clear's.
+     */
+    std::vector<Change> load(const std::unordered_map<ivec3, uint32_t, VoxelHash>& piece) {
+        endStroke();
+        std::vector<Change> out;
+        out.reserve(piece.size());
+        for (const auto& [v, colour] : piece) {
+            const uint32_t before = at(v);
+            if (before != colour) out.push_back({v, before, colour});
+        }
+        std::sort(out.begin(), out.end(), [](const Change& a, const Change& b) {
+            return std::tie(a.voxel.x, a.voxel.y, a.voxel.z) < std::tie(b.voxel.x, b.voxel.y, b.voxel.z);
+        });
+        for (const Change& c : out) set(c.voxel, c.after);
+        return out;
+    }
+
 private:
     void set(const ivec3& v, uint32_t colour) {
         if (colour) voxels_[v] = colour;

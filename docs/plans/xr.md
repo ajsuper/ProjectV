@@ -239,7 +239,7 @@ Then `xr` merges into `main` (it is on `main`'s tip now).
 ### As built (S2..S5)
 
 - `examples/73-vr/sculpt.h`: the sculpture (`Sculpture`: stamp, segment, strokes, undo, clear), the menu's layout,
-  hit test and voxels, the tools' and handles' voxels, and `diff` -- pure CPU, `tests/unit/test_vr_sculpt.cpp` (nine
+  hit test and voxels, the tools' and handles' voxels, and `diff` -- pure CPU, `tests/unit/test_vr_sculpt.cpp` (eleven
   cases, one through the edit queue on a sculpture that outgrows its chunk toward negative coordinates).
 - The example: `Sculptor` in `world.ctx()`, "sculpt" in Update. Every model (each hand's handle and tool, the menu,
   the pointer) is a component of its own, its voxels changed by `diff` and placed by `setComponentTransform` every
@@ -261,6 +261,12 @@ Then `xr` merges into `main` (it is on `main`'s tip now).
   so an edge's other side came through, a few centimetres to the side of a near object, and the eyes kept it
   alive by taking it from each other. It now checks every G-buffer texel under the kernel, and this eye's own 2x2
   round the pixel; a capture matches `--no-stereo` at the edges, the frame's cost unchanged.
+- **A starting island** (asked for after: "a small map ... in the editing voxels ... full voxel volume"): `terrain.h`
+  generates a floating island 2.4 m across in the sculpture's own voxels, solid through -- grass hills with a sand
+  coast, rock on the steep, a pond, nine trees; dirt, then stone to a rough underside 70 cm deep. 1.73 million voxels,
+  made and queued in 1.2 s at start; ahead of the spawn, its rim at 85 cm. `Sculpture::load` sets it outside any
+  stroke: undo cannot take it, Clear can (and undoing Clear brings it back). `--empty` starts without it; so does the
+  self-test, whose checks count from nothing. 72 Hz in the headset with it.
 
 ### Open (sculpt)
 

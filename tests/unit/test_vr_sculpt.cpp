@@ -1,4 +1,5 @@
-// The VR sculptor's model (examples/73-vr/sculpt.h): strokes, undo, the menu's layout -- and its
+// The VR sculptor's model (examples/73-vr/sculpt.h): strokes, undo, the menu's layout, the starting island
+// (terrain.h) -- and its
 // edits through the engine's edit queue, on a sculpture that grows past its first chunk both ways.
 #include <doctest/doctest.h>
 
@@ -7,6 +8,7 @@
 #include <tuple>
 
 #include "sculpt.h"
+#include "terrain.h"
 #include "utils/editing.h"
 #include "utils/scene_query.h"
 
@@ -168,4 +170,50 @@ TEST_CASE("vr sculpt: strokes through the engine's edit queue, growing the sculp
     apply(s.undo());
     CHECK(projv::utils::getComponentVoxelCount(scene, h) == s.size());
     CHECK(s.size() > 0);
+}
+
+TEST_CASE("vr sculpt: the island is the same every time, solid through, with a small palette") {
+    const sculpt::IslandShape shape;
+    const auto island = sculpt::islandVoxels(shape);
+    CHECK(island == sculpt::islandVoxels(shape));
+    CHECK(island.size() > 500000);
+    CHECK(island.size() < 4000000);   // what a sculpture can hold and the edit queue take at start
+
+    std::set<uint32_t> colours;
+    size_t empty = 0, outside = 0;
+    for (const auto& [v, colour] : island) {
+        empty += colour == 0u;
+        colours.insert(colour);
+        outside += std::abs(v.x) > shape.radius || std::abs(v.z) > shape.radius;
+    }
+    CHECK(empty == 0);
+    CHECK(outside == 0);
+    CHECK(colours.size() <= 16);   // a component's palette holds 255; the menu's 16 share it
+
+    // Solid: under the centre column's top, every voxel down to its underside is filled.
+    int topY = -1000, bottomY = 1000;
+    for (int y = -200; y <= 200; ++y)
+        if (island.count(ivec3(0, y, 0))) topY = std::max(topY, y), bottomY = std::min(bottomY, y);
+    REQUIRE(topY > bottomY);
+    for (int y = bottomY; y <= topY; ++y) CHECK(island.count(ivec3(0, y, 0)) == 1);
+    CHECK(topY - bottomY > shape.depth / 2);
+    const sculpt::IslandColours named;
+    bool water = false;
+    for (const auto& [v, colour] : island) water = water || colour == named.water;
+    CHECK(water);   // the pond
+}
+
+TEST_CASE("vr sculpt: a loaded piece is no undo step, but Clear takes it and undo puts it back") {
+    sculpt::Sculpture s;
+    std::unordered_map<ivec3, uint32_t, sculpt::VoxelHash> piece;
+    for (int x = 0; x < 10; ++x) piece[ivec3(x, 0, 0)] = sculpt::paletteColour(3);
+    CHECK(s.load(piece).size() == 10);
+    CHECK(s.undoSteps() == 0);
+    CHECK(s.undo().empty());
+    CHECK(s.size() == 10);
+    CHECK(s.load(piece).empty());   // nothing changes the second time
+    s.clear();
+    CHECK(s.size() == 0);
+    s.undo();
+    CHECK(s.voxels() == piece);
 }
