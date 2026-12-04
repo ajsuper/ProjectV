@@ -159,8 +159,9 @@ Plan: [world-loading](../plans/world-loading.md). The entity side: [`runtime/loa
 
 | Name | What |
 |---|---|
-| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse`, `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock` |
-| `SceneLoader` | Drives it: `open`, `setRule`, `setViewers`, `update(scene)`, `settle`, `stats` |
+| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse`, `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock`; `voxelBytesAt(id, lod)` (resident, or from the block table) |
+| `SceneLoader` | Drives it: `open`, `setRule`, `setViewers`, `update(scene)`, `settle`, `stats`; `lod(id)` the level given, `ruleLod(id)` the rule's |
+| `LoaderConfig::detailBudgetBytes`, `budgetHigh`, `budgetLow`; `SceneLoader::setDetailBudget` | The detail budget: past 90% of it the farthest Kept blocks go a level coarser at a time to under 80%, and come back nearest first when there is room. Active blocks never coarsen. `LoaderStats::plannedBytes`, `budgetCoarsened` |
 | `LoadPolicy`, `loadEverything()`, `loadNear(active, kept, margin)`, `loadInside(box, presence)` | Ready-made rules; or write a `LoadRule` |
 | `loadByDistance(bands, margin)`, `DetailBand{radius, lod, presence}` | Detail by distance: full near, 4x coarser per axis per level farther out, a margin on each band edge |
 | `Presence`, `LoadDecision{presence, lod}` | `Absent`, `Kept`, `Active`; a rule returns a `LoadDecision` (implicit from a `Presence`). `lod > 0` is drawn only: no body, edits dropped, not saved; Active is always lod 0 |

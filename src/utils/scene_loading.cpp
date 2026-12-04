@@ -303,6 +303,22 @@ namespace projv::utils {
         return uint8_t(clampRenderLOD(std::max(sources_[id].resolution, 1u), lod));
     }
 
+    size_t SceneBlocks::voxelBytesAt(const Scene& scene, BlockId id, uint8_t lod) const {
+        if (id >= blocks_.size()) return 0;
+        lod = clampLod(id, lod);
+        const Block& b = blocks_[id];
+        const ChunkHandle resident = lod == 0 ? b.chunk : (b.coarse != INVALID_CHUNK_HANDLE && b.coarseLod == lod ? b.coarse : INVALID_CHUNK_HANDLE);
+        if (resident != INVALID_CHUNK_HANDLE && resident < scene.chunks.size()) {
+            const int32_t pool = scene.chunks[resident].geometryPoolIndex;
+            if (pool >= 0 && size_t(pool) < scene.geometryPool.size()) return blobBytes(scene.geometryPool[size_t(pool)]);
+        }
+        const BlockEntry& e = sources_[id].entry;
+        const size_t full = size_t(e.geometryLength) * 4 + e.materialLength + size_t(e.envelopeLength) * 4 + e.envelopeMotionLength;
+        if (lod == 0) return full;
+        if (lod <= e.levelCount) return size_t(e.levels[lod - 1].tableLength) * 4 + e.levels[lod - 1].materialLength;
+        return std::max<size_t>(full >> (4 * lod), 64);   // before v5: a surface's share, 1/16 a level
+    }
+
     bool SceneBlocks::needsCoarseRead(const Scene& scene, BlockId id, uint8_t lod) const {
         if (id >= blocks_.size() || !alive(scene, id)) return false;
         lod = clampLod(id, lod);
@@ -759,6 +775,8 @@ namespace projv::utils {
         size_t n = blocks_.size();
         want_.assign(n, Presence::Absent);
         wantLod_.assign(n, 0);
+        targetLod_.assign(n, 0);
+        plannedBytes_ = 0;
         readingLod_.assign(n, 0);
         reading_.assign(n, 0);
         readSerial_.assign(n, 0);
@@ -854,6 +872,76 @@ namespace projv::utils {
         ruleCalls_++;
     }
 
+    void SceneLoader::rebalance(const Scene& scene) {
+        const size_t n = blocks_.size();
+        std::vector<BlockId> kept;
+        uint64_t planned = 0;
+        for (BlockId id = 0; id < n; id++) {
+            if (want_[id] == Presence::Absent) { targetLod_[id] = 0; continue; }
+            if (want_[id] == Presence::Active || config_.detailBudgetBytes == 0) targetLod_[id] = wantLod_[id];
+            // A block the budget made coarser stays so until a refine pass gives it back; never finer
+            // than the rule asks.
+            else targetLod_[id] = std::max(targetLod_[id], wantLod_[id]);
+            planned += blocks_.voxelBytesAt(scene, id, targetLod_[id]);
+            if (want_[id] == Presence::Kept) kept.push_back(id);
+        }
+        plannedBytes_ = planned;
+        if (config_.detailBudgetBytes == 0 || kept.empty()) return;
+
+        const double budget = double(config_.detailBudgetBytes);
+        const uint64_t high = uint64_t(budget * config_.budgetHigh), low = uint64_t(budget * config_.budgetLow);
+        const bool over = planned > high;
+        bool coarsened = false;
+        for (BlockId id : kept) coarsened |= targetLod_[id] > wantLod_[id];
+        if (!over && (planned >= low || !coarsened)) return;
+
+        // Distance to the nearest viewer; ties by id, so the order never depends on anything else.
+        std::vector<std::pair<float, BlockId>> order;
+        order.reserve(kept.size());
+        for (BlockId id : kept) {
+            if (!over && targetLod_[id] == wantLod_[id]) continue;
+            float d = std::numeric_limits<float>::max();
+            for (const Viewer& v : viewers_) d = std::min(d, distanceToBox(bounds_[id], v.position));
+            order.push_back({d, id});
+        }
+        if (over) {
+            // Farthest first, one level a pass, until under the low mark or nothing can go coarser.
+            std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+                return a.first != b.first ? a.first > b.first : a.second < b.second;
+            });
+            for (bool progress = true; progress && planned > low;) {
+                progress = false;
+                for (auto [d, id] : order) {
+                    if (planned <= low) break;
+                    const uint8_t from = targetLod_[id], to = blocks_.clampLod(id, uint8_t(from + 1));
+                    if (to == from) continue;
+                    const uint64_t a = blocks_.voxelBytesAt(scene, id, from), b = blocks_.voxelBytesAt(scene, id, to);
+                    planned = planned - a + b;
+                    targetLod_[id] = to;
+                    progress = true;
+                }
+            }
+        } else {
+            // Nearest first, one level a pass, while it stays under the low mark.
+            std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
+                return a.first != b.first ? a.first < b.first : a.second < b.second;
+            });
+            for (bool progress = true; progress;) {
+                progress = false;
+                for (auto [d, id] : order) {
+                    const uint8_t from = targetLod_[id];
+                    if (from <= wantLod_[id]) continue;
+                    const uint64_t a = blocks_.voxelBytesAt(scene, id, from), b = blocks_.voxelBytesAt(scene, id, uint8_t(from - 1));
+                    if (planned - a + b > low) continue;
+                    planned = planned - a + b;
+                    targetLod_[id] = uint8_t(from - 1);
+                    progress = true;
+                }
+            }
+        }
+        plannedBytes_ = planned;
+    }
+
     void SceneLoader::update(Scene& scene) {
         updateCount_++;
         const size_t before = blocks_.size();
@@ -866,6 +954,7 @@ namespace projv::utils {
             size_t n = blocks_.size();
             want_.resize(n, Presence::Active);
             wantLod_.resize(n, 0);
+            targetLod_.resize(n, 0);
             readingLod_.resize(n, 0);
             reading_.resize(n, 0);
             readSerial_.resize(n, 0);
@@ -918,6 +1007,7 @@ namespace projv::utils {
             for (size_t k = 0; k < slice && n > 0; k++, sliceCursor_++) evaluate(scene, BlockId(sliceCursor_ % n));
         }
         fullPass_ = false;
+        rebalance(scene);
 
         // 3. What to unload and what to load: a block is wanted at a level, and drawn at one (0, a coarse
         //    level, or not at all). A read for a level no longer wanted is dropped when it lands.
@@ -925,14 +1015,14 @@ namespace projv::utils {
         std::vector<BlockId> unload, load;
         for (BlockId id = 0; id < n; id++) {
             bool wanted = want_[id] != Presence::Absent;
-            if (reading_[id] && (!wanted || readingLod_[id] != wantLod_[id])) {
+            if (reading_[id] && (!wanted || readingLod_[id] != targetLod_[id])) {
                 reading_[id] = 0;
                 readSerial_[id]++;   // its read lands and is dropped
             }
             const uint8_t have = blocks_.loadedLod(id);
             if (!wanted) {
                 if (have != SceneBlocks::NOT_LOADED) unload.push_back(id);
-            } else if (have != wantLod_[id] && !reading_[id] && !failed_[id]) {
+            } else if (have != targetLod_[id] && !reading_[id] && !failed_[id]) {
                 load.push_back(id);
             } else if (have == 0 && blocks_.coarseChunk(id) != INVALID_CHUNK_HANDLE) {
                 blocks_.unloadCoarse(scene, id);   // full detail is in: the coarse copy goes
@@ -960,7 +1050,7 @@ namespace projv::utils {
             for (Worker::Result& r : results) {
                 if (r.id >= n || r.serial != readSerial_[r.id]) continue;
                 reading_[r.id] = 0;
-                if (want_[r.id] == Presence::Absent || wantLod_[r.id] != r.lod || blocks_.loadedLod(r.id) == r.lod) continue;
+                if (want_[r.id] == Presence::Absent || targetLod_[r.id] != r.lod || blocks_.loadedLod(r.id) == r.lod) continue;
                 if (made >= config_.maxLoadsPerUpdate) {
                     // Over budget this update: back in the queue.
                     std::lock_guard lock(worker_->mutex);
@@ -993,7 +1083,7 @@ namespace projv::utils {
         }
         for (BlockId id : load) {
             if (made >= config_.maxLoadsPerUpdate) break;
-            const uint8_t lod = wantLod_[id];
+            const uint8_t lod = targetLod_[id];
             if (!blocks_.needsCoarseRead(scene, id, lod) || !worker_) {
                 const bool ok = lod > 0 ? blocks_.loadAt(scene, id, lod) : blocks_.load(scene, id);
                 if (ok) installed(id, lod);
@@ -1018,7 +1108,7 @@ namespace projv::utils {
             for (BlockId id = 0; id < blocks_.size() && !busy; id++) {
                 const bool wanted = want_[id] != Presence::Absent;
                 const uint8_t have = blocks_.loadedLod(id);
-                busy = reading_[id] || (wanted ? have != wantLod_[id] && !failed_[id] : have != SceneBlocks::NOT_LOADED);
+                busy = reading_[id] || (wanted ? have != targetLod_[id] && !failed_[id] : have != SceneBlocks::NOT_LOADED);
             }
             if (!busy) return;
             if (worker_) {
@@ -1038,10 +1128,12 @@ namespace projv::utils {
             s.coarse += !blocks_.loaded(id) && blocks_.coarseChunk(id) != INVALID_CHUNK_HANDLE;
             s.wanted += want_[id] != Presence::Absent;
             s.pendingReads += reading_[id];
+            s.budgetCoarsened += want_[id] != Presence::Absent && targetLod_[id] > wantLod_[id];
         }
         s.kept = blocks_.keptBlocks();
         s.spilled = blocks_.spilledBlocks();
         s.ruleCalls = ruleCalls_;
+        s.plannedBytes = plannedBytes_;
         return s;
     }
 

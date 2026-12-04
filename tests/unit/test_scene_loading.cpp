@@ -798,3 +798,94 @@ TEST_CASE("loader: coarse reads on the worker give what reads in update give") {
     }
     CHECK(threaded.stats().coarse > 0);
 }
+
+namespace {
+    // A floor of 4x1x4 blocks of 64^3, four voxels thick, of noisy palette slots (a palette holds 256
+    // colours, so they are given as slots): a material byte a voxel, and two coarser levels.
+    void writeColouredFloor(const std::filesystem::path& folder) {
+        projv::Scene scene;
+        ComponentHandle floor = utils::addComponent(scene, projv::ComponentKind::Chunk, "floor", INVALID_COMPONENT_HANDLE, 64, 0.25f);
+        std::vector<projv::PendingVoxelOp> ops;
+        for (int z = 0; z < 256; z++)
+            for (int y = 0; y < 4; y++)
+                for (int x = 0; x < 256; x++) {
+                    uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z) * 83492791u;
+                    h ^= h >> 13;
+                    h *= 0x5bd1e995u;
+                    ops.push_back({true, ivec3(x, y, z), 0u, uint8_t(1 + (h ^ (h >> 15)) % 200)});
+                }
+        utils::queueVoxelAdd(scene, floor, ops);
+        utils::updateScene(scene);
+        REQUIRE(scene.grids[size_t(scene.components[floor].gridIndex)].dims == ivec3(4, 1, 4));
+        REQUIRE(utils::saveComposeToDisk(scene, INVALID_COMPONENT_HANDLE, folder.string()));
+    }
+}
+
+TEST_CASE("loader: past the detail budget far blocks coarsen first, never Active ones, and refine when the viewer leaves") {
+    TempDir dir("loader_budget");
+    writeColouredFloor(dir.path);
+    utils::LoaderConfig config = unthreaded();
+    config.viewerMoveRecheck = 0.1f;
+    utils::SceneLoader loader(config);
+    projv::Scene scene;
+    REQUIRE(loader.open(scene, dir.path.string()));
+    const utils::DetailBand bands[] = {{10.0f, 0, utils::Presence::Active}, {40.0f, 0}};
+    loader.setRule(utils::loadByDistance(bands));
+    const vec3 corner(1.0f, 0.5f, 1.0f);
+    loader.setViewers({{corner}});
+
+    // No budget: everything within 40 m at full detail.
+    loader.settle(scene);
+    const utils::SceneBlocks& blocks = loader.blocks();
+    const uint64_t full = loader.stats().plannedBytes;
+    CHECK(loader.stats().budgetCoarsened == 0);
+    CHECK(full == utils::residentVoxelBytes(scene));   // the estimate is what is resident
+    size_t wanted = loader.stats().wanted;
+    REQUIRE(wanted > 6);
+
+    // Half of that: under the high mark, by coarsening the farthest Kept blocks first.
+    const uint64_t budget = full / 2;
+    loader.setDetailBudget(budget);
+    loader.settle(scene);
+    const utils::LoaderStats s = loader.stats();
+    INFO("full " << full << " budget " << budget << " planned " << s.plannedBytes << " resident " << utils::residentVoxelBytes(scene));
+    CHECK(s.plannedBytes <= uint64_t(budget * 0.8));
+    CHECK(utils::residentVoxelBytes(scene) <= uint64_t(budget * 0.9));
+    CHECK(s.budgetCoarsened > 0);
+    CHECK(s.wanted == wanted);   // coarser, not dropped
+    float finestCoarse = 1e9f, farthestFull = 0.0f;
+    for (utils::BlockId id = 0; id < blocks.size(); id++) {
+        if (loader.presence(id) == utils::Presence::Absent) continue;
+        const float d = utils::distanceToBox(blocks.bounds(scene, id), corner);
+        INFO("block " << id << " at " << d << " m, lod " << int(blocks.loadedLod(id)));
+        CHECK(blocks.loadedLod(id) == loader.lod(id));
+        if (loader.presence(id) == utils::Presence::Active) CHECK(blocks.loadedLod(id) == 0);
+        else if (blocks.loadedLod(id) == 0) farthestFull = std::max(farthestFull, d);
+        else finestCoarse = std::min(finestCoarse, d);
+    }
+    CHECK(farthestFull <= finestCoarse);   // far first
+
+    // Settled: more updates change nothing.
+    std::vector<uint8_t> before;
+    for (utils::BlockId id = 0; id < blocks.size(); id++) before.push_back(blocks.loadedLod(id));
+    for (int i = 0; i < 40; i++) loader.update(scene);
+    for (utils::BlockId id = 0; id < blocks.size(); id++) CHECK(blocks.loadedLod(id) == before[id]);
+
+    // The viewer leaves along -x: two blocks are wanted, and they fit -- back to full detail.
+    loader.setViewers({{vec3(-38.0f, 0.5f, 8.0f)}});
+    loader.settle(scene);
+    CHECK(loader.stats().wanted == 2);
+    CHECK(loader.stats().budgetCoarsened == 0);
+    for (utils::BlockId id = 0; id < blocks.size(); id++)
+        if (loader.presence(id) != utils::Presence::Absent) CHECK(blocks.loadedLod(id) == 0);
+
+    // A budget smaller than the Active blocks alone: the Kept ones go as coarse as they can, the
+    // Active ones stay.
+    loader.setViewers({{corner}});
+    loader.setDetailBudget(1);
+    loader.settle(scene);
+    for (utils::BlockId id = 0; id < blocks.size(); id++) {
+        if (loader.presence(id) == utils::Presence::Active) CHECK(blocks.loadedLod(id) == 0);
+        else if (loader.presence(id) == utils::Presence::Kept) CHECK(blocks.loadedLod(id) == 2);
+    }
+}

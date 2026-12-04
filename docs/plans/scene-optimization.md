@@ -5,7 +5,7 @@ coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a p
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
 192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU
 copy, a first build that streams; the island enters with no GPU time on the main thread (was 1.8 s).
-**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. S5 next.
+**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. **S5 done** (2026-12-04): a detail budget coarsens far blocks first. S6 next.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -296,6 +296,17 @@ prefer what is seen. A coarse cell in a grid that an edit later grows is not dra
 | Cost | 72 bytes more an entry; levels add 4-5% to a file (S0's 2-5% a level) |
 | Measured | `world_loading` terrain (64^3 blocks): 15.1 KB a block at full detail, 0.67 KB at level 1 (1/23), 0.11 KB at level 2 (1/139). The example rewrites a terrain older than v5 |
 | Tests | `.data v5: each block stores its coarser levels...` (levels equal downsamples; a coarse read reads its level's bytes only; no levels falls back), `.data v4 still reads, whole and coarse` (a v4 file written by hand) |
+
+**S5** (2026-12-04).
+
+| | |
+|---|---|
+| Revised D11 | The loader counts its own bytes rather than reading the pool's fill: `utils/` cannot see the GPU (layering), the pool's fill lags a frame behind the loader's choices (it would overshoot), and a count of its own runs headless. `SceneBlocks::voxelBytesAt(id, lod)`: the blob's bytes when resident at that level, else the block table's (v5 levels; before v5, full / 16 a level). A program sets `LoaderConfig::detailBudgetBytes` from its `VoxelMemory` budget, less what is not streamed |
+| Rule | After the rule is asked each update (`SceneLoader::rebalance`): past `budgetHigh` (0.9), Kept blocks farthest first go one level coarser a pass until under `budgetLow` (0.8); under it, coarsened blocks nearest first go back a level a pass while it stays under. Between the marks nothing moves. A coarsened block stays so as the rule's level changes (never finer than the rule asks). Ties by block id, so the order is the viewers' alone |
+| Limit | Active blocks never coarsen, and blocks at the 4^3 floor cannot, so a world can sit over the budget: world_loading at half its starting need peaks at 1.01 MB against 0.70, of which all but 0.09 MB is Active blocks |
+| Measured | world_loading, budget 0.70 MB (half the bands' 1.40): settles at 0.56 MB, 251 blocks coarser than the rule asks; within 64 m always full detail |
+| Shared blobs | Counted once a block: instances sharing a blob (D7) over-count, so the budget errs coarse. Not worth a refcount walk until a scene shows it |
+| Tests | `loader: past the detail budget far blocks coarsen first, never Active ones, and refine when the viewer leaves` (twice the budget: settles under the low mark, far first, stable over 40 updates, refines to full when two blocks remain, Kept to the floor and Active kept at a budget of one byte); world_loading's `budget` pass |
 
 ## Open questions
 

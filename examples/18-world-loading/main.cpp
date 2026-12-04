@@ -439,6 +439,55 @@ int headlessCheck() {
             }
         }
         if (double(bandPeak) > 0.5 * double(whole)) failed = true;
+
+        // Again with a detail budget of half what the bands want at the start (D11): far blocks coarser,
+        // nothing within 64 m less than full detail, and resident bytes held near the budget throughout.
+        const uint64_t budget = st.plannedBytes / 2;
+        projv::Scene budgeted;
+        projv::utils::LoaderConfig budgetConfig;
+        budgetConfig.detailBudgetBytes = budget;
+        projv::utils::SceneLoader budgetLoader(budgetConfig);
+        if (!budgetLoader.open(budgeted, folder.string())) return 1;
+        budgetLoader.setRule(bands());
+        size_t budgetPeak = 0, mostCoarsened = 0;
+        uint64_t mostPlanned = 0, overActive = 0;   // the most planned past what Active blocks alone hold
+        for (int frame = 0; frame < 60 * 25; frame++) {
+            vec3 at = coursePoint(float(frame) / 60.0f);
+            budgetLoader.setViewers({{at, 0}});
+            budgetLoader.update(budgeted);
+            budgetPeak = std::max(budgetPeak, projv::utils::residentVoxelBytes(budgeted));
+            const uint64_t planned = budgetLoader.stats().plannedBytes;
+            mostPlanned = std::max(mostPlanned, planned);
+            if (planned > uint64_t(0.9 * double(budget))) {
+                uint64_t active = 0;
+                for (projv::utils::BlockId id = 0; id < budgetLoader.blocks().size(); id++)
+                    if (budgetLoader.presence(id) == projv::utils::Presence::Active)
+                        active += budgetLoader.blocks().voxelBytesAt(budgeted, id, 0);
+                overActive = std::max(overActive, planned - std::min(planned, active));
+            }
+            mostCoarsened = std::max(mostCoarsened, budgetLoader.stats().budgetCoarsened);
+            if (frame > 120 && frame % 60 == 0) {
+                for (projv::utils::BlockId id = 0; id < budgetLoader.blocks().size(); id++) {
+                    if (projv::utils::distanceToBox(budgetLoader.blocks().bounds(budgeted, id), at) <= 64.0f &&
+                        budgetLoader.blocks().loadedLod(id) != 0) {
+                        std::printf("WORLDTEST: budget: frame %d: block %u within 64 m not at full detail\n", frame, id);
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        budgetLoader.setViewers({{coursePoint(0.0f), 0}});
+        budgetLoader.settle(budgeted);
+        const projv::utils::LoaderStats bs = budgetLoader.stats();
+        std::printf("WORLDTEST: budget: %.2f MB; settled at %.2f MB planned, %.2f MB resident, %zu blocks coarser than "
+                    "the rule asks (%zu at most); peak %.2f MB planned, %.2f MB resident; over the high mark, at most %.2f MB "
+                    "beyond the Active blocks\n", budget / 1048576.0,
+                    bs.plannedBytes / 1048576.0, projv::utils::residentVoxelBytes(budgeted) / 1048576.0,
+                    bs.budgetCoarsened, mostCoarsened, mostPlanned / 1048576.0, budgetPeak / 1048576.0, overActive / 1048576.0);
+        if (bs.plannedBytes > uint64_t(0.9 * double(budget)) || bs.budgetCoarsened == 0 ||
+            projv::utils::residentVoxelBytes(budgeted) > uint64_t(0.9 * double(budget))) failed = true;
     }
 
     // The same course with physics: the terrain one static collider, rebuilt as its blocks come and

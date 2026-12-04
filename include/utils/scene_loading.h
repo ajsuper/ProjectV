@@ -92,10 +92,13 @@ namespace projv::utils {
         bool installCoarse(Scene& scene, BlockId id, uint8_t lod, DataBlock* data);
         // Frees the coarse copy, if any.
         void unloadCoarse(Scene& scene, BlockId id);
+        // Bytes of voxels the block holds at `lod` (clamped): its blob's when it is resident at that level,
+        // else its block table's (a v5 level's size; before v5, full detail / 16 a level), else 0.
+        size_t voxelBytesAt(const Scene& scene, BlockId id, uint8_t lod) const;
         // Frees the coarse copies of blocks whose component was deleted.
         void dropDeadCoarse(Scene& scene);
-        // The block read and made `lod` levels coarse, for installCoarse: what a worker does. A v4 file
-        // holds full detail only, so this reads it whole and downsamples (D3: v5 stores the levels).
+        // The block read and made `lod` levels coarse, for installCoarse: what a worker does. A v5 file's
+        // stored level is read alone; an older file's block is read whole and downsampled.
         static DataBlock readCoarseBlock(const SceneBlockSource& source, uint8_t lod);
         // Reads the block (or takes back the kept copy) and makes its chunk. True when it is loaded
         // afterwards; false when its component was deleted, its place is taken, or the read failed.
@@ -242,6 +245,14 @@ namespace projv::utils {
                                              // from has them all asked again (within the hint)
         float    indexCell = 64.0f;          // the spatial index's cell, metres
         bool     threaded = true;            // reads on a worker thread; false: in update()
+        // The detail budget (D11): bytes of voxels the wanted blocks may hold at the levels they are
+        // given (SceneBlocks::voxelBytesAt), 0 for none. Past budgetHigh of it, the farthest Kept blocks
+        // go one level coarser at a time until it is under budgetLow; under budgetLow, the nearest
+        // coarsened blocks go back toward the rule's level while it stays under. Active blocks never
+        // coarsen, so Active ones alone can pass it.
+        uint64_t detailBudgetBytes = 0;
+        float    budgetHigh = 0.9f;
+        float    budgetLow = 0.8f;
         size_t   keptMemoryBytes = size_t(256) << 20;
         std::string spillFolder;             // empty: under the system temp folder
     };
@@ -252,6 +263,8 @@ namespace projv::utils {
         size_t wanted = 0;          // the rule says Kept or Active
         size_t pendingReads = 0;
         size_t coarse = 0;          // drawn from a coarse copy only
+        size_t budgetCoarsened = 0; // given a coarser level than the rule asked, for the detail budget
+        uint64_t plannedBytes = 0;  // what the wanted blocks hold at the levels they are given
         size_t kept = 0, spilled = 0;
         uint64_t ruleCalls = 0;     // since open
     };
@@ -285,8 +298,12 @@ namespace projv::utils {
         void settle(Scene& scene);
 
         Presence presence(BlockId id) const { return want_[id]; }
-        // The level the rule wants the block at (clamped as the block allows); see SceneBlocks::loadedLod.
-        uint8_t lod(BlockId id) const { return wantLod_[id]; }
+        // The level the block is given: the rule's (clamped as the block allows), made coarser by the
+        // detail budget. See SceneBlocks::loadedLod for the level it is drawn at now.
+        uint8_t lod(BlockId id) const { return targetLod_[id]; }
+        uint8_t ruleLod(BlockId id) const { return wantLod_[id]; }
+        // Changes LoaderConfig::detailBudgetBytes; the next update rebalances.
+        void setDetailBudget(uint64_t bytes) { config_.detailBudgetBytes = bytes; }
         LoaderStats stats() const;
         SceneBlocks&       blocks() { return blocks_; }
         const SceneBlocks& blocks() const { return blocks_; }
@@ -298,6 +315,8 @@ namespace projv::utils {
         void reindex(const Scene& scene);
         // Blocks within the hint of a viewer, each with whether it was not at the last update.
         void nearBlocks(std::vector<std::pair<BlockId, bool>>& out);
+        // Sets targetLod_ from the rule's levels and the detail budget (D11).
+        void rebalance(const Scene& scene);
 
         LoaderConfig            config_;
         SceneBlocks             blocks_;
@@ -306,6 +325,8 @@ namespace projv::utils {
         std::vector<Viewer>     askedFrom_;   // the viewers at the last full pass
         std::vector<Presence>   want_;
         std::vector<uint8_t>    wantLod_;
+        std::vector<uint8_t>    targetLod_;   // wantLod_ made coarser by the budget
+        uint64_t                plannedBytes_ = 0;
         std::vector<uint8_t>    readingLod_;  // the level the queued read is for
         std::vector<WorldBox>   bounds_;
         std::vector<uint8_t>    reading_;     // a read is queued or done and not installed
