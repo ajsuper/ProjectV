@@ -147,8 +147,11 @@ mirror, and setting uniforms and textures.
 
 | Name | What |
 |---|---|
-| `createTexturesForScene(scene)` | First upload → `GPUData` |
-| `flushSceneUpdates(scene, gpu)` | Incremental: dirty blobs, dirty headers, small tables |
+| `createTexturesForScene(scene)`, `createTexturesForScene(scene, VoxelMemory)` | First upload → `GPUData`. With `VoxelMemory::uploadBytesPerFrame` set it streams: nothing uploaded yet, the flushes bring it in |
+| `flushSceneUpdates(scene, gpu)` | Incremental: dirty blobs (at most `uploadBytesPerFrame` of them, nearest first), dirty headers, small tables. A streaming program flushes every frame while `gpu.pendingBlobs` |
+| `setVoxelMemory(gpu, VoxelMemory)` | The pool's budget and upload rate |
+| `setVoxelStreamingFocus(gpu, position)` | Where streamed uploads start |
+| `voxelMemoryStats(gpu)` → `VoxelMemoryStats` | Pages, allocated/free bytes and fragmentation per bank, bytes per level, pending blobs, grows, repacks |
 | `rebuildSceneTextures(scene, gpu)` | Full repack, samplers kept |
 | `updateChunkHeader(scene, gpu, chunk)` | One header row |
 | `updatePaletteEntry(scene, gpu, component, slot)` | One palette texel |

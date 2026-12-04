@@ -158,6 +158,9 @@ namespace {
         std::string detail;
     };
     constexpr int LOADING_BAR = 142;
+    // The voxel pool: the driver's budget, and a world uploaded 16 MB a frame -- the island's 220 MB of
+    // stored voxels in about twelve frames of ~10 ms, where uploading it whole froze one for 1.8 s.
+    const projv::VoxelMemory kVoxelMemory{0, 16ull << 20};
 
     // The start screen's model ("start"): the saved worlds, a new world's name and seed.
     struct StartScreen {
@@ -1195,7 +1198,10 @@ namespace {
 
         // The scene changed whole: the GPU's copy is made again.
         if (auto* gpu = world.ctx().find<projv::GPUData>()) projv::graphics::destroyGPUData(*gpu);
-        world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>()));
+        // Streamed: the world arrives over the next frames, nearest the player first, rather than in one
+        // frozen one.
+        world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>(), kVoxelMemory));
+        projv::graphics::setVoxelStreamingFocus(world.ctx().get<projv::GPUData>(), world.ctx().get<Player>().eye);
         world.ctx().get<Drawing>().has = false;
         const double tGpu = lap();
         projv::core::info("island: entered in {:.2f} s, {:.2f} s of it on the main thread -- taken in {:.2f}, physics and world {:.2f}, "
@@ -1264,6 +1270,7 @@ namespace {
         auto& renderInstance = world.ctx().get<projv::graphics::RenderInstance>();
         auto& scene = world.ctx().get<projv::Scene>();
         auto& gpu = world.ctx().get<projv::GPUData>();
+        if (playing(world)) projv::graphics::setVoxelStreamingFocus(gpu, world.ctx().get<Player>().eye);
         projv::graphics::flushSceneUpdates(scene, gpu);
 
         // Before a world is chosen: the sky, turning slowly, under the start screen.
@@ -1596,7 +1603,7 @@ namespace {
         graphics.chosen = chosen;
         graphics.keep = keep;
         projv::ui::user::model(app, "graphics").bind("rows", &graphics.rows).bind("note", &graphics.note);
-        world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>()));
+        world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>(), kVoxelMemory));
 
         // Captures, the self-test and --seed go straight into a world; otherwise the start screen.
         const bool capture = std::getenv("ISLAND_CAPTURE") != nullptr;

@@ -12,7 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
 #include <optional>
+#include <thread>
 #include <unordered_set>
 
 namespace projv::graphics {
@@ -136,17 +138,21 @@ namespace projv::graphics {
         // are part of what is *not* free, so they are added back before taking the fraction.
         // Without that the budget would shrink every time we regrow into it (each grow sees less
         // free memory because the previous grow consumed it) and the scene would ratchet downward.
-        uint64_t dataTextureBudget(const GPUData& gpuData) {
+        uint64_t dataTextureBudget(const GPUData& gpuData, bool quiet = false) {
+            // The program's, when it set one (D10): at least a page a bank, at most every page there is.
+            if (gpuData.memory.budgetBytes)
+                return std::clamp<uint64_t>(gpuData.memory.budgetBytes, uint64_t(GPU_POOL_BANKS) * GPU_POOL_PAGE_BYTES,
+                                            uint64_t(GPU_POOL_MAX_PAGES) * GPU_POOL_PAGE_BYTES);
             const bgfx::Stats* stats = bgfx::getStats();
             uint64_t ours = gpuData.poolBytes();
             if (stats == nullptr || stats->gpuMemoryMax <= 0) {
-                core::info("dataTextureBudget: GPU memory not reported yet — using {} MB fallback "
+                if (!quiet) core::info("dataTextureBudget: GPU memory not reported yet — using {} MB fallback "
                            "(will re-query on the first repack)", kVramFallbackBytes >> 20);
                 return kVramFallbackBytes;
             }
             uint64_t pool = static_cast<uint64_t>(stats->gpuMemoryMax) + ours;
             uint64_t budget = static_cast<uint64_t>(double(pool) * kVramFraction);
-            core::info("dataTextureBudget: {} MB free + {} MB already ours = {} MB pool, "
+            if (!quiet) core::info("dataTextureBudget: {} MB free + {} MB already ours = {} MB pool, "
                        "{:.0f}% -> {} MB budget",
                        uint64_t(stats->gpuMemoryMax) >> 20, ours >> 20, pool >> 20,
                        kVramFraction * 100.0, budget >> 20);
@@ -1142,6 +1148,25 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             return v ? uint32_t(std::max(0, std::atoi(v))) : fallback;
         }
 
+        // `count` more pages for a bank's allocator. Testing growth without GBs of scene:
+        // PROJV_POOL_TEST_PAGE_TEXELS=n offers only the last n texels of each page, so a small scene
+        // fills pages, and banks grow, as a big one would.
+        void addPoolPages(PagedAllocator& alloc, uint32_t count) {
+            static const uint32_t squeeze = envPages("PROJV_POOL_TEST_PAGE_TEXELS", 0u);
+            const uint32_t first = alloc.pageCount();
+            alloc.addPages(count);
+            if (squeeze == 0 || squeeze >= GPU_POOL_PAGE_TEXELS) return;
+            for (uint32_t p = first; p < first + count; ++p)
+                (void)alloc.reserve(p << GPU_POOL_PAGE_SHIFT, GPU_POOL_PAGE_TEXELS - squeeze);
+        }
+
+        // A bank of `pages` pages. A blit destination, so a bank can grow by copy (growBank).
+        bgfx::TextureHandle createBank(uint32_t pages) {
+            return bgfx::createTexture2D(uint16_t(GPU_POOL_WIDTH), uint16_t(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH), false,
+                                         uint16_t(pages), bgfx::TextureFormat::RGBA32U,
+                                         BGFX_SAMPLER_POINT | BGFX_TEXTURE_BLIT_DST, nullptr);
+        }
+
         // Makes each bank hold `pages[bank]` pages, keeping a bank whose layer count is unchanged. bgfx
         // creates in cmdPre and destroys in cmdPost, so a bank that changes size is held twice for a frame;
         // one that keeps its size costs nothing.
@@ -1151,9 +1176,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 const uint32_t want = std::clamp(pages[b], 1u, GPU_POOL_MAX_BANK_PAGES);
                 if (want == g.bankPages[b] && bgfx::isValid(g.voxelBanks[b])) continue;
                 if (bgfx::isValid(g.voxelBanks[b])) bgfx::destroy(g.voxelBanks[b]);
-                g.voxelBanks[b] = bgfx::createTexture2D(uint16_t(GPU_POOL_WIDTH), uint16_t(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH),
-                                                        false, uint16_t(want), bgfx::TextureFormat::RGBA32U,
-                                                        BGFX_SAMPLER_POINT, nullptr);
+                g.voxelBanks[b] = createBank(want);
                 g.bankPages[b] = bgfx::isValid(g.voxelBanks[b]) ? want : 0u;
                 if (!g.bankPages[b]) {
                     core::error("voxel pool: bank {} of {} pages ({:.2f} GB) could not be created -- out of VRAM? "
@@ -1166,6 +1189,57 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         uint32_t pagesFor(uint64_t bytes) {
             return uint32_t(std::min<uint64_t>(GPU_POOL_MAX_BANK_PAGES, (bytes + GPU_POOL_PAGE_BYTES - 1) / GPU_POOL_PAGE_BYTES));
+        }
+
+        // Grows `bank` by copy (D10): a new array of twice the pages (at least one more), the old layers
+        // blitted across on the GPU, the old array destroyed -- no CPU repack, and every range keeps its
+        // index. Within the budget, the other bank's pages counted; false when there is no room or the
+        // renderer cannot blit (the caller repacks instead).
+        //
+        // The blit runs at view 0, before anything samples the bank, but after the frame's texture
+        // updates: an update to the new array this frame in an old layer would be overwritten. So once a
+        // bank has grown, nothing more is uploaded this frame (uploadDirtyBlobs stops; the rest are still
+        // dirty). Updates already sent to the old array this frame are copied with it.
+        bool growBank(GPUData& g, uint32_t bank) {
+            const bgfx::Caps* caps = bgfx::getCaps();
+            if (!caps || !(caps->supported & BGFX_CAPS_TEXTURE_BLIT) || !bgfx::isValid(g.voxelBanks[bank])) return false;
+            const uint32_t budgetPages = uint32_t(std::min<uint64_t>(GPU_POOL_MAX_PAGES, dataTextureBudget(g) / GPU_POOL_PAGE_BYTES));
+            const uint32_t other = g.bankPages[bank ^ 1u], old = g.bankPages[bank];
+            const uint32_t room = budgetPages > other ? budgetPages - other : 0u;
+            const uint32_t pages = std::min({std::max(old * 2u, old + 1u), GPU_POOL_MAX_BANK_PAGES, room});
+            if (pages <= old) {
+                core::error("voxel pool: bank {} is full at {} pages and the budget ({:.2f} GB) has no room for more",
+                            bank, old, double(uint64_t(budgetPages) * GPU_POOL_PAGE_BYTES) / double(1ull << 30));
+                return false;
+            }
+            const bgfx::TextureHandle grown = createBank(pages);
+            if (!bgfx::isValid(grown)) return false;
+            bgfx::blit(0, grown, 0, 0, 0, 0, g.voxelBanks[bank], 0, 0, 0, 0,
+                       uint16_t(GPU_POOL_WIDTH), uint16_t(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH), uint16_t(old));
+            bgfx::destroy(g.voxelBanks[bank]);   // in cmdPost: after the blit
+            g.voxelBanks[bank] = grown;
+            g.bankPages[bank] = pages;
+            addPoolPages(g.bankAlloc[bank], pages - g.bankAlloc[bank].pageCount());
+            g.grows++;
+            core::info("voxel pool: {} bank grown by copy, {} -> {} pages ({:.2f} GB in all)",
+                       bank == GPU_POOL_GEOMETRY ? "geometry" : "material", old, pages,
+                       double(g.poolBytes()) / double(1ull << 30));
+            return true;
+        }
+
+        // How far a blob is from the streaming focus: its nearest drawing chunk's centre. Blobs nothing
+        // draws come last.
+        std::vector<float> blobDistances(const Scene& scene, const GPUData& g) {
+            std::vector<float> out(scene.geometryPool.size(), std::numeric_limits<float>::max());
+            for (const Chunk& c : scene.chunks) {
+                if (!c.alive || c.geometryPoolIndex < 0 || size_t(c.geometryPoolIndex) >= out.size()) continue;
+                // Unrotated: near enough to order uploads by.
+                const core::vec3 centre = c.header.position + core::vec3(0.5f * c.header.scale * float(c.header.resolution));
+                const float d = glm::length(centre - g.streamFocus);
+                float& slot = out[size_t(c.geometryPoolIndex)];
+                slot = std::min(slot, d);
+            }
+            return out;
         }
 
         // The component a chunk draws with (its grid's, for a grid cell): its palette, and so its slots.
@@ -1218,23 +1292,32 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         }
 
         // What a blob puts in the pool: its tile table (coarsened, sealed), its material bytes, and its
-        // envelope's table and motion bytes, each as texels.
+        // envelope's table and motion bytes, each as texels. Owns its table when it made one (a coarser
+        // level, a sealed copy), so blobs can be prepared on several threads at once.
         struct PreparedBlob {
-            const utils::TileTable* tiles = nullptr;
+            const utils::TileTable* stored = nullptr;   // the blob's own, when used as it is
+            utils::TileTable owned;
             std::vector<uint32_t> materials, env, envMotion;
             uint32_t envLeafStart = 0, matBytes = 0, envMotBytes = 0;
-            uint32_t geomTexels() const { return uint32_t(tiles->texels.size() / 4); }
+            const utils::TileTable& table() const { return stored ? *stored : owned; }
+            uint32_t geomTexels() const { return uint32_t(table().texels.size() / 4); }
             uint32_t matTexels() const { return uint32_t(materials.size() / 4); }
             uint32_t envTexels() const { return uint32_t(env.size() / 4); }
             uint32_t envMotTexels() const { return uint32_t(envMotion.size() / 4); }
+            uint64_t bytes() const { return (uint64_t(geomTexels()) + matTexels() + envTexels() + envMotTexels()) * 16u; }
         };
-        struct PrepareScratch { utils::TileTable lod, seal; };
 
-        PreparedBlob prepareBlob(const GeometryBlob& blob, const std::bitset<256>* sealable, PrepareScratch& scratch) {
+        // Touches only `blob` (blobTiles may derive and cache its table), so different blobs can be
+        // prepared on different threads.
+        PreparedBlob prepareBlob(const GeometryBlob& blob, const std::bitset<256>* sealable) {
             PreparedBlob p;
-            p.tiles = &effectiveBlobTiles(blob, scratch.lod, sealable, scratch.seal);
-            p.materials = packMaterialTexels(p.tiles->materials);
-            p.matBytes = uint32_t(p.tiles->materials.size());
+            utils::TileTable lod, seal;
+            const utils::TileTable& tiles = effectiveBlobTiles(blob, lod, sealable, seal);
+            if (&tiles == &seal) p.owned = std::move(seal);
+            else if (&tiles == &lod) p.owned = std::move(lod);
+            else p.stored = &tiles;
+            p.materials = packMaterialTexels(p.table().materials);
+            p.matBytes = uint32_t(p.table().materials.size());
             // The envelope is never coarsened or sealed -- see effectiveBlobTiles.
             std::vector<uint8_t> envMaterials;
             p.env = packTiles(blob.envelope, blob.envelopeMotion, p.envLeafStart, envMaterials);
@@ -1243,12 +1326,36 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             return p;
         }
 
+        // Prepares `blobs` (pool indices), on as many threads as are worth it: sealing and coarsening are
+        // most of a first build's time.
+        std::vector<PreparedBlob> prepareBlobs(const Scene& scene, const std::vector<uint32_t>& blobs,
+                                               const std::vector<std::bitset<256>>& sealable) {
+            std::vector<PreparedBlob> out(blobs.size());
+            auto one = [&](size_t i) {
+                const uint32_t b = blobs[i];
+                out[i] = prepareBlob(scene.geometryPool[b], b < sealable.size() ? &sealable[b] : nullptr);
+            };
+            const unsigned threads = std::min<unsigned>(std::max(1u, std::thread::hardware_concurrency()),
+                                                        unsigned(blobs.size() / 4));
+            if (threads <= 1) {
+                for (size_t i = 0; i < blobs.size(); ++i) one(i);
+                return out;
+            }
+            std::atomic<size_t> next{0};
+            std::vector<std::thread> workers;
+            for (unsigned t = 0; t < threads; ++t)
+                workers.emplace_back([&] { for (size_t i; (i = next++) < blobs.size();) one(i); });
+            for (std::thread& w : workers) w.join();
+            return out;
+        }
+
         // The bank each of a blob's four ranges lives in: geometry, materials, envelope, envelope motion.
         constexpr uint32_t kRangeBank[4] = {GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS, GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS};
 
         // Allocates a prepared blob's four ranges (padded for edits; an absent envelope takes none) and
-        // records them in `r`. False, with nothing held, when a bank has no room for one of them.
-        bool allocBlobRanges(PagedAllocator (&alloc)[GPU_POOL_BANKS], const PreparedBlob& p, GPUBlobRange& r) {
+        // records them in `r`. Returns -1, or the bank that had no room for one of them -- then nothing is
+        // held and `r` is untouched.
+        int allocBlobRanges(PagedAllocator (&alloc)[GPU_POOL_BANKS], const PreparedBlob& p, GPUBlobRange& r) {
             const uint32_t len[4] = {p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels()};
             uint32_t size[4], at[4];
             for (int i = 0; i < 4; ++i) {
@@ -1256,7 +1363,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 at[i] = size[i] ? alloc[kRangeBank[i]].alloc(size[i]) : 0u;
                 if (at[i] == PagedAllocator::INVALID) {
                     for (int k = 0; k < i; ++k) alloc[kRangeBank[k]].free(at[k], size[k]);
-                    return false;
+                    return int(kRangeBank[i]);
                 }
             }
             r.geomTexelOffset = at[0]; r.geomTexelLen = len[0]; r.geomTexelAllocated = size[0];
@@ -1264,7 +1371,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             r.envTexelOffset = at[2]; r.envTexelLen = len[2]; r.envTexelAllocated = size[2];
             r.envMotionTexelOffset = at[3]; r.envMotionTexelLen = len[3]; r.envMotionTexelAllocated = size[3];
             r.uploaded = true;
-            return true;
+            return -1;
         }
 
         void freeBlobRanges(PagedAllocator (&alloc)[GPU_POOL_BANKS], GPUBlobRange& r) {
@@ -1284,7 +1391,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             r.envTexelLen = p.envTexels();
             r.envMotionTexelLen = p.envMotTexels();
             r.envMotionByteLen = p.envMotBytes;
-            r.geomLeafStart = p.tiles->leafStart;
+            r.geomLeafStart = p.table().leafStart;
             r.envLeafStart = p.envLeafStart;
             r.uploadedLOD = blob.renderLOD;
         }
@@ -1306,7 +1413,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         static const uint32_t skipPages = std::min(envPages("PROJV_POOL_SKIP_PAGES", 0u), GPU_POOL_MAX_BANK_PAGES - 1u);
         std::vector<std::vector<uint32_t>> stage[GPU_POOL_BANKS];   // each page's texels, as far as used
         for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
-            alloc[bank].reset(GPU_POOL_MAX_BANK_PAGES, GPU_POOL_PAGE_SHIFT);
+            alloc[bank].reset(0, GPU_POOL_PAGE_SHIFT);
+            addPoolPages(alloc[bank], GPU_POOL_MAX_BANK_PAGES);
             for (uint32_t p = 0; p < skipPages; ++p) (void)alloc[bank].reserve(p << GPU_POOL_PAGE_SHIFT, GPU_POOL_PAGE_TEXELS);
             stage[bank].resize(GPU_POOL_MAX_BANK_PAGES);
         }
@@ -1320,22 +1428,25 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         uint64_t used = 0, padded[GPU_POOL_BANKS] = {0, 0};
         uint32_t live = 0, dropped = 0, pagesUsed[GPU_POOL_BANKS] = {0, 0};
-        PrepareScratch scratch;
-        for (size_t b = 0; b < scene.geometryPool.size(); b++) {
+        std::vector<uint32_t> liveBlobs;
+        for (size_t b = 0; b < scene.geometryPool.size(); b++)
+            if (scene.geometryPool[b].refCount > 0) liveBlobs.push_back(uint32_t(b));
+        const std::vector<PreparedBlob> prepared = prepareBlobs(scene, liveBlobs, sealable);
+        for (size_t i = 0; i < liveBlobs.size(); ++i) {
+            const size_t b = liveBlobs[i];
             GeometryBlob& blob = scene.geometryPool[b];
-            if (blob.refCount == 0) continue;
             live++;
             blob.dirty = false;
-            const PreparedBlob p = prepareBlob(blob, &sealable[b], scratch);
+            const PreparedBlob& p = prepared[i];
             GPUBlobRange& r = gpuData.blobRanges[b];
-            if (!allocBlobRanges(alloc, p, r)) {
+            if (allocBlobRanges(alloc, p, r) >= 0) {
                 if (dropped++ < 4)
                     core::error("voxel pool: blob {} ({} texels) fits nowhere in {} pages a bank -- it will not render",
                                 b, p.geomTexels() + p.matTexels(), GPU_POOL_MAX_BANK_PAGES);
                 continue;
             }
             recordPrepared(blob, p, r);
-            put(GPU_POOL_GEOMETRY, r.geomTexelOffset, p.tiles->texels);
+            put(GPU_POOL_GEOMETRY, r.geomTexelOffset, p.table().texels);
             put(GPU_POOL_MATERIALS, r.matTexelOffset, p.materials);
             put(GPU_POOL_GEOMETRY, r.envTexelOffset, p.env);
             put(GPU_POOL_MATERIALS, r.envMotionTexelOffset, p.envMotion);
@@ -1397,7 +1508,43 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                    std::chrono::duration<double, std::milli>(t1 - t0).count());
     }
 
+    // The streamed first build (D12): banks sized from the stored tables (what packPool's first build
+    // would give them, before sealing shrinks anything), every live blob dirty, nothing uploaded. The
+    // flushes that follow upload them at the program's rate, nearest first.
+    static void startStreamedPool(projv::Scene& scene, GPUData& gpuData) {
+        gpuData.blobRanges.assign(scene.geometryPool.size(), GPUBlobRange{});
+        uint64_t estimate[GPU_POOL_BANKS] = {0, 0};
+        uint32_t live = 0;
+        for (GeometryBlob& blob : scene.geometryPool) {
+            if (blob.refCount == 0) continue;
+            live++;
+            blob.dirty = true;
+            const utils::TileTable& t = utils::blobTiles(blob);
+            const uint32_t shift = 4u * std::min(blob.renderLOD, 4u);
+            estimate[GPU_POOL_GEOMETRY] += uint64_t(paddedAlloc(uint32_t((t.texels.size() / 4) >> shift))) * 16u;
+            estimate[GPU_POOL_MATERIALS] += uint64_t(paddedAlloc(uint32_t(((t.materials.size() + 15) / 16) >> shift))) * 16u;
+        }
+        const uint32_t budgetPages = std::max<uint32_t>(GPU_POOL_BANKS, uint32_t(std::min<uint64_t>(
+            GPU_POOL_MAX_PAGES, dataTextureBudget(gpuData) / GPU_POOL_PAGE_BYTES)));
+        uint32_t want[GPU_POOL_BANKS];
+        for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+            want[bank] = std::clamp(pagesFor(estimate[bank]), 1u, GPU_POOL_MAX_BANK_PAGES);
+            gpuData.bankAlloc[bank].reset(0, GPU_POOL_PAGE_SHIFT);
+        }
+        while (want[0] + want[1] > budgetPages && (want[0] > 1 || want[1] > 1)) want[want[0] >= want[1] ? 0 : 1]--;
+        resizeBanks(gpuData, want);
+        for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) addPoolPages(gpuData.bankAlloc[bank], gpuData.bankPages[bank]);
+        gpuData.pendingBlobs = live;
+        rebuildGlobalPaletteTexture(scene, gpuData);
+        core::info("voxel pool: streaming {} blobs -- pages: geometry {}, materials {} ({:.2f} GB), from {:.1f} MB "
+                   "stored; {:.1f} MB a frame", live, gpuData.bankPages[0], gpuData.bankPages[1],
+                   double(gpuData.poolBytes()) / double(1ull << 30),
+                   double(estimate[0] + estimate[1]) / double(1 << 20),
+                   double(gpuData.memory.uploadBytesPerFrame) / double(1 << 20));
+    }
+
     static void growDataTextures(projv::Scene& scene, GPUData& gpuData) {
+        gpuData.repacks++;
         packPool(scene, gpuData, false);
     }
 
@@ -1430,22 +1577,48 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             gpuData.componentSealable.size() != scene.components.size())
             refreshSealable(scene, gpuData);
 
-        std::vector<std::bitset<256>> sealable;   // made at the first dirty blob
-        PrepareScratch scratch;
-
+        // Free what nothing uses any more, and list what is dirty.
+        std::vector<uint32_t> dirty;
         for (size_t b = 0; b < scene.geometryPool.size(); b++) {
             GeometryBlob& blob = scene.geometryPool[b];
             GPUBlobRange& r = gpuData.blobRanges[b];
-
-            if (blob.refCount == 0 && r.uploaded) {
-                freeBlobRanges(gpuData.bankAlloc, r);
+            if (blob.refCount == 0) {
+                if (r.uploaded) freeBlobRanges(gpuData.bankAlloc, r);
                 continue;
             }
-            if (blob.refCount == 0) continue;
-            if (!blob.dirty) continue;
+            if (blob.dirty) dirty.push_back(uint32_t(b));
+        }
 
-            if (sealable.empty()) sealable = blobSealable(scene, gpuData);
-            const PreparedBlob p = prepareBlob(blob, &sealable[b], scratch);
+        // With an upload rate set, this flush takes the nearest blobs that fit in it (always at least
+        // one), by the size of their stored tables; the rest wait for the next flush (D12).
+        const uint64_t rate = gpuData.memory.uploadBytesPerFrame;
+        if (rate && !dirty.empty()) {
+            if (gpuData.streamFocusSet) {
+                const std::vector<float> dist = blobDistances(scene, gpuData);
+                std::stable_sort(dirty.begin(), dirty.end(), [&](uint32_t x, uint32_t y) { return dist[x] < dist[y]; });
+            }
+            uint64_t bytes = 0;
+            size_t take = 0;
+            while (take < dirty.size()) {
+                const GeometryBlob& blob = scene.geometryPool[dirty[take]];
+                const utils::TileTable& t = utils::blobTiles(blob);
+                const uint64_t est = (t.texels.size() * 4 + t.materials.size()) >> (4u * std::min(blob.renderLOD, 4u));
+                if (take > 0 && bytes + est > rate) break;
+                bytes += est;
+                take++;
+            }
+            dirty.resize(take);
+        }
+
+        std::vector<std::bitset<256>> sealable;
+        if (!dirty.empty()) sealable = blobSealable(scene, gpuData);
+        const std::vector<PreparedBlob> prepared = prepareBlobs(scene, dirty, sealable);
+
+        for (size_t i = 0; i < dirty.size(); ++i) {
+            const size_t b = dirty[i];
+            GeometryBlob& blob = scene.geometryPool[b];
+            GPUBlobRange& r = gpuData.blobRanges[b];
+            const PreparedBlob& p = prepared[i];
 
             // An LOD change forces a realloc even when the blob shrank. The normal test only fires
             // on growth, so without this a demoted blob would keep its old oversized range until
@@ -1458,16 +1631,25 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                                || p.envTexels() > r.envTexelAllocated
                                || p.envMotTexels() > r.envMotionTexelAllocated;
             if (needRealloc) {
-                if (r.uploaded) freeBlobRanges(gpuData.bankAlloc, r);
-                if (!allocBlobRanges(gpuData.bankAlloc, p, r)) {
-                    core::perf("uploadDirtyBlobs: pool full at blob {} (geom={} mat={} env={} envMot={})",
-                               b, p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels());
-                    return std::nullopt;
+                // The new ranges first, the old freed after: a blob that does not fit keeps drawing what
+                // it had until there is room.
+                const GPUBlobRange old = r;
+                const int full = allocBlobRanges(gpuData.bankAlloc, p, r);
+                if (full >= 0) {
+                    core::perf("uploadDirtyBlobs: bank {} full at blob {} (geom={} mat={} env={} envMot={})",
+                               full, b, p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels());
+                    // Grown by copy: nothing more this frame (see growBank); the rest stay dirty.
+                    if (growBank(gpuData, uint32_t(full))) break;
+                    return std::nullopt;   // no room to grow: the caller repacks
+                }
+                if (old.uploaded) {
+                    GPUBlobRange freed = old;
+                    freeBlobRanges(gpuData.bankAlloc, freed);
                 }
             }
             recordPrepared(blob, p, r);
 
-            uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.geomTexelOffset, p.tiles->texels.data(), r.geomTexelLen);
+            uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.geomTexelOffset, p.table().texels.data(), r.geomTexelLen);
             // Per-blob material bytes are local palette slots; the shader adds the header's paletteOffset.
             uploadPoolSpan(gpuData, GPU_POOL_MATERIALS, r.matTexelOffset, p.materials.data(), r.matTexelLen);
             uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.envTexelOffset, p.env.data(), r.envTexelLen);
@@ -1477,6 +1659,23 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             uploadedPools.insert(static_cast<uint32_t>(b));
             dirtyUploaded++;
         }
+
+        uint32_t pending = 0;
+        for (const GeometryBlob& blob : scene.geometryPool) pending += (blob.refCount > 0 && blob.dirty) ? 1u : 0u;
+        // A stream's flushes are timed, and summed up in a line when the last of it lands.
+        if (rate && (dirtyUploaded || gpuData.pendingBlobs)) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
+            gpuData.streamFlushes++;
+            gpuData.streamTotalMs += ms;
+            gpuData.streamMaxMs = std::max(gpuData.streamMaxMs, ms);
+            if (pending == 0) {
+                if (gpuData.streamFlushes > 1) core::info("voxel pool: streamed in {} flushes, {:.1f} ms in all, {:.1f} ms the longest",
+                           gpuData.streamFlushes, gpuData.streamTotalMs, gpuData.streamMaxMs);
+                gpuData.streamFlushes = 0;
+                gpuData.streamTotalMs = gpuData.streamMaxMs = 0.0;
+            }
+        }
+        gpuData.pendingBlobs = pending;
 
         validateBlobRanges(scene, gpuData, "uploadDirtyBlobs");
 
@@ -1580,7 +1779,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // allocators. Destroys the old data/header textures first; leaves samplers and the small scene tables alone.
     static void buildDataAndHeaderTextures(projv::Scene& scene, GPUData& gpuData) {
         auto t0 = std::chrono::high_resolution_clock::now();
-        packPool(scene, gpuData, true);
+        if (gpuData.memory.uploadBytesPerFrame) startStreamedPool(scene, gpuData);
+        else packPool(scene, gpuData, true);
 
         // Pre-allocate header texture at max possible slots so it never grows.
         uint32_t maxSlots = maxHeaderSlots();
@@ -1602,10 +1802,15 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     }
 
     GPUData createTexturesForScene(projv::Scene& scene) {
+        return createTexturesForScene(scene, VoxelMemory{});
+    }
+
+    GPUData createTexturesForScene(projv::Scene& scene, const VoxelMemory& memory) {
         core::render("createTexturesForScene: {} chunks {} grids {} blobs",
                      scene.chunks.size(), scene.grids.size(), scene.geometryPool.size());
 
         GPUData gpuData;
+        gpuData.memory = memory;
 
         // Single-model: fold any chunk still owning geometry (legacy loaders) into the refcounted pool
         // so the build reads only from Scene.geometryPool.
@@ -1614,6 +1819,9 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         // Buried colour (D15) is sealed unless PROJV_SEAL_BURIED=0 says otherwise.
         if (const char* seal = std::getenv("PROJV_SEAL_BURIED")) gpuData.sealBuried = std::atoi(seal) != 0;
+        // Any program's first build streams with PROJV_VOXEL_UPLOAD_MB=n (n MB a frame), for testing.
+        if (const char* rate = std::getenv("PROJV_VOXEL_UPLOAD_MB"))
+            gpuData.memory.uploadBytesPerFrame = uint64_t(std::max(0, std::atoi(rate))) << 20;
 
         // 1-3. Data + header textures via the bulk pack.
         buildDataAndHeaderTextures(scene, gpuData);
@@ -1695,6 +1903,45 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         killU(gpuData.gridInfoSampler); killU(gpuData.cellMapSampler); killU(gpuData.looseListSampler);
         killU(gpuData.paletteDimsUniform);
         gpuData = GPUData{};
+    }
+
+    void setVoxelMemory(GPUData& gpuData, const VoxelMemory& memory) {
+        gpuData.memory = memory;
+    }
+
+    void setVoxelStreamingFocus(GPUData& gpuData, const core::vec3& position) {
+        gpuData.streamFocus = position;
+        gpuData.streamFocusSet = true;
+    }
+
+    VoxelMemoryStats voxelMemoryStats(const GPUData& gpuData) {
+        VoxelMemoryStats st;
+        st.budgetBytes = dataTextureBudget(gpuData, true);
+        for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+            const PagedAllocator& alloc = gpuData.bankAlloc[bank];
+            st.pages[bank] = gpuData.bankPages[bank];
+            st.reservedBytes[bank] = uint64_t(gpuData.bankPages[bank]) * GPU_POOL_PAGE_BYTES;
+            uint64_t freeTexels = 0, runs = 0, largest = 0;
+            for (const RangeAllocator& page : alloc.pages) {
+                for (const RangeAllocator::FreeRange& fr : page.freeList) freeTexels += fr.length;
+                runs += page.largestFreeRun();
+                largest = std::max<uint64_t>(largest, page.largestFreeRun());
+            }
+            st.freeBytes[bank] = freeTexels * 16u;
+            st.allocatedBytes[bank] = uint64_t(alloc.pageCount()) * GPU_POOL_PAGE_BYTES - st.freeBytes[bank];
+            st.largestFreeRunBytes[bank] = largest * 16u;
+            st.fragmentation[bank] = freeTexels ? 1.0 - double(runs) / double(freeTexels) : 0.0;
+        }
+        for (const GPUBlobRange& r : gpuData.blobRanges) {
+            if (!r.uploaded) continue;
+            st.blobs++;
+            st.bytesPerLevel[std::min(r.uploadedLOD, 7u)] += (uint64_t(r.geomTexelAllocated) + r.matTexelAllocated
+                                                             + r.envTexelAllocated + r.envMotionTexelAllocated) * 16u;
+        }
+        st.pendingBlobs = gpuData.pendingBlobs;
+        st.grows = gpuData.grows;
+        st.repacks = gpuData.repacks;
+        return st;
     }
 
     void updateChunkHeader(projv::Scene& scene, GPUData& gpuData, ChunkHandle h) {

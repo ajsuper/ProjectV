@@ -1639,6 +1639,9 @@ void render(projv::Application& app) {
             projv::Scene& scene = app.world.ctx().get<projv::Scene>();
             updateLightRoom(scene, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
             projv::graphics::flushSceneUpdates(scene, gpuData);
+        } else if (gpuData.pendingBlobs) {
+            // A streamed first build (PROJV_VOXEL_UPLOAD_MB) arrives over the frames that flush it.
+            projv::graphics::flushSceneUpdates(app.world.ctx().get<projv::Scene>(), gpuData);
         }
         projv::graphics::renderConstructedRenderer(renderInstance, renderInstance.getActiveRenderer(), &gpuData);
         generator.realDrawn(cameraPosition, cameraDirection, frameGen);

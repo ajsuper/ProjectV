@@ -3,7 +3,9 @@
 Status: **approved**, 2026-12-04. **S0 done** (2026-12-04): the split is wrong everywhere measured, and buried
 coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a paged pool in two banks by
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
-192 MB, at the same frame time. S2 next.
+192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU
+copy, a first build that streams; the island enters with no GPU time on the main thread (was 1.8 s).
+S3 next.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -134,7 +136,9 @@ graphics::setVoxelMemory(gpuData, {5ull << 30});
 graphics::voxelMemoryStats(gpuData);                // pages, used, free, fragmentation, bytes per level
 ```
 
-With a budget set, the array is created at that size once and never grows. Without one, it grows by
+*As built (S2):* with two banks a budget cannot say up front how to split itself, so both banks grow
+by copy, with or without one, the budget capping their sum. Originally: with a budget set, the array is
+created at that size once and never grows. Without one, it grows by
 pages: a new array is made and the old layers are copied across **on the GPU** (`bgfx::blit`). The CPU
 repack goes, and growth is capped so the old and new arrays together stay within the budget. *Why:* the
 engine supplies the mechanism and the program sets the number (mechanism, not policy). Growing by copy
@@ -228,6 +232,28 @@ runtime and were not measured.
 | Island first build | 1102 ms | 855 ms |
 | Film, SanMiguel 1280x720, frame / gbuffer / gi_candidate | 12.39 / 1.92 / 0.73 ms | 12.40 / 1.91 / 0.73 ms |
 | imgdiff, SanMiguel and island | | fast bit-identical; film within 6/255 on 0.0002% of pixels |
+
+**S2** (2026-12-04).
+
+| | |
+|---|---|
+| API | `VoxelMemory{budgetBytes, uploadBytesPerFrame}` (`data_structures/gpuData.h`); `graphics::createTexturesForScene(scene, memory)`, `setVoxelMemory`, `setVoxelStreamingFocus`, `voxelMemoryStats` → `VoxelMemoryStats` (pages, allocated, free, largest free run and fragmentation per bank, bytes per level, pending blobs, grows, repacks) |
+| Growth | `growBank`: a bank of twice the pages, `bgfx::blit` of the old layers at view 0, the old destroyed (cmdPost, after the blit). Ranges keep their indices. The blit runs after the frame's updates, so the flush that grows uploads nothing more; the rest stay dirty. A blob that needs a new range takes it before freeing its old one, so it never vanishes for a frame. Repack only past the budget or without `BGFX_CAPS_TEXTURE_BLIT` |
+| Streaming | `uploadBytesPerFrame`: the dirty blobs nearest the focus (a chunk's unrotated centre) whose stored tables fit, at least one; `startStreamedPool` sizes banks from the stored tables and uploads nothing. The program flushes every frame while `GPUData::pendingBlobs`; a line logs each stream's flushes and time |
+| Workers | `prepareBlobs`: coarsening, sealing and packing on every core (`std::thread`, per call), for packs and flushes alike. `PreparedBlob` owns a table it makes |
+| Island | `kVoxelMemory{0, 16 MB}`, focus the player's eye |
+| Test hooks | `PROJV_VOXEL_UPLOAD_MB`, `PROJV_POOL_TEST_PAGE_TEXELS` (pages offer n texels, so small scenes grow banks); the gallery flushes while blobs are pending |
+
+| Measured | Before | After |
+|---|---|---|
+| Island entry, GPU on the main thread | 1.78 s | 0.00 s; then 12 flushes, 120 ms in all, 10.9 ms the longest |
+| Full pack, island / SanMiguel | 855 / 385 ms | 128 / 114 ms |
+| Island streamed with pages of 1 M texels: 4 grows by copy | | frame 1200 within 3/255 of the packed one on 0.0003% of pixels |
+| Island in layers 10-11 of both banks (a 5.5 GB pool) | | bit-identical (fast) |
+| Mayhem self-test with pages of 20 k texels (grows during breaks) | | PASS |
+
+What is left of the island's entry is the world's load, on the loader thread (9.8 s for the self-test's
+new world); the main thread spends 0.22 s of it.
 
 ## Milestones
 

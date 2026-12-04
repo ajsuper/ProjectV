@@ -96,6 +96,26 @@ namespace projv::graphics {
     GPUData createTexturesForScene(projv::Scene& scene);
 
     /**
+     * createTexturesForScene with the pool's settings from the start: its budget, and, with
+     * `memory.uploadBytesPerFrame` set, a first build that streams -- it makes the pool and the
+     * headers and returns, and later flushSceneUpdates calls upload the scene, nearest the streaming
+     * focus first. A chunk draws once its blob is uploaded. (docs/plans/scene-optimization.md D10, D12)
+     */
+    GPUData createTexturesForScene(projv::Scene& scene, const VoxelMemory& memory);
+
+    /**
+     * Sets the pool's budget and upload rate. A lower budget does not shrink the pool; it stops
+     * it growing. Takes effect at the next flush.
+     */
+    void setVoxelMemory(GPUData& gpuData, const VoxelMemory& memory);
+
+    /** Where streamed uploads start: blobs are uploaded nearest this point (world space) first. */
+    void setVoxelStreamingFocus(GPUData& gpuData, const core::vec3& position);
+
+    /** What the voxel pool holds now: pages, bytes, fragmentation, bytes per level, what is pending. */
+    VoxelMemoryStats voxelMemoryStats(const GPUData& gpuData);
+
+    /**
      * Rebuild data/header textures and scene tables from current CPU state, reusing an existing
      * GPUData's samplers and layout state. Destroys old data textures and creates new ones via
      * buildDataAndHeaderTextures + syncSceneTables. The caller must ensure samplers are valid

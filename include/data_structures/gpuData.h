@@ -5,10 +5,45 @@
 #include <vector>
 
 #include <bgfx/bgfx.h>
+#include "core/math.h"
 #include "graphics/range_allocator.h"
 #include "utils/animation.h"
 
 namespace projv {
+    // What the program gives the voxel pool (graphics::setVoxelMemory, createTexturesForScene;
+    // docs/plans/scene-optimization.md D10, D12).
+    struct VoxelMemory {
+        // The most both banks may hold together, in bytes. 0: 85% of the GPU memory bgfx reports free
+        // (with what the pool already holds), at most GPU_POOL_MAX_PAGES pages. A bank that grows holds
+        // its old copy too for one frame, past the budget.
+        uint64_t budgetBytes = 0;
+        // Bytes of voxels (geometry and materials, before padding) a flush uploads at most, nearest the
+        // streaming focus first (graphics::setVoxelStreamingFocus); the rest wait for later flushes.
+        // With it set, the first build streams too: createTexturesForScene uploads nothing and makes
+        // every chunk wait its turn. 0: everything dirty is uploaded in the flush that sees it, and the
+        // first build uploads the whole scene before it returns.
+        uint64_t uploadBytesPerFrame = 0;
+    };
+
+    // What the pool holds (graphics::voxelMemoryStats). Bytes are texel bytes; per bank,
+    // [GPU_POOL_GEOMETRY] and [GPU_POOL_MATERIALS].
+    struct VoxelMemoryStats {
+        uint64_t budgetBytes = 0;              // as dataTextureBudget sees it now
+        uint32_t pages[2] = {0, 0};
+        uint64_t reservedBytes[2] = {0, 0};    // the pages' bytes
+        uint64_t allocatedBytes[2] = {0, 0};   // in ranges, padding included
+        uint64_t freeBytes[2] = {0, 0};
+        uint64_t largestFreeRunBytes[2] = {0, 0};
+        // The share of the free bytes outside each page's largest free run: room that only small
+        // ranges can use (D13 compacts past 15%).
+        double fragmentation[2] = {0.0, 0.0};
+        uint64_t bytesPerLevel[8] = {};        // allocated, by the storage LOD a blob is uploaded at
+        uint32_t blobs = 0;                    // uploaded
+        uint32_t pendingBlobs = 0;             // dirty, waiting for a flush with upload room
+        uint32_t grows = 0;                    // banks grown by GPU copy, since the first build
+        uint32_t repacks = 0;                  // full CPU repacks, since the first build
+    };
+
     // ---- The voxel pool (docs/plans/scene-optimization.md D8, D9) --------------------------------------
     //
     // Every blob's tile table and material bytes live in the pool: RGBA32U texels in pages of
@@ -100,6 +135,14 @@ namespace projv {
 
         // Each bank's allocator over its pages.
         graphics::PagedAllocator bankAlloc[GPU_POOL_BANKS];
+        // The program's settings (graphics::setVoxelMemory), and where streamed uploads start from.
+        VoxelMemory memory;
+        core::vec3 streamFocus{0.0f};
+        bool streamFocusSet = false;
+        uint32_t pendingBlobs = 0, grows = 0, repacks = 0;
+        // The streaming now under way, for the line it logs when it ends: flushes, and their time.
+        uint32_t streamFlushes = 0;
+        double streamTotalMs = 0.0, streamMaxMs = 0.0;
         uint32_t poolPages() const { return bankPages[0] + bankPages[1]; }
         uint64_t poolBytes() const { return uint64_t(poolPages()) * GPU_POOL_PAGE_BYTES; }
 
