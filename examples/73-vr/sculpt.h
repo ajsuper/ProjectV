@@ -51,10 +51,10 @@ inline std::vector<projv::PendingVoxelOp> toOps(const std::vector<Change>& chang
     return adds;
 }
 
-constexpr float MIN_RADIUS = 1.0f;    // voxels
-constexpr float MAX_RADIUS = 32.0f;
+constexpr float MIN_RADIUS = 1.0f;    // voxels (the example's are 1 cm)
+constexpr float MAX_RADIUS = 40.0f;   // a sphere of 268,000 voxels: what one frame's first stamp can fill
 constexpr size_t UNDO_DEPTH = 32;
-constexpr int EXTENT = 512;           // voxels either way of the origin a stroke may reach (12.8 m at 2.5 cm)
+constexpr int EXTENT = 1024;          // voxels either way of the origin a stroke may reach (10 m at 1 cm)
 
 /**
  * The sculpture: every voxel it holds, the stroke being drawn and the strokes that can be undone.
@@ -83,14 +83,20 @@ public:
     /**
      * A stroke's movement from `from` to `to`: spheres stamped along the segment, a third of the radius
      * apart, so a fast hand leaves a line rather than dots. `to` is always stamped; `from` is not (the
-     * last call stamped it).
+     * last call stamped it), and each sphere visits only the voxels the one before it did not cover: a
+     * moving brush costs its leading edge, not its volume.
      */
     std::vector<Change> segment(vec3 from, vec3 to, float radius, uint32_t colour) {
         std::vector<Change> out;
         const float spacing = std::max(radius / 3.0f, 0.5f);
         const float length = glm::length(to - from);
         const int steps = std::min(std::max(int(std::ceil(length / spacing)), 1), 256);
-        for (int i = 1; i <= steps; ++i) stampInto(glm::mix(from, to, float(i) / float(steps)), radius, colour, out);
+        vec3 previous = from;
+        for (int i = 1; i <= steps; ++i) {
+            const vec3 centre = glm::mix(from, to, float(i) / float(steps));
+            stampInto(centre, radius, colour, out, &previous);
+            previous = centre;
+        }
         return out;
     }
 
@@ -149,16 +155,28 @@ private:
         undo_.push_back(std::move(step));
         while (undo_.size() > UNDO_DEPTH) undo_.pop_front();
     }
-    void stampInto(vec3 centre, float radius, uint32_t colour, std::vector<Change>& out) {
+    // `skip`: the centre of a sphere of the same radius already stamped, whose voxels are not visited again.
+    void stampInto(vec3 centre, float radius, uint32_t colour, std::vector<Change>& out, const vec3* skip = nullptr) {
         radius = std::clamp(radius, MIN_RADIUS * 0.5f, MAX_RADIUS);
         const ivec3 lo = glm::max(ivec3(glm::floor(centre - radius)), ivec3(-EXTENT));
         const ivec3 hi = glm::min(ivec3(glm::floor(centre + radius)), ivec3(EXTENT - 1));
         const float r2 = radius * radius;
         for (int z = lo.z; z <= hi.z; ++z)
-            for (int y = lo.y; y <= hi.y; ++y)
-                for (int x = lo.x; x <= hi.x; ++x) {
+            for (int y = lo.y; y <= hi.y; ++y) {
+                // Only the row's run inside the sphere.
+                const float dy = float(y) + 0.5f - centre.y, dz = float(z) + 0.5f - centre.z;
+                const float across = r2 - dy * dy - dz * dz;
+                if (across < 0.0f) continue;
+                const float half = std::sqrt(across);
+                const int x0 = std::max(lo.x, int(std::ceil(centre.x - half - 0.5f)));
+                const int x1 = std::min(hi.x, int(std::floor(centre.x + half - 0.5f)));
+                for (int x = x0; x <= x1; ++x) {
                     const vec3 d = vec3(x, y, z) + 0.5f - centre;
                     if (glm::dot(d, d) > r2) continue;
+                    if (skip) {
+                        const vec3 e = vec3(x, y, z) + 0.5f - *skip;
+                        if (glm::dot(e, e) <= r2) continue;
+                    }
                     const ivec3 v(x, y, z);
                     const uint32_t before = at(v);
                     if (before == colour) continue;
@@ -167,6 +185,7 @@ private:
                     out.push_back(change);
                     if (inStroke_) stroke_.push_back(change);
                 }
+            }
     }
 
     std::unordered_map<ivec3, uint32_t, VoxelHash> voxels_;
@@ -204,8 +223,8 @@ inline const std::array<projv::Color, 16>& palette() {
 }
 inline uint32_t paletteColour(int i) { return projv::packColor(palette()[size_t(std::clamp(i, 0, 15))]); }
 
-/** The sizes the menu offers, as radii in voxels, for the brush's column and the eraser's. */
-constexpr std::array<float, 4> SIZES = {1.5f, 3.0f, 6.0f, 12.0f};
+/** The sizes the menu offers, as radii in voxels (1 cm), for the brush's column and the eraser's: 3.75 to 30 cm. */
+constexpr std::array<float, 4> SIZES = {3.75f, 7.5f, 15.0f, 30.0f};
 
 enum class ButtonKind { Colour, BrushSize, EraserSize, Undo, Clear };
 

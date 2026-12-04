@@ -2,6 +2,7 @@
 // edits through the engine's edit queue, on a sculpture that grows past its first chunk both ways.
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <set>
 #include <tuple>
 
@@ -41,6 +42,27 @@ TEST_CASE("vr sculpt: a fast stroke leaves a line, not dots") {
     s.stamp(vec3(0.0f), 1.5f, sculpt::paletteColour(0));
     s.segment(vec3(0.0f), vec3(40.0f, 0.0f, 0.0f), 1.5f, sculpt::paletteColour(0));
     for (int x = 0; x < 40; ++x) CHECK(s.at(ivec3(x, 0, 0)) != 0);
+}
+
+TEST_CASE("vr sculpt: a stroke that visits only the brush's leading edge fills what every whole sphere would") {
+    // A wobbling path, a radius not a whole number: the skipped voxels must be exactly the ones already set.
+    std::vector<vec3> path;
+    for (int i = 0; i < 40; ++i) path.push_back(vec3(float(i) * 1.7f, 4.0f * std::sin(float(i) * 0.4f), float(i % 7) * 0.9f));
+    const float radius = 6.3f;
+    const uint32_t colour = sculpt::paletteColour(2);
+    sculpt::Sculpture fast, whole;
+    fast.stamp(path[0], radius, colour);
+    whole.stamp(path[0], radius, colour);
+    for (size_t i = 1; i < path.size(); ++i) {
+        fast.segment(path[i - 1], path[i], radius, colour);
+        // The same spheres, each stamped whole.
+        const float spacing = radius / 3.0f;
+        const int steps = std::max(int(std::ceil(glm::length(path[i] - path[i - 1]) / spacing)), 1);
+        for (int k = 1; k <= steps; ++k) whole.stamp(glm::mix(path[i - 1], path[i], float(k) / float(steps)), radius, colour);
+    }
+    CHECK(fast.size() == whole.size());
+    CHECK(fast.voxels() == whole.voxels());
+    CHECK(fast.segment(path.back(), path.back(), radius, colour).empty());   // a still hand visits nothing new
 }
 
 TEST_CASE("vr sculpt: the eraser removes, and undo puts each stroke back as it was") {

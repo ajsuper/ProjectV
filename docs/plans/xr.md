@@ -90,7 +90,8 @@ sample: twice the samples behind every pixel, for a sharper, cleaner image at th
 - Borrowed textures: the other renderer's latest `resolved` and `gPos`, aliased into this renderer's
   placeholders each frame (as the exposure is).
 
-As built (`stereo.frag`, `film::addStereoPass`, `film::linkStereo`; `--no-stereo` turns it off): 0.19 ms an eye;
+As built (`stereo.frag`, `film::addStereoPass`, `film::linkStereo`; `--no-stereo` turns it off; its surface check widened
+with the sculptor, below): 0.19 ms an eye;
 a frame 12.0 ms with it (11.5 without). At full weight (`VR_STEREO_WEIGHT=1`) each eye shows the other's image
 with no doubled edge, so the reprojection is right; the mean brightness with and without differs by 0.3%. The
 other eye is read with Catmull-Rom, not bilinear: the eyes take from each other every frame, and bilinear's
@@ -238,7 +239,7 @@ Then `xr` merges into `main` (it is on `main`'s tip now).
 ### As built (S2..S5)
 
 - `examples/73-vr/sculpt.h`: the sculpture (`Sculpture`: stamp, segment, strokes, undo, clear), the menu's layout,
-  hit test and voxels, the tools' and handles' voxels, and `diff` -- pure CPU, `tests/unit/test_vr_sculpt.cpp` (eight
+  hit test and voxels, the tools' and handles' voxels, and `diff` -- pure CPU, `tests/unit/test_vr_sculpt.cpp` (nine
   cases, one through the edit queue on a sculpture that outgrows its chunk toward negative coordinates).
 - The example: `Sculptor` in `world.ctx()`, "sculpt" in Update. Every model (each hand's handle and tool, the menu,
   the pointer) is a component of its own, its voxels changed by `diff` and placed by `setComponentTransform` every
@@ -250,6 +251,16 @@ Then `xr` merges into `main` (it is on `main`'s tip now).
   `PROJV_XR_CAPTURE=<dir>` saves both eyes with the menu open (`VR_SELFTEST_CAPTURE_LATE=1`: after the second stroke).
 - Measured (RTX 3070, simulated headset, film-fast, 60% eyes): a frame 8.3 ms average, 8.8 worst, while a 30 cm
   brush strokes -- the edits and their upload fit; the open question below is answered.
+- Then, from the headset: **1 cm voxels**, not 2.5 cm (finer to sculpt; the sculpture's chunk 64 across). The menu's
+  four sizes keep their world sizes (3.75, 7.5, 15, 30 cm: 3.75 to 30 voxels); the stick's brush stops at 40 voxels
+  (40 cm) -- an 80 cm brush would be 2 million voxels a stamp. A moving stroke stamps only its leading edge: each
+  sphere visits the voxels outside the one before it (a unit case checks it fills what whole spheres would). The
+  self-test's 30 cm stroke: 9.4 ms average. No stutter in the headset.
+- **Ghosts beside the hand tools**, seen in the headset, gone with `--no-stereo`: the stereo pass checked the other
+  eye's surface at one half-resolution G-buffer texel while reading its colour over a 4x4 window-resolution kernel,
+  so an edge's other side came through, a few centimetres to the side of a near object, and the eyes kept it
+  alive by taking it from each other. It now checks every G-buffer texel under the kernel, and this eye's own 2x2
+  round the pixel; a capture matches `--no-stereo` at the edges, the frame's cost unchanged.
 
 ### Open (sculpt)
 

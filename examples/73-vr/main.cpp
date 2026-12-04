@@ -188,7 +188,7 @@ void setupFilmEye(projv::Application& app, int eye, const std::shared_ptr<projv:
 
 using VoxelMap = std::unordered_map<projv::core::ivec3, uint32_t, sculpt::VoxelHash>;
 
-constexpr float SCULPT_VOXEL  = 0.025f;   // metres: the sculpture's voxels
+constexpr float SCULPT_VOXEL  = 0.01f;    // metres: the sculpture's voxels
 constexpr float TIP           = 0.08f;    // metres out along the controller's aim: where a tool works
 constexpr float HANDLE_VOXEL  = 0.005f;   // the handle, HANDLE of these (8 cm): from the aim to the tip
 constexpr float PANEL_VOXEL   = 0.006f;   // the menu, PANEL of these (38 cm)
@@ -247,8 +247,8 @@ void createSculptor(projv::Application& app, projv::Scene& scene, const projv::x
     s.metres = start.worldUnitsPerMetre;
     s.voxel = SCULPT_VOXEL * s.metres;
     s.origin = start.position;
-    // A 16-voxel chunk that the edit queue turns into a grid of them as the sculpture grows past it, either way.
-    s.component = projv::utils::addComponent(scene, projv::ComponentKind::Chunk, "sculpture", projv::INVALID_COMPONENT_HANDLE, 16, s.voxel);
+    // A 64-voxel chunk (64 cm) that the edit queue turns into a grid of them as the sculpture grows past it, either way.
+    s.component = projv::utils::addComponent(scene, projv::ComponentKind::Chunk, "sculpture", projv::INVALID_COMPONENT_HANDLE, 64, s.voxel);
     projv::utils::setComponentTransform(scene, s.component, s.origin, quat(1.0f, 0.0f, 0.0f, 0.0f), 1.0f);
     const char* handleNames[2] = {"left handle", "right handle"};
     const char* toolNames[2] = {"eraser", "brush"};
@@ -394,7 +394,7 @@ void sculptSystem(projv::Application& app) {
     s.lastY = y;
     s.lastB = b;
 
-    // The right stick's y grows and shrinks the brush, by 4.5x a second at full tilt.
+    // The right stick's y grows and shrinks the brush, by 4.5x a second at full tilt, 1 to 40 cm.
     if (input && std::abs(right.thumbstick.y) > 0.3f) {
         s.brushRadius = std::clamp(s.brushRadius * std::exp(right.thumbstick.y * 1.5f * dt), sculpt::MIN_RADIUS, sculpt::MAX_RADIUS);
         s.menuState.brushSize = -1;
