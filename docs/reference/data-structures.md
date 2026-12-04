@@ -58,8 +58,9 @@ the files. Formats: [compose.json](formats/compose-json.md), [.data](formats/dat
 
 | Name | What |
 |---|---|
-| `GPUData` | The seven scene textures and samplers, allocators, palette offsets, `blobRanges`, `animation` |
-| `GPUBlobRange` | Where one blob lives in the textures, and at what LOD |
+| `GPUData` | The voxel pool's banks (`voxelBanks`, `bankPages`, `bankAlloc`), the other scene textures and samplers, palette offsets, `blobRanges`, `sealBuried`, `animation` |
+| `GPUBlobRange` | Where one blob lives in the pool (texel indices), and at what LOD |
+| `GPU_POOL_WIDTH`, `GPU_POOL_PAGE_SHIFT`, `GPU_POOL_PAGE_BYTES`, `GPU_POOL_MAX_BANK_PAGES`, `GPU_POOL_BANKS`, `GPU_POOL_GEOMETRY`, `GPU_POOL_MATERIALS` | The pool's layout: 4096-texel rows, 256 MB pages, at most 12 pages (3 GB) a bank, two banks by kind |
 
 ## `data_structures/constructedRenderer.h`
 

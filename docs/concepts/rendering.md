@@ -69,8 +69,8 @@ A program rendering into an ImGui panel rather than the window calls `resizeRend
 The scene occupies stages 9–15:
 
 ```text
-stage:  0 1 2 3 4 5 6 7 8 │ 9           10              11         12        13       14         15
-        pass inputs (≤ 9) │ materialIDs materialPalette looseList  gridInfo  cellMap  tree64Data headerData
+stage:  0 1 2 3 4 5 6 7 8 │ 9          10              11         12        13       14         15
+        pass inputs (≤ 9) │ voxelBank1 materialPalette looseList  gridInfo  cellMap  voxelBank0 headerData
 ```
 
 A tenth input overwrites a scene texture (warned once per pass).
@@ -83,7 +83,7 @@ Declare them in the shader; not listed in `resources.json`:
 |---|---|
 | `passTargetRes` | `(w, h, 1/w, 1/h)` of this pass's target. Use it, not a renderer-wide `windowRes`, for per-pixel maths. |
 | `passInputRes[8]` | The same for each bound input, by sampler slot |
-| `tree64Dims`, `voxelTypeDims`, `paletteDims` | Sizes of the scene textures (used by `pjv_scene.sc`) |
+| `paletteDims` | The palette's size (used by `pjv_scene.sc`) |
 | `pjvMotionSets[48]`, `pjvAnimTime` | The animation table and time (`GPUData::animation`) |
 
 Your own uniforms are `vec4`/`mat3`/`mat4` in `resources.json`, set with `setUniformToValue`
@@ -120,14 +120,24 @@ Entry points, query options and materials: [Shader library](../reference/shader-
 
 | Texture | Holds |
 |---|---|
-| `tree64Data` | Every blob's voxels (its [tile table](../reference/formats/tile-table.md)) and envelope, suballocated by `RangeAllocator`. The name is from the tree64 it first held. |
-| `materialIDs` | Every blob's material bytes |
+| `voxelBank0`, `voxelBank1` | The voxel pool: bank 0 every blob's voxels (its [tile table](../reference/formats/tile-table.md)) and envelope, bank 1 their material bytes, sixteen to a texel. `RGBA32U` texture arrays of 256 MB pages, one `PagedAllocator` each. Two because one texture stops short of 4 GB; by kind so no fetch chooses a bank. Its size: the next section. |
 | `materialPalette` | Every component's palette, one entry per texel; a chunk's header names its offset |
 | `headerData` | One `GPUChunkHeader` row per chunk: placement, ranges, LOD, content box |
 | `gridInfo`, `cellMap` | Grids and their cell → chunk maps |
 | `looseList` | The loose chunks and the BVH over them |
 
 Keeping it current: [Editing → Getting it to the GPU](editing.md#getting-it-to-the-gpu).
+
+### The voxel pool's size
+
+| | |
+|---|---|
+| Budget | 85% of the GPU memory bgfx reports free (256 MB until a frame has been drawn), at most 6 GB |
+| First build | Each bank 4× what its kind holds (the two at least 256 MB, shared by what they hold), within the budget |
+| Full | A bank running full doubles and every blob is packed again, within the budget; at most 3 GB a bank |
+| What it holds | No fixed split: each bank has the pages its kind needs. A solid brick of mixed slots that no ray reaches is uploaded as one slot (`GPUData::sealBuried`; `PROJV_SEAL_BURIED=0` turns it off) |
+
+Plan: [scene-optimization](../plans/scene-optimization.md).
 
 ## The renderers in the repository
 

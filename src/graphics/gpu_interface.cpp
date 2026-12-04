@@ -7,7 +7,9 @@
 #include "utils/material.h"
 #include "utils/voxel_management.h"
 
+#include <bitset>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <optional>
@@ -15,28 +17,17 @@
 
 namespace projv::graphics {
     namespace {
-        // ---- Data texture VRAM budget ----
+        // ---- The voxel pool's VRAM budget ----
         //
-        // The two data textures are sized from actual GPU memory rather than fixed constants, so a
-        // bigger card automatically buys a bigger scene.
+        // The pool (gpuData.h, GPU_POOL_*) is sized from actual GPU memory rather than fixed constants,
+        // so a bigger card automatically buys a bigger scene. Geometry and materials share it: there is
+        // no split between them to tune (docs/plans/scene-optimization.md D8 -- the fixed 82/18 split it
+        // replaces gave materials 18% of the bytes, and S0 measured them at 45-77%).
         //
-        // Share of GPU memory the two data textures may claim BETWEEN THEM. Everything else the
-        // renderer needs -- cascade/gbuffer/TAA targets, the header and scene tables, bgfx's own
-        // staging -- comes out of the remainder, so this cannot safely approach 1.0.
+        // Share of GPU memory the pool may claim. Everything else the renderer needs -- cascade/gbuffer/
+        // TAA targets, the header and scene tables, bgfx's own staging -- comes out of the remainder,
+        // so this cannot safely approach 1.0.
         constexpr double kVramFraction = 0.85;
-
-        // Split of the byte budget between the two textures. Measured per-chunk demand after
-        // uniform-leaf material compression (including paddedAlloc's 25% slack) is ~1.14:1
-        // geometry:material in TEXELS; tree64 is RGBA32U (16 B/texel) and materialID is RGBA8U
-        // (4 B/texel), so that is ~4.55:1 in BYTES.
-        //
-        //            res 64          res 256
-        //   tree64     5.1k texels   168.1k texels
-        //   material   6.6k texels   147.7k texels
-        //
-        // Re-measure if content changes character: sparse or high-frequency material detail lowers
-        // the ~96% uniform-leaf hit rate and pushes the material share back up.
-        constexpr double kGeomByteShare = 0.82;
 
         // bgfx only reports GPU memory on Vulkan and D3D11/12, and not until a frame has been
         // submitted -- which has NOT happened when createTexturesForScene first runs. Until then we
@@ -147,8 +138,7 @@ namespace projv::graphics {
         // free memory because the previous grow consumed it) and the scene would ratchet downward.
         uint64_t dataTextureBudget(const GPUData& gpuData) {
             const bgfx::Stats* stats = bgfx::getStats();
-            uint64_t ours = texBytes(gpuData.tree64Width, gpuData.tree64Height, true)
-                          + texBytes(gpuData.materialIDWidth, gpuData.materialIDHeight, false);
+            uint64_t ours = gpuData.poolBytes();
             if (stats == nullptr || stats->gpuMemoryMax <= 0) {
                 core::info("dataTextureBudget: GPU memory not reported yet — using {} MB fallback "
                            "(will re-query on the first repack)", kVramFallbackBytes >> 20);
@@ -161,36 +151,6 @@ namespace projv::graphics {
                        uint64_t(stats->gpuMemoryMax) >> 20, ours >> 20, pool >> 20,
                        kVramFraction * 100.0, budget >> 20);
             return std::max<uint64_t>(budget, kVramFloorBytes);
-        }
-
-        // Fit a data texture into `byteBudget`. Width takes the largest power of two the GPU allows
-        // (the shader addresses texels with & (w-1) and >> log2(w), so it MUST be a power of two);
-        // height then absorbs whatever the budget allows, capped at maxTextureSize.
-        // Returns capacity in texels. maxSz is passed in (not read from caps) so this is callable
-        // headless with no bgfx context.
-        uint32_t fitDataDims(uint64_t byteBudget, uint32_t bytesPerTexel,
-                             uint32_t& w, uint32_t& h, uint32_t maxSz) {
-            // Largest power of 2 <= maxSz, so shader bit ops stay correct.
-            uint32_t maxPoT = (maxSz >= 0x80000000u) ? 0x80000000u : (nextPowerOfTwo(maxSz + 1u) >> 1u);
-            w = maxPoT;
-
-            // Clamp to the per-texture ceiling before anything else: no amount of free VRAM makes a
-            // texture bgfx cannot describe usable. See kMaxTextureBytes.
-            if (byteBudget > kMaxTextureBytes) {
-                core::info("fitDataDims: {} MB budget clamped to the {} MB per-texture ceiling "
-                           "(bgfx TextureInfo::storageSize is uint32)",
-                           byteBudget >> 20, kMaxTextureBytes >> 20);
-                byteBudget = kMaxTextureBytes;
-            }
-            uint64_t rows = (byteBudget / bytesPerTexel) / w;
-            h = static_cast<uint32_t>(std::min<uint64_t>(std::max<uint64_t>(rows, 1ull), maxSz));
-
-            // materialIDStartIndex is a uint32 BYTE index (matTexelOffset * 4), so the material
-            // texture must stay under 2^30 texels or header offsets wrap. The byte ceiling above
-            // already implies this, but keep it explicit so the two limits cannot drift apart.
-            const uint64_t kMaxTexels = (bytesPerTexel == 4u) ? (1ull << 30) : (1ull << 31);
-            while (uint64_t(w) * h > kMaxTexels && h > 1u) h >>= 1;
-            return w * h;
         }
 
         // Upload a contiguous texel prefix into a fresh texture, one band of whole rows at a time.
@@ -245,17 +205,6 @@ namespace projv::graphics {
                                std::min(texels.size(), capacityWords) * sizeof(uint32_t), 16u);
         }
 
-        void refillDataTexture8(bgfx::TextureHandle tex, uint32_t w, uint32_t h,
-                                const std::vector<uint8_t>& texels) {
-            size_t capacityBytes = static_cast<size_t>(w) * h * 4;
-            if (texels.size() > capacityBytes) {
-                core::error("materialID texture ({}x{}): packed layout is {} bytes but the texture holds "
-                            "{} — {} bytes DROPPED; blobs past the cut render wrong colors",
-                            w, h, texels.size(), capacityBytes, texels.size() - capacityBytes);
-            }
-            uploadPrefixBanded(tex, w, h, texels.data(), std::min(texels.size(), capacityBytes), 4u);
-        }
-
         // Create an RGBA32U MUTABLE texture (no initial data → mutable, updateTexture2D works)
         // and fill its leading texels from `texels` (4 uints per texel).
         bgfx::TextureHandle createDataTexture(uint32_t w, uint32_t h, const std::vector<uint32_t>& texels) {
@@ -270,22 +219,6 @@ namespace projv::graphics {
                 return BGFX_INVALID_HANDLE;
             }
             refillDataTexture(tex, w, h, texels);
-            return tex;
-        }
-
-        // Create an RGBA8 MUTABLE texture for material IDs (4 uint8 per texel, 4 bytes/texel).
-        bgfx::TextureHandle createDataTexture8(uint32_t w, uint32_t h, const std::vector<uint8_t>& texels) {
-            checkTextureSize("RGBA8U", texBytes(w, h, false));
-            bgfx::TextureHandle tex = bgfx::createTexture2D(uint16_t(w), uint16_t(h), false, 1,
-                bgfx::TextureFormat::RGBA8U,
-                BGFX_SAMPLER_POINT, nullptr);
-            if (!bgfx::isValid(tex)) {
-                core::error("createDataTexture8({}x{}) RGBA8U ({:.2f} GB) failed — out of VRAM? "
-                            "Nothing will render. Lower kVramFraction.",
-                            w, h, double(texBytes(w, h, false)) / double(1ull << 30));
-                return BGFX_INVALID_HANDLE;
-            }
-            refillDataTexture8(tex, w, h, texels);
             return tex;
         }
 
@@ -307,7 +240,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     g.chunkID = chunk.header.chunkID;
     g.geometryStartIndex = r.geomTexelOffset;
     g.geometryEndIndex = r.geomTexelOffset + r.geomTexelLen;
-    g.materialIDStartIndex = r.matTexelOffset * 4u;
+    g.materialIDStartIndex = r.matTexelOffset;   // a pool texel; pjvMaterialID adds the byte
     // Each table's leaves follow its masks and starts in the same range (see GPUBlobRange).
     g.leafStartIndex = r.geomTexelOffset + r.geomLeafStart;
     g.envelopeLeafStartIndex = r.envTexelOffset + r.envLeafStart;
@@ -317,7 +250,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // adjacent: a renderer that never looks at these words cannot tell they exist.
     g.envelopeStartIndex = r.envTexelOffset;
     g.envelopeNodeCount = r.envLeafStart;
-    g.envelopeMotionStartIndex = r.envMotionTexelOffset * 4u;
+    g.envelopeMotionStartIndex = r.envMotionTexelOffset;
     g.positionX = chunk.header.position.x;
     g.positionY = chunk.header.position.y;
     g.positionZ = chunk.header.position.z;
@@ -375,24 +308,6 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     return g;
 }
 
-        // Seed an allocator from a freshly packed contiguous layout.
-        //
-        // If the layout does not fit the texture, reserve() marks NOTHING and leaves the whole
-        // capacity free -- the next alloc() then returns offset 0 and the upload overwrites live
-        // blobs one at a time (this is what produced "geometry is fine but old chunks' colors get
-        // corrupted after a texture resize"). Fall back to reserving everything so alloc() fails
-        // cleanly instead: new blobs go un-uploaded and render as missing, which is recoverable,
-        // rather than silently trashing blobs that were already correct.
-        void seedAllocator(RangeAllocator& alloc, uint32_t cap, uint32_t usedPadded, const char* what) {
-            alloc.reset(cap);
-            if (alloc.reserve(0, usedPadded)) return;
-            core::error("{}: packed layout needs {} texels but capacity is {} — cannot seed allocator. "
-                        "Locking it so new blobs fail to allocate instead of overwriting live blobs.",
-                        what, usedPadded, cap);
-            alloc.reset(cap);
-            (void)alloc.reserve(0, cap);
-        }
-
         // Pack a blob's geometry into RGBA32U texels (1 node -> RGB + its child pointer in alpha).
         std::vector<uint32_t> packGeometryTexels(const std::vector<uint32_t>& geometry) {
             auto t0 = std::chrono::high_resolution_clock::now();
@@ -449,17 +364,25 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // envelope resolution, and the resolve simply stops running at that distance.
         // At renderLOD 0 that is the blob's own tile table, uploaded as it is. Coarsened, it is downsampled
         // into caller-owned scratch: the blob's own voxels always stay full resolution.
-        const utils::TileTable& effectiveBlobTiles(const GeometryBlob& blob, utils::TileTable& scratch) {
-            if (blob.renderLOD == 0) return utils::blobTiles(blob);
-            scratch = utils::downsampleTileTable(utils::blobTiles(blob), blob.renderLOD);
-            return scratch;
+        //
+        // Then, with `sealable` given, buried colour goes (D15, utils::sealBuriedBricks): a solid brick of
+        // mixed slots no ray can reach is uploaded as one slot. Only the GPU's copy; the blob is untouched.
+        const utils::TileTable& effectiveBlobTiles(const GeometryBlob& blob, utils::TileTable& scratch,
+                                                   const std::bitset<256>* sealable, utils::TileTable& sealScratch) {
+            const utils::TileTable* tiles = &utils::blobTiles(blob);
+            if (blob.renderLOD != 0) {
+                scratch = utils::downsampleTileTable(*tiles, blob.renderLOD);
+                tiles = &scratch;
+            }
+            if (sealable && sealable->any() && utils::sealBuriedBricks(*tiles, *sealable, sealScratch)) return sealScratch;
+            return *tiles;
         }
 
-        std::vector<uint8_t> packMaterialIDTexels8(const std::vector<uint8_t>& materialIDs) {
-            size_t texels = (materialIDs.size() + 3) / 4;
-            std::vector<uint8_t> out(texels * 4, 0u);
-            for (size_t i = 0; i < materialIDs.size(); ++i)
-                out[i] = materialIDs[i];
+        // Material bytes as pool texels: sixteen to a texel, four to a word, little-endian -- the order
+        // pjvPoolByte reads them in.
+        std::vector<uint32_t> packMaterialTexels(const std::vector<uint8_t>& bytes) {
+            std::vector<uint32_t> out(((bytes.size() + 15) / 16) * 4, 0u);
+            if (!bytes.empty()) std::memcpy(out.data(), bytes.data(), bytes.size());
             return out;
         }
 
@@ -477,44 +400,57 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 #if defined(PROJV_VALIDATE_GPU_RANGES)
         void validateBlobRanges(const projv::Scene& scene, const GPUData& gpuData, const char* where) {
             struct Span { uint32_t lo, hi; size_t blob; };
-            std::vector<Span> geom, mat;
+            std::vector<Span> perBank[GPU_POOL_BANKS];
             size_t n = std::min(scene.geometryPool.size(), gpuData.blobRanges.size());
             for (size_t b = 0; b < n; b++) {
                 if (scene.geometryPool[b].refCount == 0) continue;
                 const GPUBlobRange& r = gpuData.blobRanges[b];
                 if (!r.uploaded) continue;
-                if (r.geomTexelLen) geom.push_back({r.geomTexelOffset, r.geomTexelOffset + r.geomTexelLen, b});
-                if (r.matTexelLen)  mat.push_back({r.matTexelOffset,   r.matTexelOffset + r.matTexelLen,   b});
-                // The envelope shares both textures with the geometry, so it has to share the
-                // overlap check too -- a guardrail that skips the newest ranges is the one that
-                // will not fire when it matters. Pushed into the same lists deliberately: an
-                // envelope overlapping ANOTHER blob's geometry is exactly as broken as two
-                // geometries overlapping, and would read as one chunk's tree corrupting another's.
-                if (r.envTexelLen) geom.push_back({r.envTexelOffset, r.envTexelOffset + r.envTexelLen, b});
+                // One list a bank: an envelope overlapping another blob's geometry is exactly as broken as
+                // two geometries overlapping.
+                std::vector<Span>& geo = perBank[GPU_POOL_GEOMETRY];
+                std::vector<Span>& mat = perBank[GPU_POOL_MATERIALS];
+                if (r.geomTexelLen) geo.push_back({r.geomTexelOffset, r.geomTexelOffset + r.geomTexelLen, b});
+                if (r.envTexelLen) geo.push_back({r.envTexelOffset, r.envTexelOffset + r.envTexelLen, b});
+                if (r.matTexelLen) mat.push_back({r.matTexelOffset, r.matTexelOffset + r.matTexelLen, b});
                 if (r.envMotionTexelLen) mat.push_back({r.envMotionTexelOffset, r.envMotionTexelOffset + r.envMotionTexelLen, b});
             }
-            auto check = [&](std::vector<Span>& v, const char* kind, uint32_t cap) {
-                std::sort(v.begin(), v.end(), [](const Span& a, const Span& b) { return a.lo < b.lo; });
-                uint32_t reported = 0;
-                for (size_t i = 0; i + 1 < v.size(); i++) {
-                    if (v[i].hi > v[i + 1].lo && reported++ < 4) {
-                        core::error("{}: {} OVERLAP — blob {} [{},{}) vs blob {} [{},{})",
-                                    where, kind, v[i].blob, v[i].lo, v[i].hi,
-                                    v[i + 1].blob, v[i + 1].lo, v[i + 1].hi);
-                    }
+            for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+            std::vector<Span>& spans = perBank[bank];
+            std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.lo < b.lo; });
+            uint32_t reported = 0;
+            for (size_t i = 0; i + 1 < spans.size(); i++) {
+                if (spans[i].hi > spans[i + 1].lo && reported++ < 4) {
+                    core::error("{}: bank {} OVERLAP — blob {} [{},{}) vs blob {} [{},{})", where, bank, spans[i].blob,
+                                spans[i].lo, spans[i].hi, spans[i + 1].blob, spans[i + 1].lo, spans[i + 1].hi);
                 }
-                if (reported > 4)
-                    core::error("{}: {} … {} more overlapping pairs", where, kind, reported - 4);
-                if (!v.empty() && v.back().hi > cap)
-                    core::error("{}: {} range ends at {} but texture capacity is {}",
-                                where, kind, v.back().hi, cap);
-            };
-            check(geom, "geometry", gpuData.tree64Width * gpuData.tree64Height);
-            check(mat, "materialID", gpuData.materialIDWidth * gpuData.materialIDHeight);
+            }
+            for (const Span& sp : spans) {
+                if ((sp.lo >> GPU_POOL_PAGE_SHIFT) != ((sp.hi - 1u) >> GPU_POOL_PAGE_SHIFT) ||
+                    (sp.lo >> GPU_POOL_PAGE_SHIFT) >= gpuData.bankPages[bank])
+                    core::error("{}: blob {} range [{},{}) crosses a page or lies past bank {}'s {} pages",
+                                where, sp.blob, sp.lo, sp.hi, bank, gpuData.bankPages[bank]);
+            }
+            }
         }
 #else
         inline void validateBlobRanges(const projv::Scene&, const GPUData&, const char*) {}
 #endif
+
+        // The slots a buried brick may be sealed with: opaque, not emissive, not animated (D15). A slot past
+        // the palette is left out.
+        std::bitset<256> sealableSlots(const ComponentRecord& comp) {
+            std::bitset<256> out;
+            for (size_t i = 0; i < comp.materialPalette.size() && i < 256; ++i) {
+                const Material& m = comp.materialPalette[i];
+                const uint32_t transparency = (m.packedSurface >> 8) & 0xFFu;
+                const uint32_t emissive = (m.packedExtra >> 24) & 0xFFu;
+                const uint32_t transmission = (m.packedExtra >> 16) & 0xFFu;
+                const uint32_t flags = (m.packedExtra >> 8) & 0xFFu;
+                if (transparency == 0 && emissive == 0 && transmission == 0 && flags == 0) out.set(i);
+            }
+            return out;
+        }
 
         } // anonymous namespace
 
@@ -647,6 +583,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // next component's palette -- just to rewrite one colour.
         uint32_t texelIndex = gpuData.componentPaletteOffsets[componentHandle] + slot;
         const Material& material = scene.components[componentHandle].materialPalette[slot];
+        // A slot that became see-through, emissive or animated (or stopped being) changes which bricks
+        // may be sealed (D15): the component's blobs upload again at the next flush.
+        if (gpuData.sealBuried && componentHandle < gpuData.componentSealable.size() &&
+            sealableSlots(scene.components[componentHandle]) != gpuData.componentSealable[componentHandle])
+            gpuData.resealComponents.push_back(componentHandle);
         uint32_t texel[4] = { material.packedColor, material.packedEmission,
                               material.packedSurface, material.packedExtra };
 
@@ -1163,226 +1104,306 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         }
     }
 
-    // ======================== P5 — Incremental GPU upload ========================
+    // ======================== The voxel pool: packing and incremental upload ========================
 
-    // Upload a contiguous span of RGBA32U texels into a 2D texture, handling row wrapping.
-    // `packed` contains the full blob's packed RGBA texels (4 uint32 per texel).
-    // `texelOffset` = 1D start texel in the texture; `texelCount` = how many texels.
-    static void uploadTexelSpan(bgfx::TextureHandle tex, uint32_t texWidth,
-                                 const std::vector<uint32_t>& packed,
-                                 uint32_t texelOffset, uint32_t texelCount) {
-        if (texelCount == 0 || !bgfx::isValid(tex)) return;
-
-        auto t0 = std::chrono::high_resolution_clock::now();
-
-        uint32_t remaining = texelCount;
-        uint32_t srcIdx = 0;           // index of first texel in packed (for this blob)
-        uint16_t col = static_cast<uint16_t>(texelOffset % texWidth);
-        uint16_t row = static_cast<uint16_t>(texelOffset / texWidth);
-        uint16_t maxCol = static_cast<uint16_t>(texWidth);
-
-        while (remaining > 0) {
-            uint16_t avail = static_cast<uint16_t>(maxCol - col);
-            uint16_t thisRow = static_cast<uint16_t>(std::min<uint32_t>(remaining, avail));
-
-            // Source data: packed[srcIdx*4 .. srcIdx*4 + thisRow*4)
-            const bgfx::Memory* mem = bgfx::copy(
-                &packed[static_cast<size_t>(srcIdx) * 4],
-                static_cast<uint32_t>(thisRow) * 4 * sizeof(uint32_t));
-
-            bgfx::updateTexture2D(tex, 0, 0, col, row, thisRow, 1, mem);
-
-            srcIdx += thisRow;
-            remaining -= thisRow;
-            col = 0;
-            row++;
+    namespace {
+        // Uploads `count` texels (four words each) to texels [index, index + count) of `bank`, which lie in
+        // one page and so one layer: a partial first row, the whole rows in bands, a partial last row.
+        void uploadPoolSpan(const GPUData& g, uint32_t bank, uint32_t index, const uint32_t* words, uint32_t count) {
+            if (count == 0) return;
+            const bgfx::TextureHandle tex = g.voxelBanks[bank];
+            if (!bgfx::isValid(tex)) return;
+            const uint32_t layer = index >> GPU_POOL_PAGE_SHIFT;
+            const uint32_t local = index & (GPU_POOL_PAGE_TEXELS - 1u);
+            uint32_t x = local & (GPU_POOL_WIDTH - 1u), y = local >> GPU_POOL_WIDTH_SHIFT, done = 0;
+            if (x != 0) {
+                const uint32_t n = std::min(count, GPU_POOL_WIDTH - x);
+                bgfx::updateTexture2D(tex, uint16_t(layer), 0, uint16_t(x), uint16_t(y), uint16_t(n), 1,
+                                      bgfx::copy(words, n * 16u));
+                done += n; y++;
+            }
+            constexpr uint32_t kBandRows = 1024;   // 64 MB a band
+            while (count - done >= GPU_POOL_WIDTH) {
+                const uint32_t rows = std::min(kBandRows, (count - done) / GPU_POOL_WIDTH);
+                bgfx::updateTexture2D(tex, uint16_t(layer), 0, 0, uint16_t(y), uint16_t(GPU_POOL_WIDTH), uint16_t(rows),
+                                      bgfx::copy(words + size_t(done) * 4, rows * GPU_POOL_WIDTH * 16u));
+                done += rows * GPU_POOL_WIDTH; y += rows;
+            }
+            if (done < count) {
+                bgfx::updateTexture2D(tex, uint16_t(layer), 0, 0, uint16_t(y), uint16_t(count - done), 1,
+                                      bgfx::copy(words + size_t(done) * 4, (count - done) * 16u));
+            }
         }
 
-        auto t1 = std::chrono::high_resolution_clock::now();
-        double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        core::perf("uploadTexelSpan: {} texels across {} rows: {:.2f}ms",
-                   texelCount, (row - static_cast<uint16_t>(texelOffset / texWidth)), ms);
-    }
-
-    static void uploadTexelSpan8(bgfx::TextureHandle tex, uint32_t texWidth,
-                                 const std::vector<uint8_t>& packed,
-                                 uint32_t texelOffset, uint32_t texelCount) {
-        if (texelCount == 0 || !bgfx::isValid(tex)) return;
-        uint32_t remaining = texelCount;
-        uint32_t srcIdx = 0;
-        uint16_t col = static_cast<uint16_t>(texelOffset % texWidth);
-        uint16_t row = static_cast<uint16_t>(texelOffset / texWidth);
-        uint16_t maxCol = static_cast<uint16_t>(texWidth);
-        while (remaining > 0) {
-            uint16_t avail = static_cast<uint16_t>(maxCol - col);
-            uint16_t thisRow = static_cast<uint16_t>(std::min<uint32_t>(remaining, avail));
-            uint32_t byteLen = static_cast<uint32_t>(thisRow) * 4 * sizeof(uint8_t);
-            if (byteLen == 0) break;
-            const bgfx::Memory* mem = bgfx::copy(
-                &packed[static_cast<size_t>(srcIdx) * 4],
-                byteLen);
-            bgfx::updateTexture2D(tex, 0, 0, col, row, thisRow, 1, mem);
-            srcIdx += thisRow;
-            remaining -= thisRow;
-            col = 0;
-            row++;
+        // Testing layers past 0 without a GB of scene: PROJV_POOL_SKIP_PAGES=n leaves each bank's first n
+        // pages empty. Unset, it changes nothing.
+        uint32_t envPages(const char* name, uint32_t fallback) {
+            const char* v = std::getenv(name);
+            return v ? uint32_t(std::max(0, std::atoi(v))) : fallback;
         }
-    }
 
-    // Full repack of all live blobs into fresh contiguous ranges. Destroys and recreates the
-    // data textures (tree64 + voxelType) with headroom, seeds the allocators, clears all dirty
-    // flags, and rebuilds all blobRanges. Called only when the allocator is full (rare — amortized
-    // O(1) grows per edit due to withHeadroom slack). Does NOT touch the header texture or scene
-    // tables — the caller handles those.
-    //
-    // P6: per-blob over-allocation (paddedAlloc) rounds up each blob's GPU range so in-place COW
-    // edits that grow the blob slightly fit within the existing allocation. The padded total is
-    // used for withHeadroom so free space scales proportionally.
-    static void growDataTextures(projv::Scene& scene, GPUData& gpuData) {
-        auto t0 = std::chrono::high_resolution_clock::now();
+        // Makes each bank hold `pages[bank]` pages, keeping a bank whose layer count is unchanged. bgfx
+        // creates in cmdPre and destroys in cmdPost, so a bank that changes size is held twice for a frame;
+        // one that keeps its size costs nothing.
+        bool resizeBanks(GPUData& g, const uint32_t (&pages)[GPU_POOL_BANKS]) {
+            bool ok = true;
+            for (uint32_t b = 0; b < GPU_POOL_BANKS; ++b) {
+                const uint32_t want = std::clamp(pages[b], 1u, GPU_POOL_MAX_BANK_PAGES);
+                if (want == g.bankPages[b] && bgfx::isValid(g.voxelBanks[b])) continue;
+                if (bgfx::isValid(g.voxelBanks[b])) bgfx::destroy(g.voxelBanks[b]);
+                g.voxelBanks[b] = bgfx::createTexture2D(uint16_t(GPU_POOL_WIDTH), uint16_t(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH),
+                                                        false, uint16_t(want), bgfx::TextureFormat::RGBA32U,
+                                                        BGFX_SAMPLER_POINT, nullptr);
+                g.bankPages[b] = bgfx::isValid(g.voxelBanks[b]) ? want : 0u;
+                if (!g.bankPages[b]) {
+                    core::error("voxel pool: bank {} of {} pages ({:.2f} GB) could not be created -- out of VRAM? "
+                                "Its chunks will not render.", b, want, double(want * GPU_POOL_PAGE_BYTES) / double(1ull << 30));
+                    ok = false;
+                }
+            }
+            return ok;
+        }
 
-        gpuData.blobRanges.assign(scene.geometryPool.size(), GPUBlobRange{});
-        std::vector<uint32_t> tree64Texels; std::vector<uint8_t> materialIDTexels;
-        uint32_t geomUsed = 0, matUsed = 0;
-        uint32_t geomUsedPadded = 0, matUsedPadded = 0;
-        uint32_t liveBlobs = 0;
-        // Reused across blobs; see the matching scratch in uploadDirtyBlobs.
-        utils::TileTable lodTileScratch;
+        uint32_t pagesFor(uint64_t bytes) {
+            return uint32_t(std::min<uint64_t>(GPU_POOL_MAX_BANK_PAGES, (bytes + GPU_POOL_PAGE_BYTES - 1) / GPU_POOL_PAGE_BYTES));
+        }
 
-        for (size_t b = 0; b < scene.geometryPool.size(); b++) {
-            const GeometryBlob& blob = scene.geometryPool[b];
-            if (blob.refCount == 0) continue;
-            liveBlobs++;
+        // The component a chunk draws with (its grid's, for a grid cell): its palette, and so its slots.
+        ComponentHandle chunkComponent(const Scene& scene, const Chunk& chunk) {
+            if (chunk.gridIndex >= 0 && static_cast<size_t>(chunk.gridIndex) < scene.grids.size())
+                return scene.grids[chunk.gridIndex].componentHandle;
+            return chunk.componentHandle;
+        }
 
-            const utils::TileTable& tiles = effectiveBlobTiles(blob, lodTileScratch);
-            const std::vector<uint8_t>* matSrc = &tiles.materials;
+        // Recomputes every component's sealable slots; a component whose set changed (or that
+        // updatePaletteEntry flagged) has its blobs marked dirty, so they upload sealed the new way.
+        void refreshSealable(Scene& scene, GPUData& g) {
+            if (!g.sealBuried) return;
+            std::vector<uint8_t> changed(scene.components.size(), 0);
+            bool any = false;
+            {
+                std::lock_guard<std::mutex> lock(scene.materialPaletteMutex);
+                if (g.componentSealable.size() != scene.components.size()) g.componentSealable.resize(scene.components.size());
+                for (size_t h = 0; h < scene.components.size(); ++h) {
+                    const std::bitset<256> now = sealableSlots(scene.components[h]);
+                    if (now != g.componentSealable[h]) { g.componentSealable[h] = now; changed[h] = 1; any = true; }
+                }
+            }
+            for (uint32_t h : g.resealComponents)
+                if (h < changed.size()) { changed[h] = 1; any = true; }
+            g.resealComponents.clear();
+            if (!any) return;
+            for (const Chunk& c : scene.chunks) {
+                if (!c.alive || c.geometryPoolIndex < 0 || size_t(c.geometryPoolIndex) >= scene.geometryPool.size()) continue;
+                const ComponentHandle comp = chunkComponent(scene, c);
+                if (comp < changed.size() && changed[comp]) scene.geometryPool[size_t(c.geometryPoolIndex)].dirty = true;
+            }
+        }
 
-            uint32_t geomNodes = 0, envLeafStart = 0;   // where each table's leaves start
+        // Each blob's sealable slots: those sealable in every component that draws it (a blob shared by
+        // two palettes is sealed only where both agree). Empty for a blob nothing draws, and with sealing off.
+        std::vector<std::bitset<256>> blobSealable(const Scene& scene, const GPUData& g) {
+            std::vector<std::bitset<256>> out(scene.geometryPool.size());
+            if (!g.sealBuried) return out;
+            std::vector<uint8_t> seen(scene.geometryPool.size(), 0);
+            for (const Chunk& c : scene.chunks) {
+                if (!c.alive || c.geometryPoolIndex < 0 || size_t(c.geometryPoolIndex) >= out.size()) continue;
+                const ComponentHandle comp = chunkComponent(scene, c);
+                const std::bitset<256> slots = comp < g.componentSealable.size() ? g.componentSealable[comp] : std::bitset<256>{};
+                const size_t b = size_t(c.geometryPoolIndex);
+                out[b] = seen[b] ? (out[b] & slots) : slots;
+                seen[b] = 1;
+            }
+            return out;
+        }
+
+        // What a blob puts in the pool: its tile table (coarsened, sealed), its material bytes, and its
+        // envelope's table and motion bytes, each as texels.
+        struct PreparedBlob {
+            const utils::TileTable* tiles = nullptr;
+            std::vector<uint32_t> materials, env, envMotion;
+            uint32_t envLeafStart = 0, matBytes = 0, envMotBytes = 0;
+            uint32_t geomTexels() const { return uint32_t(tiles->texels.size() / 4); }
+            uint32_t matTexels() const { return uint32_t(materials.size() / 4); }
+            uint32_t envTexels() const { return uint32_t(env.size() / 4); }
+            uint32_t envMotTexels() const { return uint32_t(envMotion.size() / 4); }
+        };
+        struct PrepareScratch { utils::TileTable lod, seal; };
+
+        PreparedBlob prepareBlob(const GeometryBlob& blob, const std::bitset<256>* sealable, PrepareScratch& scratch) {
+            PreparedBlob p;
+            p.tiles = &effectiveBlobTiles(blob, scratch.lod, sealable, scratch.seal);
+            p.materials = packMaterialTexels(p.tiles->materials);
+            p.matBytes = uint32_t(p.tiles->materials.size());
+            // The envelope is never coarsened or sealed -- see effectiveBlobTiles.
             std::vector<uint8_t> envMaterials;
-            geomNodes = tiles.leafStart;
-            const std::vector<uint32_t>& gt = tiles.texels;
-            std::vector<uint32_t> et = packTiles(blob.envelope, blob.envelopeMotion, envLeafStart, envMaterials);
-            uint32_t nodes = static_cast<uint32_t>(gt.size() / 4);   // texels: the tile table, leaves included
-            uint32_t matTexels = static_cast<uint32_t>((matSrc->size() + 3) / 4);
-            uint32_t gAlloc = paddedAlloc(nodes);
-            uint32_t mAlloc = paddedAlloc(matTexels);
-            // Never coarsened; see effectiveBlobTiles. Zero for a blob with no animation, and zero
-            // must short-circuit paddedAlloc's floor so a static blob reserves nothing at all.
-            uint32_t envNodes = static_cast<uint32_t>(et.size() / 4);   // texels, likewise
-            uint32_t envMotTexels = static_cast<uint32_t>((envMaterials.size() + 3) / 4);
-            uint32_t eAlloc = envNodes ? paddedAlloc(envNodes) : 0u;
-            uint32_t emAlloc = envMotTexels ? paddedAlloc(envMotTexels) : 0u;
+            p.env = packTiles(blob.envelope, blob.envelopeMotion, p.envLeafStart, envMaterials);
+            p.envMotion = packMaterialTexels(envMaterials);
+            p.envMotBytes = uint32_t(envMaterials.size());
+            return p;
+        }
 
-            GPUBlobRange rng{};
-            rng.geomTexelOffset    = geomUsedPadded;
-            rng.geomTexelLen       = nodes;
-            rng.geomTexelAllocated = gAlloc;
-            rng.matTexelOffset     = matUsedPadded;
-            rng.matTexelLen        = matTexels;
-            rng.matTexelAllocated  = mAlloc;
-            rng.matByteLen         = static_cast<uint32_t>(matSrc->size());
-            // The envelope sits immediately after its own blob's geometry in the flat array, so a
-            // repack keeps the two together and the pack order below matches these offsets exactly.
-            rng.envTexelOffset       = geomUsedPadded + gAlloc;
-            rng.envTexelLen          = envNodes;
-            rng.envTexelAllocated    = eAlloc;
-            rng.envMotionTexelOffset = matUsedPadded + mAlloc;
-            rng.envMotionTexelLen    = envMotTexels;
-            rng.envMotionTexelAllocated = emAlloc;
-            rng.envMotionByteLen     = static_cast<uint32_t>(envMaterials.size());
-            rng.geomLeafStart      = geomNodes;
-            rng.envLeafStart       = envLeafStart;
-            rng.uploadedLOD        = blob.renderLOD;
-            rng.uploaded           = true;
-            gpuData.blobRanges[b]  = rng;
+        // The bank each of a blob's four ranges lives in: geometry, materials, envelope, envelope motion.
+        constexpr uint32_t kRangeBank[4] = {GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS, GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS};
 
-            std::vector<uint8_t> mt = packMaterialIDTexels8(*matSrc);
-            tree64Texels.insert(tree64Texels.end(), gt.begin(), gt.end());
-            materialIDTexels.insert(materialIDTexels.end(), mt.begin(), mt.end());
-            tree64Texels.insert(tree64Texels.end(), static_cast<size_t>(gAlloc - nodes) * 4, 0u);
-            materialIDTexels.insert(materialIDTexels.end(), static_cast<size_t>(mAlloc - matTexels) * 4, 0u);
-            if (eAlloc) {
-                tree64Texels.insert(tree64Texels.end(), et.begin(), et.end());
-                tree64Texels.insert(tree64Texels.end(), static_cast<size_t>(eAlloc - envNodes) * 4, 0u);
+        // Allocates a prepared blob's four ranges (padded for edits; an absent envelope takes none) and
+        // records them in `r`. False, with nothing held, when a bank has no room for one of them.
+        bool allocBlobRanges(PagedAllocator (&alloc)[GPU_POOL_BANKS], const PreparedBlob& p, GPUBlobRange& r) {
+            const uint32_t len[4] = {p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels()};
+            uint32_t size[4], at[4];
+            for (int i = 0; i < 4; ++i) {
+                size[i] = (i >= 2 && len[i] == 0) ? 0u : paddedAlloc(len[i]);
+                at[i] = size[i] ? alloc[kRangeBank[i]].alloc(size[i]) : 0u;
+                if (at[i] == PagedAllocator::INVALID) {
+                    for (int k = 0; k < i; ++k) alloc[kRangeBank[k]].free(at[k], size[k]);
+                    return false;
+                }
             }
-            if (emAlloc) {
-                std::vector<uint8_t> emt = packMaterialIDTexels8(envMaterials);
-                materialIDTexels.insert(materialIDTexels.end(), emt.begin(), emt.end());
-                materialIDTexels.insert(materialIDTexels.end(), static_cast<size_t>(emAlloc - envMotTexels) * 4, 0u);
-            }
-
-            geomUsed += nodes + envNodes;
-            matUsed += matTexels + envMotTexels;
-            geomUsedPadded += gAlloc + eAlloc;
-            matUsedPadded += mAlloc + emAlloc;
+            r.geomTexelOffset = at[0]; r.geomTexelLen = len[0]; r.geomTexelAllocated = size[0];
+            r.matTexelOffset = at[1]; r.matTexelLen = len[1]; r.matTexelAllocated = size[1];
+            r.envTexelOffset = at[2]; r.envTexelLen = len[2]; r.envTexelAllocated = size[2];
+            r.envMotionTexelOffset = at[3]; r.envMotionTexelLen = len[3]; r.envMotionTexelAllocated = size[3];
+            r.uploaded = true;
+            return true;
         }
 
-        uint32_t maxSz = maxTexSize();
-        uint32_t prevGeomW = gpuData.tree64Width,     prevGeomH = gpuData.tree64Height;
-        uint32_t prevMatW  = gpuData.materialIDWidth, prevMatH  = gpuData.materialIDHeight;
-        uint64_t budget = dataTextureBudget(gpuData);
-        uint32_t geomCap = fitDataDims(uint64_t(double(budget) * kGeomByteShare), 16u,
-                                       gpuData.tree64Width, gpuData.tree64Height, maxSz);
-        uint32_t matCap = fitDataDims(uint64_t(double(budget) * (1.0 - kGeomByteShare)), 4u,
-                                      gpuData.materialIDWidth, gpuData.materialIDHeight, maxSz);
-
-        // A repack cannot recover from a layout that exceeds capacity — it is already as tight as it
-        // gets. Say so plainly; seedAllocator then keeps it from corrupting what is already correct.
-        if (geomUsedPadded > geomCap || matUsedPadded > matCap) {
-            core::error("growDataTextures: scene exceeds data texture capacity — geometry {}/{} ({:.0f}%), "
-                        "material {}/{} ({:.0f}%). Reduce view radius or raise kVramFraction.",
-                        geomUsedPadded, geomCap, 100.0 * geomUsedPadded / geomCap,
-                        matUsedPadded, matCap, 100.0 * matUsedPadded / matCap);
+        void freeBlobRanges(PagedAllocator (&alloc)[GPU_POOL_BANKS], GPUBlobRange& r) {
+            alloc[GPU_POOL_GEOMETRY].free(r.geomTexelOffset, r.geomTexelAllocated);
+            alloc[GPU_POOL_MATERIALS].free(r.matTexelOffset, r.matTexelAllocated);
+            alloc[GPU_POOL_GEOMETRY].free(r.envTexelOffset, r.envTexelAllocated);
+            alloc[GPU_POOL_MATERIALS].free(r.envMotionTexelOffset, r.envMotionTexelAllocated);
+            r.geomTexelAllocated = r.matTexelAllocated = r.envTexelAllocated = r.envMotionTexelAllocated = 0;
+            r.envTexelLen = r.envLeafStart = r.envMotionTexelLen = 0;
+            r.uploaded = false;
         }
 
-        // Reuse each texture when its dimensions are unchanged (the steady state once the budget has
-        // settled) and only rewrite the contents. See refillDataTexture: destroy+create would hold
-        // both allocations at once, which multi-GB data textures cannot afford.
-        if (bgfx::isValid(gpuData.tree64Texture) &&
-            prevGeomW == gpuData.tree64Width && prevGeomH == gpuData.tree64Height) {
-            refillDataTexture(gpuData.tree64Texture, gpuData.tree64Width, gpuData.tree64Height, tree64Texels);
-        } else {
-            if (bgfx::isValid(gpuData.tree64Texture)) bgfx::destroy(gpuData.tree64Texture);
-            gpuData.tree64Texture = createDataTexture(gpuData.tree64Width, gpuData.tree64Height, tree64Texels);
+        void recordPrepared(const GeometryBlob& blob, const PreparedBlob& p, GPUBlobRange& r) {
+            r.geomTexelLen = p.geomTexels();
+            r.matTexelLen = p.matTexels();
+            r.matByteLen = p.matBytes;
+            r.envTexelLen = p.envTexels();
+            r.envMotionTexelLen = p.envMotTexels();
+            r.envMotionByteLen = p.envMotBytes;
+            r.geomLeafStart = p.tiles->leafStart;
+            r.envLeafStart = p.envLeafStart;
+            r.uploadedLOD = blob.renderLOD;
         }
-        if (bgfx::isValid(gpuData.materialIDTexture) &&
-            prevMatW == gpuData.materialIDWidth && prevMatH == gpuData.materialIDHeight) {
-            refillDataTexture8(gpuData.materialIDTexture, gpuData.materialIDWidth, gpuData.materialIDHeight, materialIDTexels);
-        } else {
-            if (bgfx::isValid(gpuData.materialIDTexture)) bgfx::destroy(gpuData.materialIDTexture);
-            gpuData.materialIDTexture = createDataTexture8(gpuData.materialIDWidth, gpuData.materialIDHeight, materialIDTexels);
+    }
+
+    // Packs every live blob into a fresh layout and uploads it: the first build, and the fallback when an
+    // upload finds no room. Each bank gets the pages its kind fills, and room past them: a first build
+    // takes kFirstBuildHeadroom times what each holds (the two sharing kVramFloorBytes at least, by what
+    // they hold), a grow doubles a bank that is running full -- all within the budget, which only a scene
+    // that does not fit in it overrides. A blob that fits nowhere (past GPU_POOL_MAX_BANK_PAGES, or bigger
+    // than a page) is left out, and says so.
+    static void packPool(projv::Scene& scene, GPUData& gpuData, bool firstBuild) {
+        auto t0 = std::chrono::high_resolution_clock::now();
+        gpuData.blobRanges.assign(scene.geometryPool.size(), GPUBlobRange{});
+        refreshSealable(scene, gpuData);
+        const std::vector<std::bitset<256>> sealable = blobSealable(scene, gpuData);
+
+        PagedAllocator alloc[GPU_POOL_BANKS];
+        static const uint32_t skipPages = std::min(envPages("PROJV_POOL_SKIP_PAGES", 0u), GPU_POOL_MAX_BANK_PAGES - 1u);
+        std::vector<std::vector<uint32_t>> stage[GPU_POOL_BANKS];   // each page's texels, as far as used
+        for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+            alloc[bank].reset(GPU_POOL_MAX_BANK_PAGES, GPU_POOL_PAGE_SHIFT);
+            for (uint32_t p = 0; p < skipPages; ++p) (void)alloc[bank].reserve(p << GPU_POOL_PAGE_SHIFT, GPU_POOL_PAGE_TEXELS);
+            stage[bank].resize(GPU_POOL_MAX_BANK_PAGES);
         }
+        auto put = [&](uint32_t bank, uint32_t at, const std::vector<uint32_t>& words) {
+            if (words.empty()) return;
+            std::vector<uint32_t>& page = stage[bank][at >> GPU_POOL_PAGE_SHIFT];
+            const size_t local = size_t(at & (GPU_POOL_PAGE_TEXELS - 1u)) * 4;
+            if (page.size() < local + words.size()) page.resize(local + words.size(), 0u);
+            std::memcpy(&page[local], words.data(), words.size() * sizeof(uint32_t));
+        };
 
-        // Palette texture — built from component palettes.
-        rebuildGlobalPaletteTexture(scene, gpuData);
-
-        seedAllocator(gpuData.tree64Alloc, geomCap, geomUsedPadded, "growDataTextures/tree64");
-        seedAllocator(gpuData.materialIDAlloc, matCap, matUsedPadded, "growDataTextures/materialID");
-
-        for (GeometryBlob& blob : scene.geometryPool)
+        uint64_t used = 0, padded[GPU_POOL_BANKS] = {0, 0};
+        uint32_t live = 0, dropped = 0, pagesUsed[GPU_POOL_BANKS] = {0, 0};
+        PrepareScratch scratch;
+        for (size_t b = 0; b < scene.geometryPool.size(); b++) {
+            GeometryBlob& blob = scene.geometryPool[b];
+            if (blob.refCount == 0) continue;
+            live++;
             blob.dirty = false;
+            const PreparedBlob p = prepareBlob(blob, &sealable[b], scratch);
+            GPUBlobRange& r = gpuData.blobRanges[b];
+            if (!allocBlobRanges(alloc, p, r)) {
+                if (dropped++ < 4)
+                    core::error("voxel pool: blob {} ({} texels) fits nowhere in {} pages a bank -- it will not render",
+                                b, p.geomTexels() + p.matTexels(), GPU_POOL_MAX_BANK_PAGES);
+                continue;
+            }
+            recordPrepared(blob, p, r);
+            put(GPU_POOL_GEOMETRY, r.geomTexelOffset, p.tiles->texels);
+            put(GPU_POOL_MATERIALS, r.matTexelOffset, p.materials);
+            put(GPU_POOL_GEOMETRY, r.envTexelOffset, p.env);
+            put(GPU_POOL_MATERIALS, r.envMotionTexelOffset, p.envMotion);
+            used += uint64_t(p.geomTexels()) + p.matTexels() + p.envTexels() + p.envMotTexels();
+            padded[GPU_POOL_GEOMETRY] += uint64_t(r.geomTexelAllocated) + r.envTexelAllocated;
+            padded[GPU_POOL_MATERIALS] += uint64_t(r.matTexelAllocated) + r.envMotionTexelAllocated;
+        }
 
-        core::info("GROW-DATA: liveBlobs={} geom={}/{} ({:.1f}%) mat={}/{} ({:.1f}%) "
-                   "geomTex={}x{} matTex={}x{}",
-                   liveBlobs, geomUsedPadded, geomCap, 100.0 * geomUsedPadded / geomCap,
-                   matUsedPadded, matCap, 100.0 * matUsedPadded / matCap,
-                   gpuData.tree64Width, gpuData.tree64Height,
-                   gpuData.materialIDWidth, gpuData.materialIDHeight);
-        validateBlobRanges(scene, gpuData, "growDataTextures");
+        // Each bank's pages: those holding data, the headroom it is given, then the budget's say.
+        const uint32_t budgetPages = std::max<uint32_t>(GPU_POOL_BANKS, uint32_t(std::min<uint64_t>(
+            GPU_POOL_MAX_PAGES, dataTextureBudget(gpuData) / GPU_POOL_PAGE_BYTES)));
+        const uint64_t paddedAll = std::max<uint64_t>(1, padded[0] + padded[1]);
+        uint32_t want[GPU_POOL_BANKS];
+        for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+            for (uint32_t p = 0; p < GPU_POOL_MAX_BANK_PAGES; ++p)
+                if (!stage[bank][p].empty()) pagesUsed[bank] = p + 1;
+            pagesUsed[bank] = std::max(pagesUsed[bank], skipPages);
+            if (firstBuild) {
+                const uint64_t floorShare = uint64_t(double(kVramFloorBytes) * double(padded[bank]) / double(paddedAll));
+                want[bank] = pagesFor(std::max(padded[bank] * 16u * kFirstBuildHeadroom, floorShare));
+            } else {
+                want[bank] = std::max({gpuData.bankPages[bank], pagesUsed[bank] * 2u, pagesUsed[bank] + 1u});
+            }
+            want[bank] = std::clamp(std::max(want[bank], pagesUsed[bank]), 1u, GPU_POOL_MAX_BANK_PAGES);
+        }
+        // Past the budget, the bank with the most room to spare gives a page back, down to what it holds.
+        while (want[0] + want[1] > budgetPages) {
+            const uint32_t spare0 = want[0] - std::max(1u, pagesUsed[0]), spare1 = want[1] - std::max(1u, pagesUsed[1]);
+            if (spare0 == 0 && spare1 == 0) break;
+            want[spare0 >= spare1 ? 0 : 1]--;
+        }
+        if (pagesUsed[0] + pagesUsed[1] > budgetPages)
+            core::error("voxel pool: the scene needs {} pages ({:.2f} GB), past the {:.2f} GB budget",
+                        pagesUsed[0] + pagesUsed[1],
+                        double(uint64_t(pagesUsed[0] + pagesUsed[1]) * GPU_POOL_PAGE_BYTES) / double(1ull << 30),
+                        double(uint64_t(budgetPages) * GPU_POOL_PAGE_BYTES) / double(1ull << 30));
+
+        resizeBanks(gpuData, want);
+        for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+            for (uint32_t p = 0; p < pagesUsed[bank]; ++p)
+                uploadPoolSpan(gpuData, bank, p << GPU_POOL_PAGE_SHIFT, stage[bank][p].data(),
+                               uint32_t(stage[bank][p].size() / 4));
+            alloc[bank].pages.resize(gpuData.bankPages[bank]);
+            gpuData.bankAlloc[bank] = std::move(alloc[bank]);
+        }
+
+        rebuildGlobalPaletteTexture(scene, gpuData);
+        validateBlobRanges(scene, gpuData, "packPool");
 
         auto t1 = std::chrono::high_resolution_clock::now();
-        double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        core::perf("growDataTextures: {} geomUsed {} matUsed dims ({}x{})/({}x{}): {:.2f}ms, vram=~{:.1f}GB",
-                   geomUsed, matUsed,
-                   gpuData.tree64Width, gpuData.tree64Height,
-                   gpuData.materialIDWidth, gpuData.materialIDHeight, ms,
-                   static_cast<double>(texBytes(gpuData.tree64Width, gpuData.tree64Height, true) +
-                                      texBytes(gpuData.materialIDWidth, gpuData.materialIDHeight, false)) / 1e9);
+        core::info("voxel pool: {} blobs packed{} -- {:.1f} MB used, {:.1f} MB with padding (geometry {:.1f}, "
+                   "materials {:.1f}); pages: geometry {} ({} holding data), materials {} ({}), {:.2f} GB of a "
+                   "{:.2f} GB budget: {:.1f} ms",
+                   live, firstBuild ? "" : " (grown)", double(used * 16) / double(1 << 20),
+                   double((padded[0] + padded[1]) * 16) / double(1 << 20), double(padded[0] * 16) / double(1 << 20),
+                   double(padded[1] * 16) / double(1 << 20), gpuData.bankPages[0], pagesUsed[0], gpuData.bankPages[1],
+                   pagesUsed[1], double(gpuData.poolBytes()) / double(1ull << 30),
+                   double(uint64_t(budgetPages) * GPU_POOL_PAGE_BYTES) / double(1ull << 30),
+                   std::chrono::duration<double, std::milli>(t1 - t0).count());
+    }
+
+    static void growDataTextures(projv::Scene& scene, GPUData& gpuData) {
+        packPool(scene, gpuData, false);
     }
 
     // Upload only blobs flagged dirty (new forks / interned chunks) to their existing or newly
-    // allocated GPU ranges. Returns the set of pool indices that were just uploaded (for header
-    // rewrite). Returns std::nullopt when the allocator is full (caller should fall back to grow).
+    // allocated pool ranges. Returns the set of pool indices that were just uploaded (for header
+    // rewrite). Returns std::nullopt when the pool is full (caller should fall back to grow).
     //
     // P6: per-blob over-allocation. Allocations use paddedAlloc() so in-place edits that grow the
     // blob slightly fit without reallocation. The reallocation check compares against the *allocated*
@@ -1405,44 +1426,26 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 if (c.alive) c.headerDirty = true;
             }
         }
+        if (paletteRebuilt || !gpuData.resealComponents.empty() ||
+            gpuData.componentSealable.size() != scene.components.size())
+            refreshSealable(scene, gpuData);
 
-        // Reused across blobs so a flush that coarsens many chunks does not reallocate per blob.
-        utils::TileTable lodTileScratch;
+        std::vector<std::bitset<256>> sealable;   // made at the first dirty blob
+        PrepareScratch scratch;
 
         for (size_t b = 0; b < scene.geometryPool.size(); b++) {
             GeometryBlob& blob = scene.geometryPool[b];
             GPUBlobRange& r = gpuData.blobRanges[b];
 
             if (blob.refCount == 0 && r.uploaded) {
-                gpuData.tree64Alloc.free(r.geomTexelOffset, r.geomTexelAllocated);
-                gpuData.materialIDAlloc.free(r.matTexelOffset, r.matTexelAllocated);
-                if (r.envTexelAllocated) gpuData.tree64Alloc.free(r.envTexelOffset, r.envTexelAllocated);
-                if (r.envMotionTexelAllocated) gpuData.materialIDAlloc.free(r.envMotionTexelOffset, r.envMotionTexelAllocated);
-                r.envTexelAllocated = 0; r.envTexelLen = 0; r.envLeafStart = 0;
-                r.envMotionTexelAllocated = 0; r.envMotionTexelLen = 0;
-                r.uploaded = false;
+                freeBlobRanges(gpuData.bankAlloc, r);
                 continue;
             }
             if (blob.refCount == 0) continue;
             if (!blob.dirty) continue;
 
-            const utils::TileTable& tiles = effectiveBlobTiles(blob, lodTileScratch);
-            const std::vector<uint8_t>* matSrc = &tiles.materials;
-
-            // Each tree is packed as its tile table, so the lengths below are texels.
-            uint32_t geomNodes = 0, envLeafStart = 0;   // where each table's leaves start
-            std::vector<uint8_t> envMaterials;
-            geomNodes = tiles.leafStart;
-            const std::vector<uint32_t>& geomPacked = tiles.texels;
-            uint32_t nodes = static_cast<uint32_t>(geomPacked.size() / 4);
-            uint32_t matTexels = static_cast<uint32_t>((matSrc->size() + 3) / 4);
-            uint32_t matBytes = static_cast<uint32_t>(matSrc->size());
-            // The envelope is never coarsened -- see effectiveBlobTiles -- so it comes straight off
-            // the blob whatever the LOD is.
-            std::vector<uint32_t> envPacked = packTiles(blob.envelope, blob.envelopeMotion, envLeafStart, envMaterials);
-            uint32_t envNodes = static_cast<uint32_t>(envPacked.size() / 4);
-            uint32_t envMotTexels = static_cast<uint32_t>((envMaterials.size() + 3) / 4);
-            uint32_t envMotBytes = static_cast<uint32_t>(envMaterials.size());
+            if (sealable.empty()) sealable = blobSealable(scene, gpuData);
+            const PreparedBlob p = prepareBlob(blob, &sealable[b], scratch);
 
             // An LOD change forces a realloc even when the blob shrank. The normal test only fires
             // on growth, so without this a demoted blob would keep its old oversized range until
@@ -1450,91 +1453,25 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             // condition is deliberately scoped to LOD changes so the editing path's realloc
             // behaviour (and its 25% growth slack) is left alone.
             bool lodChanged = r.uploaded && r.uploadedLOD != blob.renderLOD;
-            bool needRealloc = !r.uploaded || nodes > r.geomTexelAllocated
-                               || matTexels > r.matTexelAllocated || lodChanged
-                               || envNodes > r.envTexelAllocated
-                               || envMotTexels > r.envMotionTexelAllocated;
-
+            bool needRealloc = !r.uploaded || p.geomTexels() > r.geomTexelAllocated
+                               || p.matTexels() > r.matTexelAllocated || lodChanged
+                               || p.envTexels() > r.envTexelAllocated
+                               || p.envMotTexels() > r.envMotionTexelAllocated;
             if (needRealloc) {
-                if (r.uploaded) {
-                    gpuData.tree64Alloc.free(r.geomTexelOffset, r.geomTexelAllocated);
-                    gpuData.materialIDAlloc.free(r.matTexelOffset, r.matTexelAllocated);
-                    if (r.envTexelAllocated) gpuData.tree64Alloc.free(r.envTexelOffset, r.envTexelAllocated);
-                    if (r.envMotionTexelAllocated) gpuData.materialIDAlloc.free(r.envMotionTexelOffset, r.envMotionTexelAllocated);
-                }
-                uint32_t gAlloc = paddedAlloc(nodes);
-                uint32_t mAlloc = paddedAlloc(matTexels);
-                // A blob with no envelope allocates none. Zero has to short-circuit rather than go
-                // through paddedAlloc, which has a floor and would hand every static blob in the
-                // scene a range it never writes to.
-                uint32_t eAlloc = envNodes ? paddedAlloc(envNodes) : 0u;
-                uint32_t emAlloc = envMotTexels ? paddedAlloc(envMotTexels) : 0u;
-                uint32_t gOff = gpuData.tree64Alloc.alloc(gAlloc);
-                uint32_t mOff = gpuData.materialIDAlloc.alloc(mAlloc);
-                uint32_t eOff = eAlloc ? gpuData.tree64Alloc.alloc(eAlloc) : 0u;
-                uint32_t emOff = emAlloc ? gpuData.materialIDAlloc.alloc(emAlloc) : 0u;
-                if (gOff == RangeAllocator::INVALID || mOff == RangeAllocator::INVALID ||
-                    (eAlloc && eOff == RangeAllocator::INVALID) ||
-                    (emAlloc && emOff == RangeAllocator::INVALID)) {
-                    // Hand back whichever parts succeeded. The caller falls back to growDataTextures,
-                    // which resets both allocators wholesale, but bailing without this leaks the
-                    // range on any path that ever retries without a full repack.
-                    if (gOff != RangeAllocator::INVALID) gpuData.tree64Alloc.free(gOff, gAlloc);
-                    if (mOff != RangeAllocator::INVALID) gpuData.materialIDAlloc.free(mOff, mAlloc);
-                    if (eAlloc && eOff != RangeAllocator::INVALID) gpuData.tree64Alloc.free(eOff, eAlloc);
-                    if (emAlloc && emOff != RangeAllocator::INVALID) gpuData.materialIDAlloc.free(emOff, emAlloc);
-                    core::perf("uploadDirtyBlobs: allocator full at blob {} (geom={} mat={} env={} envMot={})",
-                               b, nodes, matTexels, envNodes, envMotTexels);
+                if (r.uploaded) freeBlobRanges(gpuData.bankAlloc, r);
+                if (!allocBlobRanges(gpuData.bankAlloc, p, r)) {
+                    core::perf("uploadDirtyBlobs: pool full at blob {} (geom={} mat={} env={} envMot={})",
+                               b, p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels());
                     return std::nullopt;
                 }
-                r.geomTexelOffset = gOff;
-                r.geomTexelLen = nodes;
-                r.geomTexelAllocated = gAlloc;
-                r.matTexelOffset = mOff;
-                r.matTexelLen = matTexels;
-                r.matTexelAllocated = mAlloc;
-                r.matByteLen = matBytes;
-                r.envTexelOffset = eOff;
-                r.envTexelLen = envNodes;
-                r.envTexelAllocated = eAlloc;
-                r.envMotionTexelOffset = emOff;
-                r.envMotionTexelLen = envMotTexels;
-                r.envMotionTexelAllocated = emAlloc;
-                r.envMotionByteLen = envMotBytes;
-                r.uploaded = true;
-            } else {
-                r.geomTexelLen = nodes;
-                r.matTexelLen = matTexels;
-                r.matByteLen = matBytes;
-                r.envTexelLen = envNodes;
-                r.envMotionTexelLen = envMotTexels;
-                r.envMotionByteLen = envMotBytes;
             }
-            // Record what is now resident, so makeHeader advertises the matching resolution.
-            r.uploadedLOD = blob.renderLOD;
-            r.geomLeafStart = geomNodes;
-            r.envLeafStart = envLeafStart;
+            recordPrepared(blob, p, r);
 
-            uploadTexelSpan(gpuData.tree64Texture, gpuData.tree64Width,
-                           geomPacked, r.geomTexelOffset, r.geomTexelLen);
-
-            // Per-blob material IDs are stored as local indices (0..N-1) in the texture.
-            // The shader adds h.padding[1] (palette offset) to get a global palette index.
-            // packMaterialIDTexels8 packs them as raw bytes — no remapping needed.
-            std::vector<uint8_t> matPacked = packMaterialIDTexels8(*matSrc);
-            uploadTexelSpan8(gpuData.materialIDTexture, gpuData.materialIDWidth,
-                           matPacked, r.matTexelOffset, r.matTexelLen);
-
-            // The envelope, into the same two textures through its own ranges.
-            if (envNodes) {
-                uploadTexelSpan(gpuData.tree64Texture, gpuData.tree64Width,
-                                envPacked, r.envTexelOffset, r.envTexelLen);
-            }
-            if (envMotTexels) {
-                std::vector<uint8_t> envMotPacked = packMaterialIDTexels8(envMaterials);
-                uploadTexelSpan8(gpuData.materialIDTexture, gpuData.materialIDWidth,
-                                 envMotPacked, r.envMotionTexelOffset, r.envMotionTexelLen);
-            }
+            uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.geomTexelOffset, p.tiles->texels.data(), r.geomTexelLen);
+            // Per-blob material bytes are local palette slots; the shader adds the header's paletteOffset.
+            uploadPoolSpan(gpuData, GPU_POOL_MATERIALS, r.matTexelOffset, p.materials.data(), r.matTexelLen);
+            uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.envTexelOffset, p.env.data(), r.envTexelLen);
+            uploadPoolSpan(gpuData, GPU_POOL_MATERIALS, r.envMotionTexelOffset, p.envMotion.data(), r.envMotionTexelLen);
 
             blob.dirty = false;
             uploadedPools.insert(static_cast<uint32_t>(b));
@@ -1643,107 +1580,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // allocators. Destroys the old data/header textures first; leaves samplers and the small scene tables alone.
     static void buildDataAndHeaderTextures(projv::Scene& scene, GPUData& gpuData) {
         auto t0 = std::chrono::high_resolution_clock::now();
-        gpuData.blobRanges.assign(scene.geometryPool.size(), GPUBlobRange{});
-        std::vector<uint32_t> tree64Texels; std::vector<uint8_t> materialIDTexels;
-        uint32_t geomUsed = 0, matUsed = 0;
-        uint32_t geomUsedPadded = 0, matUsedPadded = 0;
-        uint32_t liveBlobs = 0;
-        // Reused across blobs; see the matching scratch in uploadDirtyBlobs.
-        utils::TileTable lodTileScratch;
-        for (size_t b = 0; b < scene.geometryPool.size(); b++) {
-            const GeometryBlob& blob = scene.geometryPool[b];
-            if (blob.refCount == 0) { gpuData.blobRanges[b].uploaded = false; continue; }
-            liveBlobs++;
-            const utils::TileTable& tiles = effectiveBlobTiles(blob, lodTileScratch);
-            const std::vector<uint8_t>* matSrc = &tiles.materials;
-            uint32_t geomNodes = 0, envLeafStart = 0;   // where each table's leaves start
-            std::vector<uint8_t> envMaterials;
-            geomNodes = tiles.leafStart;
-            const std::vector<uint32_t>& gt = tiles.texels;
-            std::vector<uint32_t> et = packTiles(blob.envelope, blob.envelopeMotion, envLeafStart, envMaterials);
-            uint32_t nodes = static_cast<uint32_t>(gt.size() / 4);   // texels: the tile table, leaves included
-            uint32_t matTexels = static_cast<uint32_t>((matSrc->size() + 3) / 4);
-            uint32_t gAlloc = paddedAlloc(nodes);
-            uint32_t mAlloc = paddedAlloc(matTexels);
-            // See the matching block in growDataTextures. Same layout rule: a blob's envelope
-            // immediately follows its geometry, and zero allocates nothing.
-            uint32_t envNodes = static_cast<uint32_t>(et.size() / 4);   // texels, likewise
-            uint32_t envMotTexels = static_cast<uint32_t>((envMaterials.size() + 3) / 4);
-            uint32_t eAlloc = envNodes ? paddedAlloc(envNodes) : 0u;
-            uint32_t emAlloc = envMotTexels ? paddedAlloc(envMotTexels) : 0u;
-            GPUBlobRange rng{};
-            rng.geomTexelOffset    = geomUsedPadded;
-            rng.geomTexelLen       = nodes;
-            rng.geomTexelAllocated = gAlloc;
-            rng.matTexelOffset     = matUsedPadded;
-            rng.matTexelLen        = matTexels;
-            rng.matTexelAllocated  = mAlloc;
-            rng.matByteLen         = static_cast<uint32_t>(matSrc->size());
-            rng.envTexelOffset       = geomUsedPadded + gAlloc;
-            rng.envTexelLen          = envNodes;
-            rng.envTexelAllocated    = eAlloc;
-            rng.envMotionTexelOffset = matUsedPadded + mAlloc;
-            rng.envMotionTexelLen    = envMotTexels;
-            rng.envMotionTexelAllocated = emAlloc;
-            rng.envMotionByteLen     = static_cast<uint32_t>(envMaterials.size());
-            rng.geomLeafStart      = geomNodes;
-            rng.envLeafStart       = envLeafStart;
-            rng.uploadedLOD        = blob.renderLOD;
-            rng.uploaded           = true;
-            gpuData.blobRanges[b]  = rng;
-            std::vector<uint8_t> mt = packMaterialIDTexels8(*matSrc);
-            tree64Texels.insert(tree64Texels.end(), gt.begin(), gt.end());
-            materialIDTexels.insert(materialIDTexels.end(), mt.begin(), mt.end());
-            tree64Texels.insert(tree64Texels.end(), static_cast<size_t>(gAlloc - nodes) * 4, 0u);
-            materialIDTexels.insert(materialIDTexels.end(), static_cast<size_t>(mAlloc - matTexels) * 4, 0u);
-            if (eAlloc) {
-                tree64Texels.insert(tree64Texels.end(), et.begin(), et.end());
-                tree64Texels.insert(tree64Texels.end(), static_cast<size_t>(eAlloc - envNodes) * 4, 0u);
-            }
-            if (emAlloc) {
-                std::vector<uint8_t> emt = packMaterialIDTexels8(envMaterials);
-                materialIDTexels.insert(materialIDTexels.end(), emt.begin(), emt.end());
-                materialIDTexels.insert(materialIDTexels.end(), static_cast<size_t>(emAlloc - envMotTexels) * 4, 0u);
-            }
-            geomUsed += nodes + envNodes;
-            matUsed += matTexels + envMotTexels;
-            geomUsedPadded += gAlloc + eAlloc;
-            matUsedPadded += mAlloc + emAlloc;
-        }
-
-        // Size the data textures from the VRAM budget so they do not need recreating as the scene
-        // grows. At first-build time bgfx cannot report GPU memory yet (no frame submitted), so this
-        // lands on the fallback; the first growDataTextures re-queries and repacks into the real
-        // budget. The shader's texelFetch needs a power-of-2 width, which fitDataDims guarantees.
-        // ...but no more of it than the scene needs, with room to grow (kFirstBuildHeadroom).
-        uint32_t maxSz = maxTexSize();
-        uint64_t budget = dataTextureBudget(gpuData);
-        const uint64_t geomBytes = std::min(uint64_t(double(budget) * kGeomByteShare),
-                                            std::max(uint64_t(geomUsedPadded) * 16u * kFirstBuildHeadroom,
-                                                     uint64_t(double(kVramFloorBytes) * kGeomByteShare)));
-        const uint64_t matBytes = std::min(uint64_t(double(budget) * (1.0 - kGeomByteShare)),
-                                           std::max(uint64_t(matUsedPadded) * 4u * kFirstBuildHeadroom,
-                                                    uint64_t(double(kVramFloorBytes) * (1.0 - kGeomByteShare))));
-        uint32_t geomCap = fitDataDims(geomBytes, 16u, gpuData.tree64Width, gpuData.tree64Height, maxSz);
-        uint32_t matCap = fitDataDims(matBytes, 4u, gpuData.materialIDWidth, gpuData.materialIDHeight, maxSz);
-        // fitDataDims rounds rows down: never below what the scene holds (a row more), within the budget.
-        if (geomCap < geomUsedPadded)
-            geomCap = fitDataDims(std::min(uint64_t(double(budget) * kGeomByteShare), (uint64_t(geomUsedPadded) + gpuData.tree64Width) * 16u),
-                                  16u, gpuData.tree64Width, gpuData.tree64Height, maxSz);
-        if (matCap < matUsedPadded)
-            matCap = fitDataDims(std::min(uint64_t(double(budget) * (1.0 - kGeomByteShare)), (uint64_t(matUsedPadded) + gpuData.materialIDWidth) * 4u),
-                                 4u, gpuData.materialIDWidth, gpuData.materialIDHeight, maxSz);
-        if (bgfx::isValid(gpuData.tree64Texture)) bgfx::destroy(gpuData.tree64Texture);
-        if (bgfx::isValid(gpuData.materialIDTexture)) bgfx::destroy(gpuData.materialIDTexture);
-        gpuData.tree64Texture = createDataTexture(gpuData.tree64Width, gpuData.tree64Height, tree64Texels);
-        gpuData.materialIDTexture = createDataTexture8(gpuData.materialIDWidth, gpuData.materialIDHeight, materialIDTexels);
-
-        // Palette texture — built from component palettes.
-        rebuildGlobalPaletteTexture(scene, gpuData);
-
-        seedAllocator(gpuData.tree64Alloc, geomCap, geomUsedPadded, "buildDataAndHeaderTextures/tree64");
-        seedAllocator(gpuData.materialIDAlloc, matCap, matUsedPadded, "buildDataAndHeaderTextures/materialID");
-        validateBlobRanges(scene, gpuData, "buildDataAndHeaderTextures");
+        packPool(scene, gpuData, true);
 
         // Pre-allocate header texture at max possible slots so it never grows.
         uint32_t maxSlots = maxHeaderSlots();
@@ -1761,8 +1598,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         gpuData.uploadedChunkCount = static_cast<uint32_t>(scene.chunks.size());
         auto t1 = std::chrono::high_resolution_clock::now();
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        core::perf("buildDataAndHeaderTextures: {} liveBlobs {} chunks {} geomTexels {} matTexels: {:.2f}ms",
-                   liveBlobs, scene.chunks.size(), geomUsed, matUsed, ms);
+        core::perf("buildDataAndHeaderTextures: {} chunks: {:.2f}ms", scene.chunks.size(), ms);
     }
 
     GPUData createTexturesForScene(projv::Scene& scene) {
@@ -1776,6 +1612,9 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         for (Chunk& c : scene.chunks)
             if (c.alive && c.geometryPoolIndex < 0) internChunkGeometry(scene, c);
 
+        // Buried colour (D15) is sealed unless PROJV_SEAL_BURIED=0 says otherwise.
+        if (const char* seal = std::getenv("PROJV_SEAL_BURIED")) gpuData.sealBuried = std::atoi(seal) != 0;
+
         // 1-3. Data + header textures via the bulk pack.
         buildDataAndHeaderTextures(scene, gpuData);
 
@@ -1783,24 +1622,19 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         syncSceneTables(scene, gpuData);
 
         // 5. Samplers.
-        gpuData.tree64Sampler = bgfx::createUniform("tree64Data", bgfx::UniformType::Sampler);
-        gpuData.materialIDSampler = bgfx::createUniform("materialIDs", bgfx::UniformType::Sampler);
+        gpuData.voxelBankSamplers[0] = bgfx::createUniform("voxelBank0", bgfx::UniformType::Sampler);
+        gpuData.voxelBankSamplers[1] = bgfx::createUniform("voxelBank1", bgfx::UniformType::Sampler);
         gpuData.materialPaletteSampler = bgfx::createUniform("materialPalette", bgfx::UniformType::Sampler);
         gpuData.headerSampler = bgfx::createUniform("headerData", bgfx::UniformType::Sampler);
         gpuData.gridInfoSampler = bgfx::createUniform("gridInfo", bgfx::UniformType::Sampler);
         gpuData.cellMapSampler = bgfx::createUniform("cellMap", bgfx::UniformType::Sampler);
         gpuData.looseListSampler = bgfx::createUniform("looseList", bgfx::UniformType::Sampler);
 
-        gpuData.tree64DimsUniform = bgfx::createUniform("tree64Dims", bgfx::UniformType::Vec4);
-        gpuData.materialIDDimsUniform = bgfx::createUniform("voxelTypeDims", bgfx::UniformType::Vec4);
         gpuData.paletteDimsUniform = bgfx::createUniform("paletteDims", bgfx::UniformType::Vec4);
 
-        core::render("createTexturesForScene: done geomTex=({}x{}) matTex=({}x{}) headers={} grids={} loose={} vram=~{:.1f}GB",
-                     gpuData.tree64Width, gpuData.tree64Height,
-                     gpuData.materialIDWidth, gpuData.materialIDHeight,
-                     gpuData.headerCapacity, scene.grids.size(), scene.looseChunkCount,
-                     static_cast<double>(texBytes(gpuData.tree64Width, gpuData.tree64Height, true) +
-                                        texBytes(gpuData.materialIDWidth, gpuData.materialIDHeight, false)) / 1e9);
+        core::render("createTexturesForScene: done pool={} pages ({:.2f} GB) headers={} grids={} loose={}",
+                     gpuData.poolPages(), double(gpuData.poolBytes()) / double(1ull << 30),
+                     gpuData.headerCapacity, scene.grids.size(), scene.looseChunkCount);
 
         return gpuData;
     }
@@ -1851,13 +1685,15 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     void destroyGPUData(GPUData& gpuData) {
         auto killT = [](bgfx::TextureHandle& t) { if (bgfx::isValid(t)) { bgfx::destroy(t); t = BGFX_INVALID_HANDLE; } };
         auto killU = [](bgfx::UniformHandle& u) { if (bgfx::isValid(u)) { bgfx::destroy(u); u = BGFX_INVALID_HANDLE; } };
-        killT(gpuData.tree64Texture); killT(gpuData.materialIDTexture); killT(gpuData.materialPaletteTexture);
+        for (bgfx::TextureHandle& bank : gpuData.voxelBanks) killT(bank);
+        killT(gpuData.materialPaletteTexture);
         killT(gpuData.headerTexture);
         killT(gpuData.gridInfoTexture); killT(gpuData.cellMapTexture); killT(gpuData.looseListTexture);
-        killU(gpuData.tree64Sampler); killU(gpuData.materialIDSampler); killU(gpuData.materialPaletteSampler);
+        for (bgfx::UniformHandle& sampler : gpuData.voxelBankSamplers) killU(sampler);
+        killU(gpuData.materialPaletteSampler);
         killU(gpuData.headerSampler);
         killU(gpuData.gridInfoSampler); killU(gpuData.cellMapSampler); killU(gpuData.looseListSampler);
-        killU(gpuData.tree64DimsUniform); killU(gpuData.materialIDDimsUniform); killU(gpuData.paletteDimsUniform);
+        killU(gpuData.paletteDimsUniform);
         gpuData = GPUData{};
     }
 

@@ -11,6 +11,7 @@ map.
 |---|---|
 | [`pjv_scene.sc`](../../shaders/include/pjv_scene.sc) | The scene's textures, `PjvRayQuery`, the march, `pjvRaySceneIntersect` and the `fetchVoxel*` lookups |
 | [`pjv_material.sc`](../../shaders/include/pjv_material.sc) | The palette and material bytes, `PjvVoxelMaterial`, `pjvDecodeMaterial` |
+| [`pjv_voxel_pool.sc`](../../shaders/include/pjv_voxel_pool.sc) | The voxel pool: its two banks, `pjvGeometryTexel(index)`, `pjvMaterialByte(start, offset)` |
 | [`pjv_motion.sc`](../../shaders/include/pjv_motion.sc) | The motion table, its sway and advection fields, `pjvAnimSeconds` |
 
 ```glsl
@@ -67,7 +68,7 @@ vec3 position   = ray.origin + ray.direction * sh.hit.rayT;   // only valid with
 
 | Check | What |
 |---|---|
-| `ctest -R shader_library` | Every file compiles alone and together (SPIR-V, GLSL 440, Metal); no `uniform` outside `pjv_engine.sc`; every file-scope symbol `pjv`/`Pjv`/`PJV`. The scene's textures are the one exception to the uniform rule, declared by `pjv_scene.sc` and `pjv_material.sc`, which read them. `pjv_scene.sc` is also compiled with every gate on |
+| `ctest -R shader_library` | Every file compiles alone and together (SPIR-V, GLSL 440, Metal); no `uniform` outside `pjv_engine.sc`; every file-scope symbol `pjv`/`Pjv`/`PJV`. The scene's textures are the one exception to the uniform rule, declared by `pjv_scene.sc`, `pjv_material.sc` and `pjv_voxel_pool.sc`, which read them. `pjv_scene.sc` is also compiled with every gate on |
 | `tools/shader_sizes.py [--save f] [--against f]` | Every compiled shader's size (renderer `.bin`s and the embedded engine shaders), or the change since a saved table |
 | `projv_imgdiff before after [--diff out]` | Two captures (or two folders of them) within the tolerance: mean ≤ 0.1%, ≤ 0.1% of pixels off by more than 2/255; the largest difference reported |
 
@@ -75,19 +76,19 @@ vec3 position   = ray.origin + ray.direction * sh.hit.rayT;   // only valid with
 
 | Stage | Sampler | Holds |
 |---|---|---|
-| 9 | `materialIDs` | Material bytes |
+| 9 | `voxelBank1` | The voxel pool's material bank: every blob's material bytes and envelope motion bytes, sixteen to a texel |
 | 10 | `materialPalette` | Palettes, one entry per texel |
 | 11 | `looseList` | Loose chunks + their BVH |
 | 12 | `gridInfo` | Grids |
 | 13 | `cellMap` | Grid cell → chunk |
-| 14 | `tree64Data` | Every blob's voxels (its [tile table](formats/tile-table.md)) and envelopes. The name is from the tree64 it first held. |
+| 14 | `voxelBank0` | The voxel pool's geometry bank: every blob's voxels (its [tile table](formats/tile-table.md)) and envelope, in 256 MB pages |
 | 15 | `headerData` | One header row per chunk |
 
-All `USAMPLER2D`, read with `texelFetch`. Stages 0–8 are the pass's own inputs.
+All `USAMPLER2D` read with `texelFetch`, but the banks: `RGBA32U` texture arrays, one page a layer, read through `pjvGeometryTexel` and `pjvMaterialByte`. Stages 0–8 are the pass's own inputs.
 
 | Uniform | Set by | Holds |
 |---|---|---|
-| `tree64Dims`, `voxelTypeDims`, `paletteDims` | engine | Scene texture sizes |
+| `paletteDims` | engine | Palette texture size |
 | `pjvMotionSets[48]` | engine (`GPUData::animation`); declared in `pjv_engine.sc` | 16 motion sets × 3 vec4 |
 | `pjvAnimTime` | engine; declared in `pjv_engine.sc` | `(seconds, 0, 0, 0)` |
 

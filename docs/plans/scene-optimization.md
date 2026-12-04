@@ -1,7 +1,9 @@
 # Scene optimization: bigger worlds in the same memory
 
 Status: **approved**, 2026-12-04. **S0 done** (2026-12-04): the split is wrong everywhere measured, and buried
-coloured bricks are most of the island (D15, new). S1 next.
+coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a paged pool in two banks by
+kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
+192 MB, at the same frame time. S2 next.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -108,9 +110,17 @@ If the extra fetch width costs more than that, the fallback is two pools whose s
 measured demand at each grow. *Why:* a fixed split is wrong for any content unlike what it was measured
 on (sparse materials, debris, the island's foliage). Overflowing the material side drops bytes and
 draws wrong colours while geometry space sits free.
+*Revised in S1:* **two banks by kind, each growing on demand.** One pool needs one texture per 4 GB at
+most (RADV's `maxMemoryAllocationSize` is just under 4 GB, and bgfx keeps a texture's size in a
+uint32), so past 3 GB it takes a second texture -- and a fetch that chooses between two by page cost
+the film bench 7-10% in `gbuffer` and `gi_candidate` (1.91 -> 2.05 ms), even with every page in the
+first. So bank 0 holds the tables and envelopes and bank 1 the material bytes, each with its own
+`PagedAllocator`, and every fetch knows its bank. There is still no split to tune: each bank gets the
+pages its kind fills at each pack, so the split follows the scene. The cost: neither kind can pass 3 GB
+(12 pages), 6 GB in all -- past this machine's 5 GB target.
 
-**D9. The pool is a 2D texture array of fixed-size pages.** A page is 2^25 texels (8192 x 4096
-RGBA32U, 512 MB), and no range crosses a page. A header's 32-bit start index addresses up to 64 GB:
+**D9. The pool is a 2D texture array of fixed-size pages.** A page is 2^24 texels (4096 x 4096
+RGBA32U, 256 MB; first proposed at 512 MB, see open question 3), and no range crosses a page. A header's 32-bit start index addresses up to 64 GB:
 the high bits are the layer, the low bits the place in the page. One shift and one mask in the shader,
 with no branch, so the march keeps its single call site. *Why:* this lifts the 2 GB / 4 GB
 single-texture wall (G4) without a texture per page and a branch to pick one. Needs
@@ -197,7 +207,27 @@ runtime and were not measured.
   surface stays, and it shrinks 16x. A pyramid adds ~3-6% to a file, not 7%.
 - **Padding costs 5-21%**, most on the island (big blobs, each padded 25% for edits). Revisit with D10's
   allocator: pad the blobs an edit has reached, not every big one.
-- The shader cost of D8 (one fetch of 16 bytes rather than 4) is measured in S1 on the GPU.
+- The shader cost of D8 (one fetch of 16 bytes rather than 4) is measured in S1 on the GPU: none.
+
+## As built
+
+**S1** (2026-12-04).
+
+| | |
+|---|---|
+| Pool | `GPUData::voxelBanks[2]`: `RGBA32U` texture arrays 4096 wide, a 256 MB page a layer, at most 12 a bank. `GPU_POOL_GEOMETRY` (stage 14) the tables and envelopes, `GPU_POOL_MATERIALS` (stage 9) material and motion bytes, sixteen to a texel. `bankAlloc[2]`: `graphics::PagedAllocator` |
+| Shader | `pjv_voxel_pool.sc`: `pjvGeometryTexel(index)`, `pjvMaterialByte(start, offset)`. The hit keeps a leaf-relative `materialListIndex` beside `materialStart`, so no byte index passes 32 bits |
+| Sizing | First build: each bank 4x its padded bytes, the two sharing the 256 MB floor. Full: a pack that doubles a bank running full. Over budget: the bank with the most to spare gives pages back. `kGeomByteShare`, `fitDataDims` and the 2 GB ceiling are gone |
+| D15 | `utils::sealBuriedBricks(table, sealable, out)`, per blob at upload; a blob's sealable slots are those sealable in every component drawing it; a palette change that alters them re-uploads its blobs. `GPUData::sealBuried`, `PROJV_SEAL_BURIED=0` |
+| Tests | `test_paged_allocator.cpp` (4), `sealed tiles:` in `test_tile_table.cpp` (3); `PROJV_POOL_SKIP_PAGES=n` leaves each bank's first n pages empty, to check layers past 0 |
+
+| Measured | Before | After |
+|---|---|---|
+| Island voxels on the GPU (used) | 192 MB (two textures' fill) | 80.4 MB (geometry 22, materials 67, padded) |
+| Island pool reserved | 1.0 GB | 0.75 GB |
+| Island first build | 1102 ms | 855 ms |
+| Film, SanMiguel 1280x720, frame / gbuffer / gi_candidate | 12.39 / 1.92 / 0.73 ms | 12.40 / 1.91 / 0.73 ms |
+| imgdiff, SanMiguel and island | | fast bit-identical; film within 6/255 on 0.0002% of pixels |
 
 ## Milestones
 
@@ -219,8 +249,8 @@ and `graphics.md` (the new API), `world-loading.md` (detail, pointing here).
 
 1. ~~The demo's world~~: answered in D14 (2026-12-04).
 2. ~~4x or 2x per level~~: **4x** (the user, 2026-12-04).
-3. **Page size.** 512 MB is proposed; smaller pages waste less at the end of the budget but cost more
-   layers. Measure in S1.
+3. ~~Page size~~: **256 MB** (S1): 4096 x 4096 keeps a layer under bgfx's 16-bit dimensions with room
+   to spare, wastes at most a page a bank, and layers cost nothing measurable.
 4. **v4 files:** downsample on load only (proposed), or also ship a tool that upgrades them to v5?
 5. **Coarse blocks merged?** A block at level L is a chunk of its own, so a band's chunk count grows
    16x per level (a 4 km band of 32 m blocks: ~65k chunks). Merging 4^L blocks a side into one coarse

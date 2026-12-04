@@ -156,12 +156,12 @@ namespace projv::graphics {
             // bgfx keys a texture binding by STAGE (Frame::setTexture -> m_bind.m_bind[_stage]), so
             // two setTexture calls on one stage do not coexist -- the later call wins outright. The
             // scene occupies stages 9..15, which leaves 0..8 for a pass's own inputs; a pass that
-            // declares a tenth input therefore lands on stage 9 and collides with materialIDs.
+            // declares a tenth input therefore lands on stage 9 and collides with the material bank.
             //
             // These used to be bound AFTER the input loop, so the scene won every such collision and
             // the pass's own tenth input was silently replaced by a uint scene texture read through a
             // float sampler. accumulate.frag was doing exactly that: its inputs are [6,7,1], gKey is
-            // the tenth, and SAMPLER2D(gKey, 9) was reading materialIDs. The per-face identity gate
+            // the tenth, and SAMPLER2D(gKey, 9) was reading the material IDs. The per-face identity gate
             // that file is built around had never actually run -- it had degraded to its geometric
             // fallback, which is why converged indirect light kept being thrown away.
             //
@@ -170,8 +170,9 @@ namespace projv::graphics {
             // way round, because the passes that overrun (accumulate, compose) are compositing passes
             // that never trace a ray, while every pass that does trace one stays well inside nine
             // inputs. The warning below is what keeps that from being an accident.
-            bgfx::setTexture(14, gpuData->tree64Sampler, gpuData->tree64Texture);
-            bgfx::setTexture(9, gpuData->materialIDSampler, gpuData->materialIDTexture);
+            // The voxel pool's banks: the tables, and the material bytes.
+            bgfx::setTexture(14, gpuData->voxelBankSamplers[GPU_POOL_GEOMETRY], gpuData->voxelBanks[GPU_POOL_GEOMETRY]);
+            bgfx::setTexture(9, gpuData->voxelBankSamplers[GPU_POOL_MATERIALS], gpuData->voxelBanks[GPU_POOL_MATERIALS]);
             bgfx::setTexture(10, gpuData->materialPaletteSampler, gpuData->materialPaletteTexture);
             bgfx::setTexture(15, gpuData->headerSampler, gpuData->headerTexture);
             bgfx::setTexture(12, gpuData->gridInfoSampler, gpuData->gridInfoTexture);
@@ -272,22 +273,6 @@ namespace projv::graphics {
                 constructedRenderer->resources.framebuffers.primaryWasLastRenderedToo[renderPass.targetFrameBufferID] = !constructedRenderer->resources.framebuffers.primaryWasLastRenderedToo[renderPass.targetFrameBufferID];
             }
 
-            {
-                float tree64Dims[4] = {
-                    static_cast<float>(gpuData->tree64Width),
-                    std::log2(static_cast<float>(gpuData->tree64Width)),
-                    0.0f, 0.0f
-                };
-                bgfx::setUniform(gpuData->tree64DimsUniform, tree64Dims);
-            }
-            {
-                float voxelTypeDims[4] = {
-                    static_cast<float>(gpuData->materialIDWidth),
-                    std::log2(static_cast<float>(gpuData->materialIDWidth)),
-                    0.0f, 0.0f
-                };
-                bgfx::setUniform(gpuData->materialIDDimsUniform, voxelTypeDims);
-            }
             {
                 float paletteDims[4] = {
                     static_cast<float>(gpuData->paletteWidth),

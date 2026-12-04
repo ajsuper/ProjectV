@@ -15,9 +15,9 @@
 # A script run with -P sets no policy version, and if(... IN_LIST ...) needs one.
 cmake_minimum_required(VERSION 3.20)
 
-set(sceneTextureFiles pjv_scene.sc pjv_material.sc)
-set(sceneTextures tree64Data materialIDs materialPalette headerData gridInfo cellMap looseList
-                  tree64Dims voxelTypeDims paletteDims)
+set(sceneTextureFiles pjv_scene.sc pjv_material.sc pjv_voxel_pool.sc)
+set(sceneTextures voxelBank0 voxelBank1 materialPalette headerData gridInfo cellMap looseList
+                  paletteDims)
 set(profiles "spirv:linux" "440:linux" "metal:osx")
 
 file(GLOB libraryFiles "${LIBRARY}/*.sc")

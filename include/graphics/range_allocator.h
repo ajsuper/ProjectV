@@ -1,6 +1,7 @@
 #ifndef PROJV_RANGE_ALLOCATOR_H
 #define PROJV_RANGE_ALLOCATOR_H
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -109,6 +110,75 @@ namespace projv::graphics {
                     i++;
                 }
             }
+        }
+    };
+
+    // A RangeAllocator per page of the voxel pool (docs/plans/scene-optimization.md D9): one space of
+    // global texel indices, page p holding [p << pageShift, (p + 1) << pageShift), with no range crossing
+    // a page -- a page is one layer of a texture array, so a range that crossed one would not be
+    // contiguous in any texture. Geometry and materials allocate from the same pages, so neither has a
+    // share of the pool to outgrow. First fit, page by page. Pure CPU bookkeeping, unit-tested headlessly.
+    struct PagedAllocator {
+        static constexpr uint32_t INVALID = RangeAllocator::INVALID;
+
+        uint32_t pageShift = 24;
+        std::vector<RangeAllocator> pages;
+
+        uint32_t pageTexels() const { return 1u << pageShift; }
+        uint32_t pageCount() const { return uint32_t(pages.size()); }
+
+        // `count` empty pages of 2^shift texels.
+        void reset(uint32_t count, uint32_t shift) {
+            pageShift = shift;
+            pages.assign(count, RangeAllocator{});
+            for (RangeAllocator& p : pages) p.reset(pageTexels());
+        }
+
+        // More empty pages after the ones there are; what they hold is untouched.
+        void addPages(uint32_t count) {
+            for (uint32_t i = 0; i < count; ++i) {
+                pages.emplace_back();
+                pages.back().reset(pageTexels());
+            }
+        }
+
+        // A range of `length` texels inside one page, as a global index; INVALID when no page has room
+        // (or `length` is larger than a page). Zero length returns 0 and takes nothing, as RangeAllocator.
+        uint32_t alloc(uint32_t length) {
+            if (length == 0) return 0u;
+            if (length > pageTexels()) return INVALID;
+            for (uint32_t p = 0; p < pages.size(); ++p) {
+                const uint32_t local = pages[p].alloc(length);
+                if (local != RangeAllocator::INVALID) return (p << pageShift) | local;
+            }
+            return INVALID;
+        }
+
+        void free(uint32_t global, uint32_t length) {
+            if (length == 0) return;
+            const uint32_t p = global >> pageShift;
+            if (p < pages.size()) pages[p].free(global & (pageTexels() - 1u), length);
+        }
+
+        // Marks a range in use (seeding from a packed layout); false when it is not free or crosses a page.
+        [[nodiscard]] bool reserve(uint32_t global, uint32_t length) {
+            if (length == 0) return true;
+            const uint32_t p = global >> pageShift, local = global & (pageTexels() - 1u);
+            if (p >= pages.size() || uint64_t(local) + length > pageTexels()) return false;
+            return pages[p].reserve(local, length);
+        }
+
+        uint64_t freeTexels() const {
+            uint64_t n = 0;
+            for (const RangeAllocator& p : pages)
+                for (const RangeAllocator::FreeRange& fr : p.freeList) n += fr.length;
+            return n;
+        }
+
+        uint32_t largestFreeRun() const {
+            uint32_t best = 0;
+            for (const RangeAllocator& p : pages) best = std::max(best, p.largestFreeRun());
+            return best;
         }
     };
 }

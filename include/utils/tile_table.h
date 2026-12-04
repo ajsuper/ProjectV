@@ -1,6 +1,7 @@
 #ifndef PROJECTV_TILE_TABLE_H
 #define PROJECTV_TILE_TABLE_H
 
+#include <bitset>
 #include <cstdint>
 #include <vector>
 
@@ -97,6 +98,16 @@ namespace projv::utils {
     // Z-order -- the voxels downsampleTree64 keeps, so the result is the table of the downsampled tree,
     // made without one. Zero steps returns the table as it is.
     TileTable downsampleTileTable(const TileTable& table, uint32_t lodSteps);
+
+    // The table as the GPU needs to see it, with buried colour dropped (docs/plans/scene-optimization.md
+    // D15). A brick that is solid, of more than one palette slot, and has every voxel on its six faces
+    // covered by a solid neighbour brick, becomes a full tile of its most common slot: a leaf and up to 64
+    // material bytes become one byte, for colours no ray reaches. Only bricks whose slots are all in
+    // `sealable` take part -- as candidates, and as the neighbours that cover one; a brick holding any
+    // other slot counts as empty, so a brick is never sealed behind something light passes through.
+    // Neighbours are looked up inside the table only, so a brick on its box's faces stays as it is.
+    // Returns false, leaving `out` untouched, when no brick qualifies; the voxels' occupancy never changes.
+    bool sealBuriedBricks(const TileTable& table, const std::bitset<256>& sealable, TileTable& out);
 
     // Whether a table's offsets all stay inside it: every leaf and material index its masks and starts
     // imply, and the full bits within the occupied ones. For a table from somewhere untrusted -- the wire,

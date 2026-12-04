@@ -669,6 +669,109 @@ namespace projv::utils {
         return emitTable(coarseResolution, blocks);
     }
 
+    namespace {
+        // The bits of a brick's 64-bit mask (bit 63 - z for Z-order z) on each of its six faces, in the
+        // order -x, +x, -y, +y, -z, +z.
+        const std::array<uint64_t, 6>& brickFaceMasks() {
+            static const std::array<uint64_t, 6> faces = [] {
+                std::array<uint64_t, 6> f{};
+                for (int z = 0; z < 4; ++z)
+                    for (int y = 0; y < 4; ++y)
+                        for (int x = 0; x < 4; ++x) {
+                            const uint64_t bit = 1ull << (63u - childZOrder(core::ivec3(x, y, z)));
+                            if (x == 0) f[0] |= bit;
+                            if (x == 3) f[1] |= bit;
+                            if (y == 0) f[2] |= bit;
+                            if (y == 3) f[3] |= bit;
+                            if (z == 0) f[4] |= bit;
+                            if (z == 3) f[5] |= bit;
+                        }
+                return f;
+            }();
+            return faces;
+        }
+    }
+
+    bool sealBuriedBricks(const TileTable& t, const std::bitset<256>& sealable, TileTable& out) {
+        if (t.texels.empty()) return false;
+        const TileLayout L = tileTableLayout(t);
+        std::map<BlockKey, BlockData> blocks = readBlocks(t);
+
+        // Every brick's occupancy over the block box, as its neighbours see it: a brick holding a slot
+        // outside `sealable` reads as empty. Candidates are the solid, mixed bricks whose slots all qualify.
+        const core::ivec3 brickOrigin = L.blockOrigin * 4, brickDims = L.blockDims * 4;
+        auto brickIndex = [&](core::ivec3 b) -> int64_t { return boxIndex(b, brickOrigin, brickDims); };
+        std::vector<uint64_t> solid(size_t(brickDims.x) * size_t(brickDims.y) * size_t(brickDims.z), 0ull);
+        struct Candidate { core::ivec3 brick; uint32_t zr; uint8_t slot; };
+        std::vector<Candidate> candidates;
+
+        for (const auto& [key, d] : blocks) {
+            const core::ivec3 b = blockOf(key);
+            if (d.solid) {
+                if (!sealable.test(d.solidSlot)) continue;
+                for (uint32_t zr = 0; zr < 64; ++zr) solid[size_t(brickIndex(b * 4 + reverseZOrderIndex(zr)))] = ~0ull;
+                continue;
+            }
+            uint32_t fullIndex = 0, leafIndex = 0;
+            for (uint32_t zr = 0; zr < 64; ++zr) {
+                if (!maskBit(d.occupied[0], d.occupied[1], zr)) continue;
+                const size_t at = size_t(brickIndex(b * 4 + reverseZOrderIndex(zr)));
+                if (maskBit(d.full[0], d.full[1], zr)) {
+                    if (sealable.test(d.fullMaterials[fullIndex++])) solid[at] = ~0ull;
+                    continue;
+                }
+                const uint32_t* l = &d.leaves[size_t(leafIndex++) * 4];
+                const uint64_t mask = (uint64_t(l[0]) << 32) | l[1];
+                const bool uniform = tree64LeafIsUniform(l[2]);
+                const uint32_t offset = tree64LeafMatOffset(l[2]);
+                const uint32_t count = uniform ? 1u : uint32_t(std::popcount(mask));
+                bool qualifies = true;
+                uint32_t histogram[256] = {};
+                for (uint32_t k = 0; k < count; ++k) {
+                    const uint8_t s = d.leafMaterials[offset + k];
+                    if (!sealable.test(s)) { qualifies = false; break; }
+                    ++histogram[s];
+                }
+                if (!qualifies) continue;
+                solid[at] = mask;
+                if (mask == ~0ull && !uniform) {
+                    uint8_t best = 0;
+                    for (int s = 1; s < 256; ++s) if (histogram[s] > histogram[best]) best = uint8_t(s);
+                    candidates.push_back({b * 4 + reverseZOrderIndex(zr), zr, best});
+                }
+            }
+        }
+
+        // A candidate is buried when each of its faces is covered by the facing side of its neighbour.
+        static const core::ivec3 kStep[6] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
+        const auto& faces = brickFaceMasks();
+        std::map<BlockKey, std::vector<std::pair<uint32_t, uint8_t>>> sealed;   // block -> (brick zr, slot)
+        for (const Candidate& c : candidates) {
+            bool buried = true;
+            for (int f = 0; f < 6 && buried; ++f) {
+                const int64_t n = brickIndex(c.brick + kStep[f]);
+                const uint64_t facing = faces[f ^ 1];   // the neighbour's side that touches this brick
+                buried = n >= 0 && (solid[size_t(n)] & facing) == facing;
+            }
+            if (buried) sealed[keyOf(c.brick / 4)].push_back({c.zr, c.slot});
+        }
+        if (sealed.empty()) return false;
+
+        // Re-encode only the blocks that changed: a sealed brick is a full tile of its slot, and a block
+        // that ends up 64 full bricks of one slot becomes a solid tile, as any build would make it.
+        const auto& at = brickCells();
+        for (const auto& [key, bricks] : sealed) {
+            BlockData& d = blocks.at(key);
+            Cells cells;
+            expandBlock(d, cells);
+            for (const auto& [zr, slot] : bricks)
+                for (uint32_t z = 0; z < 64; ++z) cells[at[zr * 64 + z]] = uint16_t(slot + 1);
+            d = encodeBlock(cells);
+        }
+        out = emitTable(t.resolution, blocks);
+        return true;
+    }
+
     bool tileTableWellFormed(const TileTable& t) {
         if (t.texels.empty()) return t.materials.empty();
         if (t.resolution < 4 || t.resolution > (1u << 14) || (t.resolution & (t.resolution - 1)) != 0) return false;

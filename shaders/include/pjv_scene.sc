@@ -37,13 +37,11 @@
 #define PJV_SCENE_LEAF_MATERIAL
 #endif
 
-USAMPLER2D(tree64Data, 14);
 USAMPLER2D(headerData, 15);
 USAMPLER2D(gridInfo, 12);
 USAMPLER2D(cellMap, 13);
 USAMPLER2D(looseList, 11);
 
-uniform vec4 tree64Dims;
 // ---- PjvRayQuery: everything the caller wants out of a traversal, in one place -------------------
 //
 // NOTE ON DEFAULTS: the initializers below are NOT dependable, and this is the single most important
@@ -302,8 +300,8 @@ struct PjvChunkHeader {
     uint resolution;
     uint geometryStartIndex;
     uint geometryEndIndex;
-    uint materialIDStartIndex;
-    // The chunk's voxels are a tile table (utils/tile_table.h) in tree64Data: its region and block
+    uint materialIDStartIndex;   // the pool texel its material bytes start at
+    // The chunk's voxels are a tile table (utils/tile_table.h) in the voxel pool: its region and block
     // masks and starts from geometryStartIndex, its leaves from leafStartIndex. The envelope's, for its
     // own table.
     uint leafStartIndex;
@@ -324,7 +322,7 @@ struct PjvChunkHeader {
     // envelopeStartIndex 0 is a perfectly valid place for the first blob's range to sit.
     uint envelopeStartIndex;
     uint envelopeNodeCount;
-    uint envelopeMotionStartIndex;   // BYTE offset into materialIDs, as materialIDStartIndex is
+    uint envelopeMotionStartIndex;   // the pool texel the motion bytes start at, as materialIDStartIndex
     // ---- Where the voxels are (the 6th texel; see GPUChunkHeader) -----------------------------
     // The content box in the tree's own voxel units, max exclusive. hasContentBox false: use the cube.
     vec3 contentMin;
@@ -394,8 +392,8 @@ struct PjvSceneIntersectData {
     // way it is spurious flips with the sign of that component, so the error shows up as a hard split
     // down the middle of the screen where the sign changes. The march knows the answer exactly.
     float exitT;
-    // Flat index of this voxel's entry in the materialIDs texture, and the palette base to add to
-    // what that entry holds. Together they are everything pjvFetchVoxelMaterialFromHit needs, which is
+    // This voxel's material byte, relative to the chunk's material bytes (materialStart, below), and
+    // the palette base to add to what that byte holds. Together they are everything pjvFetchVoxelMaterialFromHit needs, which is
     // why they are here: they turn a material lookup into two texelFetches.
     //
     // Carried for the same reason voxelCoord and exitT are, and with more to gain than either. The
@@ -415,6 +413,11 @@ struct PjvSceneIntersectData {
     // node's minimum-corner voxel) is what those hits have always shaded as.
     uint materialListIndex;
     uint paletteOffset;
+    // The pool texel the chunk's material bytes start at (its header's materialIDStartIndex), set beside
+    // paletteOffset once the hit leaves pjvCastRayThroughTree64. materialListIndex stays relative to it:
+    // one byte index over the whole pool would not fit 32 bits past 4 GB. Read only when
+    // materialListIndex is a real index, so a miss never needs it.
+    uint materialStart;
 };
 
 // See PjvSceneIntersectData::materialListIndex. Not a valid index -- the material list is nowhere near
@@ -1041,17 +1044,7 @@ uint pjvCalculateZOrderIndex4(uint x, uint y, uint z){
 }
 
 PjvTree64NodeData pjvTree64(uint indexOfNode) {
-    //ivec2 texSize = textureSize(tree64Data, 0);
-    //int pixelIndex = index / 4;
-    //int x = pixelIndex % texSize.x;
-    //int y = pixelIndex / texSize.x;
-    //int colorIndex = index % 4;
-    //uvec4 pixel = texelFetch(tree64Data, ivec2(x, y), 0);
-    uint w = uint(tree64Dims.x);
-    uint shift = uint(tree64Dims.y);
-    int x = int(indexOfNode & (w - 1u));
-    int y = int(indexOfNode >> shift);
-    uvec4 pixel = texelFetch(tree64Data, ivec2(x, y), 0);
+    uvec4 pixel = pjvGeometryTexel(indexOfNode);
     PjvTree64NodeData nodeData;
     nodeData.data1 = pixel.x;
     nodeData.data2 = pixel.y;
@@ -1060,11 +1053,9 @@ PjvTree64NodeData pjvTree64(uint indexOfNode) {
     return nodeData; 
 }
 
-// One texel of tree64Data as it is: a tile table's mask or start entry, whose words are not a node's.
+// One texel of the voxel pool as it is: a tile table's mask or start entry, whose words are not a node's.
 uvec4 pjvTree64Texel(uint index) {
-    uint w = uint(tree64Dims.x);
-    uint shift = uint(tree64Dims.y);
-    return texelFetch(tree64Data, ivec2(int(index & (w - 1u)), int(index >> shift)), 0);
+    return pjvGeometryTexel(index);
 }
 
 // See if the valid bit for this z order is set.
@@ -1607,7 +1598,7 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
 #ifdef PJV_SCENE_LEAF_MATERIAL
                     if (needMaterial) {
                         leafMaterial = pjvDecodeMaterial(pjvMaterialPaletteTexel(
-                            pjvMaterialID(leafOffset + materialIDStart) + paletteOffsetIn));
+                            pjvMaterialID(materialIDStart, leafOffset) + paletteOffsetIn));
 #ifdef PJV_SCENE_ANIMATION
                         // Within the resolve distance an animated voxel is drawn by pjvAnimatedMarch,
                         // where it actually is; here it is stepped through. Past it, it is ordinary
@@ -1840,7 +1831,7 @@ bool pjvAnimatedSourceAt(PjvChunkHeader h, ivec3 voxel,
     // Cached across the WHOLE block walk rather than per cell, since the palette is a property of
     // the chunk and pjvAnimatedMarch runs inside one. `slotCache.x` is the slot, `.y` its flags;
     // 0xFFFFFFFF is the empty key, which pjvMaterialID -- returning one byte -- cannot produce.
-    uint slot = pjvMaterialID(leafOffset + h.materialIDStartIndex);
+    uint slot = pjvMaterialID(h.materialIDStartIndex, leafOffset);
     uint flags;
     if (slot == slotCache.x) {
         flags = slotCache.y;
@@ -1850,9 +1841,8 @@ bool pjvAnimatedSourceAt(PjvChunkHeader h, ivec3 voxel,
     }
     if ((flags & PJV_MAT_FLAG_ANIMATED) == 0u) return false;
     outMotionSet = (flags >> PJV_MAT_MOTION_SHIFT) & PJV_MAT_MOTION_MASK;
-    // LEAF-RELATIVE, deliberately: pjvCastRayThroughTree64 adds materialIDStartIndex to whatever comes
-    // back from a march, and handing it an already-absolute index adds the base twice -- which reads
-    // a byte from some other chunk's material array and shades the voxel an unrelated colour.
+    // LEAF-RELATIVE, as every march returns it: pjvCastRayThroughTree64 sets the hit's materialStart to
+    // the chunk's materialIDStartIndex beside it.
     outListIndex = leafOffset;
     return true;
 }
@@ -1996,7 +1986,7 @@ bool pjvResolveAdvect(PjvChunkHeader h, PjvMotionSet ms, uint setIndex, ivec3 ce
                 }
             }
             if (occupied) {
-                uint slot = pjvMaterialID(leafOffset + h.materialIDStartIndex);
+                uint slot = pjvMaterialID(h.materialIDStartIndex, leafOffset);
                 uint flags;
                 if (slot == slotCache.x) {
                     flags = slotCache.y;
@@ -2306,7 +2296,7 @@ PjvSceneIntersectData pjvAnimatedMarch(PjvRay ray, PjvRayQuery rayQuery, PjvChun
         // Which motion set marked this cell.
         uint setIndex = 0u;
         if (cellHit.materialListIndex != PJV_MATERIAL_INDEX_NEEDS_DESCENT) {
-            setIndex = uint(pjvMaterialID(cellHit.materialListIndex + h.envelopeMotionStartIndex)) & PJV_MAT_MOTION_MASK;
+            setIndex = uint(pjvMaterialID(h.envelopeMotionStartIndex, cellHit.materialListIndex)) & PJV_MAT_MOTION_MASK;
         }
         // The cell's set is a bracketing HINT and nothing more -- see pjvResolveCell. It must not
         // gate whether the block is walked at all: a cell marked by one field routinely contains
@@ -2801,13 +2791,9 @@ PjvSceneIntersectData pjvCastRayThroughTree64(PjvRay ray, PjvRayQuery rayQuery, 
     // The sentinel is preserved rather than offset -- it is not an index and adding a base to it would
     // turn "descend for this" into a wild read.
     tree64Intersect.paletteOffset = header.paletteOffset;
-    // Neither the sentinel nor a direct palette slot is an index into the materialIDs array, so
-    // neither takes the base. Offsetting the sentinel would turn "descend for this" into a wild read;
-    // offsetting a direct slot would point it at an unrelated palette entry.
-    if (tree64Intersect.materialListIndex != PJV_MATERIAL_INDEX_NEEDS_DESCENT &&
-        (tree64Intersect.materialListIndex & PJV_MATERIAL_DIRECT_SLOT) == 0u) {
-        tree64Intersect.materialListIndex += header.materialIDStartIndex;
-    }
+    // The index stays leaf-relative; the base it is relative to travels beside it. Neither the sentinel
+    // nor a direct palette slot reads it.
+    tree64Intersect.materialStart = header.materialIDStartIndex;
     // size should be 1 for full res, 2 for half res, 4 for quarter res etc. So we multiply the size by what the voxel scale actually is.
     tree64Intersect.foundBox.size *= header.scale/tree64BoundingBox.size;
     vec3 normalizedBoxPosition = tree64Intersect.foundBox.position/tree64BoundingBox.size;
@@ -2868,7 +2854,7 @@ PjvVoxelMaterial pjvFetchVoxelMaterialAtCoord(ivec3 hitVoxelCoord, uint headerIn
     ivec3 inLeaf = voxelPos & 3;
     uint zInLeaf = pjvCalculateZOrderIndex4(uint(inLeaf.x), uint(inLeaf.y), uint(inLeaf.z));
     return pjvDecodeMaterial(pjvMaterialPaletteTexel(
-        pjvMaterialID(h.materialIDStartIndex + pjvLeafMaterialListOffset(tableLeaf, zInLeaf)) + h.paletteOffset));
+        pjvMaterialID(h.materialIDStartIndex, pjvLeafMaterialListOffset(tableLeaf, zInLeaf)) + h.paletteOffset));
 }
 
 // Albedo only, for the renderers that shade from a colour and nothing else.
@@ -2881,8 +2867,8 @@ vec3 pjvFetchVoxelColorAtCoord(ivec3 hitVoxelCoord, uint headerIndex) {
 //
 // Two texelFetches: the material byte, then the palette entry. Nothing else -- no header fetch, no
 // tree descent, no popcount. The march resolved the leaf-relative offset from values it already had in
-// registers at the moment it decided to stop, and pjvCastRayThroughTree64 added the chunk's base while it
-// still had the header open. See PjvSceneIntersectData::materialListIndex.
+// registers at the moment it decided to stop, and pjvCastRayThroughTree64 set the chunk's base beside it
+// while it still had the header open. See PjvSceneIntersectData::materialListIndex.
 //
 // What this replaces, per call, is 5 header texels plus one texel and one popcount per tree level
 // (4 levels at resolution 256) to rediscover the leaf the march was standing in. The saving is largest
@@ -2901,7 +2887,7 @@ PjvVoxelMaterial pjvFetchVoxelMaterialFromHit(PjvSceneIntersectData hit) {
     // PJV_MATERIAL_DIRECT_SLOT; the palette base still applies, because the slot is component-local.
     uint matID = ((hit.materialListIndex & PJV_MATERIAL_DIRECT_SLOT) != 0u)
                ? (hit.materialListIndex & PJV_MATERIAL_SLOT_MASK)
-               : pjvMaterialID(hit.materialListIndex);
+               : pjvMaterialID(hit.materialStart, hit.materialListIndex);
     return pjvDecodeMaterial(pjvMaterialPaletteTexel(matID + hit.paletteOffset));
 }
 

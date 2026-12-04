@@ -6,10 +6,9 @@
 
 #include <pjv_color.sc>   // stored colours are sRGB-encoded; pjvDecodeMaterial hands out linear ones
 #include <pjv_motion.sc>  // pjvMaterialIsAdvected asks the motion table
+#include <pjv_voxel_pool.sc>  // the material bytes live in the voxel pool
 
-USAMPLER2D(materialIDs, 9);
 USAMPLER2D(materialPalette, 10);
-uniform vec4 voxelTypeDims;
 uniform vec4 paletteDims;
 
 // The material flags byte, as scene.h lays it out. Bit 0 says this material moves; bits 1-4 name the
@@ -19,15 +18,11 @@ uniform vec4 paletteDims;
 #define PJV_MAT_MOTION_SHIFT    1u
 #define PJV_MAT_MOTION_MASK     0xFu
 
-uint pjvMaterialID(uint index) {
-    uint w = uint(voxelTypeDims.x);
-    uint shift = uint(voxelTypeDims.y);
-    uint pixelIndex = uint(index) >> 2u;
-    int x = int(pixelIndex & (w - 1u));
-    int y = int(pixelIndex >> shift);
-    int colorIndex = int(uint(index) & 3u);
-    uvec4 pixel = texelFetch(materialIDs, ivec2(x, y), 0);
-    return pixel[colorIndex];
+// A voxel's palette slot: byte `offset` of the material bytes at pool texel `start` (a header's
+// materialIDStartIndex or envelopeMotionStartIndex). Start and offset stay apart -- a byte index over the
+// whole pool would not fit 32 bits past 4 GB.
+uint pjvMaterialID(uint start, uint offset) {
+    return pjvMaterialByte(start, offset);
 }
 
 // One palette entry is one RGBA32U texel: the four words of projv::Material. The palette used to

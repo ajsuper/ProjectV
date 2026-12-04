@@ -107,6 +107,7 @@ components, never interpreted by the engine.
 | `tileTableVoxel(table, v, &slot)` | One voxel, looked up as the shader does |
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
 | `downsampleTileTable(table, steps)` | Storage LOD, 4× per axis a step |
+| `sealBuriedBricks(table, sealable, out)` | The table the GPU is given: solid bricks of mixed slots that no ray reaches become one-slot tiles ([scene-optimization](../plans/scene-optimization.md) D15) |
 | `tileTableWellFormed`, `tileTableRecount` | Check an untrusted table; recompute its counts |
 | `tileTableVoxelCount`, `tileTableBounds` | Size and box |
 | `forEachTileVoxel`, `forEachTileVoxelIn` | Visit voxels |

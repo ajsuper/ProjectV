@@ -619,3 +619,87 @@ TEST_CASE("tile edits: edits in place leave the table a fresh build of the same 
         }
     }
 }
+
+// D15 (docs/plans/scene-optimization.md): what the GPU is given keeps every voxel and every colour a ray
+// can reach, and drops the colours of solid mixed bricks that no ray can reach.
+namespace {
+    bool hasEmptyNeighbour(const projv::utils::TileTable& t, ivec3 v, int resolution) {
+        static const ivec3 kDirs[6] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+        for (const ivec3& d : kDirs) {
+            const ivec3 q = v + d;
+            if (q.x < 0 || q.y < 0 || q.z < 0 || q.x >= resolution || q.y >= resolution || q.z >= resolution) return true;
+            if (!projv::utils::tileTableVoxel(t, q)) return true;
+        }
+        return false;
+    }
+}
+
+TEST_CASE("sealed tiles: a solid cube of mixed slots keeps its voxels and its visible colours, its buried bricks become tiles") {
+    const int res = 64;
+    // A 40^3 cube, slots varying voxel by voxel.
+    const BuiltTree tree = buildTree(res, [](int x, int y, int z) { return x >= 8 && y >= 8 && z >= 8 && x < 48 && y < 48 && z < 48; },
+                                     [](int x, int y, int z) { return 1 + (x * 7 + y * 3 + z) % 5; });
+    const projv::utils::TileTable table = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(res));
+    std::bitset<256> sealable;
+    sealable.set();
+    projv::utils::TileTable sealed;
+    REQUIRE(projv::utils::sealBuriedBricks(table, sealable, sealed));
+    CHECK(projv::utils::tileTableWellFormed(sealed));
+    CHECK(sealed.texels.size() + sealed.materials.size() / 4 < table.texels.size() + table.materials.size() / 4);
+    CHECK(sealed.fullBricks > table.fullBricks);
+
+    int exposed = 0;
+    for (int z = 0; z < res; ++z)
+        for (int y = 0; y < res; ++y)
+            for (int x = 0; x < res; ++x) {
+                const ivec3 v{x, y, z};
+                uint8_t before = 0, after = 0;
+                const bool solidBefore = projv::utils::tileTableVoxel(table, v, &before);
+                const bool solidAfter = projv::utils::tileTableVoxel(sealed, v, &after);
+                REQUIRE(solidBefore == solidAfter);
+                if (solidBefore && hasEmptyNeighbour(table, v, res)) {
+                    ++exposed;
+                    REQUIRE(before == after);
+                }
+            }
+    CHECK(exposed > 0);
+    // Sealing what is sealed finds nothing more.
+    projv::utils::TileTable again;
+    CHECK_FALSE(projv::utils::sealBuriedBricks(sealed, sealable, again));
+}
+
+TEST_CASE("sealed tiles: a brick beside a slot light passes through keeps its colours") {
+    const int res = 64;
+    // A solid 48^3 cube; slot 9 (not sealable: glass, leaves) fills the plane z == 24.
+    const BuiltTree tree = buildTree(res, [](int x, int y, int z) { return x < 48 && y < 48 && z < 48; },
+                                     [](int x, int y, int z) { return z == 24 ? 9 : 1 + (x + y * 2 + z * 3) % 4; });
+    const projv::utils::TileTable table = projv::utils::buildTileTable(tree.geometry, tree.materialIDs, uint32_t(res));
+    std::bitset<256> sealable;
+    sealable.set();
+    sealable.reset(9);
+    projv::utils::TileTable sealed;
+    REQUIRE(projv::utils::sealBuriedBricks(table, sealable, sealed));
+    // Bricks z 20..27 hold or touch the glass plane: every voxel there keeps its slot.
+    for (int z = 20; z < 28; ++z)
+        for (int y = 0; y < 48; ++y)
+            for (int x = 0; x < 48; ++x) {
+                uint8_t before = 0, after = 0;
+                REQUIRE(projv::utils::tileTableVoxel(table, ivec3(x, y, z), &before));
+                REQUIRE(projv::utils::tileTableVoxel(sealed, ivec3(x, y, z), &after));
+                REQUIRE(before == after);
+            }
+}
+
+TEST_CASE("sealed tiles: nothing to seal leaves the table as it is") {
+    const int res = 64;
+    std::bitset<256> sealable;
+    sealable.set();
+    projv::utils::TileTable out;
+    // One slot throughout: its bricks are already tiles.
+    const BuiltTree uniform = buildTree(res, [](int, int, int) { return true; }, [](int, int, int) { return 2; });
+    CHECK_FALSE(projv::utils::sealBuriedBricks(projv::utils::buildTileTable(uniform.geometry, uniform.materialIDs, uint32_t(res)), sealable, out));
+    // Mixed slots, but nothing sealable.
+    const BuiltTree mixed = buildTree(res, [](int, int, int) { return true; });
+    CHECK_FALSE(projv::utils::sealBuriedBricks(projv::utils::buildTileTable(mixed.geometry, mixed.materialIDs, uint32_t(res)), std::bitset<256>{}, out));
+    CHECK_FALSE(projv::utils::sealBuriedBricks(projv::utils::TileTable{}, sealable, out));
+}

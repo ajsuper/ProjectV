@@ -16,7 +16,7 @@ form and the authoring path. Headers: [`utils/tile_table.h`](../../include/utils
         ▲        │                                      physics collides as, edits change
         │        │ createTexturesForScene / flushSceneUpdates
         │        ▼
-        │   GPU textures (tree64Data, materialIDs, headerData, ...)
+        │   GPU textures (the voxel pool, headerData, ...)
         │
         │ buildTileTable                treeFromTileTable
    tree64 + materialIDs  ◀──────────────────────────────────  (v2–v3 files, envelopes, brick-map bakes)

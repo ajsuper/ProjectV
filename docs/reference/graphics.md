@@ -160,11 +160,12 @@ mirror, and setting uniforms and textures.
 ## `graphics/range_allocator.h`
 
 [`include/graphics/range_allocator.h`](../../include/graphics/range_allocator.h): first-fit
-free-list over a 1-D range; the persistent layout of the GPU data textures.
+free-list over a 1-D range, and one per page of the voxel pool: the persistent layout of the GPU's voxels.
 
 | Name | What |
 |---|---|
 | `RangeAllocator::reset(capacity)`, `reserve(offset, len)`, `alloc(len)`, `free(offset, len)`, `largestFreeRun()` | `alloc` returns `INVALID` when full; the caller grows the texture |
+| `PagedAllocator::reset(pages, shift)`, `addPages(n)`, `alloc(len)`, `free(at, len)`, `reserve(at, len)`, `freeTexels()`, `largestFreeRun()` | A voxel pool bank's: texel indices over pages of 2^shift, no range crossing a page |
 
 ## `graphics/type_mapping.h`
 

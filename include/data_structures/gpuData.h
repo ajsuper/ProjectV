@@ -1,5 +1,6 @@
 #ifndef PROJV_GPU_DATA_H
 #define PROJV_GPU_DATA_H
+#include <bitset>
 #include <cstdint>
 #include <vector>
 
@@ -8,10 +9,33 @@
 #include "utils/animation.h"
 
 namespace projv {
-    // Where a geometry-pool blob currently lives inside the GPU data textures. Parallel to
+    // ---- The voxel pool (docs/plans/scene-optimization.md D8, D9) --------------------------------------
+    //
+    // Every blob's tile table and material bytes live in the pool: RGBA32U texels in pages of
+    // 2^GPU_POOL_PAGE_SHIFT texels (256 MB), each one layer of a texture array GPU_POOL_WIDTH texels wide,
+    // addressed by a 32-bit texel index (page << GPU_POOL_PAGE_SHIFT | offset); no range crosses a page.
+    // Two banks, one texture array each, by kind: GPU_POOL_GEOMETRY holds the tables (and envelopes),
+    // GPU_POOL_MATERIALS the material bytes (and envelope motion bytes), sixteen to a texel. Two, because
+    // one Vulkan allocation -- one texture -- stops short of 4 GB (RADV's maxMemoryAllocationSize); by
+    // kind, because then every fetch knows its bank: choosing one per fetch cost the march 7-10%. A bank
+    // grows by pages as its kind needs them, so the split between the two follows the scene rather than a
+    // fixed share. pjv_voxel_pool.sc holds the shader's side of the same constants.
+    constexpr uint32_t GPU_POOL_WIDTH_SHIFT = 12;
+    constexpr uint32_t GPU_POOL_WIDTH = 1u << GPU_POOL_WIDTH_SHIFT;
+    constexpr uint32_t GPU_POOL_PAGE_SHIFT = 24;
+    constexpr uint32_t GPU_POOL_PAGE_TEXELS = 1u << GPU_POOL_PAGE_SHIFT;
+    constexpr uint64_t GPU_POOL_PAGE_BYTES = uint64_t(GPU_POOL_PAGE_TEXELS) * 16u;
+    constexpr uint32_t GPU_POOL_MAX_BANK_PAGES = 12;   // 3 GB a texture
+    constexpr uint32_t GPU_POOL_BANKS = 2;
+    constexpr uint32_t GPU_POOL_GEOMETRY = 0, GPU_POOL_MATERIALS = 1;
+    constexpr uint32_t GPU_POOL_MAX_PAGES = GPU_POOL_MAX_BANK_PAGES * GPU_POOL_BANKS;
+
+    // Where a geometry-pool blob currently lives inside the voxel pool. Parallel to
     // Scene.geometryPool (indexed by the same pool index). This is the layout map the old one-shot
     // createTexturesForScene threw away — keeping it is what makes incremental add/update/remove
-    // possible. Offsets are in texels (the allocation unit), matching the shader's texel addressing.
+    // possible. Offsets are texel indices in their bank (the allocation unit), as the shader addresses
+    // the pool: geometry and envelope ranges in GPU_POOL_GEOMETRY, material and motion ranges in
+    // GPU_POOL_MATERIALS, sixteen material bytes to a texel.
     //
     // P6: per-blob over-allocation (geomTexelAllocated / typeTexelAllocated) rounds up the GPU range
     // so that in-place COW edits that grow the blob slightly can stay in the same range without
@@ -27,12 +51,10 @@ namespace projv {
         uint32_t matByteLen = 0;
         // ---- The animation envelope's ranges, when this blob has one ----------------------------
         //
-        // The envelope tree64 is allocated out of the SAME tree64Alloc as the geometry, and the
-        // motion bytes out of the same materialIDAlloc. That is the whole reason this feature needs
-        // no new texture and no new sampler: bgfx has sixteen texture stages, the engine already
-        // parks the scene on 9..15, and 0..8 belong to a pass's own inputs (PROJV_MAX_PASS_SAMPLERS).
-        // There was no stage to spend, and it turns out none is needed -- a second tree in the same
-        // flat array is just another range.
+        // The envelope's table and its motion bytes are allocated out of the same pool as the geometry,
+        // so the feature needs no texture and no sampler of its own: bgfx has sixteen texture stages, the
+        // engine parks the scene on 9..15, and 0..8 belong to a pass's own inputs
+        // (PROJV_MAX_PASS_SAMPLERS). A second tree in the same pool is just another range.
         //
         // envTexelLen == 0 means this blob has no envelope, which is the case for almost every blob
         // and for every blob loaded from a v2 .data.
@@ -59,29 +81,36 @@ namespace projv {
     };
 
     struct GPUData {
-        bgfx::TextureHandle tree64Texture = BGFX_INVALID_HANDLE;
-        bgfx::TextureHandle materialIDTexture = BGFX_INVALID_HANDLE;
+        // The voxel pool's banks (see GPU_POOL_BANKS): [GPU_POOL_GEOMETRY], [GPU_POOL_MATERIALS].
+        bgfx::TextureHandle voxelBanks[GPU_POOL_BANKS] = {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
+        uint32_t bankPages[GPU_POOL_BANKS] = {0, 0};
         bgfx::TextureHandle materialPaletteTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle headerTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle gridInfoTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle cellMapTexture = BGFX_INVALID_HANDLE;
         bgfx::TextureHandle looseListTexture = BGFX_INVALID_HANDLE;
 
-        bgfx::UniformHandle tree64Sampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle materialIDSampler = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle voxelBankSamplers[GPU_POOL_BANKS] = {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
         bgfx::UniformHandle materialPaletteSampler = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle headerSampler = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle gridInfoSampler = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle cellMapSampler = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle looseListSampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle tree64DimsUniform = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle materialIDDimsUniform = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle paletteDimsUniform = BGFX_INVALID_HANDLE;
 
-        graphics::RangeAllocator tree64Alloc;
-        graphics::RangeAllocator materialIDAlloc;
-        uint32_t tree64Width = 0, tree64Height = 0;
-        uint32_t materialIDWidth = 0, materialIDHeight = 0;
+        // Each bank's allocator over its pages.
+        graphics::PagedAllocator bankAlloc[GPU_POOL_BANKS];
+        uint32_t poolPages() const { return bankPages[0] + bankPages[1]; }
+        uint64_t poolBytes() const { return uint64_t(poolPages()) * GPU_POOL_PAGE_BYTES; }
+
+        // Buried colour (D15): a solid brick of mixed slots that no ray can reach is uploaded as one
+        // slot. On by default; PROJV_SEAL_BURIED=0 turns it off (for comparing captures).
+        bool sealBuried = true;
+        // Each component's sealable slots (opaque, not emissive, not animated), as the last upload saw
+        // them; a change re-uploads the component's blobs. Parallel to Scene.components.
+        std::vector<std::bitset<256>> componentSealable;
+        // Components whose sealable slots changed outside a flush (updatePaletteEntry).
+        std::vector<uint32_t> resealComponents;   // ComponentHandles
 
         // Material palette texture dimensions, in texels. RGBA32U with ONE ENTRY PER TEXEL: the four
         // words of a Material (see scene.h) are the texel's four components, so a global palette

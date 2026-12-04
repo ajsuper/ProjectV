@@ -373,7 +373,7 @@ namespace projv{
         uint32_t resolution;
         uint32_t geometryStartIndex;
         uint32_t geometryEndIndex;
-        uint32_t materialIDStartIndex;      // index into materialID texture (in bytes)
+        uint32_t materialIDStartIndex;      // the voxel pool texel its material bytes start at
         // Where the chunk's tile table's leaves start (utils/tile_table.h), a texel index into the
         // tree64 texture: geometryStartIndex is the table's masks and starts, this its leaves. These
         // two words were materialIDEndIndex and dataRefID, which no shader read.
@@ -398,9 +398,9 @@ namespace projv{
         // `envelopeNodeCount == 0` is the test for "this chunk has no envelope", and it is the field
         // that carries the answer rather than the start index because offset 0 is a perfectly valid
         // place for the first blob's range to live.
-        uint32_t envelopeStartIndex;        // texel offset into the tree64 texture
+        uint32_t envelopeStartIndex;        // the voxel pool texel its table starts at
         uint32_t envelopeNodeCount;         // the envelope table's texels before its leaves; 0 = no envelope
-        uint32_t envelopeMotionStartIndex;  // BYTE offset into the materialID texture, as materialIDStartIndex is
+        uint32_t envelopeMotionStartIndex;  // the voxel pool texel its motion bytes start at
         // ---- The 6th texel: where the voxels are -------------------------------------------------
         //
         // The chunk's content box, in its uploaded tree's own voxel units (0..resolution), min
