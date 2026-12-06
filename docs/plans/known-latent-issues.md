@@ -544,3 +544,18 @@ candidate's three targets, so `cand2` lands on stage 9, the voxel pool's materia
 first, so the pass's own input wins and `cand2` reads correctly; `gi_sample` traces no ray ("No ray is traced
 here"), so the lost bank is never read and nothing is drawn wrong today -- the same class as #29. It becomes a bug
 if `gi_sample` ever traces. Fix if so: read `cand2`'s channels from fewer targets, or split the reservoir fbo.
+
+## 35. A flush that uploads more than 32 MB stalls bgfx's Vulkan renderer
+
+Found 2026-12-06 in the terraformer demo: started close to the ground, its first flush uploaded 46 MB of voxels
+(`VoxelMemory::uploadBytesPerFrame` was 64 MB) in thousands of `updateTexture2D` calls, and that frame took 40 s
+on the GPU, every time; started far off (2 MB) it did not. The pinned bgfx stages a frame's texture updates
+in a per-frame scratch buffer of `BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE` (32 MB,
+`external/bgfx.cmake/bgfx/src/config.h`); once it is full, `allocFromScratchStagingBuffer`
+(`renderer_vk.cpp`) makes a host-visible staging buffer of its own for every further update, a device
+allocation each. The likely cost: thousands of allocations in one frame. Not proven with a profiler; the
+demo's fix (16 MB a frame) is the test -- `TERRA_UPLOAD_MB=64 TERRA_VIEW=working` should bring it back.
+Anything with `uploadBytesPerFrame` over ~24 MB (room for the headers and the program's own uploads), or 0
+(the first build uploads the whole scene at once), can hit it: the ultra-res demo uses 128 MB, which may bear
+on #33. Fix if it matters: keep the engine's per-frame upload under the scratch size on Vulkan (clamp
+`uploadBytesPerFrame`, or split a flush), or raise the bgfx define.

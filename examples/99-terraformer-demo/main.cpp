@@ -25,6 +25,7 @@
 //   TERRA_FOG=metres                  the air's length (default 6x the world's size: clear, a little blue far off)
 //   TERRA_RING_GLOW=n                 the brush ring's emission (default 1.5; 0 a plain ring)
 //   TERRA_EMITTERS=0                  film's emissive-voxel lights off (the ring then glows unlit)
+//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default 16; over 32 stalls Vulkan)
 //   TERRA_AUTOSTROKE=seconds          a stroke plays itself (a raise round a circle, then a lower) for the frame
 //                                     time while stroking; the log says what it cost; exits after
 
@@ -528,6 +529,16 @@ namespace {
     constexpr terra::Mat SPHERE_MATERIALS[] = {terra::Granite, terra::Limestone, terra::Sandstone2, terra::Soil, terra::Sand};
     constexpr const char* SPHERE_MATERIAL_NAMES[] = {"granite", "limestone", "sandstone", "soil", "sand"};
 
+    // What a flush uploads at most (D2): under bgfx's Vulkan scratch staging buffer, 32 MB a frame
+    // (BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE). Past it every texture update makes a staging buffer of its
+    // own, and the first frame of a close start (46 MB of full-detail cells, thousands of updates) took 40 s on the GPU
+    // (known-latent-issues #35). 16 MB, as the island; TERRA_UPLOAD_MB overrides it (64 brings the stall back).
+    projv::VoxelMemory voxelMemory() {
+        const char* mb = std::getenv("TERRA_UPLOAD_MB");
+        const uint64_t perFrame = mb ? uint64_t(std::max(1, std::atoi(mb))) : 16ull;
+        return projv::VoxelMemory{0, perFrame << 20};
+    }
+
     struct Hud {
         std::string brush = "Raise", radius, strength, rate, status, seed;
         std::string loadingTitle = "Making the land", loadingDetail;
@@ -767,7 +778,7 @@ namespace {
         if (!film::install(renderInstance, 1)) std::exit(1);
         openUi(app, d);
         app.world.ctx().emplace<projv::Scene>();
-        app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(app.world.ctx().get<projv::Scene>(), projv::VoxelMemory{0, 64ull << 20}));
+        app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(app.world.ctx().get<projv::Scene>(), voxelMemory()));
         d.sunAzimuth = d.options.sunAzimuth;
         d.sunElevation = d.options.sunElevation;
         d.hud.seed = "seed " + std::to_string(d.options.seed);
@@ -875,7 +886,7 @@ namespace {
         applyLevels(d, scene);
         auto& gpu = app.world.ctx().get<projv::GPUData>();
         projv::graphics::destroyGPUData(gpu);
-        app.world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(scene, projv::VoxelMemory{0, 64ull << 20}));
+        app.world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(scene, voxelMemory()));
         projv::ui::user::hide(app, "loading");
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
         d.ready = true;

@@ -37,7 +37,8 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 plays a stroke by itself (a raise round a circle, then a lower) and logs the frame time while it lasts.
 `TERRA_SIZE=WxH` holds the window at a size (a capture is 2560x1440); `TERRA_FOG=metres` sets the air's length
 (6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
-`TERRA_EMITTERS=0` turns film's emissive-voxel lights off. A frame over 500 ms logs where its time went.
+`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` the voxel bytes a frame uploads (16;
+over bgfx's 32 MB Vulkan staging buffer a frame stalls the GPU). A frame over 500 ms logs where its time went.
 
 ## Tools
 

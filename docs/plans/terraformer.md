@@ -491,6 +491,11 @@ held back, pool 9 MB), and a session by hand at 5-20 ms with the ring lit (up to
   upload held 44-51 MB of level-0 cells against 2 MB from the overview, whose first frame also took 2.7 s. Not
   found without a GPU run; a slow frame (over 500 ms) now logs its flush, its render call and every system over
   20 ms, and `TERRA_RING_GLOW=0` and `TERRA_EMITTERS=0` split the ring's light from the rest.
+- **The 40 s stall (second run):** a slow frame's report showed the time in the render call's GPU wait, the same
+  with the ring dark and film's lights off. Only runs that *start* close stalled (captures were incidental): their
+  first flush uploaded 46 MB at once against 2 MB from afar, past bgfx's 32 MB Vulkan scratch staging buffer, after
+  which every texture update makes a staging allocation of its own ([known-latent-issues](known-latent-issues.md)
+  #35). A flush now uploads at most 16 MB (`TERRA_UPLOAD_MB`), nearest the camera first, as the island.
 - Film's "Render pass 4 binds 10 input textures" is film's own `gi_sample`, harmless today
   ([known-latent-issues](known-latent-issues.md) #34).
 - Shutdown releases the sculptor, the workers and the world in order and logs "terraformer: shut down", then
