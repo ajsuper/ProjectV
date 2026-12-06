@@ -133,7 +133,7 @@ The twelve shader experiments:
 | [mountains-santa-fe.md](mountains-santa-fe.md) | approved; M1-M3 built, M5 first pass, M4 next | Mountains in the style of the Sangre de Cristo at Santa Fe: a clipmap of voxel rings to a ~100 km horizon, a fast renderer with aerial perspective |
 | [santa-fe-reference.md](santa-fe-reference.md) | in progress; S0-S27 built | The Santa Fe mountains as a quality reference (`56-santa-fe`): a progressive path-traced renderer, volumetric clouds and haze, the far field as terrain with trees, brush-grown trees, every feature a switch -- to find what an optimised version needs |
 | [island-demo.md](island-demo.md) | delivered (wind deferred) | A generated island to break, gather and build with: tools, rubble into a hotbar, blocks placed back, a compass, saved worlds |
-| [terraformer.md](terraformer.md) | proposal | A demo of huge edits in real time: a 1 km landscape at 10 cm, brushes that raise mountains and cut canyons by millions of voxels, film's light following, undercuts collapsing, scripted strokes recorded as GIFs (`99-terraformer-demo`) |
+| [terraformer.md](terraformer.md) | approved | A demo of huge edits in real time: a 512 m landscape at 5 cm, brushes that raise mountains and cut canyons by millions of voxels, film's light following, undercuts collapsing, soil slumping, scripted strokes recorded as GIFs (`99-terraformer-demo`) |
 
 ## Infrastructure
 
