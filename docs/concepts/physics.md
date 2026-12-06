@@ -205,7 +205,8 @@ strike at `at` with energy E
 - **Shards are pieces**: each carries `Piece` and `breaksOnImpact` off, so debris doesn't shatter
   again on landing. Past `PhysicsConfig::maxPieces` (default 3000) the oldest are destroyed in
   `(madeAt, NetId, entity)` order, after `PiecesCleared` names them; remove `Piece` from one to keep
-  it. `dustVoxels`: islands this small are removed outright.
+  it. `dustVoxels`: islands this small are removed outright. Every piece (debris too) is linked
+  `OnUnlink::Destroy`, whatever the broken body's link: destroying a piece's entity takes its voxels.
 
 ### Cheap debris
 

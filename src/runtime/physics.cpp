@@ -1045,7 +1045,6 @@ namespace projv::runtime {
                 pieceRigid.minImpactSpeed = fixed->minImpactSpeed;
                 pieceRigid.minImpactEnergy = fixed->minImpactEnergy;
             }
-            const OnUnlink onUnlink = link->onUnlink;
             const bool networked = world.all_of<NetId>(entity);
 
 
@@ -1103,8 +1102,11 @@ namespace projv::runtime {
             for (const Made& m : made) {
                 const bool debris = debrisAllowed && !m.cut->netId && m.voxels <= physics.debris.maxVoxels;
                 Entity e = world.create();
-                // Debris is a break's look: its component goes with it, whatever the body's did.
-                if (!linkComponent(world, e, m.component, LinkMode::Root, debris ? OnUnlink::Destroy : onUnlink)) {
+                // The piece's component was made by the break and is owned by nothing else: it goes with
+                // the piece's entity (OnUnlink::Destroy), whatever the broken body's link does -- debris and
+                // body pieces alike. Kept as the body's (a static collider's is usually Keep), destroying a
+                // piece left its voxels in the scene, drawn and orphaned.
+                if (!linkComponent(world, e, m.component, LinkMode::Root, OnUnlink::Destroy)) {
                     world.destroy(e);
                     continue;
                 }

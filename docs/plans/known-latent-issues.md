@@ -384,6 +384,9 @@ component itself (`utils::deleteComponent`) for one kind and not the other. Fix:
 `OnUnlink::Destroy` (they are made by the break, owned by nothing else), or say in `BodyBroken` which
 policy pieces get.
 
+**Resolved.** Every piece is linked `OnUnlink::Destroy`, whatever the broken body's link (`BodyBroken`
+says so); the island demo's gathering no longer deletes a body piece's component itself.
+
 ## 25. bgfx's Vulkan frame timer crashes now and then on the NVIDIA driver
 
 `bgfx::vk::TimerQueryVK::begin`, called from `RendererContextVK::submit`, segfaults inside

@@ -112,7 +112,6 @@ namespace gather {
 
     // The pull: each piece flies at you for a moment, then is gone.
     inline void pull(World& world, Gather& g, vec3 eye, float dt) {
-        auto& scene = world.ctx().get<projv::Scene>();
         for (Pull& p : g.pulling) {
             p.time += dt;
             if (!world.valid(p.entity)) continue;
@@ -125,12 +124,8 @@ namespace gather {
                 }
                 continue;
             }
-            // Gone. Debris takes its component with it; a body piece keeps the island's link policy, so its
-            // component is deleted here.
-            const projv::ComponentHandle h = world.all_of<projv::VoxelComponent>(p.entity) ? world.get<projv::VoxelComponent>(p.entity).handle
-                                                                                            : projv::INVALID_COMPONENT_HANDLE;
+            // Gone. Every piece, debris or body, is linked OnUnlink::Destroy: its component goes with it.
             world.destroy(p.entity);
-            if (!p.debris && h != projv::INVALID_COMPONENT_HANDLE) projv::utils::deleteComponent(scene, h);
         }
         g.pulling.erase(std::remove_if(g.pulling.begin(), g.pulling.end(),
                                        [&](const Pull& p) { return p.time >= PULL_SECONDS || !world.valid(p.entity); }),

@@ -303,13 +303,15 @@ namespace projv {
     // A voxel body came apart, and `pieces` came away from it. Whatever the cause, it is one pass,
     // run after a body's voxels change: its islands are found across all its chunks -- a moving body's
     // joined through faces, a static collider's through faces, edges and corners (StaticCollider::splits)
-    // -- and each stays or comes away -- a moving body keeps its largest; a static collider that splits
+    // -- and each stays or comes away: a moving body keeps its largest; a static collider that splits
     // keeps what an anchor holds up; a struck body's shards (the groups its material's fracture
     // pattern made) always come away. Each piece is a new entity linked to a new top-level component
     // holding exactly those voxels, with their palette entries, a NetId if the body had one, a
     // Piece, and a RigidBody that takes after the body: a moving body's own (its mass shared out by
     // voxel count, if it named one), or one of a static collider's friction, restitution, material
-    // and breaksOnImpact. A piece moves as that part of the body was, plus a strike's push.
+    // and breaksOnImpact. A piece moves as that part of the body was, plus a strike's push. Every
+    // piece, debris too, is linked OnUnlink::Destroy whatever the body's link is: destroying a piece's
+    // entity (or the piece budget clearing it) takes its voxels with it.
     // `entity` keeps the rest; it is rebuilt.
     //
     // Delivered at once, inside the physics step, before the pieces' bodies are made: a handler can

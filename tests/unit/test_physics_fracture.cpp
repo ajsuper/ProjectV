@@ -900,6 +900,39 @@ TEST_CASE("fracture's guards are the game's to set, and stay guards") {
     CHECK(strike(none, vec3(0, 3, 0), 1.5f).first == 1);
 }
 
+TEST_CASE("pieces own their voxels: destroying one takes its component, whatever the broken body's link") {
+    // known-latent-issues #24: a static collider is linked Keep; its pieces were too, so destroying a piece
+    // left its voxels in the scene, drawn and orphaned.
+    Fixture f(-1, 20);
+    Entity wall = f.wall();
+    REQUIRE(f.app.world.get<projv::VoxelComponent>(wall).onUnlink == projv::OnUnlink::Keep);
+    f.frames(2);
+    runtime::fracture(f.app.world, wall, vec3(-2, 3, 0), Fixture::energyFor(0.6f));
+    f.frames(1);
+    REQUIRE(f.fractures.size() == 1);
+    const std::vector<Entity> pieces = f.fractures[0].pieces;
+    REQUIRE(pieces.size() >= 2);
+    std::vector<projv::ComponentRef> refs;
+    for (Entity e : pieces) {
+        const projv::VoxelComponent& link = f.app.world.get<projv::VoxelComponent>(e);
+        CHECK(link.onUnlink == projv::OnUnlink::Destroy);
+        refs.push_back(link.ref());
+    }
+    f.app.world.destroy(pieces.front());
+    f.frames(1);
+    CHECK_FALSE(utils::isComponentAlive(f.scene, refs.front()));
+    CHECK(utils::isComponentAlive(f.scene, refs.back()));
+    // The piece budget (20) clears them the same way: a big break, past it.
+    runtime::fracture(f.app.world, wall, vec3(2, 3, 0), Fixture::energyFor(1.5f));
+    f.frames(1);
+    for (size_t i = 1; i < pieces.size(); i++) {
+        CHECK_FALSE(f.app.world.valid(pieces[i]));
+        CHECK_FALSE(utils::isComponentAlive(f.scene, refs[i]));
+    }
+    // The wall keeps its own link.
+    CHECK(f.app.world.get<projv::VoxelComponent>(wall).onUnlink == projv::OnUnlink::Keep);
+}
+
 TEST_CASE("the piece budget clears the oldest pieces first, and only pieces") {
     Fixture f(-1, 20);
     Entity wall = f.wall();
