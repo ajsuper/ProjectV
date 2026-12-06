@@ -28,6 +28,7 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 | **M** | Sphere add's material: granite, limestone, sandstone, soil, sand |
 | **Ctrl+wheel**, **Shift+wheel**, **H** | the brush's radius (2.5-75 m; a sphere's up to 20 m), its strength (metres a second at its middle: 5 by default, 0.25-20; Mountain grows twice as fast), its falloff's hardness |
 | **arrows** | the sun round the sky, up and down (Shift: faster) |
+| **K**, or a click on its title | fold or open the controls panel (top left, open at the start: the current tool's buttons, then the keys) |
 | **G** | film's frame generation |
 | **C** | print the camera as `TERRA_LOOK`, with the sun and the seed |
 | **F1** | the dev layer: the GPU pool by level, the camera |
@@ -47,11 +48,13 @@ slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (300
 |---|---|
 | **Raise**, **Lower** | lift or wear away the ground under the disc, most at its middle (the right button: the other one) |
 | **Flatten** | pulls the ground under the disc toward the height where the press began: pads, terraces, roads |
-| **Mountain** | hold to grow a peak (steep at the top, easing into foothills, ridged; rock shows on its steep faces); drag to pull a ridge |
-| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the cursor meets the ground, while held (a radius up to 20 m; a big one fills in over a second or so of holding, nearest its middle first). On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
+| **Mountain** | hold to grow a peak (a round crown, ridged flanks; rock shows on its steep faces; it slows and stops as its flanks reach about 50 deg, near 0.9 of the radius high: a wider brush makes a taller mountain); drag to pull a ridge |
+| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the button went down (a radius up to 20 m; a big one fills in over a second or so, nearest its middle first, and finishes even if the button comes up). A drag lays another whole ball each time the cursor has moved half the radius. On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
 
 Overhangs and floating pieces stay as they are carved: the slump only moves loose tops that rest on
-something. Physics drops what is unsupported in a later milestone.
+something, except a soil lip sliding off whole, which opens into the hollow under it. Physics drops what is
+unsupported in a later milestone. The slump always comes to rest (each voxel it moves lowers the ground's
+energy), and a held brush goes before it in each tick.
 
 ## How it is made
 
@@ -59,10 +62,13 @@ something. Physics drops what is unsupported in a later milestone.
 |---|---|
 | [`terrain.h`](terrain.h) | The landscape (a 2D height function, the river, the lake, the strata from the seed) and the one rule every voxel is made by: the skin (grass, soil, sand) by depth under its brick column's top and by slope, else the strata, read at `y - uplift`. Materials are uniform per 4^3 brick, so a buried stratum costs a byte a brick. |
 | [`world.h`](world.h) | The scene: the ground and the water as two grid components of 128^3 cells (6.4 m), made on worker threads through `utils::TileTableBuilder`. A cell buried under the skin everywhere is a shared all-granite placeholder until an edit comes within a cell of it, then made real. The voxel hash and the memory count. |
-| [`sculpt.h`](sculpt.h) | A tick of a brush and of the settle: new heights for the brush's disc, the voxels gained or lost as tile edits on copies of the touched cells, then which loose tops slide where (a cliff gives a quarter of its drop, a slope steeper than 2 in 3 gives a voxel three columns on), all on worker threads; the copies installed on the main thread (`replaceChunkTiles`). A cell whose last edit is not on the GPU yet holds the next tick back. The spheres read and change every voxel inside the ball, then read each column's top back from the voxels. |
-| [`ui/`](ui/) | The loading line and the HUD (RmlUi): the readout, and the tool bar, whose glyphs `ui/icons/make_icons.py` draws. |
+| [`sculpt.h`](sculpt.h) | A tick of a brush and of the settle: new heights for the brush's disc, the voxels gained or lost as tile edits on copies of the touched cells, then which loose tops slide where (by turns, the columns of one parity giving and the others receiving, each receiver kept under its giver: a cliff gives up to half its drop, a slope steeper than 2 in 3 gives a voxel three columns on), all on worker threads; the copies installed on the main thread (`replaceChunkTiles`). A cell whose last edit is not on the GPU yet holds the next tick back. The spheres read and change every voxel inside the ball, then read each column's top back from the voxels. |
+| [`ui/`](ui/) | The loading line and the HUD (RmlUi): the controls panel, the readout (fixed rows, so nothing moves), and the tool bar, whose glyphs `ui/icons/make_icons.py` draws. |
 
 The headless check generates the 64 m world twice (all threads, one thread) and checks the hashes match; plays a
 raise, a lower, a hard-edged pit, a flatten, a mountain, a carve under it and a lower through its roof, a granite
-ball and a carved bowl on two copies, and checks they stay alike, that the settle leaves no loose top over its
-angle, that the heightmap agrees with the voxels, and that the carve's roof still stands. ctest runs it (`terraformer_headless`).
+ball and a carved bowl, a 12 m ball held and a 12 m carve let go after one tick, on two copies, and checks they
+stay alike, that the settle leaves no loose top over its angle, that the heightmap agrees with the voxels, that
+the carve's roof still stands, that the balls are balls (inside at 0.9r on a diagonal, nothing in a cube's
+corners) and the mountain's crown round (5% at most within 0.1r of the summit); then a deep cut left to the
+settle alone, whose energy must fall every tick it moves anything, which must come to rest, and stay at rest. ctest runs it (`terraformer_headless`).

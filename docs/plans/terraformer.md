@@ -288,6 +288,8 @@ cut in 3D (an overhang of soil) falls there too: the settle pass is 2.5D and see
 the user's answer to Q2. A cut through soil that stood vertical would read as wrong at a glance, and a
 2.5D relaxation is cheap (a few reads per active column), deterministic (fixed steps, snapshot flows), and
 reuses the brushes' path; physics bodies for every grain-sized slide would be thousands of bodies a stroke.
+*Revised by D28:* Jacobi flows stacked on shared receivers and could walk back and forth; the givers now take
+turns by parity and a receiver takes only what keeps it under its giver.
 
 **D20. A fresh seed each run; scripts repeat a session; no saving.** Each run starts from a new seed (the
 clock's), printed on the HUD and the log; `--seed n` or a script's `seed` line repeats it, and
@@ -338,6 +340,8 @@ stamped, holding still grows one peak, and dragging sums the profile along the p
 path bookkeeping. The noise in world coordinates is continuous under a drag, so the ridges run on across it.
 The material rule needs nothing new: faces over 0.6 come out as rock (the strata), the foothills as grass. A
 50 m radius held 10 s at 3 m/s is a 30 m peak, rock in its upper third. No uplift map yet (D8 is T4).
+*Revised by D29:* the summit of `(1 - d)^2` is a cusp, and held it sharpened into a spike; the profile is now
+round at the crown.
 
 **D25. Sphere add and remove: true 3D, at the cursor, capped at 6 m.** A ball of the chosen material is added
 (empty voxels inside it become that material) or carved (solid voxels inside it go, never under the 1 m of
@@ -356,7 +360,8 @@ overhang, or a soil lip over a carve, stays put rather than turning the heightma
 cave reads the new top from the voxels, as D25. Rock and soil hanging in the air are left hanging; at T3 the
 terrain collider's support pass finds what is unsupported and drops it (D13, D19's "soil cut in 3D falls
 there too"). *Why:* the settle is 2.5D by design (cheap, deterministic); physics is where 3D support belongs,
-and it is next.
+and it is next. *Revised by D28:* a loose lip that slides off whole (every voxel of it over air going at once)
+opens the column, whose top is then read down through the hollow; a thicker lip keeps its last voxels.
 
 **D27. Strong brushes, and a tick that never does more than a budget.** The user, after the tool bar: "I want
 the brushes to be much stronger." Defaults and ceilings now:
@@ -371,13 +376,69 @@ So that no tick stalls, each does at most a budget, and the rest of the work wai
 brush's step is cut so it moves at most **16 M voxels** (estimated as half the disc's columns times the step at
 the centre; the brush then grows slower than its rate at r75, not in bigger, slower ticks), and a sphere reads at
 most **16 M voxels** a tick -- its cells nearest the centre first, those done at this stamp remembered, so a held
-press finishes the ball over as many ticks as it takes (the HUD says how many cells are left) and a fast drag
-of a big ball carves its middle. Both are functions of the requests, so a session still replays. *Why these
+press finishes the ball over as many ticks as it takes (the HUD says how many cells are left). *Revised after
+the session on 363b576* (big balls came out as cubes: each tick's stamp moved -- the cursor climbs onto the ball
+it adds -- so the result was the union of many part-done balls, each its nearest whole cells): a stamp is
+**finished before another starts**, held or not (the next ticks do its cells with no brush, and the settle waits
+for it, so nothing slides into cells it has yet to do), and the demo **stamps where the press went down**,
+moving the centre only when the cursor has crossed half the radius over the ground: a drag lays whole balls. Both are functions of the requests, so a session still replays. *Why these
 numbers:* `--bench` (512 m, 32 threads) puts such a tick at 66-104 ms of job on the workers, off the main
 thread: Raise r75 at 5 or 20 m/s 90-104 ms a tick (~10 M voxels, 95-109 M voxels/s), a 20 m sphere held 18
 ticks to finish (66-67 ms a tick, worst 96), dragged 77-85 ms (worst 132); autostroke at the old 1 m/s ran
 7 ms frames with nothing held back, so the main thread has the room and the GPU's uploads are the open cost
 ([known-latent-issues](known-latent-issues.md) #35).
+
+### After the session on 363b576
+
+**D28. The settle provably ends: givers by parity, a receiver stays under its giver.** The user: the settle
+"falls behind and never converges", the count walking back and forth. Jacobi flows (D19) let several givers
+pile onto one receiver past their own heights and a column give and receive in the same tick, which raises the
+terrain's energy as easily as it lowers it. The rule now:
+
+- **Givers by parity.** A settle pass's givers are the active columns with `(x + z) % 2` equal to the pass's
+  parity, which alternates; the others stay active for the next pass. A move goes 1 column (a cliff, a drop of
+  2 or more) or 3 (the 2-in-3 slope) along an axis -- an odd distance, so a receiver always has the other
+  parity: no column gives and receives in one pass.
+- **A receiver stays two under its giver.** Per receiver, its givers in column order; each giver's voxels are
+  taken top first and land only while the receiver, after the voxel lands, is still under the giver after it
+  left (`receiver + 2 <= giver` before each voxel). The rest stay with the giver.
+- **Why it ends.** A voxel moving from a column of height G to one of height R <= G - 2 changes the sum of
+  squared heights by `2(R - G + 1) <= -2`. With no brush, that sum is a non-negative integer falling by 2 per
+  moved voxel, so moves run out; a pass with no move drops every column it looked at, and the waiting parity
+  goes the pass after, so the active set empties. Only columns that changed wake their neighbours (three
+  along each axis); the active set is a bitmap, so it never holds a column twice.
+- **The brush goes first.** With a brush held a tick's settle looks at 250k columns at most (1 M without),
+  one pass. With no brush, and every active column in the tick's snapshots, a tick runs up to **8 passes**:
+  each reaches at most six columns past the last, inside the snapshots' cell of margin.
+- **Bigger steps.** A cliff gives up to half its drop at once (was a quarter); the receiver rule trims it.
+- **A loose lip sliding off whole opens its column** (D26, revised): the column's top is read down through
+  the hollow under it. Otherwise a one-voxel sheet of soil was left hanging over a cave, a top over its angle
+  the settle could never move.
+- **Not while a sphere is part done** (D27): the settle waits a tick or two.
+
+*Why:* the user's request (move only past the threshold, re-queue only changed columns' neighbours, dedupe, an
+order that cannot ping-pong, the brush first); parity plus the receiver rule is the smallest change to D19 with
+a proof, and it keeps the moves deterministic. The count of active columns is not monotonic -- moved columns
+wake neighbours -- but the energy is, and the headless check asserts it tick by tick.
+
+**D29. Mountain: a round crown, ridges away from it, growth that slows as the flanks steepen.** The user:
+"mountain peaks are too sharp". Each tick adds, at every column of the disc,
+
+    rate x seconds x taper x (1 - d^2)^2 x (1 + (ridges - 1) x smoothstep(0.15, 0.6, d))
+
+- **`(1 - d^2)^2`** has zero slope at the centre: the crown is round, and it stays round however long it is held
+  (the growth is the same shape every tick, so the shape only scales: within 0.1r of the summit it drops 2%).
+  Its steepest slope is 1.54 H/R, at d = 0.58, easing to zero at the rim.
+- **Ridges** (D24's noise, unchanged) fade in from 0.15r to 0.6r: the flanks are ridged, the crown is not.
+- **Taper.** The mean slope down and away from the centre over the ring 0.3r-0.8r, from the heights (8-voxel
+  central differences, sampled on a 48-column grid), scales the whole step: full below 0.9, none past 1.3
+  (52 deg). One factor for the whole disc keeps the shape; a per-column taper would stop the flanks and let the
+  summit run on into a spike. Measured outward and averaged round the ring, a hillside's own tilt cancels, so a
+  mountain grows on a slope as on flat ground. A mountain held still tops out near 0.9r high (on flat ground):
+  11 m at r12, 45 m at r50, 69 m at r75 -- wider is taller.
+
+*Why:* zero slope at the summit is what reads as a massif rather than a needle, and a peak that cannot grow
+past its flanks' angle cannot become a spike. Checked headless: the summit's drop within 0.1r is 5% at most.
 
 ## What the engine may need
 
@@ -400,6 +461,7 @@ No new dependency. `ffmpeg` is the user's, named in the README, never linked.
 | **T1** | The world: generator, materials, water grid, film, orbit and flight, GPU levels by distance, a fresh seed (D20); memory and frame time measured (D3) | `--headless-check`'s generation (hash, seed determinism); captures from above and low; the numbers in "As built" |
 | **T2** | Raise and Lower through D10's pipeline, with back-pressure, the brush ring and HUD; `editVoxels` as the baseline, then the worker install; the settle pass (D19) | a headless stroke's hash; a settle case (a vertical soil cut comes to rest, the same hash twice); `--bench` voxels a second and frame time while stroking; the user's feel of a stroke |
 | **T2b** | The tool bar (D22); Flatten (D23), Mountain (D24), Sphere add and remove (D25); overhangs left to T3 (D26) | the headless check per tool: the same hash on two copies, tile tables well formed, the heightmap still matches; a buried carve leaves its roof; a mountain grows its peak and the same one twice; the user's feel |
+| **T2c** | The settle ends (D28); spheres finished whole and stamped at the press (D27, revised); a round mountain (D29); a controls panel; a readout that does not reflow | headless: after a deep cut the sum of squared heights falls every tick that slides, the settle reaches rest, 20 idle ticks change nothing; a ball inside at 0.9r on a diagonal and empty in a cube's corners, a carve released after one tick finishing as a bowl; a mountain's crown within 5% |
 | **T3** | Physics: the collider, Excavate, collapse, shatter, debris, baking back; E1 (and E2, E3 if measured) | the self-check's excavate breaks a cap; support and compound costs by stage; `ctest --preset dev`, and `soak` and `DEMOS_SELFTEST=1 ./physics` for any engine change |
 | **T4** | Smooth, Flatten/Plateau, Mountain, Canyon, River; the uplift map; undo and redo | a headless case per brush; undo's exact hash; captures of strata arched in a cut |
 | **T5** | Scripts, `TERRA_RECORD`, `TERRA_SCRIPT_OUT`, the three scripts, the README's video line | a script played twice gives the same hashes; a recorded GIF |
@@ -554,3 +616,33 @@ Measured (`--bench`, 512 m, 32 threads, 20 ticks each; the spheres dragged 0.5 m
 The headless check plays all six tools (with a carve under the new peak and a lower through its roof) on two
 copies: the same hashes, the heightmap still matching, every tile table well formed, the roof standing: 5 s.
 **Not yet seen**: the bar, the glyphs and the tools' feel wait for a GPU run.
+
+### T2c: the settle ends, whole spheres, a round mountain (2026-12-06)
+
+As D28, D29 and D27's revision. `Sculptor::run` wraps the settle (C, D) in up to `SETTLE_PASSES` passes; the
+givers' parity is `settleTick_`; D's receiver rule is one pass over the moves sorted by receiver. `spherePending()`
+says a stamp has cells left: `cellColumns` and `prepare` then cover its disc, `run` finishes it before any brush,
+and the demo keeps ticking (and the HUD says so) after the button is up. The HUD: a controls panel top left
+(the current tool's buttons first, then the brush's and the view's keys), folded by **K** or a click on its title,
+open at the start; the readout bottom left is a fixed box of fixed rows, each a label and a value of fixed widths,
+numbers at fixed decimals.
+
+Measured (`--headless-check`, 64 m; old numbers from 363b576's code on the same world):
+
+| Case | Ticks to rest | Voxels slid |
+|---|---|---|
+| raise r10 2 m/s 2 s | 46 (89) | 57 k (136 k) |
+| cut r3 hard 4 m/s 0.5 s | 101 (416) | 838 k (681 k) |
+| a deep cut, Lower r7 hard 8 m/s 0.5 s, then the settle alone | 62 (3 s at 20 Hz) | 577 k |
+| lower into the cave under the (now round) peak | 775 | 2.8 M: its loose roof opens and the peak's soil skin pours in |
+
+The deep cut's energy fell on every tick that slid; 20 idle ticks after it changed nothing. `--bench` (512 m):
+Raise r75 at 5 and 20 m/s 73-81 ms a tick; a 20 m sphere held, 18 ticks to finish (66-68 ms a tick, worst
+89-106); the settle after the bench's strokes, 57 ticks to rest at 40 ms a tick. A dragged 20 m ball now lays a
+whole ball every ~18 ticks (the centre waits for it) instead of a slice a tick.
+
+- The cave case is the one slow settle left: a carve under a mountain's soil skin, opened from above, lets the
+  skin flow in until it rests, 39 s at 20 Hz. It ends (D28); it is not fast. The skin over a round crown is all
+  soil (2 m), where the old cusp showed rock.
+- **Not yet seen**: the panel, the readout and the feel of all of it wait for a GPU run.
+

@@ -76,6 +76,7 @@ namespace terra {
         size_t   cells = 0, materialized = 0, skipped = 0;   // skipped: should stay 0
         size_t   sphereCellsLeft = 0;      // a big sphere's cells still to do at this stamp (D27)
         float    seconds = 0.0f;           // the brush time this tick did (cut to BRUSH_TICK_VOXELS)
+        float    taper = 1.0f;             // the mountain's growth factor from its flanks' slope (D29)
         double   ms[5] = {};               // A, B, C, D, and the main thread's install
         double   jobMs = 0;
         uint64_t voxels() const { return added + removed + 2 * slid; }
@@ -99,6 +100,8 @@ namespace terra {
     class Sculptor {
     public:
         static constexpr size_t SETTLE_CAP = 1000000;   // columns a settle tick looks at (D19)
+        static constexpr size_t SETTLE_CAP_BRUSHING = 250000;   // ... while a brush is held: the brush goes first (D28)
+        static constexpr int    SETTLE_PASSES = 8;     // settle passes a tick at most, with no brush held (D28)
         static constexpr int    MIN_HEIGHT = 20;       // the bedrock, 1 m: Lower stops there
 
         Sculptor(Terrain& t, WorldScene& ws, Workers& w) : t_(t), ws_(ws), workers_(w) {
@@ -145,13 +148,13 @@ namespace terra {
                 for (int b = b0; b <= b1; b++)
                     for (int a = a0; a <= a1; a++) mark[size_t(a) + size_t(t_.cellsX) * size_t(b)] = 1;
             };
-            if (r.brush) {
+            if (spherePending() || r.brush) {
                 int x0, z0, x1, z1;
-                discRect(r.stroke, x0, z0, x1, z1);
+                discRect(spherePending() ? sphereStamp_ : r.stroke, x0, z0, x1, z1);
                 if (x0 <= x1 && z0 <= z1) markColumns(x0, z0, x1, z1);
             }
             if (r.settle)
-                visitActive(SETTLE_CAP, false, [&](uint32_t c) {
+                visitActive(settleCap(r), false, [&](uint32_t c) {
                     const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
                     markColumns(x - 3, z - 3, x + 3, z + 3);
                 });
@@ -161,6 +164,9 @@ namespace terra {
         }
 
         size_t activeColumns() const { return activeCount_.load(std::memory_order_relaxed); }
+        // A sphere's stamp with cells still to do: the next ticks finish it, held or not, before any other brush
+        // (D27). Main thread, between jobs.
+        bool spherePending() const { return sphereLeft_ > 0; }
         // The heightmap's lock: the job holds it exclusively while it commits heights; readers on other threads
         // (the camera, the brush ring) take it shared.
         std::shared_mutex& heightLock() { return heightLock_; }
@@ -290,7 +296,9 @@ namespace terra {
             // ---- A: the brush's new heights (D7) ----
             int x0 = 0, z0 = 0, x1 = -1, z1 = -1;
             std::vector<uint16_t> before, after;   // over the disc's rectangle
-            if (r.brush && !isSphere(r.stroke.kind)) {
+            const bool pending = spherePending();
+            const bool heights = r.brush && !isSphere(r.stroke.kind) && !pending;
+            if (heights) {
                 discRect(r.stroke, x0, z0, x1, z1);
                 if (x0 <= x1 && z0 <= z1) {
                     const int w = x1 - x0 + 1, h = z1 - z0 + 1;
@@ -311,6 +319,34 @@ namespace terra {
                     const float hard = std::clamp(s.hardness, 0.0f, 0.95f);
                     const int target = std::clamp(int(std::lround(s.target / VOXEL)), MIN_HEIGHT, HEIGHT - 1);
                     const float wave = std::max(s.radius / 3.0f, 1.0f);   // the mountain's ridges' wavelength (D24)
+                    // The mountain's taper (D29): its growth, all of it alike (so its shape holds), slows as its flanks
+                    // steepen -- the mean slope down and away from the centre over the ring 0.3r..0.8r (a tilted
+                    // hillside averages to nothing), full below 0.9, none past 1.3 (about 52 deg).
+                    float taper = 1.0f;
+                    if (s.kind == BrushKind::Mountain) {
+                        const int step = std::max(1, int(s.radius / VOXEL / 48.0f));
+                        std::atomic<int64_t> sum{0}, count{0};
+                        workers_.rows((h + step - 1) / step, [&](int a, int b) {
+                            double local = 0.0;
+                            int64_t n = 0;
+                            for (int j = a * step; j < std::min(h, b * step); j += step)
+                                for (int i = 0; i < w; i += step) {
+                                    const int x = x0 + i, z = z0 + j;
+                                    const float dx = (float(x) + 0.5f) * VOXEL - s.x, dz = (float(z) + 0.5f) * VOXEL - s.z;
+                                    const float dist = std::sqrt(dx * dx + dz * dz), d = dist / s.radius;
+                                    if (d < 0.3f || d > 0.8f) continue;
+                                    auto at = [&](int ax, int az) { return float(t_.height[t_.column(std::clamp(ax, 0, t_.nx - 1), std::clamp(az, 0, t_.nz - 1))]); };
+                                    const float gx = (at(x + 4, z) - at(x - 4, z)) / 8.0f, gz = (at(x, z + 4) - at(x, z - 4)) / 8.0f;
+                                    local += double(-(gx * dx + gz * dz) / dist);
+                                    n++;
+                                }
+                            sum += int64_t(local * 1024.0);
+                            count += n;
+                        }, 8);
+                        const float mean = count ? float(double(sum) / 1024.0 / double(count)) : 0.0f;
+                        taper = std::clamp((1.3f - mean) / 0.4f, 0.0f, 1.0f);
+                        st.taper = taper;
+                    }
                     workers_.rows(h, [&](int a, int b) {
                         for (int j = a; j < b; j++)
                             for (int i = 0; i < w; i++) {
@@ -323,9 +359,11 @@ namespace terra {
                                 const float d = std::sqrt(dx * dx + dz * dz) / s.radius;
                                 if (d >= 1.0f) continue;
                                 if (s.kind == BrushKind::Mountain) {
-                                    // The concave profile, steepest at the summit, with ridges (D24).
+                                    // A round crown, (1 - d^2)^2, flat at the summit; ridges only away from it (D29).
                                     const float px = (float(x) + 0.5f) * VOXEL / wave, pz = (float(z) + 0.5f) * VOXEL / wave;
-                                    const float fall = (1.0f - d) * (1.0f - d) * (0.45f + 0.85f * ridged(px, pz, s.seed, 3));
+                                    const float bell = (1.0f - d * d) * (1.0f - d * d);
+                                    const float ridge = 0.45f + 0.85f * ridged(px, pz, s.seed, 3);
+                                    const float fall = taper * bell * (1.0f + (ridge - 1.0f) * smoothstep(0.15f, 0.6f, d));
                                     const int total = int(residual_[col]) + int(std::lround(peak * fall));
                                     residual_[col] = uint8_t(total % 256);
                                     after[o] = uint16_t(std::min(int(old) + total / 256, HEIGHT - 1));
@@ -360,7 +398,7 @@ namespace terra {
             st.ms[0] = ms(t0, t1);
 
             // ---- B: the brush's voxels ----
-            if (st.brushColumns && !isSphere(r.stroke.kind)) {
+            if (st.brushColumns && heights) {
                 const int w = x1 - x0 + 1;
                 // The cells it touches: per cell column, the y range of the columns that moved.
                 std::vector<uint64_t> cells;
@@ -448,7 +486,8 @@ namespace terra {
             }
 
             // ---- B': a sphere (D25): every voxel inside it, read and changed; the heights read back ----
-            if (r.brush && isSphere(r.stroke.kind)) sphere(r.stroke, work, st, x0, z0, x1, z1, before, after);
+            if (pending) sphere(sphereStamp_, work, st, x0, z0, x1, z1, before, after);
+            else if (r.brush && isSphere(r.stroke.kind)) sphere(r.stroke, work, st, x0, z0, x1, z1, before, after);
             const auto t2 = Clock::now();
             st.ms[1] = ms(t1, t2);
 
@@ -467,151 +506,189 @@ namespace terra {
                         x = e + 1;
                     }
             }
-            std::vector<uint32_t> processed;
-            // A slide: `count` voxels off the top of `from` onto `to`, their slots at `offset` (bottom first).
-            struct Move { uint32_t from, to, offset; uint16_t count; };
-            std::vector<Move> moves;
-            std::vector<uint8_t> movedSlots;
-            if (r.settle && activeCount_ > 0) {
-                visitActive(SETTLE_CAP, true, [&](uint32_t c) { processed.push_back(c); });
-                const size_t n = processed.size();
-                st.settleColumns = n;
-                const size_t grain = 4096;
-                struct Part { std::vector<Move> moves; std::vector<uint8_t> slots; };
-                std::vector<Part> parts((n + grain - 1) / grain);
-                workers_.forEach(parts.size(), [&](size_t p) {
-                    for (size_t i = p * grain; i < std::min(n, (p + 1) * grain); i++) {
-                        const uint32_t c = processed[i];
-                        const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
-                        const int h = t_.height[c];
-                        if (h <= MIN_HEIGHT) continue;
-                        // The steepest way down: a cliff to the next column (a drop of 2+), else over three
-                        // columns steeper than 2 in 3 (~34 deg) -- the voxel lands three columns on.
-                        static const int DX[4] = {1, -1, 0, 0}, DZ[4] = {0, 0, 1, -1};
-                        int best = 0, bestTo = -1, cliff = 0;
-                        for (int d = 0; d < 4; d++) {
-                            const int x1n = x + DX[d], z1n = z + DZ[d];
-                            if (x1n < 0 || z1n < 0 || x1n >= t_.nx || z1n >= t_.nz) continue;
-                            const int drop1 = h - t_.height[t_.column(x1n, z1n)];
-                            if (drop1 >= 2) {
-                                if (drop1 - 1 > best) { best = drop1 - 1; bestTo = int(t_.column(x1n, z1n)); cliff = drop1; }
-                                continue;
-                            }
-                            const int x3 = x + 3 * DX[d], z3 = z + 3 * DZ[d];
-                            if (x3 < 0 || z3 < 0 || x3 >= t_.nx || z3 >= t_.nz) continue;
-                            const int drop3 = h - t_.height[t_.column(x3, z3)];
-                            if (drop3 >= 3 && drop3 - 2 > best) { best = drop3 - 2; bestTo = int(t_.column(x3, z3)); cliff = 0; }
-                        }
-                        if (bestTo < 0) continue;
-                        // Only loose ground slides (looked up only where it could: most columns are at rest).
-                        uint8_t slot = 0;
-                        if (!groundSlot(x, h - 1, z, work, slot)) continue;
-                        const int8_t m = ws_.matOf[slot];
-                        if (m < 0 || !info(Mat(m)).loose) continue;
-                        // Off a cliff, a quarter of its drop goes at once (four neighbours giving a quarter each
-                        // never pile over the giver), as deep as the loose layer goes: rock never moves.
-                        const int want = cliff ? std::clamp((cliff - 1) / 4, 1, 64) : 1;
-                        uint8_t taken[64];
-                        int got = 0;
-                        for (; got < want; got++) {
-                            const int y = h - 1 - got;
-                            uint8_t sl = 0;
-                            if (y < MIN_HEIGHT || !groundSlot(x, y, z, work, sl)) break;
-                            const int8_t mm = ws_.matOf[sl];
-                            if (mm < 0 || !info(Mat(mm)).loose) break;
-                            taken[got] = sl;
-                        }
-                        // What it leaves must rest on something: a loose lip over a carve stays (D26).
-                        {
-                            uint8_t under = 0;
-                            const int yb = h - 1 - got;
-                            if (got == 0 || (yb >= 0 && !groundSlot(x, yb, z, work, under))) continue;
-                        }
-                        Part& part = parts[p];
-                        part.moves.push_back({c, uint32_t(bestTo), uint32_t(part.slots.size()), uint16_t(got)});
-                        for (int k = got - 1; k >= 0; k--) part.slots.push_back(taken[k]);
-                    }
-                });
-                for (Part& part : parts) {
-                    const uint32_t base = uint32_t(movedSlots.size());
-                    for (Move mv : part.moves) { mv.offset += base; moves.push_back(mv); }
-                    movedSlots.insert(movedSlots.end(), part.slots.begin(), part.slots.end());
-                }
-            }
-            const auto t3 = Clock::now();
-            st.ms[2] = ms(t2, t3);
-
-            // ---- D: the slides committed ----
-            if (!moves.empty()) {
-                // Per column: what leaves its top and what lands, in the givers' order, each giver's voxels in
-                // the order they lay.
-                std::sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.to != b.to ? a.to < b.to : a.from < b.from; });
-                std::unordered_map<uint32_t, int> out;
-                for (const Move& mv : moves) out[mv.from] = mv.count;
-                struct Change { uint32_t column; int oldH, newH; std::vector<std::pair<int, int>> writes; };   // (y, slot or -1)
-                std::vector<Change> changes;
-                std::unordered_map<uint32_t, size_t> at;
-                auto changeOf = [&](uint32_t c) -> Change& {
-                    auto it = at.find(c);
-                    if (it != at.end()) return changes[it->second];
-                    at.emplace(c, changes.size());
-                    changes.push_back({c, t_.height[c], t_.height[c], {}});
-                    return changes.back();
-                };
-                for (const auto& [c, k] : out) {
-                    Change& ch = changeOf(c);
-                    ch.newH -= k;
-                }
-                for (size_t i = 0; i < moves.size();) {
-                    size_t j = i;
-                    while (j < moves.size() && moves[j].to == moves[i].to) j++;
-                    Change& ch = changeOf(moves[i].to);
-                    // A grass top buried under what lands becomes soil.
-                    if (!out.count(moves[i].to)) {
-                        uint8_t topSlot = 0;
-                        const int x = int(moves[i].to % uint32_t(t_.nx)), z = int(moves[i].to / uint32_t(t_.nx));
-                        if (groundSlot(x, ch.oldH - 1, z, work, topSlot) && topSlot == ws_.slot[Grass]) ch.writes.push_back({ch.oldH - 1, ws_.slot[Soil]});
-                    }
-                    int y = ch.newH;   // after its own voxels left, if any did
-                    const size_t first = ch.writes.size();
-                    for (size_t k = i; k < j; k++)
-                        for (int v = 0; v < moves[k].count; v++) ch.writes.push_back({y++, movedSlots[moves[k].offset + uint32_t(v)]});
-                    for (size_t w = first; w + 1 < ch.writes.size(); w++)
-                        if (ch.writes[w].second == ws_.slot[Grass]) ch.writes[w].second = ws_.slot[Soil];
-                    st.slid += uint64_t(y - ch.newH);
-                    ch.newH = y;
-                    i = j;
-                }
-                // The vacated tops: cleared down to the new height (anything landed there overwrote the rest).
-                for (Change& ch : changes)
-                    for (int y = ch.newH; y < ch.oldH; y++) ch.writes.push_back({y, -1});
-                // Committed, in column order.
-                std::sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.column < b.column; });
+            // Several passes when no brush is held and every active column is in the snapshots: each pass reaches
+            // at most six columns past the last, well inside the snapshots' cell of margin (D28).
+            const bool repeat = !r.brush && activeCount_ <= settleCap(r);
+            size_t looked = 0;
+            auto t3 = t2;
+            for (int pass = 0; pass < (repeat ? SETTLE_PASSES : 1); pass++) {
+                // Not while a sphere is part done: what slid into its unfinished cells would be left hanging when
+                // they are done (D27).
+                if (!r.settle || activeCount_ == 0 || spherePending() || looked >= settleCap(r)) break;
+                const auto lap = Clock::now();
+                std::vector<uint32_t> processed;
+                // A slide: `count` voxels off the top of `from` onto `to`, their slots at `offset` (bottom first).
+                struct Move { uint32_t from, to, offset; uint16_t count; int floor; };   // floor: the giver's top if all of it goes, or -1
+                std::vector<Move> moves;
+                std::vector<uint8_t> movedSlots;
                 {
-                    std::unique_lock lock(heightLock_);
-                    for (const Change& ch : changes) t_.height[ch.column] = uint16_t(ch.newH);
-                }
-                std::vector<uint64_t> cells;
-                for (const Change& ch : changes) {
-                    const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
-                    for (const auto& [y, s] : ch.writes) cells.push_back(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
-                }
-                std::sort(cells.begin(), cells.end());
-                cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-                ensureCopies(cells, work, st);
-                for (const Change& ch : changes) {
-                    const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
-                    for (const auto& [y, s] : ch.writes) {
-                        CellWork& g = *work.at(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
-                        g.edits.push_back({ivec3(x % CELL, y % CELL, z % CELL), s >= 0, uint8_t(std::max(s, 0))});
+                    // This tick's givers are the columns of one parity, by turns (D28); the others wait, still active.
+                    const uint32_t parity = settleTick_++ & 1u;
+                    std::vector<uint32_t> waiting;
+                    visitActive(settleCap(r), true, [&](uint32_t c) {
+                        const uint32_t x = c % uint32_t(t_.nx), z = c / uint32_t(t_.nx);
+                        ((x + z) & 1u) == parity ? processed.push_back(c) : waiting.push_back(c);
+                    });
+                    for (uint32_t c : waiting) setBit(c);
+                    const size_t n = processed.size();
+                    st.settleColumns += n;
+                    looked += n;
+                    const size_t grain = 4096;
+                    struct Part { std::vector<Move> moves; std::vector<uint8_t> slots; };
+                    std::vector<Part> parts((n + grain - 1) / grain);
+                    workers_.forEach(parts.size(), [&](size_t p) {
+                        for (size_t i = p * grain; i < std::min(n, (p + 1) * grain); i++) {
+                            const uint32_t c = processed[i];
+                            const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
+                            const int h = t_.height[c];
+                            if (h <= MIN_HEIGHT) continue;
+                            // The steepest way down: a cliff to the next column (a drop of 2+), else over three
+                            // columns steeper than 2 in 3 (~34 deg) -- the voxel lands three columns on.
+                            static const int DX[4] = {1, -1, 0, 0}, DZ[4] = {0, 0, 1, -1};
+                            int best = 0, bestTo = -1, cliff = 0;
+                            for (int d = 0; d < 4; d++) {
+                                const int x1n = x + DX[d], z1n = z + DZ[d];
+                                if (x1n < 0 || z1n < 0 || x1n >= t_.nx || z1n >= t_.nz) continue;
+                                const int drop1 = h - t_.height[t_.column(x1n, z1n)];
+                                if (drop1 >= 2) {
+                                    if (drop1 - 1 > best) { best = drop1 - 1; bestTo = int(t_.column(x1n, z1n)); cliff = drop1; }
+                                    continue;
+                                }
+                                const int x3 = x + 3 * DX[d], z3 = z + 3 * DZ[d];
+                                if (x3 < 0 || z3 < 0 || x3 >= t_.nx || z3 >= t_.nz) continue;
+                                const int drop3 = h - t_.height[t_.column(x3, z3)];
+                                if (drop3 >= 3 && drop3 - 2 > best) { best = drop3 - 2; bestTo = int(t_.column(x3, z3)); cliff = 0; }
+                            }
+                            if (bestTo < 0) continue;
+                            // Only loose ground slides (looked up only where it could: most columns are at rest).
+                            uint8_t slot = 0;
+                            if (!groundSlot(x, h - 1, z, work, slot)) continue;
+                            const int8_t m = ws_.matOf[slot];
+                            if (m < 0 || !info(Mat(m)).loose) continue;
+                            // Off a cliff, up to half its drop goes at once (D's rule takes only what keeps the receiver
+                            // under the giver), as deep as the loose layer goes: rock never moves.
+                            const int want = cliff ? std::clamp(cliff / 2, 1, 64) : 1;
+                            uint8_t taken[64];
+                            int got = 0;
+                            for (; got < want; got++) {
+                                const int y = h - 1 - got;
+                                uint8_t sl = 0;
+                                if (y < MIN_HEIGHT || !groundSlot(x, y, z, work, sl)) break;
+                                const int8_t mm = ws_.matOf[sl];
+                                if (mm < 0 || !info(Mat(mm)).loose) break;
+                                taken[got] = sl;
+                            }
+                            if (got == 0) continue;
+                            // A loose lip over a carve, all of it going: the column's top is then what is under the hollow
+                            // (D26, D28).
+                            int floor = -1;
+                            {
+                                uint8_t under = 0;
+                                const int yb = h - 1 - got;
+                                if (yb >= 0 && !groundSlot(x, yb, z, work, under)) floor = topFrom(x, z, yb, work);
+                            }
+                            Part& part = parts[p];
+                            part.moves.push_back({c, uint32_t(bestTo), uint32_t(part.slots.size()), uint16_t(got), floor});
+                            for (int k = got - 1; k >= 0; k--) part.slots.push_back(taken[k]);
+                        }
+                    });
+                    for (Part& part : parts) {
+                        const uint32_t base = uint32_t(movedSlots.size());
+                        for (Move mv : part.moves) { mv.offset += base; moves.push_back(mv); }
+                        movedSlots.insert(movedSlots.end(), part.slots.begin(), part.slots.end());
                     }
-                    addActive(ch.column);
                 }
-                applyEdits(work);
+                t3 = Clock::now();
+                st.ms[2] += ms(lap, t3);
+
+                // ---- D: the slides committed ----
+                if (!moves.empty()) {
+                    // Givers have this tick's parity, receivers the other (a move goes 1 or 3 columns along an axis), so
+                    // no column both gives and receives (D28). Per receiver, its givers in column order; each giver's
+                    // voxels are taken top first and land only while the receiver stays two under the giver: every
+                    // voxel that moves lowers the sum of squared heights by 2 at least, so the settle ends.
+                    std::sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.to != b.to ? a.to < b.to : a.from < b.from; });
+                    std::vector<int> accepted(moves.size(), 0);
+                    for (size_t i = 0; i < moves.size();) {
+                        size_t j = i;
+                        int y = t_.height[moves[i].to];
+                        for (; j < moves.size() && moves[j].to == moves[i].to; j++) {
+                            const int hg = t_.height[moves[j].from];
+                            accepted[j] = hg - y >= 2 ? std::min<int>(moves[j].count, (hg - y - 2) / 2 + 1) : 0;
+                            y += accepted[j];
+                        }
+                        i = j;
+                    }
+                    struct Change { uint32_t column; int oldH, newH; std::vector<std::pair<int, int>> writes; };   // (y, slot or -1)
+                    std::vector<Change> changes;
+                    std::unordered_map<uint32_t, size_t> at;
+                    auto changeOf = [&](uint32_t c) -> size_t {
+                        auto it = at.find(c);
+                        if (it != at.end()) return it->second;
+                        at.emplace(c, changes.size());
+                        changes.push_back({c, t_.height[c], t_.height[c], {}});
+                        return changes.size() - 1;
+                    };
+                    for (size_t k = 0; k < moves.size(); k++) {
+                        if (accepted[k] == 0) continue;
+                        Change& g = changes[changeOf(moves[k].from)];
+                        g.newH = accepted[k] == moves[k].count && moves[k].floor >= 0 ? moves[k].floor : g.newH - accepted[k];
+                    }
+                    for (size_t i = 0; i < moves.size();) {
+                        size_t j = i;
+                        int got = 0;
+                        while (j < moves.size() && moves[j].to == moves[i].to) got += accepted[j++];
+                        if (got == 0) { i = j; continue; }
+                        Change& ch = changes[changeOf(moves[i].to)];
+                        // A grass top buried under what lands becomes soil.
+                        {
+                            uint8_t topSlot = 0;
+                            const int x = int(moves[i].to % uint32_t(t_.nx)), z = int(moves[i].to / uint32_t(t_.nx));
+                            if (groundSlot(x, ch.oldH - 1, z, work, topSlot) && topSlot == ws_.slot[Grass]) ch.writes.push_back({ch.oldH - 1, ws_.slot[Soil]});
+                        }
+                        int y = ch.newH;
+                        const size_t first = ch.writes.size();
+                        for (size_t k = i; k < j; k++)   // the giver's top `accepted` voxels, bottom first
+                            for (int v = moves[k].count - accepted[k]; v < moves[k].count; v++)
+                                ch.writes.push_back({y++, movedSlots[moves[k].offset + uint32_t(v)]});
+                        for (size_t w = first; w + 1 < ch.writes.size(); w++)
+                            if (ch.writes[w].second == ws_.slot[Grass]) ch.writes[w].second = ws_.slot[Soil];
+                        st.slid += uint64_t(y - ch.newH);
+                        ch.newH = y;
+                        i = j;
+                    }
+                    // The vacated tops: cleared down to the new height (anything landed there overwrote the rest).
+                    for (Change& ch : changes)
+                        for (int y = ch.newH; y < ch.oldH; y++) ch.writes.push_back({y, -1});
+                    // Committed, in column order.
+                    std::sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.column < b.column; });
+                    {
+                        std::unique_lock lock(heightLock_);
+                        for (const Change& ch : changes) t_.height[ch.column] = uint16_t(ch.newH);
+                    }
+                    std::vector<uint64_t> cells;
+                    for (const Change& ch : changes) {
+                        const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
+                        for (const auto& [y, s] : ch.writes) cells.push_back(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
+                    }
+                    std::sort(cells.begin(), cells.end());
+                    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+                    ensureCopies(cells, work, st);
+                    for (const Change& ch : changes) {
+                        const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
+                        for (const auto& [y, s] : ch.writes) {
+                            CellWork& g = *work.at(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
+                            g.edits.push_back({ivec3(x % CELL, y % CELL, z % CELL), s >= 0, uint8_t(std::max(s, 0))});
+                        }
+                        addActive(ch.column);
+                    }
+                    applyEdits(work);
+                }
+                const auto t4p = Clock::now();
+                st.ms[3] += ms(t3, t4p);
             }
             st.activeLeft = activeCount_;
             const auto t4 = Clock::now();
-            st.ms[3] = ms(t3, t4);
             st.jobMs = ms(t0, t4);
 
             // The changed copies, in key order (the install order, so the scene's chunk rows are the same each run).
@@ -689,7 +766,7 @@ namespace terra {
                 cells.push_back(candidates[taken].cellKey + 1u);   // its water
                 sphereDone_.insert(candidates[taken].cellKey);
             }
-            st.sphereCellsLeft = candidates.size() - taken;
+            st.sphereCellsLeft = sphereLeft_ = candidates.size() - taken;
             ensureCopies(cells, work, st);
             std::vector<CellWork*> grounds;
             for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
@@ -797,6 +874,11 @@ namespace terra {
             setRange(z, a - 3, b + 3);
             for (int k = 1; k <= 3; k++) { setRange(z - k, a, b); setRange(z + k, a, b); }
         }
+        void setBit(uint32_t c) {
+            const uint64_t m = 1ull << (c % 64u);
+            if (!(bits_[c / 64u] & m)) { bits_[c / 64u] |= m; activeCount_++; }
+        }
+        static size_t settleCap(const TickRequest& r) { return r.brush ? SETTLE_CAP_BRUSHING : SETTLE_CAP; }
         void addActive(uint32_t c) {
             const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
             activateRun(z, x, x);
@@ -858,9 +940,11 @@ namespace terra {
         std::vector<uint64_t> bits_;               // the settle's active columns, a bit each
         std::atomic<size_t> activeCount_{0};       // read by the main thread while a job runs (the HUD)
         size_t cursor_ = 0;
+        uint32_t settleTick_ = 0;                  // the givers' parity, by turns (D28)
         std::unordered_map<uint64_t, Snap> snaps_;
         Stroke sphereStamp_;                       // the ball the done cells belong to (D27)
         std::unordered_set<uint64_t> sphereDone_;
+        size_t sphereLeft_ = 0;                    // its cells still to do
         std::future<TickResult> job_;
         std::shared_mutex heightLock_;
     };

@@ -158,9 +158,9 @@ namespace {
             add(s.tick(scene, r));
         }
         static const bool debug = std::getenv("TERRA_DEBUG") != nullptr;
-        for (int i = 0; i < settleTicks && settle && s.activeColumns() > 0; i++) {
-            terra::TickRequest r;
-            r.settle = true;
+        for (int i = 0; i < settleTicks && ((settle && s.activeColumns() > 0) || s.spherePending()); i++) {
+            terra::TickRequest r;   // a sphere still to finish goes on without the brush (D27)
+            r.settle = settle;
             const terra::TickStats st = s.tick(scene, r);
             add(st);
             if (debug && i % 50 == 0)
@@ -312,6 +312,10 @@ namespace {
             terra::Stroke big = ball;   // bigger than a tick's budget: done over ticks while held (D27)
             big.x = mid - 4.0f; big.z = mid; big.radius = 12.0f; big.material = terra::Limestone;
             steps.push_back({"sphere add r12 over ticks", big, 1.5f, 1});
+            terra::Stroke pit = big;   // let go after one tick: the ball still finishes (D27)
+            pit.kind = terra::BrushKind::SphereRemove;
+            pit.x = mid + 16.0f; pit.z = mid - 4.0f;
+            steps.push_back({"sphere remove r12, let go after a tick", pit, 0.05f, 1});
         }
         auto heightAt = [&](const Built& w, float x, float z) {
             return int(w.terrain->height[w.terrain->column(int(x / terra::VOXEL), int(z / terra::VOXEL))]);
@@ -328,6 +332,16 @@ namespace {
             if (st.stroke.kind == terra::BrushKind::Flatten) st.stroke.target = float(groundAtCentre) * terra::VOXEL + st.depth;
             const std::vector<uint16_t> before = a.terrain->height;
             const uint64_t h0 = terra::voxelHash(*a.scene, *a.terrain, *a.world);
+            // A carve's points outside the ball, under its centre: what they were before (D27's check, below).
+            const int pcx = int(st.stroke.x / terra::VOXEL), pcz = int(st.stroke.z / terra::VOXEL), pr = int(st.stroke.reach() / terra::VOXEL);
+            const int pcy = int(st.stroke.y / terra::VOXEL), pcorner = int(0.75f * float(pr)), paxis = int(1.05f * float(pr)) + 1;
+            std::vector<int> outsideBefore;
+            if (st.stroke.kind == terra::BrushKind::SphereRemove && st.place == 1) {
+                for (int sx : {-1, 1})
+                    for (int sz : {-1, 1}) outsideBefore.push_back(solidAt(a, pcx + sx * pcorner, pcy - pcorner, pcz + sz * pcorner));
+                outsideBefore.push_back(solidAt(a, pcx, pcy - paxis, pcz));
+                outsideBefore.push_back(solidAt(a, pcx + paxis, pcy - 2, pcz));
+            }
             const StrokeTotals ta = playStroke(sa, *a.scene, st.stroke, st.seconds, true, 2000);
             const StrokeTotals tb = playStroke(sb, *b.scene, st.stroke, st.seconds, true, 2000);
             const uint64_t ha = terra::voxelHash(*a.scene, *a.terrain, *a.world), hb = terra::voxelHash(*b.scene, *b.terrain, *b.world);
@@ -369,12 +383,43 @@ namespace {
                     }
                 check(float(rose) * terra::VOXEL >= 3.0f, "mountain: the peak rose " + std::to_string(float(rose) * terra::VOXEL) + " m");
                 check(rock > 0, "mountain: rock shows on its steep faces");
+                // A round crown (D29): what it built drops a few percent at most within 0.1r of the summit.
+                const int rise0 = int(a.terrain->height[a.terrain->column(cx, cz)]) - int(before[a.terrain->column(cx, cz)]);
+                int lowest = rise0;
+                const int tenth = std::max(1, r / 10);
+                for (int z = cz - tenth; z <= cz + tenth; z++)
+                    for (int x = cx - tenth; x <= cx + tenth; x++)
+                        if ((x - cx) * (x - cx) + (z - cz) * (z - cz) <= tenth * tenth)
+                            lowest = std::min(lowest, int(a.terrain->height[a.terrain->column(x, z)]) - int(before[a.terrain->column(x, z)]));
+                char line[160];
+                std::snprintf(line, sizeof line, "mountain: a round crown (built %d voxels at the summit, %d less at most within 0.1r: %.1f%%)", rise0,
+                              rise0 - lowest, rise0 > 0 ? 100.0 * double(rise0 - lowest) / double(rise0) : 0.0);
+                check(rise0 > 0 && (rise0 - lowest) * 100 <= rise0 * 5, line);
             }
             if (st.place == 2) {
                 const int top = heightAt(a, st.stroke.x, st.stroke.z), cy = int(st.stroke.y / terra::VOXEL);
                 check(ta.sum.removed > 0 && top == groundAtCentre, "sphere remove buried: carved, and no column's top moved");
                 check(solidAt(a, cx, cy, cz) < 0, "sphere remove buried: the middle is hollow");
                 check(solidAt(a, cx, cy + r + 10, cz) >= 0 && solidAt(a, cx, top - 1, cz) >= 0, "sphere remove buried: the overhang over it stands");
+            }
+            if (!outsideBefore.empty()) {
+                // A bowl, not a box: empty at 0.9r on the diagonals under the centre, and nothing carved at 1.05r along
+                // an axis or in the corners a cube would take (0.75r each way, under the centre).
+                const int cy = int(st.stroke.y / terra::VOXEL), diag = int(0.9f * float(r) / 1.7320508f);
+                bool round = true;
+                for (int sx : {-1, 1})
+                    for (int sz : {-1, 1})
+                        if (solidAt(a, cx + sx * diag, cy - diag, cz + sz * diag) >= 0) round = false;
+                std::vector<int> outsideAfter;
+                for (int sx : {-1, 1})
+                    for (int sz : {-1, 1}) outsideAfter.push_back(solidAt(a, cx + sx * pcorner, cy - pcorner, cz + sz * pcorner));
+                outsideAfter.push_back(solidAt(a, cx, cy - paxis, cz));
+                outsideAfter.push_back(solidAt(a, cx + paxis, cy - 2, cz));
+                size_t solidOutside = 0;
+                for (int v : outsideBefore) solidOutside += v >= 0;
+                check(round && outsideAfter == outsideBefore && solidOutside >= 4,
+                      std::string(st.name) + ": a bowl, not a box (empty at 0.9r on the diagonals, " + std::to_string(solidOutside) +
+                          " solid points outside it untouched)");
             }
             if (st.stroke.kind == terra::BrushKind::SphereAdd) {
                 const int cy = int(st.stroke.y / terra::VOXEL);
@@ -389,7 +434,61 @@ namespace {
                     if (solidAt(a, cx + dxv * e, cy + dyv * e, cz + dzv * e) < 0) whole = false;
                 }
                 check(whole, std::string(st.name) + ": the whole ball is there");
+                // A ball, not a cube: inside at 0.9r along a diagonal, nothing at 1.05r along an axis above it or in
+                // the corner a cube would fill (0.75r each way, above the ground).
+                const int diag = int(0.9f * float(r) / 1.7320508f), corner = int(0.75f * float(r));
+                bool round = solidAt(a, cx + diag, cy + diag, cz + diag) == slot && solidAt(a, cx - diag, cy + diag, cz + diag) == slot;
+                for (int sx : {-1, 1})
+                    for (int sz : {-1, 1})
+                        if (solidAt(a, cx + sx * corner, cy + corner, cz + sz * corner) >= 0) round = false;
+                if (solidAt(a, cx, cy + int(1.05f * float(r)) + 1, cz) >= 0) round = false;
+                check(round, std::string(st.name) + ": a ball, not a cube (inside at 0.9r on a diagonal, empty in a cube's corners)");
             }
+        }
+        // D28: the settle ends. A deep hard cut, then the settle alone: the sum of squared heights falls with every
+        // tick that moves a voxel, the active columns reach none, and an idle world stays still.
+        {
+            terra::Stroke cut;
+            cut.kind = terra::BrushKind::Lower;
+            cut.x = mid + 2.0f; cut.z = mid + 24.0f; cut.radius = 7.0f; cut.rate = 8.0f; cut.hardness = 0.95f;
+            playStroke(sa, *a.scene, cut, 0.5f, true, 0);
+            auto energy = [&] {
+                uint64_t e = 0;
+                for (uint16_t h : a.terrain->height) e += uint64_t(h) * uint64_t(h);
+                return e;
+            };
+            const size_t startActive = sa.activeColumns();
+            uint64_t e = energy(), slid = 0;
+            bool falls = true;
+            int ticks = 0, rises = 0;
+            size_t lastActive = startActive, peakActive = startActive;
+            for (; ticks < 1000 && sa.activeColumns() > 0; ticks++) {
+                terra::TickRequest r;
+                r.settle = true;
+                const terra::TickStats ts = sa.tick(*a.scene, r);
+                const uint64_t e2 = energy();
+                if (ts.slid > 0 ? e2 >= e : e2 != e) falls = false;
+                e = e2;
+                slid += ts.slid;
+                rises += sa.activeColumns() > lastActive;
+                lastActive = sa.activeColumns();
+                peakActive = std::max(peakActive, lastActive);
+            }
+            std::printf("TERRATEST: settle after a deep cut: %zu columns active at first (%zu at most), %d ticks to rest, %llu voxels slid, "
+                        "the count rose on %d ticks (neighbours woken)\n", startActive, peakActive, ticks, (unsigned long long)slid, rises);
+            check(startActive > 0 && slid > 0, "settle: the deep cut gave it work");
+            check(falls, "settle: every tick that slid lowered the sum of squared heights (D28)");
+            check(sa.activeColumns() == 0, "settle: at rest within 1000 ticks (" + std::to_string(ticks) + ")");
+            const uint64_t still = terra::voxelHash(*a.scene, *a.terrain, *a.world);
+            size_t idleActive = 0;
+            for (int i = 0; i < 20; i++) {
+                terra::TickRequest r;
+                r.settle = true;
+                sa.tick(*a.scene, r);
+                idleActive += sa.activeColumns();
+            }
+            check(idleActive == 0 && terra::voxelHash(*a.scene, *a.terrain, *a.world) == still, "settle: an idle world stays at rest");
+            check(heightMismatches(*a.terrain, *a.scene, *a.world, 3) == 0, "settle: the heightmap matches the voxels");
         }
         bool formed = true;
         for (const projv::Chunk& ch : a.scene->chunks)
@@ -486,9 +585,19 @@ namespace {
                 worst = std::max(worst, t.jobMs);
                 if (terra::isSphere(kind)) st.x += 0.5f;
             }
-            std::printf("TERRABENCH: %-13s r%-3.0f 20 ticks: %.2f M voxels (+%.2f -%.2f, %.2f slid); job %.1f ms a tick, worst %.1f: %.2f M voxels/s\n",
-                        terra::brushName(kind), st.radius, (sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / 1e6, sum.sum.added / 1e6,
-                        sum.sum.removed / 1e6, sum.sum.slid / 1e6, sum.jobMs / 20.0, worst,
+            int finish = 0;   // a sphere's last stamp finished after the drag (D27)
+            for (; s.spherePending() && finish < 200; finish++) {
+                terra::TickRequest r;
+                r.settle = false;
+                const terra::TickStats ts = s.tick(*a.scene, r);
+                sum.sum.added += ts.added; sum.sum.removed += ts.removed;
+                sum.jobMs += ts.jobMs; sum.installMs += ts.ms[4];
+                worst = std::max(worst, ts.jobMs);
+            }
+            if (finish) std::printf("TERRABENCH: %-13s its last ball finished %d ticks after the drag\n", terra::brushName(kind), finish);
+            std::printf("TERRABENCH: %-13s r%-3.0f %d ticks: %.2f M voxels (+%.2f -%.2f, %.2f slid); job %.1f ms a tick, worst %.1f: %.2f M voxels/s\n",
+                        terra::brushName(kind), st.radius, 20 + finish, (sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / 1e6, sum.sum.added / 1e6,
+                        sum.sum.removed / 1e6, sum.sum.slid / 1e6, sum.jobMs / double(20 + finish), worst,
                         double(sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / ((sum.jobMs + sum.installMs) / 1000.0) / 1e6);
         }
         // What the settle does to a raised disc left to itself (D19's cap: columns a tick).
@@ -582,7 +691,8 @@ namespace {
     }
 
     struct Hud {
-        std::string brush = "Raise", radius, strength, rate, status, seed;
+        std::string brush = "Raise", radius, strength, detailLabel, detail, rate, statusLabel, status, seed;
+        bool controls = true;   // the controls panel, unfolded (K)
         std::string loadingTitle = "Making the land", loadingDetail;
     };
 
@@ -641,6 +751,7 @@ namespace {
         bool  firstLoadDone = false, gpuProfile = false, guardTripped = false;
         int   readyFrame = 0;
         size_t sphereLeft = 0;            // a big sphere's cells still to do (D27)
+        vec3   sphereAt{0.0f};            // where the sphere is stamped: the press, moved only by a drag
         int    slowReports = 0;   // 1: the frame after a slow one reports too
         Hud hud;
         // TERRA_AUTOSTROKE
@@ -794,10 +905,13 @@ namespace {
         projv::ui::user::loadFont(app, (here / "shared_ui/fonts/LatoLatin-Bold.ttf").string());
         projv::ui::user::model(app, "hud")
             .bind("brush", &d.hud.brush).bind("radius", &d.hud.radius).bind("strength", &d.hud.strength)
-            .bind("rate", &d.hud.rate).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tool", &d.toolIndex);
+            .bind("detailLabel", &d.hud.detailLabel).bind("detail", &d.hud.detail).bind("rate", &d.hud.rate)
+            .bind("statusLabel", &d.hud.statusLabel).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tool", &d.toolIndex)
+            .bind("controls", &d.hud.controls);
         projv::ui::user::model(app, "loading").bind("title", &d.hud.loadingTitle).bind("detail", &d.hud.loadingDetail);
         // The tool bar's slots send "tool n" when clicked (D22).
         app.events().on<projv::ui::UiAction>([&app](const projv::ui::UiAction& a) {
+            if (a.name == "controls") { app.world.ctx().get<Demo>().hud.controls = !app.world.ctx().get<Demo>().hud.controls; return; }
             if (a.name != "tool" || a.args.empty()) return;
             const int i = std::atoi(a.args[0].c_str());
             if (i >= 0 && i < terra::BRUSH_COUNT) app.world.ctx().get<Demo>().brush = terra::BrushKind(i);
@@ -990,6 +1104,7 @@ namespace {
         for (int i = 0; i < terra::BRUSH_COUNT; i++)
             if (input.pressed(toolKeys[i])) d.brush = terra::BrushKind(i);
         if (input.pressed(projv::Key::M)) d.materialIndex = (d.materialIndex + 1) % int(std::size(SPHERE_MATERIALS));
+        if (input.pressed(projv::Key::K)) d.hud.controls = !d.hud.controls;
         if (input.pressed(projv::Key::H)) d.hardness = d.hardness > 0.5f ? 0.0f : (d.hardness > 0.0f ? 0.9f : 0.5f);
         if (input.scroll.y != 0.0f) {
             const float k = std::pow(1.15f, input.scroll.y);
@@ -1089,12 +1204,16 @@ namespace {
         }
         if (!d.cursorHit) applying = false;
         // A press: Flatten takes the height under it, Mountain a fresh seed for its ridges.
+        const float reach = terra::isSphere(kind) ? std::min(d.radius, terra::SPHERE_MAX) : d.radius;
         if (applying && !d.wasApplying) {
             d.flattenTarget = d.cursorPoint.y;
             d.presses++;
+            d.sphereAt = d.cursorPoint;
         }
+        // A sphere stays where it was pressed (the cursor climbs onto the ball it adds) until the cursor moves half
+        // its radius away across the ground: a drag lays whole balls, not slices of many (D27).
+        if (applying && glm::length(vec2(d.cursorPoint.x - d.sphereAt.x, d.cursorPoint.z - d.sphereAt.z)) > 0.5f * reach) d.sphereAt = d.cursorPoint;
         d.wasApplying = applying;
-        const float reach = terra::isSphere(kind) ? std::min(d.radius, terra::SPHERE_MAX) : d.radius;
 
         // A finished tick: installed.
         terra::TickStats done;
@@ -1107,15 +1226,16 @@ namespace {
         // The next tick, on the 20 Hz step: its amount is the time since the last one (D10), at most a quarter of a
         // second. A cell whose last edit is not on the GPU yet holds it back (back-pressure).
         d.tickClock += dt;
-        const bool settling = d.sculptor->activeColumns() > 0;
+        const bool settling = d.sculptor->activeColumns() > 0 || d.sphereLeft > 0;   // a sphere finishes, held or not
         if (!d.sculptor->busy() && d.tickClock >= 0.05 && (applying || settling)) {
             terra::TickRequest r;
             r.brush = applying;
             r.stroke.kind = kind;
             r.stroke.inverse = inverse;
-            r.stroke.x = d.cursorPoint.x;
-            r.stroke.y = d.cursorPoint.y;
-            r.stroke.z = d.cursorPoint.z;
+            const vec3 at = terra::isSphere(kind) ? d.sphereAt : d.cursorPoint;
+            r.stroke.x = at.x;
+            r.stroke.y = at.y;
+            r.stroke.z = at.z;
             r.stroke.target = d.flattenTarget;
             r.stroke.seed = d.options.seed * 0x9E3779B1u + d.presses * 0x85EBCA77u;
             r.stroke.material = SPHERE_MATERIALS[d.materialIndex];
@@ -1150,22 +1270,25 @@ namespace {
 
         // The HUD.
         d.hud.brush = terra::brushName(kind);
+        // Fixed decimals and fixed fields: the readout's box never reflows (its rows are fixed in hud.rml).
         char buf[160];
-        if (terra::isSphere(kind) && d.radius > terra::SPHERE_MAX) std::snprintf(buf, sizeof buf, "radius %.1f m (a sphere's most)", reach);
-        else std::snprintf(buf, sizeof buf, "radius %.1f m", reach);
+        std::snprintf(buf, sizeof buf, terra::isSphere(kind) && d.radius > terra::SPHERE_MAX ? "%.1f m (a sphere's most)" : "%.1f m", reach);
         d.hud.radius = buf;
-        if (kind == terra::BrushKind::SphereAdd) std::snprintf(buf, sizeof buf, "%s (M: material)", SPHERE_MATERIAL_NAMES[d.materialIndex]);
-        else if (terra::isSphere(kind)) std::snprintf(buf, sizeof buf, "right button: %s", kind == terra::BrushKind::SphereAdd ? "carve" : "add");
-        else if (kind == terra::BrushKind::Flatten) std::snprintf(buf, sizeof buf, "%.2f m/s toward %.1f m, hardness %.1f", d.rate, d.flattenTarget, d.hardness);
-        else if (kind == terra::BrushKind::Mountain) std::snprintf(buf, sizeof buf, "%.1f m/s at the peak; drag for a ridge", d.rate * terra::MOUNTAIN_RATE);
-        else std::snprintf(buf, sizeof buf, "%.2f m/s, hardness %.1f", d.rate, d.hardness);
+        if (terra::isSphere(kind)) std::snprintf(buf, sizeof buf, "whole ball");
+        else std::snprintf(buf, sizeof buf, "%.2f m/s", d.rate * (kind == terra::BrushKind::Mountain ? terra::MOUNTAIN_RATE : 1.0f));
         d.hud.strength = buf;
+        if (kind == terra::BrushKind::SphereAdd) { d.hud.detailLabel = "material"; std::snprintf(buf, sizeof buf, "%s", SPHERE_MATERIAL_NAMES[d.materialIndex]); }
+        else if (kind == terra::BrushKind::SphereRemove) { d.hud.detailLabel = "right button"; std::snprintf(buf, sizeof buf, "adds"); }
+        else if (kind == terra::BrushKind::Mountain) { d.hud.detailLabel = "drag"; std::snprintf(buf, sizeof buf, "a ridge"); }
+        else if (kind == terra::BrushKind::Flatten) { d.hud.detailLabel = "to"; std::snprintf(buf, sizeof buf, "%.1f m, hardness %.1f", d.flattenTarget, d.hardness); }
+        else { d.hud.detailLabel = "hardness"; std::snprintf(buf, sizeof buf, "%.1f", d.hardness); }
+        d.hud.detail = buf;
         d.toolIndex = int(kind);
-        std::snprintf(buf, sizeof buf, "%.2f M voxels/s", d.ratePerSecond / 1e6);
+        std::snprintf(buf, sizeof buf, "%.2f M/s", d.ratePerSecond / 1e6);
         d.hud.rate = buf;
-        if (terra::isSphere(kind) && applying && d.sphereLeft > 0) std::snprintf(buf, sizeof buf, "sphere: %zu cells to go (hold)", d.sphereLeft);
-        else if (d.sculptor->activeColumns() > 0) std::snprintf(buf, sizeof buf, "settling: %zu columns", d.sculptor->activeColumns());
-        else buf[0] = 0;
+        if (d.sphereLeft > 0) { d.hud.statusLabel = "sphere"; std::snprintf(buf, sizeof buf, "%zu cells to go", d.sphereLeft); }
+        else if (d.sculptor->activeColumns() > 0) { d.hud.statusLabel = "settling"; std::snprintf(buf, sizeof buf, "%zu columns", d.sculptor->activeColumns()); }
+        else { d.hud.statusLabel = "ground"; std::snprintf(buf, sizeof buf, "at rest"); }
         d.hud.status = buf;
     }
 
