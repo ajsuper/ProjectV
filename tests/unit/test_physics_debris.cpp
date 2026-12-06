@@ -4,6 +4,8 @@
 
 #include "doctest/doctest.h"
 
+#include <algorithm>
+#include <tuple>
 #include <vector>
 
 #include "core/application.h"
@@ -111,6 +113,38 @@ TEST_CASE("debris: a break's small piece is no body; it falls, lands on the voxe
     // The crate is still a body, without its nub.
     CHECK(f.app.world.all_of<projv::PhysicsBody>(c.entity));
     CHECK(utils::getComponentVoxelCount(f.scene, c.component) == 64);
+}
+
+TEST_CASE("debris: the break says which voxels each debris piece took") {
+    // As pieceVoxels does for body pieces (known-latent-issues #20): a game that reacts to exactly what a
+    // break removed must not have to guess round BodyBroken::at.
+    Fixture f(on());
+    Fixture::Crate c = f.crate(vec3(-0.5f, 2.0f, -0.5f));
+    f.frames(2);
+    f.cut(c);
+    f.frames(1);
+    REQUIRE(f.breaks.size() == 1);
+    const projv::BodyBroken& e = f.breaks[0];
+    REQUIRE(e.debris.size() == 1);
+    REQUIRE(e.debrisVoxels.size() == e.debris.size());
+    CHECK(e.pieceVoxels.empty());
+    std::vector<ivec3> got = e.debrisVoxels[0], want;
+    for (int z = 0; z < 2; z++)
+        for (int y = 0; y < 2; y++)
+            for (int x = 5; x < 7; x++) want.push_back(ivec3(x, y, z));   // the nub, in the crate's voxel space
+    auto order = [](ivec3 a, ivec3 b) { return std::make_tuple(a.z, a.y, a.x) < std::make_tuple(b.z, b.y, b.x); };
+    std::sort(got.begin(), got.end(), order);
+    CHECK(got == want);
+    // And a body piece's are where they were.
+    Fixture g(PhysicsConfig::DebrisConfig{});
+    Fixture::Crate d = g.crate(vec3(-0.5f, 2.0f, -0.5f));
+    g.frames(2);
+    g.cut(d);
+    g.frames(1);
+    REQUIRE(g.breaks.size() == 1);
+    CHECK(g.breaks[0].debrisVoxels.empty());
+    REQUIRE(g.breaks[0].pieceVoxels.size() == 1);
+    CHECK(g.breaks[0].pieceVoxels[0].size() == 8);
 }
 
 TEST_CASE("debris: it lasts its seconds, and past the count the oldest goes, its component with it") {

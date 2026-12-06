@@ -90,8 +90,8 @@ namespace tools {
         float  cooldown = 0.0f;
         Entity island = projv::NullEntity, walker = projv::NullEntity;
         projv::ComponentHandle plants = projv::INVALID_COMPONENT_HANDLE;
-        std::vector<ivec3> removed;   // island voxels a break took as pieces, whose plants are still to clear
-        std::vector<std::pair<vec3, float>> struck;   // where strikes broke (as cheap debris, which lists no voxels): look there
+        std::vector<ivec3> removed;   // island voxels a break took (pieces, debris, dust), whose plants are still to clear
+        std::vector<std::pair<vec3, float>> struck;   // where strikes broke: looked round as well (from before BodyBroken listed debris' voxels)
         // Counts, for the self-test and the HUD.
         int strikes = 0, breaks = 0, shards = 0, fallen = 0, plantsCleared = 0, rubbleKept = 0;
         double brokenVoxels = 0.0;   // voxels the pickaxe's strikes threw off as shards, kept or not
@@ -235,6 +235,7 @@ namespace tools {
             if (e.cause == projv::BreakCause::Strike || e.cause == projv::BreakCause::Impact) t.struck.push_back({e.at, 1.1f});
             t.fallen += int(e.pieces.size() - e.shards);   // what came away whole: a felled crown, a cut-off ledge
             for (const auto& piece : e.pieceVoxels) t.removed.insert(t.removed.end(), piece.begin(), piece.end());
+            for (const auto& piece : e.debrisVoxels) t.removed.insert(t.removed.end(), piece.begin(), piece.end());
             t.removed.insert(t.removed.end(), e.dust.begin(), e.dust.end());
         });
     }

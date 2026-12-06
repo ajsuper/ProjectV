@@ -1144,6 +1144,8 @@ namespace projv::runtime {
                     d.madeAt = tick;
                     world.emplace<Debris>(e, d);
                     event.debris.push_back(e);
+                    std::vector<core::ivec3>& placed = event.debrisVoxels.emplace_back();
+                    for (size_t i : m.cut->members) placed.push_back(voxels[i].position);
                     continue;
                 }
                 physics.carried[e] = motion;

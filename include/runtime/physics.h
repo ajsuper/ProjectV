@@ -333,6 +333,9 @@ namespace projv {
         // The pieces made cheap debris (PhysicsConfig::debris): Debris, not bodies. Not in `pieces`,
         // and never sent: a client of a networked body's break makes none.
         std::vector<Entity>                              debris;
+        // Each debris piece's voxels, as pieceVoxels: debrisVoxels[i] are debris[i]'s. With pieceVoxels
+        // and dust, every voxel the break took.
+        std::vector<std::vector<core::ivec3>>            debrisVoxels;
     };
 
     // What a break made (BodyBroken): a shard, or an island that came away. Physics puts it on every

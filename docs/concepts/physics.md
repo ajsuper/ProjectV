@@ -214,7 +214,8 @@ bounce against static bodies (sphere to the world, sliding along up to three sur
 turning no faster than `maxAngularSpeed`), pushes nothing and is pushed by nothing, and goes after
 `seconds` or past `maxCount`. A break makes most of its pieces this small, and making bodies of them was
 most of a big break's cost. It is not in the solver, a query or a snapshot; a networked body's break
-makes none. Plan: [cheap-debris](../plans/cheap-debris.md).
+makes none. `BodyBroken` names it in `debris`, with its voxels in `debrisVoxels` (as `pieceVoxels` for
+body pieces). Plan: [cheap-debris](../plans/cheap-debris.md).
 
 ## Splitting and support
 

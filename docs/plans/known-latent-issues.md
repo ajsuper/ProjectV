@@ -338,6 +338,9 @@ strike's shards. The demo looks in a sphere round `BodyBroken::at` instead. Fix:
 `pieceVoxels` (or one list for all pieces, debris marked), filled where `pieceVoxels` is
 (`src/runtime/physics.cpp`, the break pass).
 
+**Resolved.** `BodyBroken::debrisVoxels[i]` holds `debris[i]`'s voxels, in the broken component's voxel
+space, filled in the break pass beside `pieceVoxels`.
+
 ## 21. No physics material that does not collide
 
 Every palette entry with a physics material collides; one without collides with its body's own values.
