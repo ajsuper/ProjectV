@@ -42,9 +42,11 @@ namespace projv::graphics {
     /**
      * The values of pjv_engine.sc's camera uniforms, in declaration order: pjvCameraPos,
      * pjvCameraDir, pjvCameraLens, pjvCameraJitter, pjvPrevCameraPos, pjvPrevCameraDir,
-     * pjvPrevCameraLens. The driver uploads these; exposed for tests.
+     * pjvPrevCameraLens, pjvCameraUp, pjvCameraFrustum, pjvPrevCameraUp, pjvPrevCameraFrustum, pjvCameraFoveation
+     * (x this camera's foveation, y the previous one's).
+     * The driver uploads these; exposed for tests.
      */
-    std::array<core::vec4, 7> cameraUniformValues(const CameraView& camera, const CameraView& previous);
+    std::array<core::vec4, CAMERA_UNIFORM_COUNT> cameraUniformValues(const CameraView& camera, const CameraView& previous);
 }
 
 #endif

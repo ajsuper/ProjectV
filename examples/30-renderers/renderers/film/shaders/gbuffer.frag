@@ -162,7 +162,7 @@ void main() {
     gl_FragData[5] = rotation;
     bool nowInFront;
     bool thenInFront;
-    vec2 now = filmWorldToUV(position.xyz, pjvViewPosition(), pjvViewDirection(), passTargetRes.xy, nowInFront);
-    vec2 then = filmWorldToUV(previous, pjvPrevViewPosition(), pjvPrevViewDirection(), passTargetRes.xy, thenInFront);
+    vec2 now = pjvViewUV(position.xyz, passTargetRes.xy, nowInFront);
+    vec2 then = pjvPrevViewUV(previous, passTargetRes.xy, thenInFront);
     gl_FragData[6] = vec4(thenInFront ? then - now : vec2(0.0, 0.0), withCamera, 0.0);
 }

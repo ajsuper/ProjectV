@@ -166,7 +166,7 @@ void main() {
     vec2 srcPos = v_texcoord0 * srcRes - jitterParams.xy;
     vec2 centreTexel = floor(srcPos);
     vec3 rayDir = rayDirection(v_texcoord0, passTargetRes.xy);
-    PjvCameraBasis basis = pjvCameraBasis(pjvViewDirection());
+    PjvCameraBasis basis = pjvViewBasis();   // with roll: a headset eye
     vec3 forward = basis.forward, camRight = basis.right, camUp = basis.up;
     // The footprint's width, in radians: one output pixel, widened by filmLens.x (at least one).
     float theta = (2.0 * pjvViewTanHalfFov()) / passTargetRes.y * max(filmLens.x, 1.0);

@@ -60,6 +60,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 option(PROJV_BUILD_EXAMPLES "Build the bundled examples" OFF)
 option(PROJV_INSTALL        "Generate the install and export rules" ON)
+option(PROJV_XR             "Build the OpenXR module (xr/): VR through a headset runtime, Vulkan only" OFF)
 
 # --- Logging categories (all ON by default) -----------------------------------------
 option(PROJV_LOG_TRACE  "Enable trace logging"             ON)
@@ -136,41 +137,67 @@ else()
     set(BGFX_BUILD_TOOLS_TEXTURE  OFF CACHE BOOL "" FORCE)
     set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
     set(BGFX_INSTALL        ${PROJV_INSTALL} CACHE BOOL "" FORCE)
-    # One patch to the bgfx submodule: Vulkan's whole-frame GPU timer runs only while the profiler
-    # is on (BGFX_DEBUG_PROFILER), as the per-view timers already do. The NVIDIA driver segfaults in
-    # that timer now and then (docs/plans/known-latent-issues.md #25), and nothing reads GPU times
-    # without turning the profiler on. Applied here when it is not already, as Jolt's patch is; a
-    # bgfx found elsewhere lacks it and times every frame.
-    set(PROJV_BGFX_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch")
+    if(PROJV_XR)
+        # Two renderers (a headset's eyes) of film's size hold ~100 framebuffers, and a resize briefly holds a
+        # renderer's old ones and its new ones at once (bgfx frees at the end of the frame). Past bgfx's default
+        # 128, createFrameBuffer fails and the passes whose targets it was making draw into the window instead.
+        set(BGFX_CONFIG_MAX_FRAME_BUFFERS 512 CACHE STRING "" FORCE)
+    endif()
+    # Patches to the bgfx submodule, applied here in this order when they are not already, as Jolt's
+    # patch is (a bgfx found elsewhere has neither):
+    # - bgfx-frame-timer-opt-in.patch: Vulkan's whole-frame GPU timer runs only while the profiler is
+    #   on (BGFX_DEBUG_PROFILER), as the per-view timers already do. The NVIDIA driver segfaults in
+    #   that timer now and then (docs/plans/known-latent-issues.md #25), and nothing reads GPU times
+    #   without turning the profiler on.
+    # - bgfx-vulkan-hooks.patch (PROJV_XR): hooks that let the OpenXR runtime create bgfx's VkInstance
+    #   and VkDevice (XR_KHR_vulkan_enable2), and bgfx::getNativeTexture, the VkImage behind a texture,
+    #   for copying each eye into the headset's swapchain (src/xr/). Unset, the hooks change nothing,
+    #   so a non-xr build that finds them applied (by an xr configure: the submodule is shared) leaves them.
+    # Both touch src/renderer_vk.cpp, in hunks apart, so each applies with or without the other.
+    set(PROJV_BGFX_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch")
+    if(PROJV_XR)
+        list(APPEND PROJV_BGFX_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-vulkan-hooks.patch")
+    endif()
     find_package(Git QUIET)
     if(GIT_FOUND)
-        execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_BGFX_PATCH}"
-                        WORKING_DIRECTORY "${BGFX_DIR}"
-                        RESULT_VARIABLE PROJV_BGFX_PATCHED OUTPUT_QUIET ERROR_QUIET)
-        if(NOT PROJV_BGFX_PATCHED EQUAL 0)
-            # An earlier version of the patch may be in place: the file it touches carries nothing
-            # else, so it goes back to the pinned commit before this one is applied.
-            execute_process(COMMAND "${GIT_EXECUTABLE}" apply --check "${PROJV_BGFX_PATCH}"
+        foreach(PROJV_BGFX_PATCH IN LISTS PROJV_BGFX_PATCHES)
+            get_filename_component(PROJV_BGFX_PATCH_NAME "${PROJV_BGFX_PATCH}" NAME)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_BGFX_PATCH}"
                             WORKING_DIRECTORY "${BGFX_DIR}"
-                            RESULT_VARIABLE PROJV_BGFX_PATCH_CLEAN OUTPUT_QUIET ERROR_QUIET)
-            if(NOT PROJV_BGFX_PATCH_CLEAN EQUAL 0)
-                message(STATUS "Replacing an earlier bgfx-frame-timer-opt-in.patch in external/bgfx")
-                execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- src/renderer_vk.cpp
-                                WORKING_DIRECTORY "${BGFX_DIR}" OUTPUT_QUIET ERROR_QUIET)
+                            RESULT_VARIABLE PROJV_BGFX_PATCHED OUTPUT_QUIET ERROR_QUIET)
+            if(NOT PROJV_BGFX_PATCHED EQUAL 0)
+                execute_process(COMMAND "${GIT_EXECUTABLE}" apply --check "${PROJV_BGFX_PATCH}"
+                                WORKING_DIRECTORY "${BGFX_DIR}"
+                                RESULT_VARIABLE PROJV_BGFX_PATCH_CLEAN OUTPUT_QUIET ERROR_QUIET)
+                if(NOT PROJV_BGFX_PATCH_CLEAN EQUAL 0 AND PROJV_BGFX_PATCH_NAME STREQUAL "bgfx-frame-timer-opt-in.patch")
+                    # An earlier version of the timer patch may be in place: src/renderer_vk.cpp goes back
+                    # to the pinned commit before this one is applied -- and with it the Vulkan hooks'
+                    # part of that file, so their other files go back too and the hooks are re-applied
+                    # next, when PROJV_XR asks for them.
+                    message(STATUS "Replacing an earlier bgfx-frame-timer-opt-in.patch in external/bgfx")
+                    execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- src/renderer_vk.cpp src/bgfx.cpp include/bgfx/platform.h
+                                    WORKING_DIRECTORY "${BGFX_DIR}" OUTPUT_QUIET ERROR_QUIET)
+                endif()
+                execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${PROJV_BGFX_PATCH}"
+                                WORKING_DIRECTORY "${BGFX_DIR}"
+                                RESULT_VARIABLE PROJV_BGFX_PATCH_FAILED)
+                if(PROJV_BGFX_PATCH_FAILED)
+                    message(FATAL_ERROR "Could not apply ${PROJV_BGFX_PATCH} to external/bgfx: is the "
+                                        "submodule at the pinned commit (`git submodule update external/bgfx`)?")
+                endif()
+                message(STATUS "Applied cmake/patches/${PROJV_BGFX_PATCH_NAME} to external/bgfx")
             endif()
-            execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${PROJV_BGFX_PATCH}"
-                            WORKING_DIRECTORY "${BGFX_DIR}"
-                            RESULT_VARIABLE PROJV_BGFX_PATCH_FAILED)
-            if(PROJV_BGFX_PATCH_FAILED)
-                message(FATAL_ERROR "Could not apply ${PROJV_BGFX_PATCH} to external/bgfx: is the "
-                                    "submodule at the pinned commit (`git submodule update external/bgfx`)?")
-            endif()
-            message(STATUS "Applied cmake/patches/bgfx-frame-timer-opt-in.patch to external/bgfx")
-        endif()
+        endforeach()
+    elseif(PROJV_XR)
+        message(FATAL_ERROR "PROJV_XR needs git, to apply cmake/patches/bgfx-vulkan-hooks.patch to external/bgfx")
     else()
         message(WARNING "git was not found to patch external/bgfx: Vulkan times every frame on the GPU")
     endif()
     add_subdirectory(external/bgfx.cmake)
+endif()
+if(PROJV_XR AND bgfx_FOUND)
+    message(FATAL_ERROR "PROJV_XR needs the submodule bgfx (cmake/patches/bgfx-vulkan-hooks.patch); "
+                        "an installed bgfx package lacks the Vulkan hooks.")
 endif()
 
 # bgfx.cmake names its libraries `bgfx`, `bx` and `bimg` with no namespace; the installed
@@ -539,6 +566,49 @@ set_source_files_properties(src/runtime/physics.cpp src/runtime/fracture.cpp PRO
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>")
 # Link only: Jolt's compile flags and defines stay on projv_physics.
 target_link_libraries(projectV PRIVATE $<LINK_ONLY:Jolt::Jolt>)
+
+# OpenXR (xr/, PROJV_XR): VR through a headset runtime, on the Vulkan backend. Compiled apart, as the
+# UI is, so OpenXR's and Vulkan's headers reach src/xr/ and no other file. The Khronos SDK (headers
+# and loader) is fetched, pinned, when no installed OpenXR package is found; Vulkan's headers and
+# loader are the system's (bgfx loads the same libvulkan at run time). Installed, a fetched loader installs
+# itself (OpenXRConfig.cmake, as the vendored dependencies do), and ProjectVConfig finds both again.
+if(PROJV_XR)
+    find_package(Vulkan REQUIRED)
+    find_package(OpenXR CONFIG QUIET)
+    if(NOT TARGET OpenXR::openxr_loader)
+        include(FetchContent)
+        set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(openxr
+            GIT_REPOSITORY https://github.com/KhronosGroup/OpenXR-SDK.git
+            GIT_TAG        release-1.1.54
+            GIT_SHALLOW    TRUE)
+        FetchContent_MakeAvailable(openxr)
+        if(NOT TARGET OpenXR::openxr_loader)
+            add_library(OpenXR::openxr_loader ALIAS openxr_loader)
+        endif()
+    endif()
+    add_library(projv_xr OBJECT src/xr/xr.cpp)
+    target_include_directories(projv_xr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_features(projv_xr PRIVATE cxx_std_20)
+    target_compile_definitions(projv_xr PRIVATE ${PROJV_LOG_DEFS})
+    if(WIN32)
+        target_compile_definitions(projv_xr PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)   # as projectV's own sources
+    endif()
+    if(PROJV_USE_X11)
+        target_compile_definitions(projv_xr PRIVATE PROJV_USE_X11)
+    endif()
+    target_compile_options(projv_xr PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wno-missing-field-initializers>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        ${PROJV_OPTIMISED_BUILD_FLAGS}
+    )
+    target_link_libraries(projv_xr PRIVATE OpenXR::openxr_loader Vulkan::Vulkan bgfx::bgfx bgfx::bx
+        ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT ${PROJV_GLFW_TARGET})
+    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_xr>)
+    target_link_libraries(projectV PRIVATE $<LINK_ONLY:OpenXR::openxr_loader> $<LINK_ONLY:Vulkan::Vulkan>)
+    target_compile_definitions(projectV PUBLIC PROJV_XR)
+endif()
 
 # The UI (docs/plans/ui.md): the host now; the dev layer (Dear ImGui) and the user layer (RmlUi) join it,
 # each the only code that includes its library (the `layering` test enforces it). Compiled apart so

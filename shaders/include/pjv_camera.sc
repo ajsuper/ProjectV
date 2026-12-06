@@ -82,6 +82,63 @@ vec2 pjvOrthographicUV(vec3 P, vec2 res, vec3 position, vec3 direction, float he
     return vec2(ndc.x * 0.5 + 0.5, 1.0 - (ndc.y * 0.5 + 0.5));
 }
 
+// --- A camera that rolls, with an off-centre frustum (a headset eye) ----------
+//
+// CameraView::up and CameraView::frustum. Unset (zero), the engine camera is exactly the one above.
+
+// The basis with an explicit up: right is forward x up, up re-orthogonalised.
+PjvCameraBasis pjvCameraBasisUp(vec3 direction, vec3 up) {
+    PjvCameraBasis b;
+    b.forward = normalize(direction);
+    b.right = normalize(cross(b.forward, up));
+    b.up = normalize(cross(b.right, b.forward));
+    return b;
+}
+
+// frustum: tangents to the left, right, top and bottom edges. Set when left < right and bottom < top.
+bool pjvHasFrustum(vec4 frustum) {
+    return frustum.y > frustum.x && frustum.z > frustum.w;
+}
+
+// Foveation (CameraView::foveation, k): an image coordinate u (0..1) between edge tangents a and b to its
+// tangent -- atan-warped, dense round the forward axis -- and back. k = 0 is linear.
+float pjvFoveatedTangent(float u, float a, float b, float k) {
+    if (k <= 0.0) return mix(a, b, u);
+    float ga = atan(k * a);
+    return tan(ga + u * (atan(k * b) - ga)) / k;
+}
+
+float pjvFoveatedCoord(float t, float a, float b, float k) {
+    if (k <= 0.0) return (t - a) / (b - a);
+    float ga = atan(k * a);
+    return (atan(k * t) - ga) / (atan(k * b) - ga);
+}
+
+// The ray through uv of an off-centre frustum, foveated by k.
+vec3 pjvFrustumRay(vec2 uv, PjvCameraBasis b, vec4 frustum, float k) {
+    return normalize(b.right * pjvFoveatedTangent(uv.x, frustum.x, frustum.y, k) +
+                     b.up * pjvFoveatedTangent(uv.y, frustum.z, frustum.w, k) + b.forward);
+}
+
+// Where a world point lands under an off-centre frustum foveated by k: the inverse of pjvFrustumRay.
+vec2 pjvFrustumUV(vec3 P, vec3 position, PjvCameraBasis b, vec4 frustum, float k, out bool inFront) {
+    vec3 d = P - position;
+    float z = dot(d, b.forward);
+    inFront = z > 1e-4;
+    float x = dot(d, b.right) / z;
+    float y = dot(d, b.up) / z;
+    return vec2(pjvFoveatedCoord(x, frustum.x, frustum.y, k), pjvFoveatedCoord(y, frustum.z, frustum.w, k));
+}
+
+// Where a world point lands for a centred perspective with an explicit basis (a rolled camera).
+vec2 pjvBasisUV(vec3 P, vec2 res, vec3 position, PjvCameraBasis b, float tanHalfFov, out bool inFront) {
+    vec3 d = P - position;
+    float z = dot(d, b.forward);
+    inFront = z > 1e-4;
+    vec2 ndc = vec2(dot(d, b.right) / (z * tanHalfFov * (res.x / res.y)), dot(d, b.up) / (z * tanHalfFov));
+    return vec2(ndc.x * 0.5 + 0.5, 1.0 - (ndc.y * 0.5 + 0.5));
+}
+
 // --- The engine's camera ------------------------------------------------------
 
 vec3  pjvViewPosition()  { return pjvCameraPos.xyz; }
@@ -96,6 +153,16 @@ vec3  pjvPrevViewDirection() { return pjvPrevCameraDir.xyz; }
 float pjvPrevViewFov()       { return pjvPrevCameraPos.w; }
 float pjvPrevViewTanHalfFov() { return pjvPrevCameraLens.w; }
 
+// The engine camera's perspective basis: with roll when CameraView::up is set.
+PjvCameraBasis pjvViewBasis() {
+    return pjvCameraUp.w > 0.0 ? pjvCameraBasisUp(pjvCameraDir.xyz, pjvCameraUp.xyz) : pjvCameraBasis(pjvCameraDir.xyz);
+}
+
+PjvCameraBasis pjvPrevViewBasis() {
+    return pjvPrevCameraUp.w > 0.0 ? pjvCameraBasisUp(pjvPrevCameraDir.xyz, pjvPrevCameraUp.xyz)
+                                   : pjvCameraBasis(pjvPrevCameraDir.xyz);
+}
+
 // The engine camera's ray through uv, perspective or orthographic.
 vec3 pjvViewRayOrigin(vec2 uv, vec2 res) {
     if (pjvCameraDir.w <= 0.0) return pjvCameraPos.xyz;
@@ -104,7 +171,27 @@ vec3 pjvViewRayOrigin(vec2 uv, vec2 res) {
 
 vec3 pjvViewRayDirection(vec2 uv, vec2 res) {
     if (pjvCameraDir.w > 0.0) return normalize(pjvCameraDir.xyz);
+    if (pjvHasFrustum(pjvCameraFrustum)) return pjvFrustumRay(uv, pjvViewBasis(), pjvCameraFrustum, pjvCameraFoveation.x);
+    if (pjvCameraUp.w > 0.0) {
+        vec2 ndc = vec2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
+        PjvCameraBasis b = pjvViewBasis();
+        float scale = pjvCameraLens.w;
+        return normalize(b.right * (ndc.x * scale * (res.x / res.y)) + b.up * (ndc.y * scale) + b.forward);
+    }
     return pjvPerspectiveRay(uv, res, pjvCameraDir.xyz, pjvCameraLens.w);
+}
+
+// Where a world point lands in this frame's image: the inverse of pjvViewRayDirection, roll and an
+// off-centre frustum included. What a pass that projects into the image it is drawing calls.
+vec2 pjvViewUV(vec3 P, vec2 res, out bool inFront) {
+    if (pjvCameraDir.w > 0.0) {
+        return pjvOrthographicUV(P, res, pjvCameraPos.xyz, pjvCameraDir.xyz, pjvCameraDir.w, pjvCameraLens.x, inFront);
+    }
+    if (pjvHasFrustum(pjvCameraFrustum)) {
+        return pjvFrustumUV(P, pjvCameraPos.xyz, pjvViewBasis(), pjvCameraFrustum, pjvCameraFoveation.x, inFront);
+    }
+    if (pjvCameraUp.w > 0.0) return pjvBasisUV(P, res, pjvCameraPos.xyz, pjvViewBasis(), pjvCameraLens.w, inFront);
+    return pjvPerspectiveUV(P, res, pjvCameraPos.xyz, pjvCameraDir.xyz, pjvCameraLens.w, inFront);
 }
 
 // Where a world point was in the previous frame's image, under the projection that frame had: what a
@@ -114,6 +201,10 @@ vec2 pjvPrevViewUV(vec3 P, vec2 res, out bool inFront) {
         return pjvOrthographicUV(P, res, pjvPrevCameraPos.xyz, pjvPrevCameraDir.xyz, pjvPrevCameraDir.w,
                                  pjvPrevCameraLens.x, inFront);
     }
+    if (pjvHasFrustum(pjvPrevCameraFrustum)) {
+        return pjvFrustumUV(P, pjvPrevCameraPos.xyz, pjvPrevViewBasis(), pjvPrevCameraFrustum, pjvCameraFoveation.y, inFront);
+    }
+    if (pjvPrevCameraUp.w > 0.0) return pjvBasisUV(P, res, pjvPrevCameraPos.xyz, pjvPrevViewBasis(), pjvPrevCameraLens.w, inFront);
     return pjvPerspectiveUV(P, res, pjvPrevCameraPos.xyz, pjvPrevCameraDir.xyz, pjvPrevCameraLens.w, inFront);
 }
 

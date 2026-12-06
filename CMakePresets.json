@@ -27,6 +27,16 @@
             }
         },
         {
+            "name": "xr",
+            "inherits": "dev",
+            "displayName": "VR (OpenXR)",
+            "description": "The dev build with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run.",
+            "binaryDir": "${sourceDir}/build-xr",
+            "cacheVariables": {
+                "PROJV_XR": "ON"
+            }
+        },
+        {
             "name": "clang",
             "inherits": "dev",
             "displayName": "Clang (the golden recording on a second compiler)",
@@ -60,6 +70,14 @@
             "cacheVariables": { "PROJV_BUILD_EXAMPLES": "ON" }
         },
         {
+            "name": "windows-xr",
+            "inherits": "windows",
+            "displayName": "Windows with the xr module",
+            "description": "The windows preset with PROJV_XR and the examples (73-vr among them). Needs Vulkan's headers and loader where find_package(Vulkan) looks: the Vulkan SDK, or vcpkg install vulkan-headers vulkan-loader on CMAKE_PREFIX_PATH.",
+            "binaryDir": "${sourceDir}/build-windows-xr",
+            "cacheVariables": { "PROJV_XR": "ON", "PROJV_BUILD_EXAMPLES": "ON" }
+        },
+        {
             "name": "vcpkg",
             "displayName": "vcpkg (installable)",
             "description": "Resolves every dependency through find_package from a vcpkg toolchain, which is the configuration that can actually be installed and exported. Requires VCPKG_ROOT to be set.",
@@ -74,13 +92,17 @@
     "buildPresets": [
         { "name": "dev",     "configurePreset": "dev" },
         { "name": "release", "configurePreset": "release" },
+        { "name": "xr",      "configurePreset": "xr" },
         { "name": "clang",   "configurePreset": "clang" },
         { "name": "windows", "configurePreset": "windows" },
         { "name": "windows-examples", "configurePreset": "windows-examples" },
+        { "name": "windows-xr", "configurePreset": "windows-xr" },
         { "name": "vcpkg",   "configurePreset": "vcpkg" }
     ],
     "testPresets": [
         { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true },
+          "filter": { "exclude": { "label": "soak|net" } } },
+        { "name": "xr", "configurePreset": "xr", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },
         { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },

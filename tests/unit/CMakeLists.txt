@@ -62,8 +62,11 @@ add_executable(projv_unit_tests
     test_world_loading.cpp
     test_time.cpp
     test_voxel_edits.cpp
+    test_vr_sculpt.cpp
 )
 target_link_libraries(projv_unit_tests PRIVATE projectV doctest::doctest)
+# The VR sculptor's model (examples/73-vr/sculpt.h): pure CPU, so tested whether or not PROJV_XR is on.
+target_include_directories(projv_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/73-vr")
 if(PROJV_BUILD_UI)
     target_sources(projv_unit_tests PRIVATE test_ui.cpp test_ui_user.cpp)
 endif()

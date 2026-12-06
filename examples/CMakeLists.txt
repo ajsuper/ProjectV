@@ -23,6 +23,9 @@ add_subdirectory(70-multiplayer)
 if(PROJV_BUILD_UI)
     add_subdirectory(72-user-interface)
 endif()
+if(PROJV_XR)
+    add_subdirectory(73-vr)   # needs an OpenXR runtime and a headset to show anything
+endif()
 
 # Demos.
 add_subdirectory(80-voxel-mayhem-demo)

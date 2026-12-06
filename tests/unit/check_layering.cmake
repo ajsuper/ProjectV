@@ -114,3 +114,37 @@ if(ui_violations)
     message(FATAL_ERROR "UI layering:${ui_violations}")
 endif()
 message(STATUS "layering: nothing beneath ui/ includes it; ImGui only in the dev layer, RmlUi only in the user layer")
+# OpenXR (xr/, PROJV_XR). It sits on core, graphics and the data structures, so nothing beneath it includes
+# it; and OpenXR's headers, with the raw Vulkan ones it needs, are reachable only from src/xr/ -- compiled
+# apart as projv_xr, the only target given their include paths. Nothing else in the engine talks to
+# Vulkan except bgfx.
+file(GLOB_RECURSE beneathXr
+    "${PROJV_ROOT}/include/core/*" "${PROJV_ROOT}/src/core/*"
+    "${PROJV_ROOT}/include/graphics/*" "${PROJV_ROOT}/src/graphics/*"
+    "${PROJV_ROOT}/include/utils/*" "${PROJV_ROOT}/src/utils/*"
+    "${PROJV_ROOT}/include/data_structures/*"
+    "${PROJV_ROOT}/include/net/*" "${PROJV_ROOT}/src/net/*"
+    "${PROJV_ROOT}/include/runtime/*" "${PROJV_ROOT}/src/runtime/*"
+    "${PROJV_ROOT}/include/ui/*" "${PROJV_ROOT}/src/ui/*")
+set(xr_violations "")
+foreach(file IN LISTS beneathXr)
+    file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"]xr/")
+    foreach(hit IN LISTS hits)
+        file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
+        string(APPEND xr_violations "\n  ${relative} includes xr/: ${hit}")
+    endforeach()
+endforeach()
+foreach(file IN LISTS everything)
+    if(file MATCHES "^${PROJV_ROOT}/src/xr/" OR file MATCHES "/external/")
+        continue()
+    endif()
+    file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"](openxr/|vulkan/)")
+    foreach(hit IN LISTS hits)
+        file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
+        string(APPEND xr_violations "\n  ${relative} includes OpenXR or Vulkan outside src/xr/: ${hit}")
+    endforeach()
+endforeach()
+if(xr_violations)
+    message(FATAL_ERROR "XR layering:${xr_violations}")
+endif()
+message(STATUS "layering: nothing beneath xr/ includes it; OpenXR and Vulkan only in src/xr/")

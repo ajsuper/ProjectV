@@ -3,7 +3,8 @@
 #
 # A check like the others: a failure fails the run. (Make it required for merging in the repository's
 # branch protection.) Scope so far: the library and the unit tests, the sockets and the soak (CPU only;
-# a runner has no GPU). Drawing is tried by hand on a Windows machine.
+# a runner has no GPU). Drawing is tried by hand on a Windows machine. And the xr module (PROJV_XR) and the VR
+# example, built: a runner has no headset either.
 name: windows
 
 on:
@@ -150,3 +151,33 @@ jobs:
           name: projectv-windows
           path: dist/projectv-windows
           retention-days: 14
+
+  # The xr module (VR through OpenXR, docs/plans/xr.md) and 73-vr, built with MSVC: OpenXR's loader fetched at its
+  # pinned tag, Vulkan's headers and loader from vcpkg. Nothing runs: a runner has neither GPU nor headset.
+  xr:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: No line-ending conversion
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Dependencies (submodules)
+        run: git submodule update --init --recursive --depth 1 external
+
+      - name: GLFW and Vulkan
+        run: vcpkg install glfw3:x64-windows vulkan-headers:x64-windows vulkan-loader:x64-windows
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: >
+          cmake --preset windows-xr
+          -DCMAKE_PREFIX_PATH="$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+
+      # -k 0: keep going past a failed file, so one run lists every error.
+      - name: Build
+        run: cmake --build --preset windows-xr --target vr -- -k 0

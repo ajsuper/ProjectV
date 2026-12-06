@@ -1,0 +1,267 @@
+diff --git a/include/bgfx/platform.h b/include/bgfx/platform.h
+index 5fd84c4b4..b0c55a51f 100644
+--- a/include/bgfx/platform.h
++++ b/include/bgfx/platform.h
+@@ -60,6 +60,55 @@ namespace bgfx
+ 	///
+ 	void setPlatformData(const PlatformData& _data);
+ 
++	/// Vulkan creation hooks (ProjectV, cmake/patches/bgfx-vulkan-hooks.patch): when set, the Vulkan
++	/// backend creates its VkInstance and VkDevice through these instead of vkCreateInstance and
++	/// vkCreateDevice, with the create info it built. OpenXR's XR_KHR_vulkan_enable2 needs this: the
++	/// runtime adds the extensions it needs and owns the creation. Handles are passed as void*, so
++	/// this header needs no Vulkan headers; each hook returns a VkResult.
++	///
++	/// @warning Must be called before `bgfx::init`.
++	///
++	struct VulkanHooks
++	{
++		void* userData; //!< Passed back to every hook.
++
++		/// (userData, PFN_vkGetInstanceProcAddr, const VkInstanceCreateInfo*,
++		///  const VkAllocationCallbacks*, VkInstance* out) -> VkResult
++		int32_t (*createInstance)(void*, void*, const void*, const void*, void*);
++
++		/// (userData, PFN_vkGetInstanceProcAddr, VkPhysicalDevice, const VkDeviceCreateInfo*,
++		///  const VkAllocationCallbacks*, VkDevice* out) -> VkResult
++		int32_t (*createDevice)(void*, void*, void*, const void*, const void*, void*);
++	};
++
++	/// Sets (or, with NULL, clears) the Vulkan creation hooks. See `VulkanHooks`.
++	///
++	/// @warning Must be called before `bgfx::init`.
++	///
++	void setVulkanHooks(const VulkanHooks* _hooks);
++
++	/// Without vsync, whether the Vulkan window never waits for a free swapchain image: a frame with none
++	/// free is not drawn to the window or presented (ProjectV: a window mirroring a headset must not hold
++	/// the headset's frame to the monitor). Off by default: a plain window waits, so every frame is shown.
++	///
++	void setWindowNeverWaits(bool _neverWaits);
++
++	/// The backend's native object for a texture: the VkImage under Vulkan, 0 where the backend
++	/// does not report one. The texture exists on the GPU only once a frame has processed its
++	/// creation.
++	///
++	/// @warning Must be called from the render thread (with `renderFrame` before `init`, the API thread).
++	///
++	uintptr_t getNativeTexture(TextureHandle _handle);
++
++	/// The layout the Vulkan backend has a texture in now (a VkImageLayout), 0 under other backends.
++	/// Something that uses the image with Vulkan directly, between frames, puts it back in this
++	/// layout afterwards, so the backend's tracking stays true.
++	///
++	/// @warning Must be called from the render thread, between frames.
++	///
++	uint32_t getNativeTextureLayout(TextureHandle _handle);
++
+ 	/// Internal data.
+ 	///
+ 	/// @attention C99's equivalent binding is `bgfx_internal_data_t`.
+diff --git a/src/bgfx.cpp b/src/bgfx.cpp
+index 16f2936d5..d46255975 100644
+--- a/src/bgfx.cpp
++++ b/src/bgfx.cpp
+@@ -377,6 +377,33 @@ namespace bgfx
+ 		return &g_internalData;
+ 	}
+ 
++	VulkanHooks g_vulkanHooks = {};
++
++	void setVulkanHooks(const VulkanHooks* _hooks)
++	{
++		if (NULL != _hooks)
++		{
++			g_vulkanHooks = *_hooks;
++		}
++		else
++		{
++			bx::memSet(&g_vulkanHooks, 0, sizeof(g_vulkanHooks) );
++		}
++	}
++
++	bool g_windowNeverWaits = false;
++
++	void setWindowNeverWaits(bool _neverWaits)
++	{
++		g_windowNeverWaits = _neverWaits;
++	}
++
++	uintptr_t getNativeTexture(TextureHandle _handle)
++	{
++		BGFX_CHECK_RENDER_THREAD();
++		return s_ctx->m_renderCtx->getInternal(_handle);
++	}
++
+ 	uintptr_t overrideInternal(TextureHandle _handle, uintptr_t _ptr)
+ 	{
+ 		BGFX_CHECK_RENDER_THREAD();
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+index 6c5c46fac..6fba76611 100644
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -17,6 +17,12 @@
+ #	import <Metal/Metal.h>
+ #endif // BX_PLATFORM_OSX
+ 
++namespace bgfx
++{
++	extern VulkanHooks g_vulkanHooks; // bgfx.cpp: setVulkanHooks
++	extern bool g_windowNeverWaits;   // bgfx.cpp: setWindowNeverWaits
++}
++
+ namespace bgfx { namespace vk
+ {
+ 	static char s_viewName[BGFX_CONFIG_MAX_VIEWS][BGFX_CONFIG_MAX_VIEW_NAME];
+@@ -1360,11 +1366,19 @@ VK_IMPORT
+ 					BX_UNUSED(s_allocationCb);
+ 				}
+ 
+-				result = vkCreateInstance(
+-					  &ici
+-					, m_allocatorCb
+-					, &m_instance
+-					);
++				result = NULL != g_vulkanHooks.createInstance
++					? VkResult(g_vulkanHooks.createInstance(
++						  g_vulkanHooks.userData
++						, (void*)vkGetInstanceProcAddr
++						, &ici
++						, m_allocatorCb
++						, &m_instance
++						) )
++					: vkCreateInstance(
++						  &ici
++						, m_allocatorCb
++						, &m_instance
++						);
+ 
+ 				if (VK_SUCCESS != result)
+ 				{
+@@ -1874,12 +1888,21 @@ VK_IMPORT_INSTANCE
+ 				dci.ppEnabledExtensionNames = enabledExtension;
+ 				dci.pEnabledFeatures        = &m_deviceFeatures;
+ 
+-				result = vkCreateDevice(
+-					  m_physicalDevice
+-					, &dci
+-					, m_allocatorCb
+-					, &m_device
+-					);
++				result = NULL != g_vulkanHooks.createDevice
++					? VkResult(g_vulkanHooks.createDevice(
++						  g_vulkanHooks.userData
++						, (void*)vkGetInstanceProcAddr
++						, (void*)m_physicalDevice
++						, &dci
++						, m_allocatorCb
++						, &m_device
++						) )
++					: vkCreateDevice(
++						  m_physicalDevice
++						, &dci
++						, m_allocatorCb
++						, &m_device
++						);
+ 
+ 				if (VK_SUCCESS != result)
+ 				{
+@@ -2404,9 +2427,9 @@ VK_IMPORT_DEVICE
+ 		{
+ 		}
+ 
+-		uintptr_t getInternal(TextureHandle /*_handle*/) override
++		uintptr_t getInternal(TextureHandle _handle) override
+ 		{
+-			return 0;
++			return uintptr_t(m_textures[_handle.idx].m_textureImage.vk);
+ 		}
+ 
+ 		void destroyTexture(TextureHandle _handle) override
+@@ -7706,6 +7729,23 @@ VK_DESTROY
+ 			}
+ 		}
+ 
++		// Without vsync and without IMMEDIATE (Wayland, for one, rarely offers it), MAILBOX before FIFO: it
++		// never waits for the display either, where FIFO would hold every frame to the monitor's refresh.
++		// ProjectV: a window that mirrors a headset must never pace the headset's frames.
++		if (UINT32_MAX == idx
++		&&  !_vsync)
++		{
++			for (uint32_t jj = 0; jj < numPresentModes; ++jj)
++			{
++				if (VK_PRESENT_MODE_MAILBOX_KHR == presentModes[jj])
++				{
++					idx = 2;
++					BX_TRACE("No immediate present mode: using %s.", s_presentMode[idx].name);
++					break;
++				}
++			}
++		}
++
+ 		if (UINT32_MAX == idx)
+ 		{
+ 			idx = 0;
+@@ -7808,6 +7848,10 @@ VK_DESTROY
+ 			m_lastImageRenderedSemaphore = m_renderDoneSemaphore[m_currentSemaphore];
+ 			m_currentSemaphore = (m_currentSemaphore + 1) % kMaxBackBuffers;
+ 
++			// ProjectV: a window that mirrors a headset (setWindowNeverWaits), without vsync, never waits for the
++			// display to free an image: it skips a frame instead (acquire returns false: nothing is drawn to it or
++			// presented) rather than holding the headset's frame to the monitor. Any other window waits.
++			const bool wait = !!(m_resolution.reset & BGFX_RESET_VSYNC) || !g_windowNeverWaits;
+ 			VkResult result;
+ 			{
+ 				BGFX_PROFILER_SCOPE("vkAcquireNextImageKHR", kColorFrame);
+@@ -7815,7 +7859,7 @@ VK_DESTROY
+ 				result = vkAcquireNextImageKHR(
+ 					  device
+ 					, m_swapChain
+-					, UINT64_MAX
++					, wait ? UINT64_MAX : 0
+ 					, m_lastImageAcquiredSemaphore
+ 					, VK_NULL_HANDLE
+ 					, &m_backBufferColorIdx
+@@ -7838,6 +7882,10 @@ VK_DESTROY
+ 				m_needToRecreateSwapchain = true;
+ 				return false;
+ 
++			case VK_NOT_READY:
++			case VK_TIMEOUT:
++				return false;   // no image free yet (setWindowNeverWaits, no vsync): the window skips this frame
++
+ 			case VK_ERROR_OUT_OF_DATE_KHR:
+ 			case VK_SUBOPTIMAL_KHR:
+ 				m_needToRecreateSwapchain = true;
+@@ -9698,7 +9746,16 @@ VK_DESTROY
+ 		kick();
+ 	}
+ 
+-} /* namespace vk */ } // namespace bgfx
++} /* namespace vk */
++
++	uint32_t getNativeTextureLayout(TextureHandle _handle)
++	{
++		return NULL != vk::s_renderVK
++			? uint32_t(vk::s_renderVK->m_textures[_handle.idx].m_currentImageLayout)
++			: 0
++			;
++	}
++} // namespace bgfx
+ 
+ #else
+ 
+@@ -9713,6 +9770,12 @@ namespace bgfx { namespace vk
+ 	void rendererDestroy()
+ 	{
+ 	}
+-} /* namespace vk */ } // namespace bgfx
++} /* namespace vk */
++
++	uint32_t getNativeTextureLayout(TextureHandle /*_handle*/)
++	{
++		return 0;
++	}
++} // namespace bgfx
+ 
+ #endif // BGFX_CONFIG_RENDERER_VULKAN

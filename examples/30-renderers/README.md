@@ -43,6 +43,7 @@ keeps its history ([plan](../../docs/plans/gallery-ui.md)).
 | [pt-reference](renderers/pt-reference/) | two-bounce path trace through the materials | accumulate; hard reset on camera or sun move | The ground truth: exact, slow, converges while parked. What the others are measured against. Panel: bounces (1-6), restart, frames accumulated. |
 | [fast](renderers/fast/) | none — direct + screen-space AO | deterministic; TAA for AA only | Cheapest: half-resolution trace rebuilt to the window by face identity, then TAA. Panel: AO radius, intensity and power, its blur, TAA, the reconstruction. |
 | [film](renderers/film/) | a soft sun; the sky, its occlusion traced, one ground bounce | one sky ray every other frame, accumulated on the surface and filtered; TAA | A finished look over correctness: restir-pt's frame without the paths, then a film's look (F2). Panel: the view, the sun's softness, the sky's tracing, reach and bounce, the contact AO, the post. |
+| film-fast (film's folder, `film::makeLean`) | a soft sun; the sky from filtered SH probes; lamps flood-filled through the walls once at load | 12 probe rays a frame, a short history, a 5x5 same-surface filter; the lamps noise-free by construction; TAA | film's look at a fraction of its cost: what the headset draws (examples/73-vr, docs/plans/xr.md L1-L2). The lamps are fixed at load. |
 
 The gallery used to carry more: `reconstruction` (half-resolution tracing rebuilt from voxel face
 identity; restir-pt's reconstruction is its descendant) and the demos' `voxel` renderer, removed from

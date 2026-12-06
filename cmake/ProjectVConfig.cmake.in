@@ -16,6 +16,12 @@ find_dependency(glfw3 CONFIG)
 # link it.
 find_dependency(Jolt CONFIG)
 find_dependency(unofficial-enet CONFIG)   # net::makeEnetTransport (linked privately; needed to link)
+# The xr module, when it was built in (PROJV_XR): its OpenXR loader and Vulkan, linked privately, needed to link.
+set(PROJV_XR_BUILT @PROJV_XR@)
+if(PROJV_XR_BUILT)
+    find_dependency(Vulkan)
+    find_dependency(OpenXR CONFIG)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/ProjectVTargets.cmake")
 

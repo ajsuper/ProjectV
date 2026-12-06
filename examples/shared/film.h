@@ -16,6 +16,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "core/log.h"
@@ -29,6 +30,7 @@
 #include "graphics/render_instance.h"
 #include "voxel_renderer.h"
 #include "film_emitters.h"
+#include "film_flood.h"
 
 namespace film {
     using projv::core::vec2;
@@ -151,6 +153,8 @@ namespace film {
         int   restirNeighbours = RESTIR_NEIGHBOURS;   // its spatial reuse; 0: none
         float restirRadius = RESTIR_RADIUS;
         bool  probes = true;                  // the far sky occlusion (D11); off: open past the near reach
+        int   probeRays = 0;                  // a probe's rays a frame; 0: sky_probes.frag's own (4)
+        float probeHistory = PROBE_HISTORY;   // frames a probe's visibility is averaged over
         float farReach = FAR_REACH_VOXELS;
         bool  specular = true;                // screen-space specular (D12); off: the sky as a rough reflection
         float specularBlur = SPECULAR_BLUR;   // how far a glossy reflection is spread (reflect_spatial): 1 the lobe's own
@@ -203,7 +207,287 @@ namespace film {
         int   count = 0;
         vec2  window{1.0f};
         float seconds = 0.0f;
+        // A headset eye (xr/): the whole camera -- its roll and off-centre frustum -- in place of position and
+        // direction. The window is then the eye's image.
+        const projv::CameraView* view = nullptr;
+        // Its G-buffer's size as a fraction of the window: RENDER_SCALE, as resources.json declares it, unless
+        // the program shrank its lighting below that (graphics::scaleReducedTargets: RENDER_SCALE times the factor).
+        float renderScale = RENDER_SCALE;
     };
+
+    // What upload keeps between frames, per renderer: a program drawing two (a headset's eyes) keeps two
+    // histories, not one shared and stepped twice a frame.
+    struct History {
+        float clock = 0.0f;
+        float driftX = 0.0f, driftZ = 0.0f;   // the water's drift (Settings::waterFlowX, Z), summed
+        bool  sunKnown = false;
+        vec3  lastSun{0.0f, 1.0f, 0.0f};
+        bool  emittersMoving = false;
+        uint64_t lastPoses = 0;
+        int   movingFrames = 0;
+        uint64_t emittersUploaded = 0;   // the emitter list's version this renderer's texture holds; 0 none
+    };
+
+    // ---- Stereo reprojection (headsets; docs/plans/xr.md, S1) -------------------------------------------------
+    //
+    // stereo.frag between reconstruct and resolve: each eye's TAA takes the other eye's resolved image,
+    // reprojected through the surface, as a second sample. addStereoPass puts the pass into a specification before
+    // it is constructed (the gallery's film never has it); linkStereo, every frame before an eye is drawn, points it
+    // at the other eye's renderer.
+
+    constexpr uint32_t STEREO_SHADER = 900;          // ids past resources.json's
+    constexpr int      STEREO_FRAMEBUFFER = 900;
+    constexpr uint32_t STEREO_COLOUR = 900;          // the pass's output, resolve's input
+    constexpr uint32_t STEREO_OTHER_RESOLVED = 901;  // placeholders linkStereo aliases the other eye's textures into
+    constexpr uint32_t STEREO_OTHER_POSITION = 902;
+    constexpr uint32_t RECONSTRUCTED = 70, RESOLVED = 71, GBUFFER_POSITION = 1, GBUFFER_DIRECT = 4;   // resources.json
+    constexpr int      RECONSTRUCT_FRAMEBUFFER = 13;
+    constexpr uint32_t RESOLVE_SHADER = 14;
+    constexpr float    STEREO_WEIGHT = 0.5;          // the most of the other eye taken
+    constexpr float    STEREO_SETTLED_FRAMES = 4.0f; // a history this long is trusted fully
+
+    // Adds the stereo pass to film's specification (as loadRendererSpecification read it from renderers/film).
+    // False (logged) when the specification is not film's, or stereo.bin is not beside the binary.
+    inline bool addStereoPass(projv::RendererSpecification& spec) {
+        auto& passes = spec.dependencyGraph.renderPasses;
+        auto resolve = std::find_if(passes.begin(), passes.end(), [](const projv::RenderPass& p) { return p.shaderID == RESOLVE_SHADER; });
+        if (resolve == passes.end()) {
+            projv::core::error("film: no resolve pass to put the stereo pass before");
+            return false;
+        }
+        projv::Shader shader;
+        shader.shaderID = STEREO_SHADER;
+        shader.filePath = "./renderers/film/shaders/stereo.bin";
+        shader.shaderFileContents = projv::graphics::readFile(shader.filePath);
+        if (shader.shaderFileContents.empty()) {
+            projv::core::error("film: {} is missing", shader.filePath);
+            return false;
+        }
+        spec.resources.shaders.push_back(std::move(shader));
+
+        projv::Texture colour{};
+        colour.textureID = STEREO_COLOUR;
+        colour.name = "stereoColour";
+        colour.format = bgfx::TextureFormat::RGBA16F;
+        colour.sizeMode = projv::TextureSizeMode::Relative;
+        colour.scale = 1.0f;
+        colour.origin = projv::CreateNew;
+        spec.resources.textures.push_back(colour);
+        for (auto [id, name] : {std::pair{STEREO_OTHER_RESOLVED, "otherResolved"}, std::pair{STEREO_OTHER_POSITION, "otherPos"}}) {
+            projv::Texture placeholder{};
+            placeholder.textureID = id;
+            placeholder.name = name;
+            placeholder.format = bgfx::TextureFormat::RGBA32F;
+            placeholder.resolutionX = placeholder.resolutionY = 1;
+            placeholder.sizeMode = projv::TextureSizeMode::Fixed;
+            placeholder.origin = projv::CreateNew;
+            spec.resources.textures.push_back(placeholder);
+        }
+        spec.resources.FrameBuffers.push_back(projv::FrameBuffer{STEREO_FRAMEBUFFER, {STEREO_COLOUR}, false});
+        for (const char* name : {"filmStereo", "filmOtherPos", "filmOtherDir", "filmOtherUp", "filmOtherFrustum"})
+            spec.resources.uniforms.push_back(projv::Uniform{0, projv::UniformType::Vec4, name});
+
+        // Resolve reads the stereo pass's colour where it read the reconstruction's (the same one texture).
+        for (uint32_t& input : resolve->frameBufferInputIDs)
+            if (int(input) == RECONSTRUCT_FRAMEBUFFER) input = uint32_t(STEREO_FRAMEBUFFER);
+        projv::RenderPass stereo{STEREO_SHADER, {},
+                                 {RECONSTRUCTED, GBUFFER_POSITION, STEREO_OTHER_RESOLVED, STEREO_OTHER_POSITION, GBUFFER_DIRECT},
+                                 STEREO_FRAMEBUFFER, 0, 0};
+        passes.insert(resolve, stereo);
+        return true;
+    }
+
+    // The handle a pass reading `texture` would sample now: the copy last written, for a ping-pong one (the
+    // driver's own rule, perform_renderer.cpp).
+    inline bgfx::TextureHandle latestTexture(const projv::ConstructedRenderer& renderer, uint32_t texture) {
+        const auto& textures = renderer.resources.textures;
+        if (!textures.pingPongFlags.at(texture)) return textures.textureHandles.at(texture);
+        const int framebuffer = textures.textureIDToFrameBufferID.at(texture);
+        return renderer.resources.framebuffers.primaryWasLastRenderedToo.at(framebuffer) ? textures.textureHandles.at(texture)
+                                                                                         : textures.textureHandlesAlternate.at(texture);
+    }
+
+    // Before `self` draws: its stereo pass reads `other`'s latest resolved image and G-buffer, through the camera
+    // `other` drew them from (its drawnCamera: this frame's for the eye drawn first, last frame's for the second).
+    // Off until `other` has drawn once.
+    inline void linkStereo(const std::shared_ptr<projv::ConstructedRenderer>& self,
+                           const std::shared_ptr<projv::ConstructedRenderer>& other, bool on = true,
+                           float weight = STEREO_WEIGHT) {
+        auto set = [&](const char* name, vec4 value) { projv::graphics::setUniformToValue(self, name, value); };
+        auto& textures = self->resources.textures;
+        on = on && other->hasDrawnCamera && textures.textureHandles.count(STEREO_OTHER_RESOLVED);
+        if (on) {
+            textures.textureHandles[STEREO_OTHER_RESOLVED] = latestTexture(*other, RESOLVED);
+            textures.textureHandles[STEREO_OTHER_POSITION] = latestTexture(*other, GBUFFER_POSITION);
+        }
+        const projv::CameraView& camera = other->drawnCamera;
+        set("filmStereo", vec4{on ? 1.0f : 0.0f, weight, STEREO_SETTLED_FRAMES, camera.foveation});
+        set("filmOtherPos", vec4{camera.position, 0.0f});
+        set("filmOtherDir", vec4{camera.forward, 0.0f});
+        set("filmOtherUp", vec4{camera.up, 0.0f});
+        set("filmOtherFrustum", camera.frustum);
+    }
+
+    // ---- Lean light (headsets; docs/plans/xr.md, L1) ---------------------------------------------------------
+    //
+    // The sky from the sky probes alone (composite_lean.frag), the sun through the soft shadow, the contact AO: no
+    // ReSTIR GI chain (gi_*, di_sample, sky_accumulate, sky_filter*), no screen-space reflection (reflect*). The
+    // passes are taken out of the graph, not switched off, so they cost nothing and hold no views. Emissive voxels
+    // still glow, but light nothing. With leanSettings: the probes' rays start at the surface. The world-space probe
+    // grid (Settings::probeGrid) goes too: composite_lean does not read it, so a lean renderer ignores probeGrid.on.
+
+    constexpr uint32_t LEAN_COMPOSITE_SHADER = 901;
+    constexpr uint32_t PROBE_FILTER_SHADER = 902;
+    constexpr uint32_t PROBE_SH_FILTERED = 903;      // probe_filter's output, composite_lean's sky
+    constexpr int      PROBE_FILTER_FRAMEBUFFER = 903;
+    // The flood light's atlas (FLOOD_LIGHT, its size): film_flood.h.
+
+    inline bool makeLean(projv::RendererSpecification& spec) {
+        auto shaderNamed = [&](const char* name) -> int64_t {
+            for (const projv::Shader& shader : spec.resources.shaders)
+                if (std::filesystem::path(shader.filePath).stem() == name) return shader.shaderID;
+            return -1;
+        };
+        auto textureNamed = [&](const char* name) -> int64_t {
+            for (const projv::Texture& texture : spec.resources.textures)
+                if (texture.name == name) return texture.textureID;
+            return -1;
+        };
+        const int64_t composite = shaderNamed("composite");
+        const int64_t skyProbes = shaderNamed("sky_probes");
+        const int64_t probeSH = textureNamed("probeSH"), probePos = textureNamed("probePos");
+        const int64_t gPos = textureNamed("gPos"), gNormal = textureNamed("gNormal"), gAlbedo = textureNamed("gAlbedo"),
+                      gDirect = textureNamed("gDirect");
+        if (composite < 0 || skyProbes < 0 || probeSH < 0 || probePos < 0 || gPos < 0 || gNormal < 0 || gAlbedo < 0 || gDirect < 0) {
+            projv::core::error("film: not film's specification; it cannot be made lean");
+            return false;
+        }
+        projv::Shader shader;
+        shader.shaderID = LEAN_COMPOSITE_SHADER;
+        shader.filePath = "./renderers/film/shaders/composite_lean.bin";
+        shader.shaderFileContents = projv::graphics::readFile(shader.filePath);
+        if (shader.shaderFileContents.empty()) {
+            projv::core::error("film: {} is missing", shader.filePath);
+            return false;
+        }
+        spec.resources.shaders.push_back(std::move(shader));
+
+        // The probes, filtered over their neighbours on the same surface (probe_filter.frag), at their own size.
+        projv::Shader filter;
+        filter.shaderID = PROBE_FILTER_SHADER;
+        filter.filePath = "./renderers/film/shaders/probe_filter.bin";
+        filter.shaderFileContents = projv::graphics::readFile(filter.filePath);
+        if (filter.shaderFileContents.empty()) {
+            projv::core::error("film: {} is missing", filter.filePath);
+            return false;
+        }
+        spec.resources.shaders.push_back(std::move(filter));
+        for (const projv::Texture& texture : spec.resources.textures)
+            if (int64_t(texture.textureID) == probeSH) {
+                projv::Texture filtered = texture;
+                filtered.textureID = PROBE_SH_FILTERED;
+                filtered.name = "probeSHFiltered";
+                filtered.pingPongFlag = false;
+                spec.resources.textures.push_back(filtered);
+                break;
+            }
+        spec.resources.FrameBuffers.push_back(projv::FrameBuffer{PROBE_FILTER_FRAMEBUFFER, {PROBE_SH_FILTERED}, false});
+        projv::Texture flood{};
+        flood.textureID = FLOOD_LIGHT;
+        flood.name = "floodLight";
+        flood.format = bgfx::TextureFormat::RGBA16F;
+        flood.resolutionX = FLOOD_ATLAS_WIDTH;
+        flood.resolutionY = FLOOD_ATLAS_HEIGHT;
+        flood.sizeMode = projv::TextureSizeMode::Fixed;
+        flood.origin = projv::CreateNew;
+        spec.resources.textures.push_back(flood);
+        projv::Texture closeLamps = flood;
+        closeLamps.textureID = FLOOD_CLOSE;
+        closeLamps.name = "floodClose";
+        closeLamps.format = bgfx::TextureFormat::RGBA16;
+        spec.resources.textures.push_back(closeLamps);
+        projv::Texture lampData = flood;
+        lampData.textureID = FLOOD_LAMPS;
+        lampData.name = "floodLamps";
+        lampData.format = bgfx::TextureFormat::RGBA32F;
+        lampData.resolutionX = FLOOD_LAMPS_WIDTH;
+        lampData.resolutionY = FLOOD_LAMPS_HEIGHT;
+        spec.resources.textures.push_back(lampData);
+        spec.resources.uniforms.push_back(projv::Uniform{0, projv::UniformType::Vec4, "filmFlood"});
+
+        std::vector<int64_t> dropped;
+        for (const char* name : {"gi_candidate", "gi_sample", "di_sample", "gi_spatial", "gi_upsample", "sky_accumulate",
+                                 "sky_filter1", "sky_filter2", "sky_filter3", "sky_filter4", "reflect", "reflect_trace",
+                                 "reflect_spatial", "probe_update", "probe_gather"})
+            dropped.push_back(shaderNamed(name));
+        auto& passes = spec.dependencyGraph.renderPasses;
+        passes.erase(std::remove_if(passes.begin(), passes.end(), [&](const projv::RenderPass& p) {
+                         return std::find(dropped.begin(), dropped.end(), int64_t(p.shaderID)) != dropped.end();
+                     }), passes.end());
+        for (projv::RenderPass& pass : passes)
+            if (int64_t(pass.shaderID) == composite) {
+                pass.shaderID = LEAN_COMPOSITE_SHADER;
+                pass.frameBufferInputIDs.clear();
+                pass.textureResourceIDs = {PROBE_SH_FILTERED, uint32_t(probePos), uint32_t(gPos), uint32_t(gNormal),
+                                           uint32_t(gAlbedo), uint32_t(gDirect), FLOOD_LIGHT, FLOOD_CLOSE, FLOOD_LAMPS};
+            }
+        auto probes = std::find_if(passes.begin(), passes.end(), [&](const projv::RenderPass& p) { return int64_t(p.shaderID) == skyProbes; });
+        passes.insert(probes + 1, projv::RenderPass{PROBE_FILTER_SHADER, {}, {uint32_t(probeSH), uint32_t(probePos)},
+                                                    PROBE_FILTER_FRAMEBUFFER, 0, 0});
+        return true;
+    }
+
+    // The settings lean mode needs: the probes trace from the surface (the near rays they took over are gone), with
+    // three times the rays and a quarter of the history -- a headset's view is never still, and smooth beats faithful.
+    inline void leanSettings(Settings& s) {
+        s.skyReach = 0.0f;
+        s.probeRays = 12;
+        s.probeHistory = 8.0f;
+        s.probes = true;
+        s.skyTraced = true;
+    }
+
+    inline void logFloodLight(const FloodLight& flood) {
+        projv::core::info("Flood light: {} lights ({} lit close up, {} cells), cells of {:.1f} units; walls {:.0f} ms, flood {:.0f} ms",
+                          flood.lights, flood.lamps, flood.merged, flood.cell, flood.wallsMs, flood.floodMs);
+    }
+
+    // Puts the flood light in a lean renderer's texture and tells composite_lean where its grid is.
+    inline void uploadFloodLight(const std::shared_ptr<projv::ConstructedRenderer>& renderer, const FloodLight& flood) {
+        vec4 placement{flood.origin, flood.cell};
+        projv::graphics::setUniformToValue(renderer, "filmFlood", placement);
+        if (flood.cell <= 0.0f) return;
+        auto put = [&](uint32_t id, uint16_t width, uint16_t height, const void* data, uint32_t bytes) {
+            auto handle = renderer->resources.textures.textureHandles.find(id);
+            if (handle == renderer->resources.textures.textureHandles.end() || !bgfx::isValid(handle->second)) return;
+            bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, width, height, bgfx::copy(data, bytes));
+        };
+        put(FLOOD_LIGHT, FLOOD_ATLAS_WIDTH, FLOOD_ATLAS_HEIGHT, flood.texels.data(), uint32_t(flood.texels.size() * sizeof(uint16_t)));
+        put(FLOOD_CLOSE, FLOOD_ATLAS_WIDTH, FLOOD_ATLAS_HEIGHT, flood.closeTexels.data(), uint32_t(flood.closeTexels.size() * sizeof(uint16_t)));
+        put(FLOOD_LAMPS, FLOOD_LAMPS_WIDTH, FLOOD_LAMPS_HEIGHT, flood.lampTexels.data(), uint32_t(flood.lampTexels.size() * sizeof(float)));
+    }
+
+    // One exposure for two renderers drawing the same moment (a headset's eyes): `to` stops metering and adapting
+    // (its meter and exposure passes off) and its passes read `from`'s exposure texture (texture 81: x the
+    // exposure, y the focus). Each eye metering its own image -- centre-weighted, and an eye's image is not
+    // centred on where the head looks -- settles at its own exposure, and the bloom follows it: one eye brighter
+    // than the other. `from`'s exposure is ping-pong, so `to` may read it a frame old; it moves too slowly to show.
+    inline bool shareExposure(const std::shared_ptr<projv::ConstructedRenderer>& from,
+                              const std::shared_ptr<projv::ConstructedRenderer>& to) {
+        constexpr uint32_t EXPOSURE = 81;   // resources.json
+        auto& source = from->resources.textures;
+        auto& target = to->resources.textures;
+        if (!source.textureHandles.count(EXPOSURE) || !target.textureHandles.count(EXPOSURE)) {
+            projv::core::error("film: no exposure texture ({}) to share", EXPOSURE);
+            return false;
+        }
+        target.textureHandles[EXPOSURE] = source.textureHandles[EXPOSURE];
+        if (source.textureHandlesAlternate.count(EXPOSURE) && target.textureHandlesAlternate.count(EXPOSURE))
+            target.textureHandlesAlternate[EXPOSURE] = source.textureHandlesAlternate[EXPOSURE];
+        projv::graphics::setPassEnabled(*to, "meter", false);
+        projv::graphics::setPassEnabled(*to, "exposure", false);
+        return true;
+    }
 
     // Loads it as renderer `slot` and makes it the active one; false (logged) when it is not staged beside
     // the binary. Run from the binary's directory: its folders are named relative to it.
@@ -334,7 +618,8 @@ namespace film {
         // The sky: its reach in world units, its history, the bounce, the tracing.
         vec4 sky{s.skyReach * finest, s.skyHistory, s.groundBounce, s.skyTraced ? 1.0f : 0.0f};
         setUniformToValue(renderer, "filmSky", sky);
-        set("filmProbes", vec4{s.probes && s.skyTraced ? 1.0f : 0.0f, std::max(s.farReach, s.skyReach) * finest, PROBE_HISTORY, 0.0f});
+        set("filmProbes", vec4{s.probes && s.skyTraced ? 1.0f : 0.0f, std::max(s.farReach, s.skyReach) * finest, s.probeHistory,
+                               float(std::max(s.probeRays, 0))});
         set("filmRestir", vec4{s.restirTemporal ? 1.0f : 0.0f, float(std::clamp(s.restirNeighbours, 0, 8)), RESTIR_M_CAP, s.restirRadius});
         // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; the
         // leaves' glow (D14).
@@ -358,26 +643,31 @@ namespace film {
         const float airAtCamera = airDensity * std::exp(-std::max(frame.position.y - scene.ground, 0.0f) / airHeight);
         vec4 shaftsAir{AIR_SHAFT_STRENGTH, airAtCamera, fogLength, 0.0f};
         setUniformToValue(renderer, "filmShaftsAir", shaftsAir);
-        static float clock = 0.0f;
-        clock = std::fmod(clock + frame.seconds, 3600.0f);
+        static std::unordered_map<const projv::ConstructedRenderer*, History> histories;
+        History& history = histories[renderer.get()];
+        history.clock = std::fmod(history.clock + frame.seconds, 3600.0f);
         // The current's drift, summed here so a change of speed moves the waves on from where they are.
-        static float driftX = 0.0f, driftZ = 0.0f;
-        driftX = std::fmod(driftX + s.waterFlowX * frame.seconds, 1.0e4f);
-        driftZ = std::fmod(driftZ + s.waterFlowZ * frame.seconds, 1.0e4f);
-        vec4 normals{s.normalBlur, clock, driftX, driftZ};
+        history.driftX = std::fmod(history.driftX + s.waterFlowX * frame.seconds, 1.0e4f);
+        history.driftZ = std::fmod(history.driftZ + s.waterFlowZ * frame.seconds, 1.0e4f);
+        vec4 normals{s.normalBlur, history.clock, history.driftX, history.driftZ};
         setUniformToValue(renderer, "filmNormals", normals);
 
         projv::CameraView camera;
-        camera.position = frame.position;
-        camera.forward = frame.direction;
+        if (frame.view) {
+            camera = *frame.view;
+        } else {
+            camera.position = frame.position;
+            camera.forward = frame.direction;
+        }
         projv::graphics::setCamera(*renderer, camera);
         vec4 sunDir{frame.sunDirection, overcast};
-        static vec3 lastSun = frame.sunDirection;
-        const float sunStep = std::acos(std::clamp(dot(lastSun, frame.sunDirection), -1.0f, 1.0f)) * 180.0f / 3.14159265f;
-        lastSun = frame.sunDirection;
+        if (!history.sunKnown) history.lastSun = frame.sunDirection;
+        history.sunKnown = true;
+        const float sunStep = std::acos(std::clamp(dot(history.lastSun, frame.sunDirection), -1.0f, 1.0f)) * 180.0f / 3.14159265f;
+        history.lastSun = frame.sunDirection;
         const bool sunJumped = frame.sunMoved && sunStep > SUN_JUMP_DEGREES;
         // w: emitters moving -- found below, after the emitter list's update, so it is last frame's finding.
-        static bool emittersMoving = false;
+        const bool emittersMoving = history.emittersMoving;
         vec4 frameCount{float(frame.count), frame.moved ? 1.0f : 0.0f, sunJumped ? 2.0f : frame.sunMoved ? 1.0f : 0.0f,
                         emittersMoving ? 1.0f : 0.0f};
         setUniformToValue(renderer, "sunDir", sunDir);
@@ -398,8 +688,11 @@ namespace film {
         set("jitterParams", vec4{halton(phase, 2) - 0.5f, halton(phase, 3) - 0.5f, 0.0f, 0.0f});
         set("renderParams", vec4{0.0f, 0.0f, 0.0f, 0.0f});
 
-        const float renderHeight = std::max(frame.window.y * RENDER_SCALE, 1.0f);
-        const float pixelWidth = 2.0f * std::tan(camera.verticalFovDegrees * 0.5f * 3.14159265f / 180.0f) / renderHeight;
+        const float renderHeight = std::max(frame.window.y * frame.renderScale, 1.0f);
+        // A pixel's angular size: an eye's off-centre frustum's height, or the centred field of view's.
+        const bool frustum = camera.frustum.z > camera.frustum.w && camera.frustum.y > camera.frustum.x;
+        const float pixelWidth = (frustum ? camera.frustum.z - camera.frustum.w
+                                          : 2.0f * std::tan(camera.verticalFovDegrees * 0.5f * 3.14159265f / 180.0f)) / renderHeight;
         // The image's history (the resolve): none after a jump, short while the sun or the camera moves, 64 still.
         const float imageHistory = !finalRender || sunJumped ? 1.0f : frame.sunMoved ? 3.0f : frame.moved ? 24.0f
                                  : emittersMoving ? 24.0f : 64.0f;
@@ -414,15 +707,16 @@ namespace film {
                              GRAIN_PIXELS, post.on && post.lens ? s.aberration : 0.0f});
         set("filmPrint", vec4{s.contrast, s.splitTone, halation ? s.halation : 0.0f, post.on && post.lens ? s.distortion : 0.0f});
         if (world) voxel_renderer::uploadPoses(*world, renderer, 99);
-        // The emitter list (D13): rebuilt when the scene's voxels, chunks or palettes change, and uploaded then
-        // or when this renderer is new (its texture is too).
+        // The emitter list (D13): one for the scene, rebuilt when its voxels, chunks or palettes change; each
+        // renderer's texture uploaded when it holds an older version (or none: a new renderer).
         static Emitters emitters;
-        static const projv::ConstructedRenderer* uploadedTo = nullptr;
+        static uint64_t emittersVersion = 1;
         bool rebuilt = false;
         if (world)
             if (const projv::Scene* scene = world->ctx().find<projv::Scene>(); scene && !probesOn)   // the probes find emitters by their rays
                 rebuilt = updateEmitters(*scene, emitters, s.emitterBrick);
-        if ((rebuilt || uploadedTo != renderer.get()) && emitters.count > 0) {
+        if (rebuilt) emittersVersion++;
+        if (history.emittersUploaded != emittersVersion && emitters.count > 0) {
             auto handle = renderer->resources.textures.textureHandles.find(42);
             if (handle != renderer->resources.textures.textureHandles.end() && bgfx::isValid(handle->second)) {
                 // Only the rows the lights fill; the texture is EMITTER_TEXTURE_WIDTH x HEIGHT whatever the count.
@@ -432,7 +726,7 @@ namespace film {
                 sent.resize(size_t(rows) * EMITTER_TEXTURE_WIDTH * 4, 0.0f);
                 bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, uint16_t(EMITTER_TEXTURE_WIDTH), uint16_t(rows),
                                       bgfx::copy(sent.data(), uint32_t(sent.size() * sizeof(float))));
-                uploadedTo = renderer.get();
+                history.emittersUploaded = emittersVersion;
                 static uint32_t uploads = 0;
                 if ((uploads++ % 120) == 0)
                     projv::core::info("film: emitter upload {} rows ({} KB) queued in {:.2f} ms", rows, sent.size() * 4 / 1024,
@@ -442,8 +736,6 @@ namespace film {
         // Emitters moving (a chunk that carries lights moved since last frame, within the last 8 frames):
         // frameCount.w, for the image's resolve and the emitters' history (di_accumulate) to keep short, clamped
         // histories -- the light on still things changes.
-        static uint64_t lastPoses = 0;
-        static int movingFrames = 0;
         if (world)
             if (const projv::Scene* scene = world->ctx().find<projv::Scene>()) {
                 uint64_t poses = 1469598103934665603ull;
@@ -454,14 +746,14 @@ namespace film {
                                              header.rotation.x, header.rotation.y, header.rotation.z, header.rotation.w};
                     for (float v : values) { uint32_t bits; std::memcpy(&bits, &v, 4); poses = (poses ^ bits) * 1099511628211ull; }
                 }
-                movingFrames = poses != lastPoses && !rebuilt ? 8 : std::max(movingFrames - 1, 0);
-                lastPoses = poses;
+                history.movingFrames = poses != history.lastPoses && !rebuilt ? 8 : std::max(history.movingFrames - 1, 0);
+                history.lastPoses = poses;
             }
-        emittersMoving = movingFrames > 0;
+        history.emittersMoving = history.movingFrames > 0;
         // The sun's light on a white surface (pjv_sun_sky.sc's pjvSunColorClear: 8 at noon, none below the horizon).
         const float sunUp = std::clamp((frame.sunDirection.y + 0.05f) / 0.2f, 0.0f, 1.0f);
         const float sunOnWhite = 8.0f * sunUp * sunUp * (3.0f - 2.0f * sunUp) / 3.14159265f;
-        set("filmLights", vec4{s.emitters && uploadedTo == renderer.get() ? float(emitters.count) : 0.0f, emitters.totalPower,
+        set("filmLights", vec4{s.emitters && history.emittersUploaded == emittersVersion ? float(emitters.count) : 0.0f, emitters.totalPower,
                                float(DI_CANDIDATES), DI_FLOOR * sunOnWhite});
     }
 }

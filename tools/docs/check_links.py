@@ -27,6 +27,7 @@ MODULE_PAGES = {
     "runtime": "docs/reference/runtime.md",
     "net": "docs/reference/net.md",
     "ui": "docs/reference/ui.md",
+    "xr": "docs/reference/xr.md",
 }
 
 
