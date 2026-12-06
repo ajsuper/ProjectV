@@ -132,13 +132,15 @@ projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
 
 ## Patched submodules
 
-Configure applies two patches from `cmake/patches/` to their submodules when they are not in place
-already (with `git apply`; a dependency found through `find_package` instead, as in `vcpkg`, has neither):
+Configure applies these patches from `cmake/patches/` to their submodules when they are not in place
+already (with `git apply`, the two bgfx ones in the table's order; a dependency found through `find_package`
+instead, as in `vcpkg`, has none):
 
 | Patch | Submodule | What |
 |---|---|---|
 | `jolt-applied-impulses.patch` | `external/JoltPhysics` | The solver's contact impulses, for breaking under load. Without it, breaking is on impact energy alone. |
 | `bgfx-frame-timer-opt-in.patch` | `external/bgfx` | Vulkan's whole-frame GPU timer runs only while bgfx's profiler is on (`BGFX_DEBUG_PROFILER`), as the per-view timers already do. The NVIDIA driver segfaults in that timer now and then ([known issue #25](../plans/known-latent-issues.md)). |
+| `bgfx-vulkan-hooks.patch` | `external/bgfx` | With `PROJV_XR` only: hooks through which the OpenXR runtime creates bgfx's `VkInstance` and `VkDevice`, and a texture's `VkImage` ([xr](../reference/xr.md)). Unset, the hooks change nothing, so a build without `PROJV_XR` that finds them applied (the submodule is shared between build folders) keeps them. |
 
 **GPU times are opt-in.** With the profiler off, `bgfx::Stats::gpuTimerFreq` is 0 and no timer query
 is recorded. Everything that reads GPU times turns the profiler on first: the dev layer while shown,
@@ -146,7 +148,7 @@ the `*_GPU` switches, `SANTA_FE_BENCH`, `ISLAND_BENCH`, `SANTA_FE_FRAMES`, the g
 happen while one of them runs. A program of your own: `bgfx::setDebug(BGFX_DEBUG_PROFILER)`, then read
 `bgfx::getStats()` a few frames later.
 
-Both patches show as changes in their submodule (`git status`); that is expected. To take one off,
+The patches show as changes in their submodule (`git status`); that is expected. To take one off,
 `git checkout .` in the submodule and delete the patch from `CMakeLists.txt`.
 
 ## Troubleshooting

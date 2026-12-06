@@ -58,6 +58,7 @@ Environment variables, for working without looking through the headset:
 | `PROJV_XR_CAPTURE=<dir>` | On `SIGUSR1`, the next frame's eyes to `xr_left.ppm` and `xr_right.ppm`; `PROJV_XR_CAPTURE_TEXTURES=<id,...>` adds those renderer textures |
 | `PROJV_XR_ALWAYS_RENDER=1` | Draw and submit even while the runtime says nobody is looking |
 
-Needs the submodule bgfx with its one patch (`cmake/patches/bgfx-vulkan-hooks.patch`, applied at configure time):
+Needs the submodule bgfx with its xr patch (`cmake/patches/bgfx-vulkan-hooks.patch`, applied at configure time after the
+frame-timer patch every build applies):
 hooks through which the runtime creates bgfx's `VkInstance` and `VkDevice`. The OpenXR loader is an installed
 `OpenXR` package or, failing that, the Khronos SDK fetched at a pinned tag.

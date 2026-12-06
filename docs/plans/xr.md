@@ -1,6 +1,6 @@
 # VR through OpenXR (xr/)
 
-Status: **in progress** (branch `xr`, 2026-11-30). Asked for: ProjectV in a Meta Quest 3, wired, through
+Status: **in progress** (on `main` since the 2026-12-06 merge; begun on branch `xr`, 2026-11-30). Asked for: ProjectV in a Meta Quest 3, wired, through
 WiVRn on Linux; film as the renderer; "playability is very important" -- clarity and frame time first,
 the lighting's extras (GI, the bounce) second.
 
@@ -8,12 +8,12 @@ the lighting's extras (GI, the bounce) second.
 
 | Piece | Where |
 |---|---|
-| bgfx patch: the runtime creates bgfx's `VkInstance`/`VkDevice`; a texture's `VkImage` and its tracked layout; without vsync, `MAILBOX` before `FIFO`, and (`setWindowNeverWaits`, the XR module only) a window image never waited for | `cmake/patches/bgfx-vulkan-hooks.patch`, applied when `PROJV_XR` |
+| bgfx patch: the runtime creates bgfx's `VkInstance`/`VkDevice`; a texture's `VkImage` and its tracked layout; without vsync, `MAILBOX` before `FIFO`, and (`setWindowNeverWaits`, the XR module only) a window image never waited for | `cmake/patches/bgfx-vulkan-hooks.patch`, applied when `PROJV_XR`, after main's `bgfx-frame-timer-opt-in.patch` (both touch `renderer_vk.cpp`, in hunks apart) |
 | A camera that rolls (`CameraView::up`) and an off-centre frustum (`CameraView::frustum`), on the CPU and in `pjv_camera.sc` (`pjvViewUV`, `pjvViewBasis`); zero keeps the old camera exactly | `camera_view.h`, `camera.cpp`, `pjv_camera.sc` |
 | The XR module: `prepareXr` before `RenderInstance::initialize`, `installXr` after; `Headset` (eyes, hands, rig) in `world.ctx()` | `include/xr/xr.h`, `src/xr/xr.cpp` |
 | An external frame output (a pass that writes the window writes an eye) and the GPU bgfx asks for | `RenderInstance::setFrameOutput`, `gpuVendorId` |
 | `graphics::scaleReducedTargets`: a renderer's below-output targets shrunk, its output kept | `manage_resources.h` |
-| Film in VR: eye cameras (`film::Frame::view`), per-renderer history, one exposure for both eyes (`film::shareExposure`), its G-buffer at a fraction of the eye (`film::Frame::renderScale`) | `examples/shared/film.h` |
+| Film in VR: eye cameras (`film::Frame::view`), per-renderer history, one exposure for both eyes (`film::shareExposure`), its G-buffer at a fraction of the eye (`film::Frame::renderScale`); film's world-space probe grid (`Settings::probeGrid`, from main) runs per eye, each eye's renderer its own atlas, and film-fast (`makeLean`) drops it | `examples/shared/film.h` |
 | The example: the diorama or a compose folder, film or basic, fly/turn/teleport | `examples/73-vr` |
 
 ## Decisions
