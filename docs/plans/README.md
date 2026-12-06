@@ -55,7 +55,7 @@ The editing system was delivered in phases. [edit-phases-changelog.md](edit-phas
 | [edit_p5.md](edit_p5.md) | built | Incremental GPU upload (`flushSceneUpdates`, `RangeAllocator`) |
 | [edit_p6.md](edit_p6.md) | built | Hierarchical component tree, identity, transform API |
 | [edit_p7.md](edit_p7.md) | not built | `EditingPolicy`, per-component drain, `SceneDiff`. None of these exist in the code |
-| [edit_p8.md](edit_p8.md) | partly built | Writing a Scene back to disk (`saveComposeToDisk`) is built; per-mutability write-back is not |
+| [edit_p8.md](edit_p8.md) | partly built; finishing proposed | Writing a Scene back to disk (`saveComposeToDisk`) is built. Per-entry mutability write-back dropped (the asset model's Copy/Link decide it); left: a save round-trip test, grid mutability, edits under a link never lost |
 | [edit_p9.md](edit_p9.md) | not built; the tree64 edits superseded by [voxel-storage-tiles.md](voxel-storage-tiles.md) | Direct tree64 edits, transactions, factory functions |
 | [edit_p10.md](edit_p10.md) | built | One material byte per voxel and per-component palettes, replacing `voxelTypeData` |
 
@@ -68,9 +68,9 @@ differ, the README is what the code does.
 |---|---|---|
 | [asset_model.md](asset_model.md) | built (stages 1–4) | One container all the way down: the open asset is the stack |
 | [assembly_system.md](assembly_system.md) | built; container half superseded by asset_model | Constructive solid modelling: the fold, ops, bake |
-| [scene_composition.md](scene_composition.md) | built (stages 1–3) | Booleans and snapping between finished `.data`s; stage 4 designed |
+| [scene_composition.md](scene_composition.md) | built (stages 1–3); stage 4 finishing proposed | Booleans and snapping between finished `.data`s; left: free placement saved, Group into asset, face snapping |
 | [brush_system.md](brush_system.md) | built (stages 1–3) | The Brush Lab: Lua brushes, material roles, the Custom tool |
-| [symmetry_system.md](symmetry_system.md) | built (stage 1) | Mirrored editing on a lattice; stages 2+ design only |
+| [symmetry_system.md](symmetry_system.md) | built (stage 1); finishing proposed | Mirrored editing on a lattice; left: the frame saved, Flip, part-level symmetry in the fold, radial on parts; cross-component routing deferred |
 
 ## Rendering
 

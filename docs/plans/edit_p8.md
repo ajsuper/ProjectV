@@ -1,5 +1,10 @@
 # Phase 8 — Persistence (writeComposeToDisk)
 
+**Status: partly built; finishing proposed (2026-12-06).** Writing a Scene to disk is built as
+`utils::saveComposeToDisk`; per-mutability write-back is not, and is redesigned rather than built as
+written below. See [Finishing (2026-12-06)](#finishing-2026-12-06). Everything above that section
+is the original design, kept as written.
+
 ## Goal
 
 Add the ability to write a runtime `Scene` back to disk as a compose folder
@@ -278,3 +283,92 @@ coverage.
 - Load → edit → save → reload produces a scene with the same chunk count,
   component count, component tree structure, and geometry content.
 - All P1-P7 assertions still pass.
+## Finishing (2026-12-06)
+
+What is built, what the original design no longer fits, and the proposed remainder.
+
+### Where the code is today
+
+| Plan item | Today |
+|---|---|
+| `writeComposeToDisk(scene, path, policy)` | Built as `utils::saveComposeToDisk(scene, root, folder)` ([`compose_io.h`](../../include/utils/compose_io.h)): a subtree or the whole scene, a subfolder per asset, one `.data` per chunk/grid, instanced chunks share one file, grids re-anchored, ids, palettes and attachments written. |
+| `EditingPolicy` (P7) | Never built. The policy is `Chunk::mutability` ([`scene.h`](../../include/data_structures/scene.h)), from the entry's `mutability`. |
+| Locked / Direct / Copy write-back | Not built. `mutability` is only part of the instancing key (`path#block#mutability#foldedSlot`) and is saved back as read. Nothing else reads it. The editor never sets it. |
+| `_forkN` file naming | Not needed: every save already writes each component's own current voxels into the target folder, which is what Copy meant. |
+| Linked data | Built one level up, by [asset_model.md](asset_model.md): `ComponentRecord::externalSource` makes an asset entry a reference, written as a relative `source` and not descended into. |
+| Round-trip test (P8.4) | `docs/examples/editing_p1` is gone. Unit tests cover parts of a round trip (ids: `test_local_ids.cpp`, attachments, tombstones, palette overflow); none checks voxels after an edit. |
+| P8.5 `flushSceneUpdates` hardening, `GPUData::hasGPU` | Overtaken: the paged voxel pool ([scene-optimization.md](scene-optimization.md)) replaced the P5 upload path. |
+
+### What still makes sense, and what does not
+
+The plan's core idea — a per-`data`-entry policy deciding where a save writes — is **dropped**. It was
+written before the asset model, and the asset model answered the same question at the right
+granularity: **Copy** (the folder owns its geometry) and **Link** (a reference to a folder edited
+elsewhere) per asset. Building `Locked = skip` now would also break every saved scene: `locked` is the
+default, so every editor-written entry is `locked`, and every one of them is edited and saved today.
+
+Two real gaps survive from the plan's intent:
+
+- **An edit under a linked asset is lost on save, silently.** Sculpt inside a Link and save: the
+  reference is written, the contents are not descended into, the edit is gone. The editor's tooltip
+  says "the contents are edited at their source", but nothing stops an edit or warns at save. This is
+  what `Direct` was for, at the granularity users actually link at.
+- **A grid's `mutability` is dropped on save.** `saveComposeToDisk` reads it off `Chunk::mutability`
+  for `ComponentKind::Chunk` only; a `direct` grid comes back `locked`.
+
+### Milestones
+
+**F1 — Save round trip, tested (S).** A new `tests/unit/test_compose_save.cpp`: load a small compose
+folder, edit a chunk and a grid (an edit that grows the grid below its origin cell, to cover the
+re-anchoring), `saveComposeToDisk`, reload, and compare component tree, names, `localId`s,
+transforms, palettes, `mutability` and voxels (read through `utils::blobTiles`, voxel by voxel in
+world space). Fix the grid case in `saveComposeToDisk` (`src/utils/compose_io.cpp`): a Grid entry
+takes its mutability from its cells' chunks (all share the entry's). No demo change.
+
+**F2 — Edits under a link are written back or refused, never lost (M).**
+
+- Engine: `utils::editedUnderLinks(scene, root)` ([`compose_io.h`](../../include/utils/compose_io.h))
+  lists linked asset nodes with an edited component beneath them. "Edited" is the test
+  [world-loading.md](world-loading.md) already uses — the blob's `contentStamp` differs from the one
+  it was read with — so the eager loader records the read stamp per chunk as `SceneBlocks` does
+  (`Chunk::loadedContentStamp`, runtime only), and `utils::SceneBlocks` reuses it instead of its own
+  `readStamp`.
+- Engine: `saveComposeToDisk(scene, root, folder, SaveOptions)` with
+  `SaveOptions::writeLinkedSources`. On: each edited link's subtree is saved into its `sourcePath`
+  with the same function (the `Direct` meaning, per asset). Off (default): the reference is written
+  as today and a warning names each edited link. The three-argument form stays.
+- Editor (`examples/60-scene-editor/main.cpp`, `saveDocumentTo`): before writing, ask
+  `editedUnderLinks`; if any, a modal — **Write to source** / **Make it a copy** (clear
+  `externalSource`, so the edit stays in this document) / **Cancel**. The Assets panel row of an
+  edited link carries a marker.
+- Tests: a unit test (edit under a link, save off: source untouched and warned; save on: source
+  changed, document still a reference) and an `ASSEMBLYTEST` case for the modal's three answers,
+  asserted against the files as the copy-mode check is.
+- Docs: [concepts/editing.md](../concepts/editing.md#saving), the scene editor README's Link section.
+
+**F3 — `mutability` documented as what it is (S).** [compose-json.md](../reference/formats/compose-json.md#mutability),
+[concepts/editing.md](../concepts/editing.md#saving) and the glossary say `mutability` is the instancing
+key, and that write-back is decided per asset (Copy, Link, F2). The "Not implemented" notes go. The
+format keeps reading all three values (open question 1).
+
+### Dropped
+
+| Item | Why |
+|---|---|
+| `EditingPolicy`, `writeComposeToDisk` | P7 was never built; `saveComposeToDisk` and `Chunk::mutability` are the API. |
+| Per-entry Locked = skip / Direct = in place / Copy = `_forkN` | Superseded by the asset model's Copy/Link; `locked` is everyone's default, so skip would lose every edit. |
+| `rebuildDataFile` | Built as `dataFileFromComponent`, over tile tables. |
+| P8.4 in `editing_p1` | That driver is gone; F1 is the test. |
+| P8.5, `GPUData::hasGPU` | The upload path it hardened was replaced. |
+
+### Open questions
+
+1. **`direct` and `copy` in the format.** Keep them as instancing-key values only (no behaviour), or
+   deprecate them (still read, written as `locked`)? Proposal: keep, documented as inert.
+2. **F2's default.** Warn and write the reference (proposed), or refuse the save until the user
+   answers? The editor always asks; the question is what a program calling the engine gets.
+3. **Block-wise in-place save for streamed worlds.** The one place a per-`.data` `direct` still has a
+   use: `saveComposeToDisk` refuses a scene with unloaded blocks, so a world opened through
+   `SceneBlocks` cannot be saved without loading all of it (the island demo writes its own files
+   instead). Rewriting only the edited blocks of the source `.data` would be `direct` at data level.
+   Out of this plan's scope; worth a plan of its own if a game needs it?
