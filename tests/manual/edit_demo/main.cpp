@@ -41,6 +41,7 @@
 #include "graphics/manage_resources.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/type_mapping.h"
+#include "utils/blob_voxels.h"
 #include "utils/compose_io.h"
 #include "utils/editing.h"
 #include "utils/scene_query.h"
@@ -261,7 +262,7 @@ static projv::ChunkHandle buildPreviewSphere(projv::Scene& scene, projv::GPUData
 
     int32_t poolIdx = projv::internChunkGeometry(scene, chunk);
     if (poolIdx >= 0 && static_cast<size_t>(poolIdx) < scene.geometryPool.size()) {
-        scene.geometryPool[poolIdx].materialIDs = std::move(bakedMaterialIDs);
+        projv::utils::setBlobTreeMaterials(scene.geometryPool[poolIdx], std::move(bakedMaterialIDs));
         scene.geometryPool[poolIdx].brickMap = std::move(brickMap);
     }
     projv::ChunkHandle h = static_cast<projv::ChunkHandle>(scene.chunks.size());
@@ -322,8 +323,7 @@ static void rebuildPreviewSphere(projv::Scene& scene, projv::GPUData& gpuData,
     int32_t poolIdx = preview.geometryPoolIndex;
     if (poolIdx >= 0 && static_cast<size_t>(poolIdx) < scene.geometryPool.size()) {
         projv::GeometryBlob& blob = scene.geometryPool[poolIdx];
-        blob.geometry = std::move(temp.geometryData);
-        blob.materialIDs = std::move(bakedMaterialIDs);
+        projv::utils::setBlobTree(blob, std::move(temp.geometryData), std::move(bakedMaterialIDs));
         blob.brickMap = std::move(brickMap);
         blob.dirty = true;
     }

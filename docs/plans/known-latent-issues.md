@@ -97,8 +97,8 @@ then, "the example runs" is not evidence the example works: check the `Loaded N 
 
 ## 6. `editing_p1` fails 6 of its 86 self-checks
 
-**It does not currently compile** ([#16](#16-editing_p1-and-edit_demo-no-longer-compile)), so this is the
-last result it gave.
+It compiles again ([#16](#16-editing_p1-and-edit_demo-no-longer-compile), resolved), but has not been run since,
+so this is still the last result it gave.
 
 Against a scene that loads (`examples/10-scene-previewer/scenes/SmallVox`), the driver reports 80 `[OK]` and
 6 `CHECK FAILED`:
@@ -270,6 +270,10 @@ Both still read a `GeometryBlob`'s `materialIDs` and `geometry` vectors, which t
 replaced ([voxel-storage-tiles.md](voxel-storage-tiles.md)); `edit_demo` also uses them in its own
 code (`main.cpp:264`, `:325`). Nothing in the default build compiles them, so nothing noticed. Fix: read
 and write through `utils/blob_voxels.h` as the engine does. `exit_path` is unaffected.
+
+**Resolved.** Both read and write a blob's voxels through `utils/blob_voxels.h` (`blobTreeMaterials` for voxel
+counts, `blobEmpty`, `setBlobTreeMaterials`, `setBlobTree`) and build with `-DPROJV_BUILD_MANUAL_TESTS=ON`; neither
+has been run since. `editing_p1` is CPU only, so [#6](#6-editing_p1-fails-6-of-its-86-self-checks) can be checked again.
 
 ## 17. One hit in the physics example's first demo wakes every block, and the frame stalls
 

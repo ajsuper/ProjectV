@@ -10,6 +10,7 @@
 //
 // CPU-only. No GPU. The driver prints assertions; exits 0 on success, non-zero on failure.
 
+#include <iostream>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include "core/log.h"
 #include "data_structures/color.h"
 #include "data_structures/scene.h"
+#include "utils/blob_voxels.h"
 #include "utils/compose_io.h"
 #include "utils/editing.h"
 #include "utils/scene_query.h"
@@ -120,7 +122,7 @@ int main(int argc, char** argv) {
         uint32_t origRefCount = (origPoolIdx >= 0) ? scene.geometryPool[origPoolIdx].refCount : 0;
         size_t origBlobCount = scene.geometryPool.size();
         size_t origVoxelCount = (origPoolIdx >= 0)
-            ? scene.geometryPool[origPoolIdx].materialIDs.size()
+            ? projv::utils::blobTreeMaterials(scene.geometryPool[origPoolIdx]).size()
             : 0;
 
         // Queue three adds inside bounds + one out-of-bounds (must be skipped with warn).
@@ -172,10 +174,10 @@ int main(int argc, char** argv) {
                       "forked blob refCount == 1");
             }
             check(blob.dirty, "blob marked dirty after edit");
-            check(!blob.geometry.empty(), "blob has non-empty geometry");
+            check(!projv::utils::blobEmpty(blob), "blob has non-empty geometry");
 
             // Three adds were applied (the OOB op was skipped). Voxel count must have grown.
-            size_t newVoxelCount = blob.materialIDs.size();
+            size_t newVoxelCount = projv::utils::blobTreeMaterials(blob).size();
             check(newVoxelCount > origVoxelCount,
                   "voxel count grew after adds (orig -> new)");
         }
@@ -272,7 +274,7 @@ int main(int argc, char** argv) {
         int32_t blobIdx = projv::internChunkGeometry(testScene, chunk, std::move(brickMap));
         // Transfer baked materials to the blob.
         if (blobIdx >= 0 && static_cast<size_t>(blobIdx) < testScene.geometryPool.size()) {
-            testScene.geometryPool[blobIdx].materialIDs = std::move(bakedMaterialIDs);
+            projv::utils::setBlobTreeMaterials(testScene.geometryPool[blobIdx], std::move(bakedMaterialIDs));
         }
         check(blobIdx >= 0, "programmatic: internChunkGeometry succeeded");
         check(testScene.geometryPool[blobIdx].dirty,
@@ -300,7 +302,7 @@ int main(int argc, char** argv) {
         check(testScene.chunks.size() == 1, "programmatic: one chunk");
 
         uint32_t origVoxelCount =
-            testScene.geometryPool[0].materialIDs.size();
+            projv::utils::blobTreeMaterials(testScene.geometryPool[0]).size();
         check(origVoxelCount == 5, "programmatic: seed has 5 voxels");
 
         // Simulate prior GPU flush: clear dirty flags so only the fork is dirty.
@@ -338,10 +340,10 @@ int main(int argc, char** argv) {
         if (newPoolIdx >= 0 && static_cast<size_t>(newPoolIdx) < testScene.geometryPool.size()) {
             const projv::GeometryBlob& fork = testScene.geometryPool[newPoolIdx];
             check(fork.refCount == 1, "programmatic: fork refCount == 1");
-            check(!fork.geometry.empty(), "programmatic: fork has geometry");
+            check(!projv::utils::blobEmpty(fork), "programmatic: fork has geometry");
 
             uint32_t newVoxelCount =
-                static_cast<uint32_t>(fork.materialIDs.size());
+                static_cast<uint32_t>(projv::utils::blobTreeMaterials(fork).size());
             check(newVoxelCount == origVoxelCount + 3,
                   "programmatic: voxel count grew by 3");
         }
@@ -403,7 +405,7 @@ chunk.requestedLOD    = 0;
 
         int32_t blobIdx = projv::internChunkGeometry(testScene, chunk, std::move(brickMap));
         if (blobIdx >= 0 && static_cast<size_t>(blobIdx) < testScene.geometryPool.size()) {
-            testScene.geometryPool[blobIdx].materialIDs = std::move(bakedMaterialIDs);
+            projv::utils::setBlobTreeMaterials(testScene.geometryPool[blobIdx], std::move(bakedMaterialIDs));
         }
         check(blobIdx >= 0, "p3-convert: internChunkGeometry succeeded");
         testScene.chunks.push_back(std::move(chunk));
@@ -492,13 +494,13 @@ chunk.requestedLOD    = 0;
         // Cell 0 blob: 5 seed + 1 add (in-bounds) = 6 voxels.
         int32_t newPool0 = testScene.chunks[0].geometryPoolIndex;
         if (newPool0 >= 0 && static_cast<size_t>(newPool0) < testScene.geometryPool.size()) {
-            size_t vc = testScene.geometryPool[newPool0].materialIDs.size();
+            size_t vc = projv::utils::blobTreeMaterials(testScene.geometryPool[newPool0]).size();
             check(vc == 6, "p3-convert: cell 0 has 6 voxels (5 seed + 1 add)");
         }
 
         // New cell at cell 1: 1 add (the overflow at local (6,0,0)).
         if (cell1Pool >= 0 && static_cast<size_t>(cell1Pool) < testScene.geometryPool.size()) {
-            size_t vc = testScene.geometryPool[cell1Pool].materialIDs.size();
+            size_t vc = projv::utils::blobTreeMaterials(testScene.geometryPool[cell1Pool]).size();
             check(vc == 1, "p3-convert: cell 1 has 1 voxel (overflow add)");
             check(testScene.geometryPool[cell1Pool].refCount == 1,
                   "p3-convert: cell 1 blob refCount == 1");
@@ -560,7 +562,7 @@ chunk.requestedLOD    = 0;
             chunk.header.scale = 32.0f;
             int32_t blobIdx = projv::internChunkGeometry(testScene, chunk, std::move(brickMap));
             if (blobIdx >= 0 && static_cast<size_t>(blobIdx) < testScene.geometryPool.size()) {
-                testScene.geometryPool[blobIdx].materialIDs = std::move(bakedMaterialIDs);
+                projv::utils::setBlobTreeMaterials(testScene.geometryPool[blobIdx], std::move(bakedMaterialIDs));
             }
             projv::ChunkHandle h = static_cast<projv::ChunkHandle>(testScene.chunks.size());
             testScene.chunks.push_back(std::move(chunk));
@@ -678,14 +680,14 @@ chunk.requestedLOD    = 0;
             check(testScene.geometryPool[newPool0].refCount == 1,
                   "grid-test: fork 0 refCount == 1");
             // Chunk 0 had 3 seed + 2 adds = 5 voxels.
-            size_t voxCount0 = testScene.geometryPool[newPool0].materialIDs.size();
+            size_t voxCount0 = projv::utils::blobTreeMaterials(testScene.geometryPool[newPool0]).size();
             check(voxCount0 == 5, "grid-test: chunk 0 has 5 voxels (3 seed + 2 adds)");
         }
         if (newPool1 >= 0 && static_cast<size_t>(newPool1) < testScene.geometryPool.size()) {
             check(testScene.geometryPool[newPool1].refCount == 1,
                   "grid-test: fork 1 refCount == 1");
             // Chunk 1 had 2 seed + 1 add = 3 voxels.
-            size_t voxCount1 = testScene.geometryPool[newPool1].materialIDs.size();
+            size_t voxCount1 = projv::utils::blobTreeMaterials(testScene.geometryPool[newPool1]).size();
             check(voxCount1 == 3, "grid-test: chunk 1 has 3 voxels (2 seed + 1 add)");
         }
 
@@ -695,7 +697,7 @@ chunk.requestedLOD    = 0;
         check(newChunkIdx >= 0, "grid-test: new cell chunk exists");
         int32_t newPoolIdx = testScene.chunks[newChunkIdx].geometryPoolIndex;
         if (newPoolIdx >= 0 && static_cast<size_t>(newPoolIdx) < testScene.geometryPool.size()) {
-            size_t voxCount = testScene.geometryPool[newPoolIdx].materialIDs.size();
+            size_t voxCount = projv::utils::blobTreeMaterials(testScene.geometryPool[newPoolIdx]).size();
             check(voxCount == 1, "grid-test: new cell has 1 voxel");
             check(testScene.geometryPool[newPoolIdx].refCount == 1,
                   "grid-test: new cell blob refCount == 1");
