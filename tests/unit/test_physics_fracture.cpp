@@ -842,6 +842,26 @@ TEST_CASE("a strike by reach breaks out to its radius whatever the strength, and
     }
 }
 
+TEST_CASE("a reach under half a voxel breaks nothing; from half a voxel to one, the struck voxel alone") {
+    // Strike::reach says so (known-latent-issues #22): a chisel meant to break one voxel asks for between
+    // the two.
+    for (float voxels : {0.4f, 0.55f, 0.75f, 0.95f}) {
+        CAPTURE(voxels);
+        Fixture f;
+        Entity wall = f.wall();
+        f.frames(2);
+        // The middle of voxel (16, 12, 0), on the wall's face: quarter-metre voxels from (-4, 0, 0).
+        runtime::fractureWithin(f.app.world, wall, vec3(0.125f, 3.125f, 0.125f), voxels * 0.25f);
+        f.frames(1);
+        if (voxels < 0.5f) {
+            CHECK(f.fractures.empty());
+            continue;
+        }
+        REQUIRE(f.fractures.size() == 1);
+        CHECK(f.shardVoxels(f.fractures[0]) == 1);
+    }
+}
+
 TEST_CASE("fracture's guards are the game's to set, and stay guards") {
     auto strike = [](runtime::PhysicsConfig::FractureLimits limits, vec3 at, float radius) {
         Fixture f(-1, 3000, runtime::ImpactFractureConfig{}, limits);

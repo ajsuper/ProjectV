@@ -191,7 +191,8 @@ strike at `at` with energy E
 - **A `Strike`** is the full form: `at`, `energy` (or `reach`, metres, whatever the energy), `push`,
   `minimumBreak`, `shardSize`, `cause`, `striker`, `returnUnusedEnergy`. A voxel breaks only within
   the reach the energy has **in its own material**, so a steel bar in concrete breaks only nearer the
-  strike. Guards (`PhysicsConfig::fracture`): search radius, longest reach, most shards and islands.
+  strike. A reach under half a voxel breaks nothing (logged once); half a voxel to one, just the
+  struck voxel. Guards (`PhysicsConfig::fracture`): search radius, longest reach, most shards and islands.
 - **On impact is a system, not part of the step**: `installImpactFracture(app)` strikes each
   `breaksOnImpact` body at its contact, with the collision's energy times the share its hardest-pushed
   point took ([`impacts()`](../reference/runtime.md#runtimephysicsh); `BodyImpact`). Leave it out and

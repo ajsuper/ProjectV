@@ -546,7 +546,9 @@ namespace projv::runtime {
         // struck voxel's material.
         float energy = 0.0f;
         // Metres: when > 0, the reach itself, whatever the energy (runtime::fractureWithin) -- for a
-        // game with its own model of how far a blow breaks.
+        // game with its own model of how far a blow breaks. Whichever sets it, a reach under half a
+        // voxel of the struck body breaks nothing (logged once); from half a voxel to one, just the
+        // struck voxel. So a strike meant to break one voxel asks for between 0.5 and 1 voxel's size.
         float reach = 0.0f;
         // m/s, at the strike, falling off to nothing at the edge of the break.
         core::vec3 push{0.0f};

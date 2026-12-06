@@ -91,6 +91,7 @@ namespace projv::runtime {
             uint32_t                      maxPieces = 3000;
             uint32_t                      dustVoxels = 0;
             PhysicsConfig::DebrisConfig   debris;
+            bool                          saidShortReach = false;   // a strike under half a voxel was logged
             uint64_t                      debrisWorldStamp = 0;   // latestBlobContentStamp when resting debris last looked down
             core::vec3                    worldMin{-1e9f}, worldMax{1e9f};   // PhysicsSettings': debris past them goes
             PhysicsConfig::FractureLimits fractureLimits;
@@ -901,7 +902,16 @@ namespace projv::runtime {
                             limits.maxReachVoxels);
                 reach = limits.maxReachVoxels;
             }
-            if (reach < 0.5f) return false;   // not enough to break a voxel
+            if (reach < 0.5f) {   // not enough to break a voxel (Strike::reach)
+                // Said once: a strike meant to break one voxel that breaks nothing looks like a bug
+                // elsewhere. An impact's is the common case, and not news.
+                if (strike.cause != BreakCause::Impact && !physics.saidShortReach) {
+                    core::warn("physics: a strike on entity {} reaches {:.2f} voxels; under half a voxel breaks nothing "
+                               "(Strike::reach; said once)", static_cast<uint32_t>(entity), reach);
+                    physics.saidShortReach = true;
+                }
+                return false;
+            }
             if (strike.minimumBreak > 0.0f && reach < strike.minimumBreak * shardMetres / metres) return false;   // a knock
             if (strike.cause == BreakCause::Impact) {
                 // The least an impact breaks; and a body that fits in a cube of it is too small for a

@@ -358,6 +358,9 @@ nothing of it, and nothing is logged, so a strike meant to break one voxel -- th
 0.45 voxels -- breaks nothing and looks like a bug elsewhere. Fix: say it in `Strike::reach`'s comment
 (and that between 0.5 and 1 voxel breaks just the struck one), or log the refusal once.
 
+**Resolved.** `Strike::reach` says it (under half a voxel nothing, half to one the struck voxel), and the
+first such strike that is not an impact's is logged as a warning.
+
 ## 23. Support is flooded through edges and corners, and the docs do not say so
 
 The support pass (`localSupport`, `src/runtime/physics.cpp`) joins voxels through faces, edges and
