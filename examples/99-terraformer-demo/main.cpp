@@ -25,7 +25,10 @@
 //   TERRA_FOG=metres                  the air's length (default 6x the world's size: clear, a little blue far off)
 //   TERRA_RING_GLOW=n                 the brush ring's emission (default 1.5; 0 a plain ring)
 //   TERRA_EMITTERS=0                  film's emissive-voxel lights off (the ring then glows unlit)
-//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default 16; over 32 stalls Vulkan)
+//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default 16)
+//   TERRA_FIRST_UPLOAD_MB=n           ...until everything is on the GPU once (default 2)
+//   TERRA_GPU_PROFILE=1               a slow frame's report names the GPU views that took the time
+//   TERRA_GUARD_MS=n                  a frame longer than this ends the run, exit 3 (default 3000)
 //   TERRA_AUTOSTROKE=seconds          a stroke plays itself (a raise round a circle, then a lower) for the frame
 //                                     time while stroking; the log says what it cost; exits after
 
@@ -306,6 +309,9 @@ namespace {
             bowl.kind = terra::BrushKind::SphereRemove;
             bowl.x = mid + 20.0f; bowl.z = mid + 20.0f;
             steps.push_back({"sphere remove r3 at the surface", bowl, 0.25f, 1});
+            terra::Stroke big = ball;   // bigger than a tick's budget: done over ticks while held (D27)
+            big.x = mid - 4.0f; big.z = mid; big.radius = 12.0f; big.material = terra::Limestone;
+            steps.push_back({"sphere add r12 over ticks", big, 1.5f, 1});
         }
         auto heightAt = [&](const Built& w, float x, float z) {
             return int(w.terrain->height[w.terrain->column(int(x / terra::VOXEL), int(z / terra::VOXEL))]);
@@ -372,8 +378,17 @@ namespace {
             }
             if (st.stroke.kind == terra::BrushKind::SphereAdd) {
                 const int cy = int(st.stroke.y / terra::VOXEL);
-                check(solidAt(a, cx, cy, cz) == int(a.world->slot[terra::Granite]) && heightAt(a, st.stroke.x, st.stroke.z) > groundAtCentre + r / 2,
-                      "sphere add: a granite ball stands over the ground");
+                const int slot = int(a.world->slot[st.stroke.material]);
+                check(solidAt(a, cx, cy, cz) == slot && heightAt(a, st.stroke.x, st.stroke.z) > groundAtCentre + r / 2,
+                      std::string(st.name) + ": the ball stands over the ground");
+                // Its rim, every way: all of it done, however many ticks it took.
+                bool whole = true;
+                for (int k = 0; k < 6; k++) {
+                    const int dxv = k == 0 ? 1 : k == 1 ? -1 : 0, dyv = k == 2 ? 1 : k == 3 ? -1 : 0, dzv = k == 4 ? 1 : k == 5 ? -1 : 0;
+                    const int e = r - 3;
+                    if (solidAt(a, cx + dxv * e, cy + dyv * e, cz + dzv * e) < 0) whole = false;
+                }
+                check(whole, std::string(st.name) + ": the whole ball is there");
             }
         }
         bool formed = true;
@@ -425,6 +440,34 @@ namespace {
                                 t.installMs / t.ticks, rate / 1e6);
                 }
             }
+        // D27's defaults and ceilings: Raise at the default 5 m/s and the top 20 m/s at r75 (cut to the tick's budget).
+        for (float rate : {5.0f, 20.0f}) {
+            terra::Stroke st;
+            st.kind = terra::BrushKind::Raise;
+            st.x = mid; st.z = mid; st.radius = std::min(75.0f, reach); st.rate = rate;
+            const StrokeTotals t = playStroke(s, *a.scene, st, 1.0f, true, 0);
+            std::printf("TERRABENCH: Raise r%.0f %.0f m/s, 20 ticks: %.2f M voxels, job %.1f ms a tick: %.2f M voxels/s\n", st.radius, rate,
+                        t.sum.voxels() / 1e6, t.jobMs / t.ticks, double(t.sum.voxels()) / ((t.jobMs + t.installMs) / 1000.0) / 1e6);
+        }
+        // A sphere at its largest held still: the ticks it takes to finish (D27).
+        for (terra::BrushKind kind : {terra::BrushKind::SphereAdd, terra::BrushKind::SphereRemove}) {
+            terra::Stroke st;
+            st.kind = kind;
+            st.x = mid - 0.3f * reach; st.z = mid + 0.3f * reach; st.radius = terra::SPHERE_MAX;
+            st.y = float(a.terrain->height[a.terrain->column(int(st.x / terra::VOXEL), int(st.z / terra::VOXEL))]) * terra::VOXEL;
+            int ticks = 0;
+            double jobs = 0.0, worst = 0.0;
+            uint64_t voxels = 0;
+            for (; ticks < 200; ticks++) {
+                terra::TickRequest r;
+                r.brush = true; r.stroke = st; r.settle = false;
+                const terra::TickStats ts = s.tick(*a.scene, r);
+                jobs += ts.jobMs; worst = std::max(worst, ts.jobMs); voxels += ts.added + ts.removed;
+                if (ts.sphereCellsLeft == 0) { ticks++; break; }
+            }
+            std::printf("TERRABENCH: %-13s r%.0f held: %d ticks to finish, %.1f M voxels; job %.1f ms a tick, worst %.1f\n", terra::brushName(kind),
+                        st.radius, ticks, voxels / 1e6, jobs / ticks, worst);
+        }
         // The T2b tools: a mountain held, and the spheres at their largest dragged half a metre a tick (D24, D25).
         for (terra::BrushKind kind : {terra::BrushKind::Mountain, terra::BrushKind::SphereAdd, terra::BrushKind::SphereRemove}) {
             terra::Stroke st;
@@ -529,10 +572,9 @@ namespace {
     constexpr terra::Mat SPHERE_MATERIALS[] = {terra::Granite, terra::Limestone, terra::Sandstone2, terra::Soil, terra::Sand};
     constexpr const char* SPHERE_MATERIAL_NAMES[] = {"granite", "limestone", "sandstone", "soil", "sand"};
 
-    // What a flush uploads at most (D2): under bgfx's Vulkan scratch staging buffer, 32 MB a frame
-    // (BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE). Past it every texture update makes a staging buffer of its
-    // own, and the first frame of a close start (46 MB of full-detail cells, thousands of updates) took 40 s on the GPU
-    // (known-latent-issues #35). 16 MB, as the island; TERRA_UPLOAD_MB overrides it (64 brings the stall back).
+    // What a flush uploads at most (D2). The frame after a big upload waits on the GPU for about 0.85 s a MB
+    // (known-latent-issues #35): 46 MB in one flush took 41 s, 16 MB 13 s. 16 MB a frame once the world is on the
+    // GPU, as the island; the first load streams at TERRA_FIRST_UPLOAD_MB (2). TERRA_UPLOAD_MB overrides.
     projv::VoxelMemory voxelMemory() {
         const char* mb = std::getenv("TERRA_UPLOAD_MB");
         const uint64_t perFrame = mb ? uint64_t(std::max(1, std::atoi(mb))) : 16ull;
@@ -563,7 +605,7 @@ namespace {
         float flattenTarget = 0.0f;       // the height under the press (D23)
         uint32_t presses = 0;             // a mountain's ridges are seeded per press (D24)
         int   toolIndex = 0;              // the tool bar's highlighted slot (D22), the brush as an int for the HUD
-        float radius = 20.0f, rate = 1.0f, hardness = 0.0f;
+        float radius = 20.0f, rate = 5.0f, hardness = 0.0f;   // D27: 5 m/s by default, Shift+wheel 0.25-20
         bool  cursorHit = false;
         vec3  cursorPoint{0.0f};
         double tickClock = 0.0;      // simulated seconds since the last tick was started
@@ -593,6 +635,12 @@ namespace {
         double logAge = 0.0, worstMs = 0.0, flushMs = 0.0, flushWorst = 0.0;
         int    logFrames = 0, settledFrames = 0;
         double renderCallMs = 0.0;
+        std::vector<uint32_t> dirtyBefore;
+        uint32_t flushBlobs = 0, flushUpdates = 0;
+        uint64_t flushBytes = 0;
+        bool  firstLoadDone = false, gpuProfile = false, guardTripped = false;
+        int   readyFrame = 0;
+        size_t sphereLeft = 0;            // a big sphere's cells still to do (D27)
         int    slowReports = 0;   // 1: the frame after a slow one reports too
         Hud hud;
         // TERRA_AUTOSTROKE
@@ -776,6 +824,10 @@ namespace {
         ui.devShown = false;
         projv::ui::installUi(app, renderInstance, ui);
         if (!film::install(renderInstance, 1)) std::exit(1);
+        // TERRA_GPU_PROFILE=1: bgfx's GPU timers, for a slow frame's report (off by default: the NVIDIA driver's
+        // timer queries crash now and then, known-latent-issues #25).
+        d.gpuProfile = std::getenv("TERRA_GPU_PROFILE") != nullptr;
+        if (d.gpuProfile) bgfx::setDebug(BGFX_DEBUG_PROFILER);
         openUi(app, d);
         app.world.ctx().emplace<projv::Scene>();
         app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(app.world.ctx().get<projv::Scene>(), voxelMemory()));
@@ -886,7 +938,11 @@ namespace {
         applyLevels(d, scene);
         auto& gpu = app.world.ctx().get<projv::GPUData>();
         projv::graphics::destroyGPUData(gpu);
-        app.world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(scene, voxelMemory()));
+        projv::VoxelMemory first = voxelMemory();
+        const char* firstMb = std::getenv("TERRA_FIRST_UPLOAD_MB");
+        first.uploadBytesPerFrame = uint64_t(firstMb ? std::max(1, std::atoi(firstMb)) : 2) << 20;
+        app.world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(scene, first));
+        d.readyFrame = d.frame;
         projv::ui::user::hide(app, "loading");
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
         d.ready = true;
@@ -938,7 +994,7 @@ namespace {
         if (input.scroll.y != 0.0f) {
             const float k = std::pow(1.15f, input.scroll.y);
             if (ctrl) d.radius = std::clamp(d.radius * k, 2.5f, 75.0f);
-            else if (shift) d.rate = std::clamp(d.rate * k, 0.05f, 10.0f);
+            else if (shift) d.rate = std::clamp(d.rate * k, 0.25f, 20.0f);
             else if (!cam.flying) cam.distance = std::clamp(cam.distance / k, 15.0f, 750.0f);
         }
         if (cam.fixed) return;
@@ -1044,6 +1100,7 @@ namespace {
         terra::TickStats done;
         if (d.sculptor->poll(scene, done)) {
             d.voxelsThisSecond += done.voxels();
+            d.sphereLeft = done.sphereCellsLeft;
             if (d.autoSeconds > 0.0) d.strokeVoxels += done.voxels();
         }
 
@@ -1100,13 +1157,14 @@ namespace {
         if (kind == terra::BrushKind::SphereAdd) std::snprintf(buf, sizeof buf, "%s (M: material)", SPHERE_MATERIAL_NAMES[d.materialIndex]);
         else if (terra::isSphere(kind)) std::snprintf(buf, sizeof buf, "right button: %s", kind == terra::BrushKind::SphereAdd ? "carve" : "add");
         else if (kind == terra::BrushKind::Flatten) std::snprintf(buf, sizeof buf, "%.2f m/s toward %.1f m, hardness %.1f", d.rate, d.flattenTarget, d.hardness);
-        else if (kind == terra::BrushKind::Mountain) std::snprintf(buf, sizeof buf, "%.2f m/s at the peak; drag for a ridge", d.rate);
+        else if (kind == terra::BrushKind::Mountain) std::snprintf(buf, sizeof buf, "%.1f m/s at the peak; drag for a ridge", d.rate * terra::MOUNTAIN_RATE);
         else std::snprintf(buf, sizeof buf, "%.2f m/s, hardness %.1f", d.rate, d.hardness);
         d.hud.strength = buf;
         d.toolIndex = int(kind);
         std::snprintf(buf, sizeof buf, "%.2f M voxels/s", d.ratePerSecond / 1e6);
         d.hud.rate = buf;
-        if (d.sculptor->activeColumns() > 0) std::snprintf(buf, sizeof buf, "settling: %zu columns", d.sculptor->activeColumns());
+        if (terra::isSphere(kind) && applying && d.sphereLeft > 0) std::snprintf(buf, sizeof buf, "sphere: %zu cells to go (hold)", d.sphereLeft);
+        else if (d.sculptor->activeColumns() > 0) std::snprintf(buf, sizeof buf, "settling: %zu columns", d.sculptor->activeColumns());
         else buf[0] = 0;
         d.hud.status = buf;
     }
@@ -1128,7 +1186,41 @@ namespace {
         const vec3 position = d.camera.position(), direction = d.camera.forward();
         projv::graphics::setVoxelStreamingFocus(gpu, d.cursorHit ? d.cursorPoint : position);
         const auto t0 = Clock::now();
+        // What the flush uploads: the blobs dirty before it and clean after, their bytes, and the texture updates
+        // the engine makes for them (uploadPoolSpan's: a partial first row, bands of whole rows, a partial last).
+        d.dirtyBefore.clear();
+        for (size_t b = 0; b < scene.geometryPool.size(); b++)
+            if (scene.geometryPool[b].dirty) d.dirtyBefore.push_back(uint32_t(b));
+        // A close start fills in at TERRA_FIRST_UPLOAD_MB a frame (2) until everything is on the GPU once.
+        if (d.ready && !d.firstLoadDone && gpu.pendingBlobs == 0 && d.frame > d.readyFrame + 2) {
+            d.firstLoadDone = true;
+            gpu.memory.uploadBytesPerFrame = voxelMemory().uploadBytesPerFrame;
+            projv::core::info("terraformer: everything on the GPU at frame {}; uploads now {} MB a frame", d.frame,
+                              gpu.memory.uploadBytesPerFrame >> 20);
+        }
         projv::graphics::flushSceneUpdates(scene, gpu);
+        {
+            auto spanUpdates = [](uint32_t index, uint32_t count) {
+                if (count == 0) return 0u;
+                uint32_t n = 0, x = (index & (projv::GPU_POOL_PAGE_TEXELS - 1u)) & (projv::GPU_POOL_WIDTH - 1u);
+                if (x != 0) { const uint32_t k = std::min(count, projv::GPU_POOL_WIDTH - x); n++; count -= k; }
+                n += (count / projv::GPU_POOL_WIDTH + 1023u) / 1024u;
+                if (count % projv::GPU_POOL_WIDTH) n++;
+                return n;
+            };
+            d.flushBlobs = 0; d.flushUpdates = 0; d.flushBytes = 0;
+            for (uint32_t b : d.dirtyBefore) {
+                if (b >= scene.geometryPool.size() || scene.geometryPool[b].dirty || b >= gpu.blobRanges.size()) continue;
+                const projv::GPUBlobRange& r = gpu.blobRanges[b];
+                d.flushBlobs++;
+                d.flushBytes += (uint64_t(r.geomTexelLen) + r.matTexelLen + r.envTexelLen + r.envMotionTexelLen) * 16u;
+                d.flushUpdates += spanUpdates(r.geomTexelOffset, r.geomTexelLen) + spanUpdates(r.matTexelOffset, r.matTexelLen) +
+                                  spanUpdates(r.envTexelOffset, r.envTexelLen) + spanUpdates(r.envMotionTexelOffset, r.envMotionTexelLen);
+            }
+            if (d.flushBytes > (1u << 20))
+                projv::core::info("terraformer: flush at frame {}: {} blobs, {:.1f} MB in {} texture updates", d.frame, d.flushBlobs,
+                                  double(d.flushBytes) / 1048576.0, d.flushUpdates);
+        }
         const double flush = msSince(t0);
         d.flushMs += flush;
         d.flushWorst = std::max(d.flushWorst, flush);
@@ -1196,13 +1288,31 @@ namespace {
                 for (size_t i = 0; i < names.size() && i < secs.size(); i++)
                     if (secs[i] > 0.02) systems += " " + names[i] + " " + std::to_string(int(secs[i] * 1000.0)) + " ms;";
             }
-            projv::core::warn("terraformer: frame {} took {:.0f} ms: flush {:.0f} ms, render call {:.0f} ms; last frame's systems over 20 ms:{}",
-                              d.frame, ms, flush, d.renderCallMs, systems.empty() ? " none" : systems);
+            projv::core::warn("terraformer: frame {} took {:.0f} ms: flush {:.0f} ms ({} blobs, {:.1f} MB, {} updates), render call {:.0f} ms; "
+                              "last frame's systems over 20 ms:{}", d.frame, ms, flush, d.flushBlobs, double(d.flushBytes) / 1048576.0,
+                              d.flushUpdates, d.renderCallMs, systems.empty() ? " none" : systems);
+            // TERRA_GPU_PROFILE=1: the views that took the GPU's time in the last frame bgfx finished.
+            if (d.gpuProfile) {
+                const bgfx::Stats* gs = bgfx::getStats();
+                const double toMs = 1000.0 / double(std::max<int64_t>(gs->gpuTimerFreq, 1));
+                std::vector<std::pair<double, std::string>> views;
+                for (uint16_t v = 0; v < gs->numViews; v++)
+                    views.push_back({double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) * toMs, gs->viewStats[v].name});
+                std::sort(views.begin(), views.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+                std::string top;
+                for (size_t i = 0; i < views.size() && i < 8; i++) top += " " + views[i].second + " " + std::to_string(int(views[i].first)) + " ms;";
+                projv::core::warn("terraformer: GPU frame {:.0f} ms (bgfx: wait for the GPU {:.0f} ms); views:{}",
+                                  double(gs->gpuTimeEnd - gs->gpuTimeBegin) * toMs, double(gs->waitRender) * 1000.0 / double(std::max<int64_t>(gs->cpuTimerFreq, 1)),
+                                  top);
+            }
             d.slowReports = ms > 500.0 ? 1 : 2;
         }
-        // A frame over 3 s ends the run, rather than leaving a window that does not answer.
-        if (d.ready && d.frame > 30 && ms > 3000.0) {
-            projv::core::error("terraformer: a frame took {:.0f} ms; stopping", ms);
+        // A frame over the guard (3 s; TERRA_GUARD_MS) ends the run with exit code 3, rather than leaving a window
+        // that does not answer.
+        static const double guard = std::getenv("TERRA_GUARD_MS") ? std::atof(std::getenv("TERRA_GUARD_MS")) : 3000.0;
+        if (d.ready && d.frame > 30 && ms > guard) {
+            projv::core::error("terraformer: a frame took {:.0f} ms, over the {:.0f} ms guard; stopping (exit 3, no capture)", ms, guard);
+            d.guardTripped = true;
             app.closeRequested = true;
         }
         // TERRA_CAPTURE: once nothing waits to upload, a second more, then the frame.
@@ -1261,5 +1371,5 @@ int main(int argc, char** argv) {
     projv::ui::dev::addPanel(app, "Terraformer", panel);
     app.run();
     projv::core::info("terraformer: exiting");   // a crash after this line is in static teardown or the driver
-    return 0;
+    return demo.guardTripped ? 3 : 0;
 }

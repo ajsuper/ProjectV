@@ -358,6 +358,27 @@ terrain collider's support pass finds what is unsupported and drops it (D13, D19
 there too"). *Why:* the settle is 2.5D by design (cheap, deterministic); physics is where 3D support belongs,
 and it is next.
 
+**D27. Strong brushes, and a tick that never does more than a budget.** The user, after the tool bar: "I want
+the brushes to be much stronger." Defaults and ceilings now:
+
+| | Was | Now |
+|---|---|---|
+| Raise, Lower, Flatten rate | 1 m/s (Shift+wheel 0.05-10) | **5 m/s** (Shift+wheel 0.25-20) |
+| Mountain | the rate at its peak | **2x the rate** (10 m/s by default: a 3 s hold is a 20-40 m peak) |
+| Sphere radius cap | 6 m | **20 m** |
+
+So that no tick stalls, each does at most a budget, and the rest of the work waits for later ticks: a 2.5D
+brush's step is cut so it moves at most **16 M voxels** (estimated as half the disc's columns times the step at
+the centre; the brush then grows slower than its rate at r75, not in bigger, slower ticks), and a sphere reads at
+most **16 M voxels** a tick -- its cells nearest the centre first, those done at this stamp remembered, so a held
+press finishes the ball over as many ticks as it takes (the HUD says how many cells are left) and a fast drag
+of a big ball carves its middle. Both are functions of the requests, so a session still replays. *Why these
+numbers:* `--bench` (512 m, 32 threads) puts such a tick at 66-104 ms of job on the workers, off the main
+thread: Raise r75 at 5 or 20 m/s 90-104 ms a tick (~10 M voxels, 95-109 M voxels/s), a 20 m sphere held 18
+ticks to finish (66-67 ms a tick, worst 96), dragged 77-85 ms (worst 132); autostroke at the old 1 m/s ran
+7 ms frames with nothing held back, so the main thread has the room and the GPU's uploads are the open cost
+([known-latent-issues](known-latent-issues.md) #35).
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its
@@ -496,6 +517,11 @@ held back, pool 9 MB), and a session by hand at 5-20 ms with the ring lit (up to
   first flush uploaded 46 MB at once against 2 MB from afar, past bgfx's 32 MB Vulkan scratch staging buffer, after
   which every texture update makes a staging allocation of its own ([known-latent-issues](known-latent-issues.md)
   #35). A flush now uploads at most 16 MB (`TERRA_UPLOAD_MB`), nearest the camera first, as the island.
+- **Third run:** 16 MB a flush still stalled (13 s after a 2,413-blob, 16 MB flush; 41 s at 64 MB), so the stall
+  scales with the bytes in a flush and the scratch buffer is not the whole story (#35, rewritten). The first load
+  now streams at 2 MB a frame (`TERRA_FIRST_UPLOAD_MB`), then 16; a slow frame's report counts the flush's blobs,
+  MB and texture updates, `TERRA_GPU_PROFILE=1` adds the GPU views that took the time, and the guard
+  (`TERRA_GUARD_MS`, 3 s) exits 3 -- the low view's missing capture was the guard stopping it, with exit 0.
 - Film's "Render pass 4 binds 10 input textures" is film's own `gi_sample`, harmless today
   ([known-latent-issues](known-latent-issues.md) #34).
 - Shutdown releases the sculptor, the workers and the world in order and logs "terraformer: shut down", then

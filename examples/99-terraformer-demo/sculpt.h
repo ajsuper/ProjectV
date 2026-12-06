@@ -24,6 +24,7 @@
 #include <memory>
 #include <shared_mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "world.h"
@@ -37,7 +38,13 @@ namespace terra {
         return names[int(k)];
     }
     inline bool isSphere(BrushKind k) { return k == BrushKind::SphereAdd || k == BrushKind::SphereRemove; }
-    constexpr float SPHERE_MAX = 6.0f;   // the spheres' largest radius, metres (D25: the work is the ball's volume)
+    constexpr float SPHERE_MAX = 20.0f;  // the spheres' largest radius, metres (D27: a big one spreads over ticks)
+    constexpr float MOUNTAIN_RATE = 2.0f;  // Mountain grows at this times the brush's rate at its peak (D27)
+    // The most a tick does (D27), so a big brush spreads its work over ticks rather than stalling one: voxels a
+    // 2.5D brush moves (its step is cut to fit), and voxels a sphere reads (its cells are done nearest first, over
+    // as many ticks as they take; a held press finishes the ball).
+    constexpr double BRUSH_TICK_VOXELS = 16e6;
+    constexpr double SPHERE_TICK_VOXELS = 16e6;
 
     // A brush where it is now (D6): its centre in the scene's metres (x, z; y for the spheres), radius, rate
     // (metres a second at the centre) and falloff hardness (0: smoothstep from the centre; 0.9: flat to 90% of the
@@ -67,6 +74,8 @@ namespace terra {
         uint64_t slid = 0;                 // voxels the settle moved
         size_t   brushColumns = 0, settleColumns = 0, activeLeft = 0;
         size_t   cells = 0, materialized = 0, skipped = 0;   // skipped: should stay 0
+        size_t   sphereCellsLeft = 0;      // a big sphere's cells still to do at this stamp (D27)
+        float    seconds = 0.0f;           // the brush time this tick did (cut to BRUSH_TICK_VOXELS)
         double   ms[5] = {};               // A, B, C, D, and the main thread's install
         double   jobMs = 0;
         uint64_t voxels() const { return added + removed + 2 * slid; }
@@ -288,10 +297,17 @@ namespace terra {
                     before.resize(size_t(w) * size_t(h));
                     after.resize(before.size());
                     const Stroke& s = r.stroke;
+                    // The step, cut so the tick moves at most BRUSH_TICK_VOXELS: about half the disc's columns' worth
+                    // of the step at the centre (D27).
+                    const double discColumns = 3.14159 * double(s.radius / VOXEL) * double(s.radius / VOXEL);
+                    const double rateNow = double(s.rate) * (s.kind == BrushKind::Mountain ? MOUNTAIN_RATE : 1.0);
+                    const double estimate = discColumns * 0.5 * rateNow * double(r.seconds) / double(VOXEL);
+                    const float seconds = estimate > BRUSH_TICK_VOXELS ? float(double(r.seconds) * BRUSH_TICK_VOXELS / estimate) : r.seconds;
+                    st.seconds = seconds;
                     const bool raising = s.kind == BrushKind::Raise || s.kind == BrushKind::Mountain;
                     const float up = s.kind == BrushKind::Mountain || s.kind == BrushKind::Flatten ? 1.0f
                                                                                                    : (raising != s.inverse ? 1.0f : -1.0f);
-                    const float peak = up * s.rate * r.seconds / VOXEL * 256.0f;   // 1/256 voxels at the centre
+                    const float peak = up * float(rateNow) * seconds / VOXEL * 256.0f;   // 1/256 voxels at the centre
                     const float hard = std::clamp(s.hardness, 0.0f, 0.95f);
                     const int target = std::clamp(int(std::lround(s.target / VOXEL)), MIN_HEIGHT, HEIGHT - 1);
                     const float wave = std::max(s.radius / 3.0f, 1.0f);   // the mountain's ridges' wavelength (D24)
@@ -633,13 +649,47 @@ namespace terra {
                 hi = std::min(yhi, int(std::floor(cy + half - 0.5f)));
                 return lo <= hi;
             };
-            std::vector<uint64_t> cells;
+            // The ball's cells, with the voxels each would read, nearest its centre first; a stamp already part done
+            // (the same ball as last tick) skips the cells it did. As many as SPHERE_TICK_VOXELS allow (one at
+            // least) are done this tick (D27).
+            const bool sameStamp = sphereStamp_.kind == s.kind && sphereStamp_.inverse == s.inverse && sphereStamp_.x == s.x &&
+                                   sphereStamp_.y == s.y && sphereStamp_.z == s.z && sphereStamp_.reach() == s.reach() &&
+                                   sphereStamp_.material == s.material;
+            if (!sameStamp) { sphereDone_.clear(); sphereStamp_ = s; }
+            struct Candidate { double distance; uint64_t cellKey; double voxels; };
+            std::vector<Candidate> candidates;
             for (int bz = z0 / CELL; bz <= z1 / CELL; bz++)
-                for (int bx = x0 / CELL; bx <= x1 / CELL; bx++)
+                for (int bx = x0 / CELL; bx <= x1 / CELL; bx++) {
+                    std::vector<double> perY(size_t(CELLS_Y), 0.0);
+                    for (int z = std::max(z0, bz * CELL); z <= std::min(z1, bz * CELL + CELL - 1); z++)
+                        for (int x = std::max(x0, bx * CELL); x <= std::min(x1, bx * CELL + CELL - 1); x++) {
+                            int lo, hi;
+                            if (!chord(x, z, lo, hi)) continue;
+                            for (int by = lo / CELL; by <= hi / CELL; by++)
+                                perY[size_t(by)] += double(std::min(hi, by * CELL + CELL - 1) - std::max(lo, by * CELL) + 1);
+                        }
                     for (int by = ylo / CELL; by <= yhi / CELL; by++) {
-                        cells.push_back(key(0, ws_.cellIndex(bx, by, bz)));
-                        cells.push_back(key(1, ws_.cellIndex(bx, by, bz)));
+                        if (perY[size_t(by)] <= 0.0) continue;
+                        const uint64_t k = key(0, ws_.cellIndex(bx, by, bz));
+                        if (sphereDone_.count(k)) continue;
+                        const double dx = (bx + 0.5) * CELL - cx, dy = (by + 0.5) * CELL - cy, dz = (bz + 0.5) * CELL - cz;
+                        candidates.push_back({dx * dx + dy * dy + dz * dz, k, perY[size_t(by)]});
                     }
+                }
+            std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+                return a.distance != b.distance ? a.distance < b.distance : a.cellKey < b.cellKey;
+            });
+            std::vector<uint64_t> cells;
+            double budget = 0.0;
+            size_t taken = 0;
+            for (; taken < candidates.size(); taken++) {
+                if (taken > 0 && budget + candidates[taken].voxels > SPHERE_TICK_VOXELS) break;
+                budget += candidates[taken].voxels;
+                cells.push_back(candidates[taken].cellKey);
+                cells.push_back(candidates[taken].cellKey + 1u);   // its water
+                sphereDone_.insert(candidates[taken].cellKey);
+            }
+            st.sphereCellsLeft = candidates.size() - taken;
             ensureCopies(cells, work, st);
             std::vector<CellWork*> grounds;
             for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
@@ -697,7 +747,8 @@ namespace terra {
                         }
                         int lo, hi;
                         if (before[o] == 0 || !chord(x0 + i, z0 + j, lo, hi) || before[o] - 1 < lo || before[o] - 1 > hi) continue;
-                        after[o] = uint16_t(topFrom(x0 + i, z0 + j, lo - 1, work));
+                        // Read down from the old top: the chord's cells may not all be done this tick.
+                        after[o] = uint16_t(topFrom(x0 + i, z0 + j, before[o] - 1, work));
                     }
             }, 32);
             // A carve under the water's level, open to the sky, fills to the level (as Lower).
@@ -808,6 +859,8 @@ namespace terra {
         std::atomic<size_t> activeCount_{0};       // read by the main thread while a job runs (the HUD)
         size_t cursor_ = 0;
         std::unordered_map<uint64_t, Snap> snaps_;
+        Stroke sphereStamp_;                       // the ball the done cells belong to (D27)
+        std::unordered_set<uint64_t> sphereDone_;
         std::future<TickResult> job_;
         std::shared_mutex heightLock_;
     };

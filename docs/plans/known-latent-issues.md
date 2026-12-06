@@ -545,17 +545,20 @@ first, so the pass's own input wins and `cand2` reads correctly; `gi_sample` tra
 here"), so the lost bank is never read and nothing is drawn wrong today -- the same class as #29. It becomes a bug
 if `gi_sample` ever traces. Fix if so: read `cand2`'s channels from fewer targets, or split the reservoir fbo.
 
-## 35. A flush that uploads more than 32 MB stalls bgfx's Vulkan renderer
+## 35. A big voxel upload in one frame stalls the GPU for seconds
 
-Found 2026-12-06 in the terraformer demo: started close to the ground, its first flush uploaded 46 MB of voxels
-(`VoxelMemory::uploadBytesPerFrame` was 64 MB) in thousands of `updateTexture2D` calls, and that frame took 40 s
-on the GPU, every time; started far off (2 MB) it did not. The pinned bgfx stages a frame's texture updates
-in a per-frame scratch buffer of `BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE` (32 MB,
-`external/bgfx.cmake/bgfx/src/config.h`); once it is full, `allocFromScratchStagingBuffer`
-(`renderer_vk.cpp`) makes a host-visible staging buffer of its own for every further update, a device
-allocation each. The likely cost: thousands of allocations in one frame. Not proven with a profiler; the
-demo's fix (16 MB a frame) is the test -- `TERRA_UPLOAD_MB=64 TERRA_VIEW=working` should bring it back.
-Anything with `uploadBytesPerFrame` over ~24 MB (room for the headers and the program's own uploads), or 0
-(the first build uploads the whole scene at once), can hit it: the ultra-res demo uses 128 MB, which may bear
-on #33. Fix if it matters: keep the engine's per-frame upload under the scratch size on Vulkan (clamp
-`uploadBytesPerFrame`, or split a flush), or raise the bgfx define.
+Found 2026-12-06 in the terraformer demo, started close to the ground: the frame after a flush of
+full-detail cells waits on the GPU for about 0.85 s per MB uploaded -- 41 s for 46 MB in one flush (13,834
+blobs), 13 s for 16 MB (2,413 blobs), 8 s for a later 2,961-blob flush -- every run, with film's lights on or
+off. Started far off, the first flush (2 MB of coarse cells, the same 13,834 blobs) costs 185 ms, and a session
+by hand that zoomed in uploaded ~40 MB within a second for one 0.7 s frame (at 1600 x 900; the stalled runs
+were captures at 2560 x 1440). So it is bytes in a frame, not blobs, and not only bytes.
+
+First suspect, now doubted: the pinned bgfx stages a frame's texture updates in a 32 MB scratch buffer
+(`BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE`) and past it allocates a staging buffer per update
+(`allocFromScratchStagingBuffer`, `renderer_vk.cpp`); but 16 MB fits and still stalled 13 s. Not yet known:
+whether the time is in the copies (a layout transition of the whole 256 MB pool page per `updateTexture2D`, say)
+or in the passes that first read the new data. The demo's slow-frame report now counts each flush's blobs,
+bytes and texture updates, and `TERRA_GPU_PROFILE=1` names the GPU views that took the time; it uploads 2 MB a
+frame until everything is on the GPU once. Anything that uploads tens of MB in a frame can hit it: the ultra-res
+demo allows 128 MB, which may bear on #33.

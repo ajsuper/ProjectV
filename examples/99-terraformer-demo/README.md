@@ -26,7 +26,7 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 | **1**-**6**, or a click on the tool bar | Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove (below) |
 | **left button**, **right button** | apply the tool, its inverse (a gold ring where it meets the ground; red for a removing one) |
 | **M** | Sphere add's material: granite, limestone, sandstone, soil, sand |
-| **Ctrl+wheel**, **Shift+wheel**, **H** | the brush's radius (2.5-75 m), its strength (metres a second at its middle), its falloff's hardness |
+| **Ctrl+wheel**, **Shift+wheel**, **H** | the brush's radius (2.5-75 m; a sphere's up to 20 m), its strength (metres a second at its middle: 5 by default, 0.25-20; Mountain grows twice as fast), its falloff's hardness |
 | **arrows** | the sun round the sky, up and down (Shift: faster) |
 | **G** | film's frame generation |
 | **C** | print the camera as `TERRA_LOOK`, with the sun and the seed |
@@ -37,8 +37,9 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 plays a stroke by itself (a raise round a circle, then a lower) and logs the frame time while it lasts.
 `TERRA_SIZE=WxH` holds the window at a size (a capture is 2560x1440); `TERRA_FOG=metres` sets the air's length
 (6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
-`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` the voxel bytes a frame uploads (16;
-over bgfx's 32 MB Vulkan staging buffer a frame stalls the GPU). A frame over 500 ms logs where its time went.
+`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` the voxel bytes a frame uploads (16),
+`TERRA_FIRST_UPLOAD_MB=n` until everything is on the GPU once (2). `TERRA_GPU_PROFILE=1` names the GPU passes in a
+slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (3000; exit 3). A frame over 500 ms logs where its time went.
 
 ## Tools
 
@@ -47,7 +48,7 @@ over bgfx's 32 MB Vulkan staging buffer a frame stalls the GPU). A frame over 50
 | **Raise**, **Lower** | lift or wear away the ground under the disc, most at its middle (the right button: the other one) |
 | **Flatten** | pulls the ground under the disc toward the height where the press began: pads, terraces, roads |
 | **Mountain** | hold to grow a peak (steep at the top, easing into foothills, ridged; rock shows on its steep faces); drag to pull a ridge |
-| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the cursor meets the ground, while held (up to 6 m across a radius). On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
+| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the cursor meets the ground, while held (a radius up to 20 m; a big one fills in over a second or so of holding, nearest its middle first). On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
 
 Overhangs and floating pieces stay as they are carved: the slump only moves loose tops that rest on
 something. Physics drops what is unsupported in a later milestone.
