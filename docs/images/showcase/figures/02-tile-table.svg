@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<defs>
+<marker id="ah-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a3acba"/></marker>
+<marker id="ah-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f39237"/></marker>
+<marker id="ah-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4ea8ff"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ff5f56"/></marker>
+<marker id="ah-text" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#eceff4"/></marker>
+<marker id="ah-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7484"/></marker>
+<pattern id="hatch-blue" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="#10213a"/><line x1="0" y1="0" x2="0" y2="10" stroke="#2f6fb0" stroke-width="3"/></pattern>
+</defs>
+<rect width="1600" height="900" fill="#0f1115"/>
+<text x="64" y="62" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#f39237" text-anchor="start" letter-spacing="2.5">VOXEL STORAGE</text>
+<text x="64" y="104" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="44" font-weight="700" fill="#eceff4" text-anchor="start">A blob's voxels: the tile table</text>
+<text x="64" y="144" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="400" fill="#a3acba" text-anchor="start">Three fixed levels, dense and addressed straight from the coordinate. Each child is two bits.</text>
+<text x="64" y="194" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="28" font-weight="700" fill="#eceff4" text-anchor="start">Region</text>
+<text x="176" y="194" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">64³ voxels, 4×4×4 blocks</text>
+<rect x="67" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="133" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="199" y="239" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="265" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="67" y="305" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="133" y="305" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="199" y="305" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="265" y="305" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="67" y="371" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="133" y="371" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="199" y="371" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="265" y="371" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="67" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="133" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="199" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="265" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="261" y="301" width="68" height="68" rx="8" fill="none" stroke="#eceff4" stroke-width="3"/>
+<text x="64" y="536" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#eceff4" text-anchor="start">one RGBA32U texel</text>
+<text x="64" y="562" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">occupied (64 bits) + full (64 bits)</text>
+<text x="456" y="194" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="28" font-weight="700" fill="#eceff4" text-anchor="start">Block</text>
+<text x="548" y="194" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">16³ voxels, 4×4×4 bricks</text>
+<rect x="459" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="525" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="591" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="657" y="239" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="459" y="305" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="525" y="305" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="591" y="305" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="657" y="305" width="60" height="60" rx="6" fill="#161a22" stroke="#2c3340" stroke-width="1.5"/>
+<rect x="459" y="371" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="525" y="371" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="591" y="371" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="657" y="371" width="60" height="60" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<rect x="459" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="525" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="591" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="657" y="437" width="60" height="60" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<rect x="653" y="367" width="68" height="68" rx="8" fill="none" stroke="#eceff4" stroke-width="3"/>
+<text x="456" y="536" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#eceff4" text-anchor="start">one RGBA32U texel</text>
+<text x="456" y="562" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">occupied (64 bits) + full (64 bits)</text>
+<text x="848" y="194" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="28" font-weight="700" fill="#eceff4" text-anchor="start">Brick</text>
+<text x="940" y="194" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">4³ voxels</text>
+<rect x="851" y="239" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="917" y="239" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="983" y="239" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="1049" y="239" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="851" y="305" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="917" y="305" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="983" y="305" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="1049" y="305" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="851" y="371" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="917" y="371" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="983" y="371" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="1049" y="371" width="60" height="60" rx="4" fill="#161a22" stroke="#2c3340" stroke-width="1.5" stroke-dasharray="4 4"/>
+<rect x="851" y="437" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="917" y="437" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="983" y="437" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<rect x="1049" y="437" width="60" height="60" rx="4" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="0"/>
+<text x="848" y="536" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#eceff4" text-anchor="start">a leaf, only here</text>
+<text x="848" y="562" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">voxel mask (64 bits) + materials</text>
+<path d="M 330 302 L 450 236 M 330 368 L 450 500" stroke="#6b7484" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<path d="M 722 368 L 842 236 M 722 434 L 842 500" stroke="#6b7484" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5"/>
+<rect x="1214" y="214" width="322" height="330" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<rect x="1236" y="242" width="44" height="44" rx="6" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="1298" y="260" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#eceff4" text-anchor="start">Empty</text>
+<text x="1298" y="286" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">occupied bit clear:</text>
+<text x="1298" y="308" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">a ray skips it</text>
+<rect x="1236" y="342" width="44" height="44" rx="6" fill="#f39237" stroke="#f39237" stroke-width="0"/>
+<text x="1298" y="360" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#eceff4" text-anchor="start">Full tile</text>
+<text x="1298" y="386" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">solid, one material:</text>
+<text x="1298" y="408" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">1 byte, nothing below</text>
+<rect x="1236" y="442" width="44" height="44" rx="6" fill="url(#hatch-blue)" stroke="#4ea8ff" stroke-width="2"/>
+<text x="1298" y="460" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#eceff4" text-anchor="start">Partly filled</text>
+<text x="1298" y="486" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">go one level down;</text>
+<text x="1298" y="508" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">bricks end in a leaf</text>
+<text x="64" y="640" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">Memory follows the surface, not the volume</text>
+<text x="64" y="672" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">A solid cube, one material inside, detail one brick deep (worked out in the plan)</text>
+<text x="152" y="727" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="600" fill="#eceff4" text-anchor="end">256³</text>
+<rect x="170" y="706" width="720" height="15" rx="4" fill="#3a404c" stroke="none" stroke-width="0"/>
+<rect x="170" y="724" width="90.0" height="15" rx="4" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="908" y="732" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">~8× less</text>
+<text x="152" y="773" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="600" fill="#eceff4" text-anchor="end">1024³</text>
+<rect x="170" y="752" width="720" height="15" rx="4" fill="#3a404c" stroke="none" stroke-width="0"/>
+<rect x="170" y="770" width="36.0" height="15" rx="4" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="908" y="778" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">~20× less</text>
+<text x="152" y="819" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="600" fill="#eceff4" text-anchor="end">4096³</text>
+<rect x="170" y="798" width="720" height="15" rx="4" fill="#3a404c" stroke="none" stroke-width="0"/>
+<rect x="170" y="816" width="24.0" height="15" rx="4" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="908" y="824" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">~30× less: 18 GB → 0.6 GB</text>
+<rect x="660" y="626" width="26" height="12" rx="3" fill="#3a404c" stroke="none" stroke-width="0"/>
+<text x="694" y="637" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">tree64</text>
+<rect x="772" y="626" width="26" height="12" rx="3" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="806" y="637" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">tile table</text>
+<text x="1214" y="640" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#eceff4" text-anchor="start">One form for</text>
+<text x="1214" y="680" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#f39237" text-anchor="start">the GPU</text>
+<text x="1310" y="680" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">marches it as stored</text>
+<text x="1214" y="718" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#eceff4" text-anchor="start">edits</text>
+<text x="1310" y="718" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">change it in place</text>
+<text x="1214" y="756" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#eceff4" text-anchor="start">physics</text>
+<text x="1310" y="756" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">reads it (Tiles)</text>
+<text x="1214" y="794" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#eceff4" text-anchor="start">.data</text>
+<text x="1310" y="794" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">stores it</text>
+<text x="64" y="866" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#6b7484" text-anchor="start">include/utils/tile_table.h  ·  docs/plans/voxel-storage-tiles.md</text>
+<text x="1536" y="866" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#eceff4" text-anchor="end">ProjectV</text>
+<path d="M 1414 844 L 1424.392 850.0 L 1414 856.0 L 1403.608 850.0 Z" fill="#f39237"/>
+<path d="M 1403.608 850.0 L 1414 856.0 L 1414 868.0 L 1403.608 862.0 Z" fill="#b86a24"/>
+<path d="M 1424.392 850.0 L 1414 856.0 L 1414 868.0 L 1424.392 862.0 Z" fill="#7a4416"/>
+</svg>

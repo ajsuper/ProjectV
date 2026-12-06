@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<defs>
+<marker id="ah-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a3acba"/></marker>
+<marker id="ah-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f39237"/></marker>
+<marker id="ah-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4ea8ff"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ff5f56"/></marker>
+<marker id="ah-text" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#eceff4"/></marker>
+<marker id="ah-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7484"/></marker>
+<pattern id="hatch-blue" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="#10213a"/><line x1="0" y1="0" x2="0" y2="10" stroke="#2f6fb0" stroke-width="3"/></pattern>
+</defs>
+<rect width="1600" height="900" fill="#0f1115"/>
+<text x="64" y="62" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#f39237" text-anchor="start" letter-spacing="2.5">NETWORKING</text>
+<text x="64" y="104" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="44" font-weight="700" fill="#eceff4" text-anchor="start">Server-authoritative, on the deterministic simulation</text>
+<text x="64" y="144" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="400" fill="#a3acba" text-anchor="start">Clients send input. The server sends what happened. What crosses machines is a NetId.</text>
+<rect x="64" y="196" width="560" height="560" rx="14" fill="#10213a" stroke="#4ea8ff" stroke-width="2.5"/>
+<text x="90" y="242" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="700" fill="#4ea8ff" text-anchor="start">Server</text>
+<text x="216" y="241" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="400" fill="#a3acba" text-anchor="start">owns everything but input</text>
+<circle cx="102" cy="288" r="6" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="120" y="294" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="600" fill="#eceff4" text-anchor="start">Simulates the whole world</text>
+<text x="120" y="322" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">physics, breaks, support passes</text>
+<circle cx="102" cy="358" r="6" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="120" y="364" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="600" fill="#eceff4" text-anchor="start">Orders every command</text>
+<text x="120" y="392" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">(tick, issuer, sequence), issuer = client</text>
+<circle cx="102" cy="428" r="6" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="120" y="434" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="600" fill="#eceff4" text-anchor="start">Runs the load rule per client</text>
+<text x="120" y="462" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">its player is the viewer: interest</text>
+<rect x="90" y="514" width="508" height="214" rx="10" fill="#0f1115" stroke="#2c3340" stroke-width="1.5"/>
+<line x1="90" y1="516" x2="90" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="112" y1="516" x2="112" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="134" y1="516" x2="134" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="156" y1="516" x2="156" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="178" y1="516" x2="178" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="200" y1="516" x2="200" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="222" y1="516" x2="222" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="244" y1="516" x2="244" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="266" y1="516" x2="266" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="288" y1="516" x2="288" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="310" y1="516" x2="310" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="332" y1="516" x2="332" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="354" y1="516" x2="354" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="376" y1="516" x2="376" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="398" y1="516" x2="398" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="420" y1="516" x2="420" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="442" y1="516" x2="442" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="464" y1="516" x2="464" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="486" y1="516" x2="486" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="508" y1="516" x2="508" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="530" y1="516" x2="530" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="552" y1="516" x2="552" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="574" y1="516" x2="574" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="596" y1="516" x2="596" y2="726" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="514" x2="596" y2="514" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="536" x2="596" y2="536" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="558" x2="596" y2="558" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="580" x2="596" y2="580" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="602" x2="596" y2="602" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="624" x2="596" y2="624" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="646" x2="596" y2="646" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="668" x2="596" y2="668" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="690" x2="596" y2="690" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<line x1="92" y1="712" x2="596" y2="712" stroke="#1d222c" stroke-width="1" stroke-linecap="round"/>
+<circle cx="240" cy="602" r="70" fill="#f39237" stroke="#f39237" stroke-width="1.5" opacity="0.13"/>
+<circle cx="240" cy="602" r="70" fill="none" stroke="#f39237" stroke-width="1.5" stroke-dasharray="5 5"/>
+<circle cx="240" cy="602" r="32" fill="#f39237" stroke="none" stroke-width="0" opacity="0.35"/>
+<circle cx="240" cy="602" r="7" fill="#f39237" stroke="#0f1115" stroke-width="2"/>
+<circle cx="420" cy="610" r="70" fill="#4ea8ff" stroke="#4ea8ff" stroke-width="1.5" opacity="0.13"/>
+<circle cx="420" cy="610" r="70" fill="none" stroke="#4ea8ff" stroke-width="1.5" stroke-dasharray="5 5"/>
+<circle cx="420" cy="610" r="32" fill="#4ea8ff" stroke="none" stroke-width="0" opacity="0.35"/>
+<circle cx="420" cy="610" r="7" fill="#4ea8ff" stroke="#0f1115" stroke-width="2"/>
+<text x="148" y="548" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#f39237" text-anchor="end">client 1</text>
+<text x="512" y="556" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="700" fill="#4ea8ff" text-anchor="start">client 2</text>
+<text x="102" y="716" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#a3acba" text-anchor="start">inner: Active  ·  ring: Kept  ·  outside: Absent</text>
+<rect x="1000" y="196" width="536" height="560" rx="14" fill="#161a22" stroke="#f39237" stroke-width="2.5"/>
+<text x="1026" y="242" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="30" font-weight="700" fill="#f39237" text-anchor="start">Client</text>
+<text x="1140" y="241" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="400" fill="#a3acba" text-anchor="start">simulates only its own player</text>
+<circle cx="1038" cy="288" r="6" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="1056" y="294" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="600" fill="#eceff4" text-anchor="start">Own character: predicted</text>
+<text x="1056" y="324" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">applies its input at once; off by 1 mm</text>
+<text x="1056" y="348" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">or 1 cm/s → replays inputs since</text>
+<circle cx="1038" cy="400" r="6" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="1056" y="406" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="600" fill="#eceff4" text-anchor="start">Everyone else: NetProxy</text>
+<text x="1056" y="436" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">drawn 0.1 s behind the newest</text>
+<text x="1056" y="460" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">snapshot, interpolated</text>
+<circle cx="1038" cy="512" r="6" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="1056" y="518" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="600" fill="#eceff4" text-anchor="start">World changes: applied</text>
+<text x="1056" y="548" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">no fracture, no support passes;</text>
+<text x="1056" y="572" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">pieces arrive with their NetIds</text>
+<text x="1026" y="678" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">Clock runs up to 5% fast or slow to keep</text>
+<text x="1026" y="702" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">about two inputs waiting at the server.</text>
+<path d="M 634 292 L 990 292" stroke="#4ea8ff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-blue)"/>
+<text x="812.0" y="252" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#4ea8ff" text-anchor="middle">snapshots</text>
+<text x="812.0" y="278" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="middle">30/s, unreliable, 64,000 B/s a client</text>
+<path d="M 634 412 L 990 412" stroke="#4ea8ff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-blue)"/>
+<text x="812.0" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#4ea8ff" text-anchor="middle">world changes</text>
+<text x="812.0" y="398" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="middle">results, reliable, in order</text>
+<path d="M 634 532 L 990 532" stroke="#4ea8ff" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-blue)"/>
+<text x="812.0" y="492" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#4ea8ff" text-anchor="middle">input acks</text>
+<text x="812.0" y="518" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="middle">with the character's state</text>
+<path d="M 990 652 L 634 652" stroke="#f39237" stroke-width="3.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-orange)"/>
+<text x="812.0" y="612" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="21" font-weight="700" fill="#f39237" text-anchor="middle">input</text>
+<text x="812.0" y="638" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="middle">every fixed step, repeated</text>
+<text x="812.0" y="736" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#6b7484" text-anchor="middle" font-style="italic">ENet, or loopback in tests</text>
+<text x="800" y="790" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" text-anchor="middle" xml:space="preserve"><tspan fill="#f39237" font-weight="700" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">NetId </tspan><tspan fill="#a3acba" font-weight="400">crosses machines;  never an Entity, a handle or a body id</tspan></text>
+<text x="64" y="866" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#6b7484" text-anchor="start">docs/plans/networking.md  ·  include/runtime/replication.h  ·  runtime/net.h</text>
+<text x="1536" y="866" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#eceff4" text-anchor="end">ProjectV</text>
+<path d="M 1414 844 L 1424.392 850.0 L 1414 856.0 L 1403.608 850.0 Z" fill="#f39237"/>
+<path d="M 1403.608 850.0 L 1414 856.0 L 1414 868.0 L 1403.608 862.0 Z" fill="#b86a24"/>
+<path d="M 1424.392 850.0 L 1414 856.0 L 1414 868.0 L 1424.392 862.0 Z" fill="#7a4416"/>
+</svg>

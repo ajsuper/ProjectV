@@ -1,7 +1,15 @@
 <p align="center">
-  <img src="docs/images/Path_Trace_Renders/San_Miguel_Hallway.png" width="48%" />
-  <img src="docs/images/Path_Trace_Renders/Amazon-Lumberyard-Sunset.png" width="48%" />
-  <img src="docs/images/Path_Trace_Renders/San_Miguel_Hallway_Sun.png" width="88%" />
+  <a href="docs/images/showcase/01-city-blast.mp4"><img src="docs/images/showcase/01-city-blast.gif" width="96%" alt="A city block blown apart, every brick a rigid body" /></a>
+</p>
+<p align="center">
+  <img src="docs/images/showcase/05-santa-fe-sunset.jpg" width="48%" alt="The Santa Fe mountains at sunset, path traced" />
+  <img src="docs/images/showcase/04-island-pickaxe.jpg" width="48%" alt="The island demo with its HUD and pickaxe" />
+  <a href="docs/images/showcase/13-ultra-crystal-water.mp4"><img src="docs/images/showcase/13-ultra-crystal-water.gif" width="48%" alt="A 1 mm voxel diorama: a glowing crystal over water" /></a>
+  <a href="docs/images/showcase/02-mayhem-wall-blowout.mp4"><img src="docs/images/showcase/02-mayhem-wall-blowout.gif" width="48%" alt="A brick and timber wall blown out" /></a>
+</p>
+<p align="center">
+  Destruction from voxels, mountains to a 130 km horizon, a playable island, a 1 mm diorama.
+  <a href="docs/showcase.md">More in the showcase</a>.
 </p>
 
 # ATTENTION!
@@ -36,6 +44,7 @@ Everything is in [docs/](/docs/README.md): plain Markdown, readable with `cat` a
 | [Concepts](/docs/concepts/README.md) | How the engine works |
 | [Guides](/docs/guides/README.md) | One task each |
 | [Reference](/docs/reference/README.md) | Per-module API map, file formats, glossary |
+| [Showcase](/docs/showcase.md) | Screenshots and clips from the examples, with the commands that made them |
 
 The same files are the searchable web site, with the API reference, at
 <https://ajsuper.github.io/ProjectV/> (rebuilt when `main` changes). To build it yourself:
