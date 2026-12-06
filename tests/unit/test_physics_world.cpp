@@ -333,16 +333,16 @@ TEST_CASE("voxel shapes are shared by content and rebuilt after an edit") {
     PhysicsWorld physics;
     CollisionShapeRef first = physics.voxelShape(blobOf(scene, h), 16);
     CollisionShapeRef again = physics.voxelShape(blobOf(scene, h), 16);
-    CHECK(first == again);
+    CHECK((first == again));   // in parentheses: doctest would print the shared_ptrs, which MSVC cannot
     projv::GeometryBlob copy = blobOf(scene, h);
-    CHECK(physics.voxelShape(copy, 16) == first);   // an instance's copy of the same voxels
+    CHECK((physics.voxelShape(copy, 16) == first));   // an instance's copy of the same voxels
     CHECK(physics.cachedShapeCount() == 1);
 
     projv::utils::queueVoxelAdd(scene, h, {{true, ivec3(8, 8, 8), 0x3FFFFFFFu}});
     projv::utils::updateScene(scene);
     CollisionShapeRef edited = physics.voxelShape(blobOf(scene, h), 16);
     REQUIRE(edited);
-    CHECK(edited != first);
+    CHECK((edited != first));
     CHECK(edited->pieces == 2);
 
     // Different parameters are a different shape.
