@@ -1,7 +1,7 @@
 # Tile tables: one voxel format for rendering, physics and disk
 
-Status: **in progress**, 2026-10-24; merged to main (the `tile-tables` branch). Phases 0 and 0b (the lab) done; in the
-engine, Phases 1-5 done as far as the delivery log below says, and what is left is listed there.
+Status: **built**, 2026-10-24; merged to main (the `tile-tables` branch). Phases 0 and 0b (the lab) done; in the
+engine, Phases 1-5 done; what is left (per-block uploads, a brick-map builder) was measured and deferred.
 
 > Measured on Teardown levels (Tuxedo Labs) converted from a local install with `mesh_voxelizer
 > --td-*`. They are not in the repo and may not be redistributed, so the numbers here are a record,

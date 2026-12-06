@@ -2,6 +2,9 @@
 
 Status: **design agreed, nothing implemented.**
 
+Since then (`f57229a`, 2026-08-23): [`utils/animation.h`](../../include/utils/animation.h) exists, animated voxels by
+envelope, used by `examples/40-advanced-renderer`.
+
 ## The goal
 
 This is the set of systems that takes ProjectV from static scenes — or scenes that only change

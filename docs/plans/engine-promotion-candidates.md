@@ -1,11 +1,11 @@
 # Engine promotion candidates, from the SceneEditor
 
 Status: **review in progress.** Items 1-8 have been ruled on; 9-20 have not been discussed yet.
-Nothing here is implemented.
+Only 21 (the ImGui backend, `05ee6ab`) is implemented; none of 1-8 has been promoted yet.
 
 ## What this is
 
-A pass over `docs/examples/SceneEditor/` (main.cpp ~25k lines, plus `brush.{h,cpp}` and
+A pass over `examples/60-scene-editor/` (main.cpp ~25k lines, plus `brush.{h,cpp}` and
 `edit_history.{h,cpp}`) asking one question of each piece: **is this a mechanical, generic
 component that ProjectV should carry, or is it this application's design?**
 

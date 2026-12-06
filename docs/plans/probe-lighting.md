@@ -78,7 +78,7 @@ lights the closest few per pixel, if it is missed.
 
 ## As built
 
-**M1** (2026-12-04, uncommitted). `probe_volume.sc` (layout, SH, the gather), `probe_update.frag`, `probe_gather.frag`;
+**M1** (2026-12-04, `af489e7`). `probe_volume.sc` (layout, SH, the gather), `probe_update.frag`, `probe_gather.frag`;
 four 2048 x 1024 RGBA16F textures (64 MB, ping-ponged: 128 MB); `film::ProbeVolume`, `probeSlowdown`. The
 ultra-res demo turns it on; P switches back to film's own. Measured in the demo's start view, one window size,
 the profiler on: probe_update 5.9 ms, the frame 22.5 ms, against 24.2 ms for film's GI and DI (gi_candidate

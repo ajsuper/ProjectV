@@ -1,6 +1,6 @@
 # A river through the ultra-res island
 
-Status: **M1-M3 built** (2026-12-05, uncommitted). Asked for by the user: "a river that runs through the middle of
+Status: **built** (M1-M3, 2026-12-05). Asked for by the user: "a river that runs through the middle of
 every generated map", in `examples/98-ultra-res-demo`.
 
 ## Why
@@ -68,7 +68,7 @@ with the current, controllable (D8).
 
 ## As built
 
-M1-M3 (2026-12-05, uncommitted), `examples/98-ultra-res-demo/diorama.h` (`River`, `planRiver`, `riverKeeps`).
+M1-M3 (2026-12-05, `59d1872`), `examples/98-ultra-res-demo/diorama.h` (`River`, `planRiver`, `riverKeeps`).
 
 - **Course:** a line at an angle from the seed through a point within 0.4 m of the middle, two meanders
   (0.25-0.45 m over 2.6-3.6 m, 0.08-0.18 m over 1-1.6 m); its own random stream, so the rest of the island is

@@ -1,6 +1,6 @@
 # World scale: what limits how much world fits, and the fixes
 
-Status: **proposal**, 2026-12-04. Nothing built. Five engine fixes (S1–S5) and one content fix (S6),
+Status: **proposal**, 2026-12-04. S1, S3 and S4 were built by [scene-optimization.md](scene-optimization.md) (its S1, S3–S5: a paged pool with no split, LOD under loading, `.data` v5); S2, S5 and S6 open. Five engine fixes (S1–S5) and one content fix (S6),
 each small; together they move the limit on world size from VRAM and RAM to disk.
 
 > Measured on Teardown levels (Tuxedo Labs) converted from a local install with `mesh_voxelizer
@@ -25,6 +25,9 @@ A throwaway counter (`loadComposeFromDisk`, then `blobTiles` over the geometry p
   film/restir-pt targets and bgfx take ~2.1 GB. The data textures get 85% of the rest: **~5.0 GB**.
 
 ## The limits as built
+
+As measured before [scene-optimization.md](scene-optimization.md) landed: `kGeomByteShare` and the fixed split are
+gone (a paged pool), the loader picks a level of detail, and files are `.data` v5.
 
 | Limit | Where | Effect on 8 GB |
 |---|---|---|

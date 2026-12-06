@@ -1,6 +1,6 @@
 # Biome 1: Canyonlands (Colorado Plateau)
 
-Status: **approved**, 2026-10-23 (compressed scale). **C1, C2 built; C3 in progress** (2026-10-23). Replaces the "Perlin hills + conifers + 3D rock noise" terrain in
+Status: **approved**, 2026-10-23 (compressed scale). **C1, C2 built; C3 two passes** (2026-10-24); C4 and C5 not started. Replaces the "Perlin hills + conifers + 3D rock noise" terrain in
 `examples/50-terrain-generator`, which was tuned by eye and never converged. This is the first of
 several biomes; the structure below (a biome is data + a few functions) is what later biomes and the
 blend between them build on.

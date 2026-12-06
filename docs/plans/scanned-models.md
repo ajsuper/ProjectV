@@ -76,7 +76,7 @@ Answered (2026-12-05): sources committed and the made models cached, not committ
 
 ## As built
 
-**M1** (2026-12-05, uncommitted). `boulder_01` and `namaqualand_boulder_02` (Poly Haven, 1K glTF, 3.8 and 3.2 MB)
+**M1** (2026-12-05, `59d1872`). `boulder_01` and `namaqualand_boulder_02` (Poly Haven, 1K glTF, 3.8 and 3.2 MB)
 in `assets/models/`; `models.h` reads them with cgltf (v1.15, `external/cgltf`), builds the field on every
 thread and caches it in `cache/` beside the program (`<name>_<cell in um>_<hash>.sdf`). At 1 mm voxels (4 mm
 cells): 0.25 and 0.28 s to make, 17 k and 21 k surface bricks; from the cache, 5-7 ms. `placeModels` puts 16 in

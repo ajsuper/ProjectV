@@ -1,7 +1,7 @@
 # Networking: server-authoritative, on the deterministic simulation
 
-Status: **approved**; **N0-N7 done** (2026-10-17): the plan is built; P0's second compiler waits on Clang being
-installed (`--preset clang` is ready). Open: the debug overlay (N7), encryption, items under each milestone. Drafted and revised 2026-10-16 after the user's answers: ENet, a dedicated-server demo first,
+Status: **approved**; **N0-N7 done** (2026-10-17): the plan is built; the golden recording replays on MSVC ([windows.md](windows.md)); the Clang run waits on Clang being
+installed (`--preset clang` is ready). The debug overlay is the dev layer's Network panel ([ui.md](ui.md) U2). Open: encryption, items under each milestone. Drafted and revised 2026-10-16 after the user's answers: ENet, a dedicated-server demo first,
 hundreds of players as the eventual target, and clients that load and simulate only what is near them,
 decided by one rule a game writes (`world-loading.md`). Builds on the physics plan (`physics-jolt.md`:
 D6, D8, D9, A3, A7) and on the world-loading plan.

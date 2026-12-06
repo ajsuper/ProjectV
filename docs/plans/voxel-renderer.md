@@ -1,7 +1,10 @@
 # Voxel renderer: rebuilt for speed, then feel, then looks
 
+Status: **in progress** -- R0-R3 and R5 built (2026-10-20); R4 and R6 open. The gallery entry (R0) was removed in
+`f9325bc`; Voxel Mayhem defaults to restir-pt (`ee6808e`), this renderer with `MAYHEM_RENDERER=voxel`.
+
 The `_demo` examples' renderer (`examples/shared/voxelRenderer`, set up by `examples/shared/voxel_renderer.h`):
-Voxel Mayhem, Playground and Party, plus the gallery (`renderer_gallery --renderer voxel`). Multiplayer used it
+Voxel Mayhem, Playground and Party. Multiplayer used it
 until 2026-10-20. Since then the feature examples draw with the basic renderer, in the engine since 2026-11-01
 ([shader-library.md](shader-library.md) S4).
 Explosion runs a fork (`85-explosion-demo/nightRenderer`). Started 2026-10-20.

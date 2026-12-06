@@ -1,7 +1,7 @@
 # Impact loads: what decides a break, and how big it is
 
 Status: **in progress**, 2026-10-25. Delivered: continuous voxel bodies, the minimum impact energy,
-the load share, the ragged rim. Open: how big a break a big slow body buys (below), sustained loads,
+the load share, the ragged rim; a struck static collider's island pass is local (`fc2498e`, 2026-11-06). Open: how big a break a big slow body buys (below; candidate 2 done for static colliders only), sustained loads,
 kinematic pushers.
 
 > Measured on Teardown levels (Tuxedo Labs) converted from a local install with `mesh_voxelizer

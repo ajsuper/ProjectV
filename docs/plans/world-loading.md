@@ -1,6 +1,6 @@
 # World loading: one rule decides what is loaded
 
-Status: **approved**, 2026-10-16. **L0-L3 done** (2026-10-16): the plan is built. Open: W2 (measured, deferred), the items under L3. Split out of the networking plan:
+Status: **approved**, 2026-10-16. **L0-L3 done** (2026-10-16): the plan is built. Open: W2 (measured, deferred), the items under L3. Since then the rule also picks a level of detail (`LoadDecision`, [scene-optimization.md](scene-optimization.md) S3); the code block under "The rule" shows the L1 signature. Split out of the networking plan:
 loading works without networking, without physics, and without EnTT. The networking plan
 (`networking.md`) builds on it.
 

@@ -26,21 +26,21 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 
 | Plan | Status | What |
 |---|---|---|
-| [physics-jolt.md](physics-jolt.md) | in progress | Jolt physics from voxels, deterministic and networkable. M0–M6, joints, materials, fracture, debris and support built; fracture policy next |
+| [physics-jolt.md](physics-jolt.md) | in progress | Jolt physics from voxels, deterministic and networkable. M0–M6, R1–R8, joints, materials, fracture (policy in systems), debris and support built; R11 (joints) agreed, its plan next |
 | [cheap-debris.md](cheap-debris.md) | built | A break's small pieces are not bodies: drawn, falling and bouncing against the static world |
 | [impact-loads.md](impact-loads.md) | in progress | What decides a break and how big it is: energy, load share, ragged rims. How big a break a big slow body buys is open |
 | [voxel-collision-shape.md](voxel-collision-shape.md) | Phases 1–3 built | Bodies collide as their tile tables, read in place. Phase 4 (the default) not started |
 | [teardown-physics.md](teardown-physics.md) | draft | Converted Teardown levels as physics scenes: props, holes, joints |
 | [world-loading.md](world-loading.md) | built (L0–L3) | One rule decides what is loaded: blocks, entities, physics under loading |
-| [scene-optimization.md](scene-optimization.md) | in progress (S0-S6 done; S7 if measured) | Bigger worlds in the same memory: the rule picks detail, `.data` v5 pyramids, one paged voxel pool with a program-set budget, an ultra-res demo |
-| [world-scale.md](world-scale.md) | proposal | What limits world size (VRAM split, CPU copies at full resolution, files) and five small fixes |
+| [scene-optimization.md](scene-optimization.md) | built (S0–S6; S7 if measured) | Bigger worlds in the same memory: the rule picks detail, `.data` v5 pyramids, one paged voxel pool with a program-set budget, an ultra-res demo |
+| [world-scale.md](world-scale.md) | proposal; S1, S3, S4 built by scene-optimization | What limits world size (VRAM split, CPU copies at full resolution, files) and five small fixes |
 | [networking.md](networking.md) | built (N0–N7) | Server-authoritative on the deterministic simulation: transport, replication, prediction, interest, a hundred clients |
 | [runtime-spine-entt.md](runtime-spine-entt.md) | built (P1–P4) | EnTT registry, stages and scheduler, `Time`, `Events`, the Scene bridge. P5 unscheduled |
 | [authored-entities.md](authored-entities.md) | built | Gameplay data saved as ECS components in `entities.json` |
 | [component-attachments.md](component-attachments.md) | built (AT0–AT2) | Program data that travels with components in `compose.json`; narrowed by authored-entities |
 | [slot-reuse.md](slot-reuse.md) | in progress | Generational components, recycled chunk rows, indexed roots. Steps 1–3 and 5 built; the editor conversion (4) open |
 | [animation.md](animation.md) | approved | Living scenes: per-voxel detail motion, envelopes, motion sets. Design agreed |
-| [voxel-storage-tiles.md](voxel-storage-tiles.md) | in progress | Tile tables replace the tree64 as a blob's voxels: render, edit, simulate, store. Phases 1–5 built; what is left is in its delivery log |
+| [voxel-storage-tiles.md](voxel-storage-tiles.md) | built (Phases 1–5) | Tile tables replace the tree64 as a blob's voxels: render, edit, simulate, store. Per-block uploads and a brick-map builder measured and deferred |
 
 ## Editing
 
@@ -78,7 +78,7 @@ differ, the README is what the code does.
 |---|---|---|
 | [shader-library.md](shader-library.md) | built (S0–S5) | Shared shader mechanisms (camera, sampling, filters, reflection models, atmospherics), the scene query split by subject with compile-time feature gates, and the basic renderer, in the engine |
 | [render-target-sizing.md](render-target-sizing.md) | built | Render targets sized by rule (`sizeMode`), per-pass sizes |
-| [loose-chunk-bvh.md](loose-chunk-bvh.md) | partly built (H1, H3, H5) | A BVH over loose chunks for rendering, picking and physics |
+| [loose-chunk-bvh.md](loose-chunk-bvh.md) | partly built (H1, H3, H5; H4 dropped) | A BVH over loose chunks for rendering, picking and physics |
 | [block-table-traversal.md](block-table-traversal.md) | done | Walking the tree64 without descending it (the dense block table) |
 | [voxel-renderer.md](voxel-renderer.md) | in progress (R0–R3, R5 built; R4, R6 open) | The `_demo` examples' renderer: rebuilt for speed, then feel, then looks |
 | [restir-pt.md](restir-pt.md) | delivered in part | ReSTIR PT: paths with materials, reused. Replaced `restir` in the gallery and the terrain generator |
@@ -86,6 +86,10 @@ differ, the README is what the code does.
 | [restir-gi-confidence.md](restir-gi-confidence.md) | built | restir-pt's GI history cut per pixel where the light changed, and a history fix for uncovered pixels |
 | [foliage-translucency.md](foliage-translucency.md) | proposal | Light through leaves in restir-pt: a far-side sun ray, canopies that dim rather than block, and a transmission lobe in the paths |
 | [color-convention.md](color-convention.md) | K0–K2 built | One meaning for a stored colour (sRGB), one transform to the screen |
+| [film-renderer.md](film-renderer.md) | built (F1–F6, D14; signed off) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
+| [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
+| [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
+| [probe-lighting.md](probe-lighting.md) | in progress (M1) | Film's indirect light from a world-space probe grid: steady at millimetre voxels, editable |
 | [region_tree64_layout.md](region_tree64_layout.md) | superseded by [voxel-storage-tiles.md](voxel-storage-tiles.md) | Column-based region allocator for the tree64 texture |
 | [shader_optimization/](shader_optimization/README.md) | superseded (its base, `pjv_utils_DDA.sc`, went in `fe7ab9e`) | Twelve independent DDA shader experiments, written against the pre-Phase-10 shader (`voxelTypeData`, the old `docs/examples/` paths) |
 
@@ -107,18 +111,10 @@ The twelve shader experiments:
 
 | Plan | Status | What |
 |---|---|---|
-| [ui.md](ui.md) | in progress (U0-U5 built, U6 not started) | Two UI levels on one host: Dear ImGui for developers, RmlUi for players |
-| [gallery-ui.md](gallery-ui.md) | built (G1, G2) | The renderer gallery cut to restir-pt, pt-reference and fast, switched and tuned from the dev layer |
+| [ui.md](ui.md) | in progress (U0–U5 built; U6 not started since 2026-11-02) | Two UI levels on one host: Dear ImGui for developers, RmlUi for players |
+| [gallery-ui.md](gallery-ui.md) | built (G1, G2) | The renderer gallery cut to restir-pt, pt-reference and fast (film added since), switched and tuned from the dev layer |
 | [fast-renderer.md](fast-renderer.md) | built (F1) | The gallery's fast renderer at half resolution, rebuilt by face identity, with TAA |
 | [xr.md](xr.md) | in progress | ProjectV in a headset through OpenXR (WiVRn, Quest 3): the bgfx hooks, eye cameras, film in VR, the sculptor, its docs and install rules; the Windows job written, waiting for its first CI run |
-| [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
-| [film-renderer.md](film-renderer.md) | in progress (F1, F2 built; F3 tuning next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
-| [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
-| [probe-lighting.md](probe-lighting.md) | in progress (M1) | Film's indirect light from a world-space probe grid: steady at millimetre voxels, editable |
-| [simd-generation.md](simd-generation.md) | M1-M3 built | The ultra-res demo's density eight points at a time (AVX2), bit for bit the scalar result |
-| [scanned-models.md](scanned-models.md) | in progress | Photogrammetry boulders, roots and plants (Poly Haven, CC0) voxelized offline and placed in the ultra-res demo |
-| [river.md](river.md) | M1-M3 built | A river through the ultra-res island: a course from the seed, a bed carved into the density, water as voxels of film's water material |
-| [island-plants-merge.md](island-plants-merge.md) | proposed | The island's plants written into its own voxels (one grid, not two), and physics materials that do not collide |
 
 ## Platforms
 
@@ -130,10 +126,14 @@ The twelve shader experiments:
 
 | Plan | Status | What |
 |---|---|---|
-| [biome-canyonlands.md](biome-canyonlands.md) | approved; C1, C2 built; C3 in progress | The terrain generator's first biome: a Colorado Plateau canyon network |
-| [mountains-santa-fe.md](mountains-santa-fe.md) | approved; M1-M3 built, M5 first pass, M4 next | Mountains in the style of the Sangre de Cristo at Santa Fe: a clipmap of voxel rings to a ~100 km horizon, a fast renderer with aerial perspective |
-| [santa-fe-reference.md](santa-fe-reference.md) | in progress; S0-S27 built | The Santa Fe mountains as a quality reference (`56-santa-fe`): a progressive path-traced renderer, volumetric clouds and haze, the far field as terrain with trees, brush-grown trees, every feature a switch -- to find what an optimised version needs |
+| [biome-canyonlands.md](biome-canyonlands.md) | approved; C1, C2 built; C3 two passes (2026-10-24); C4, C5 not started | The terrain generator's first biome: a Colorado Plateau canyon network |
+| [mountains-santa-fe.md](mountains-santa-fe.md) | approved; M1–M3, M4a, M7 built, M5 two passes; continued as santa-fe-reference | Mountains in the style of the Sangre de Cristo at Santa Fe: a clipmap of voxel rings to a ~100 km horizon, a fast renderer with aerial perspective |
+| [santa-fe-reference.md](santa-fe-reference.md) | in progress; S0–S28 built, S29 in progress | The Santa Fe mountains as a quality reference (`56-santa-fe`): a progressive path-traced renderer, volumetric clouds and haze, the far field as terrain with trees, brush-grown trees, every feature a switch -- to find what an optimised version needs |
 | [island-demo.md](island-demo.md) | delivered (wind deferred) | A generated island to break, gather and build with: tools, rubble into a hotbar, blocks placed back, a compass, saved worlds |
+| [simd-generation.md](simd-generation.md) | built (M1–M3) | The ultra-res demo's density eight points at a time (AVX2), bit for bit the scalar result |
+| [scanned-models.md](scanned-models.md) | in progress | Photogrammetry boulders, roots and plants (Poly Haven, CC0) voxelized offline and placed in the ultra-res demo |
+| [river.md](river.md) | built (M1–M3) | A river through the ultra-res island: a course from the seed, a bed carved into the density, water as voxels of film's water material |
+| [island-plants-merge.md](island-plants-merge.md) | proposal | The island's plants written into its own voxels (one grid, not two), and physics materials that do not collide |
 
 ## Infrastructure
 
