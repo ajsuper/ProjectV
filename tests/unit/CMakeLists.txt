@@ -116,6 +116,13 @@ if(NOT WIN32 AND TARGET playground_demo_server AND TARGET playground_demo)
     set_tests_properties(playground_selftest PROPERTIES LABELS net TIMEOUT 180)
 endif()
 
+# The Terraformer demo's headless check (examples/99-terraformer-demo): a 64 m world generated and sculpted
+# twice, no window, no GPU. A few seconds.
+if(TARGET terraformer_demo)
+    add_test(NAME terraformer_headless COMMAND terraformer_demo --headless-check)
+    set_tests_properties(terraformer_headless PROPERTIES TIMEOUT 300)
+endif()
+
 # Not a compile: a scan of the voxel layer's includes. See check_layering.cmake.
 add_test(NAME layering
          COMMAND ${CMAKE_COMMAND} -DPROJV_ROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_layering.cmake)

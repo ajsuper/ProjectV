@@ -1,0 +1,20 @@
+<rml>
+<head>
+    <title>Terraformer: HUD</title>
+    <link type="text/rcss" href="../shared_ui/base.rcss"/>
+    <style>
+        body { width: 100%; height: 100%; pointer-events: none; font-size: 16dp; }
+        /* The brush bar (D16): bottom left, frosted, quiet. */
+        .bar { position: absolute; left: 20dp; bottom: 20dp; width: 300dp; padding: 12dp 16dp; }
+        .brush { font-size: 22dp; font-weight: bold; color: #ffd27a; margin-bottom: 4dp; }
+        .line { color: #dfe6ee; }
+        .rate { color: #9fe3a8; margin-top: 4dp; }
+        .status { color: #f0b37a; margin-top: 2dp; }
+        .seed { position: absolute; right: 20dp; bottom: 20dp; color: #ffffffa0; font-size: 14dp; }
+    </style>
+</head>
+<!-- The Terraformer's HUD (docs/plans/terraformer.md, D16). Model "hud": seed. No actions: the mouse goes through it to the land. -->
+<body data-model="hud">
+    <p class="seed">{{seed}}</p>
+</body>
+</rml>

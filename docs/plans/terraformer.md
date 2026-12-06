@@ -2,7 +2,8 @@
 
 Status: **approved** (2026-12-06), with the answers to its three questions folded in: **512 m at 5 cm**
 (D1), **soil and sand slump** through a settle pass in the demo while rock falls through physics (D19), and
-**a fresh seed each run**, scripts the way to repeat a session; saving is out of scope (D20). Asked for: "A god's-eye view of a landscape at
+**a fresh seed each run**, scripts the way to repeat a session; saving is out of scope (D20). **T1 built**
+(the world, headless-checked; its look and frame time wait for a GPU run). Asked for: "A god's-eye view of a landscape at
 10 cm voxels over ~a km. Huge brushes raise mountains, cut canyons and rivers, flatten plateaus. Each
 stroke is millions of voxels in real time, with film's light and shadow updating and physics collapsing
 anything undercut. A scripted sequence mode records it as GIFs." It is a showcase (docs, social media)
@@ -340,4 +341,32 @@ is out of scope (D20).
 
 ## As built
 
-Nothing yet.
+### T1: the world (2026-12-06)
+
+`examples/99-terraformer-demo`: `terrain.h` (the landscape and the material rule), `world.h` (the scene, the
+workers, the hash), `main.cpp` (the headless check, `--bench`, the window). ctest runs `--headless-check`
+(`terraformer_headless`, a 64 m world on the river, ~1 s).
+
+- **Materials are uniform per 4^3 brick** (not in D5): strata step by a brick (20 cm), and the skin is chosen per
+  brick column (its lowest top, its slope read 8 voxels either side). A buried stratum boundary then costs a byte a
+  brick, not a leaf and 64 bytes; only the surface's bricks are partial. Loose skin (grass, soil, sand) lies only on
+  slopes under 0.6, below D19's resting angle, so nothing generated slides when first touched; steeper ground shows
+  the strata.
+- **Deep cells are a shared placeholder** (refines D2): a cell under the skin everywhere (its top more than 32
+  voxels below its lowest column) is one all-granite blob shared by every such cell -- 44,035 of the 56,166 ground
+  cells at 512 m -- and is made real (its strata, generated as at startup) the first time an edit comes within a
+  cell of it. Nothing sees one (it is buried) and physics will read it as rock. Everything is still resident.
+- Water is a second grid component (D11), film's water material; its level is kept per brick column.
+- The window: a loading line while the world is made on worker threads (`ui/loading.rml`), the orbit and the flight
+  (D16), GPU levels by distance every 0.25 s (D2, `requestChunkLOD`; the placeholder is skipped), film at 5 cm (its
+  reach in metres as the island's). **Not yet run**: no GPU program could be started while it was built.
+
+Measured (`--bench`, seed 7, 512 m, 32 threads; `--headless-check` for 64 m):
+
+| | Estimate (D3) | Measured |
+|---|---|---|
+| Generation | under 10 s | 1.8 s (maps 1.3, cells 0.5); 12,131 surface cells, 756 water |
+| CPU tile tables | 1-2 GB | ground 319 MB (9.7 M partial bricks, 70 M full bricks, 2.3 M full blocks), water 13 MB |
+| Maps | 210 MB | 300 MB (heightmap 200, per brick column 100) |
+| Peak RSS | -- | 1.1 GB (generation's buffers included) |
+| GPU pool, frame time | 0.6-1.0 GB; 60 fps at 1080p | not measured yet (needs the GPU) |
