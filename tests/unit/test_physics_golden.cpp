@@ -8,7 +8,8 @@
 // (physics_golden_tiles.rec, CollisionRepresentation::Tiles), while both representations exist.
 //
 // The session covers what makes and destroys bodies, not only what moves them: a stack, a wall that
-// breaks on impact, a boulder through it, a strike, the pieces breaking again, a hinge, a character.
+// breaks on impact, a boulder through it, a strike, the pieces breaking again, a hinge, a character,
+// a kinematic body spinning on a ConstantVelocity.
 //
 // The recording's format is PhysicsWorld's log: a change to it (LOG_VERSION) or to what the
 // simulation does -- a Jolt upgrade, a new rule in the step -- makes this fail on purpose. Look at
@@ -19,6 +20,7 @@
 #include "doctest/doctest.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -127,6 +129,16 @@ namespace {
         world.emplace<Transform>(walker, Transform{vec3(0, 0.1f, -4)});
         world.emplace<NetId>(walker, NetId{900});
         world.emplace<CharacterController>(walker);
+        // A kinematic block flying on a ConstantVelocity, spinning, off to one side: the pose it is given
+        // each step is turned without libm (known-latent-issues #15), and this is what checks that it is the
+        // same on every build.
+        ComponentHandle spinner = block(scene, "spinner", vec3(-8, 2, 6), ivec3(4, 1, 2), 0.25f, GREY);
+        Entity spinnerEntity = runtime::spawnComponent(world, spinner, LinkMode::Root, OnUnlink::Destroy);
+        RigidBody kinematic;
+        kinematic.motion = runtime::MotionType::Kinematic;
+        world.emplace<RigidBody>(spinnerEntity, kinematic);
+        runtime::assignNetId(world, spinnerEntity);
+        world.emplace<ConstantVelocity>(spinnerEntity, ConstantVelocity{vec3(0.3f, 0, 0), vec3(0.4f, 2.5f, -0.3f)});
         frames(30);
         runtime::setCharacterInput(world, walker, vec3(1.5f, 0, 0));
         const float startX = runtime::characterState(world, walker).position.x;
@@ -155,6 +167,7 @@ namespace {
         CHECK(pieces > 10);
         CHECK(runtime::characterState(world, walker).position.x > startX + 3.0f);   // it walked
         CHECK(runtime::jointState(world, hinge).alive);
+        CHECK(std::abs(runtime::bodyPose(world, spinnerEntity).rotation.w) < 0.99f);   // it turned
         return runtime::physicsWorld(world).recording();
     }
 }

@@ -46,6 +46,32 @@ namespace projv::runtime {
             return std::ldexp(y, third);
         }
 
+        // A turn of `angle` radians about the unit `axis`: glm::angleAxis, but the same on every platform. That
+        // calls libm's sin and cos, which glibc and the Windows C runtime round differently in the last bit for
+        // some inputs, and a ConstantVelocity's spin is the pose a kinematic body is given each step -- a bit's
+        // difference there is a different session. Only + - * / and nearbyint (exact): the half angle brought
+        // to within a quarter turn of zero, then Taylor series to well past float's precision, in double.
+        core::quat turnAbout(core::vec3 axis, float angle) {
+            constexpr double TWO_PI = 6.283185307179586, HALF_PI = 1.5707963267948966;
+            double half = 0.5 * double(angle);
+            half -= TWO_PI * std::nearbyint(half / TWO_PI);                  // [-pi, pi]
+            const double quarters = std::nearbyint(half / HALF_PI);           // -2 .. 2
+            const double r = half - quarters * HALF_PI;                       // [-pi/4, pi/4]
+            const double r2 = r * r;
+            // The next terms are under 1e-11 at pi/4.
+            const double sr = r * (1.0 - r2 / 6.0 * (1.0 - r2 / 20.0 * (1.0 - r2 / 42.0 * (1.0 - r2 / 72.0 * (1.0 - r2 / 110.0)))));
+            const double cr = 1.0 - r2 / 2.0 * (1.0 - r2 / 12.0 * (1.0 - r2 / 30.0 * (1.0 - r2 / 56.0 * (1.0 - r2 / 90.0 * (1.0 - r2 / 132.0)))));
+            double sine = sr, cosine = cr;
+            switch (int(quarters) & 3) {
+                case 1: sine = cr; cosine = -sr; break;
+                case 2: sine = -sr; cosine = -cr; break;
+                case 3: sine = -cr; cosine = sr; break;
+                default: break;
+            }
+            const float s = float(sine);
+            return core::quat(float(cosine), axis.x * s, axis.y * s, axis.z * s);
+        }
+
         // ---- The physics resource, in world.ctx() ---------------------------------------------
 
         // A command as queued: the public one, plus the local entity when it was issued here (an
@@ -2526,7 +2552,7 @@ namespace projv::runtime {
                     BodyState at = sim.bodyState(body.id);
                     core::quat rotation = at.rotation;
                     float turn = glm::length(flying->spin) * dt;
-                    if (turn > 0.0f) rotation = glm::normalize(glm::angleAxis(turn, glm::normalize(flying->spin)) * rotation);
+                    if (turn > 0.0f) rotation = glm::normalize(turnAbout(glm::normalize(flying->spin), turn) * rotation);   // no libm: turnAbout
                     sim.moveKinematic(body.id, at.position + flying->velocity * dt, rotation, dt);
                 } else if (link && link->mode == LinkMode::Part) {
                     if (scene && utils::isComponentAlive(*scene, link->ref()))

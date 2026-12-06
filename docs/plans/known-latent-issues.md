@@ -279,6 +279,9 @@ hit by the golden recording, which has no spinning kinematic body, so nothing ch
 quaternion from an angle built from `+ - * /` only (a Taylor series, or Jolt's deterministic `Sin`/`Cos`
 reached through `PhysicsWorld`), and a golden session that spins one.
 
+**Resolved.** The turn is `turnAbout` (`src/runtime/physics.cpp`): the half angle reduced by `nearbyint`
+and Taylor series in `+ - * /`; the golden session now spins a kinematic body on a `ConstantVelocity`.
+
 ## 16. `editing_p1` and `edit_demo` no longer compile
 
 Found 2026-10-30, building the manual tests (`-DPROJV_BUILD_MANUAL_TESTS=ON`) during shader-library S2.

@@ -5,6 +5,9 @@
 
 #include "doctest/doctest.h"
 
+#include <algorithm>
+#include <cmath>
+#include <iterator>
 #include <vector>
 
 #include "core/application.h"
@@ -211,6 +214,49 @@ TEST_CASE("kinematic: a ball flying on a ConstantVelocity into the floor rolls o
     CHECK(bodyPose(world, through).position.y < -2.0f);
     // Physics writes its Transform, as it does a dynamic body's.
     CHECK(world.get<projv::Transform>(sliding).position.y == doctest::Approx(0.0f).epsilon(0.01));
+}
+
+TEST_CASE("kinematic: a ConstantVelocity's spin turns it as far as the spin says, without libm") {
+    // The turn is made from + - * / alone (known-latent-issues #15), so it is checked here against
+    // glm::angleAxis: the same turn, within float rounding, at slow spins and fast ones, either way
+    // round.
+    Fixture f;
+    projv::World& world = f.app.world;
+    const vec3 axis = glm::normalize(vec3(0.3f, 1.0f, -0.2f));
+    const float spins[] = {0.5f, 3.14159265f, 20.0f, -9.0f};
+    std::vector<Entity> balls;
+    for (size_t i = 0; i < std::size(spins); i++) {
+        balls.push_back(f.ball(vec3(float(i) * 3.0f, 5, 0), KinematicBlocking::None));
+        world.emplace<projv::ConstantVelocity>(balls.back(), projv::ConstantVelocity{vec3(0), axis * spins[i]});
+    }
+    f.frames(1);   // made, at rest
+    std::vector<quat> start;
+    for (Entity b : balls) start.push_back(bodyPose(world, b).rotation);
+    const quat first = start[1];
+    for (int step = 1; step <= 60; step++) {
+        f.frames(1);
+        for (size_t i = 0; i < balls.size(); i++) {
+            const float angle = std::abs(spins[i]) * DT;
+            const vec3 about = spins[i] < 0.0f ? -axis : axis;
+            // Each step's turn from where the last left it: Jolt's integration rounds a little each step,
+            // which over a second adds up to more than the turn's own rounding.
+            start[i] = glm::normalize(glm::angleAxis(angle, about) * start[i]);
+            const quat got = bodyPose(world, balls[i]).rotation;
+            // q and -q are the same turn.
+            const quat want = glm::dot(got, start[i]) < 0.0f ? -start[i] : start[i];
+            const float off = std::max({std::abs(got.w - want.w), std::abs(got.x - want.x), std::abs(got.y - want.y),
+                                        std::abs(got.z - want.z)});
+            CAPTURE(i);
+            CAPTURE(step);
+            REQUIRE(off < 2e-5f);
+            start[i] = got;
+        }
+    }
+    // A second's spin of pi rad/s: half a turn about the axis, from where it was.
+    const quat half = glm::angleAxis(3.14159265f, axis) * first;
+    const quat got = bodyPose(world, balls[1]).rotation;
+    const quat want = glm::dot(got, half) < 0.0f ? -half : half;
+    CHECK(std::max({std::abs(got.w - want.w), std::abs(got.x - want.x), std::abs(got.y - want.y), std::abs(got.z - want.z)}) < 1e-3f);
 }
 
 TEST_CASE("kinematic: a blocked body sent into a wall by its Transform stops there, and holds") {
