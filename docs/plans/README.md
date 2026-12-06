@@ -40,7 +40,7 @@ removed; git history keeps it (`git log --diff-filter=D --name-only -- docs/plan
 | [authored-entities.md](authored-entities.md) | built | Gameplay data saved as ECS components in `entities.json` |
 | [component-attachments.md](component-attachments.md) | built (AT0–AT2) | Program data that travels with components in `compose.json`; narrowed by authored-entities |
 | [slot-reuse.md](slot-reuse.md) | in progress | Generational components, recycled chunk rows, indexed roots. Steps 1–3 and 5 built; the editor conversion (4) open |
-| [animation.md](animation.md) | approved | Living scenes: per-voxel detail motion, envelopes, motion sets. Design agreed |
+| [animation.md](animation.md) | proposal | Keyframed rigid parts first (clips, an `Animator` in entities.json, tick-driven kinematic bodies, replicated as clip + start tick); then advection behind measurement gates. The envelope (`utils/animation.h`) is deprecated |
 | [voxel-storage-tiles.md](voxel-storage-tiles.md) | built (Phases 1–5) | Tile tables replace the tree64 as a blob's voxels: render, edit, simulate, store. Per-block uploads and a brick-map builder measured and deferred |
 
 ## Editing
