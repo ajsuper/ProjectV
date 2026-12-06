@@ -2317,7 +2317,10 @@ void stream(projv::Application& app) {
     ++st.frames;
     // SANTA_FE_FRAMES=1 (S28): every frame's wall time and GPU time from 5 s in, summarised at exit -- what a
     // player feels (hitches) rather than an average.
+    // bgfx times the GPU's frame only while its profiler is on (cmake/patches/bgfx-frame-timer-opt-in.patch).
     static const bool logFrames = std::getenv("SANTA_FE_FRAMES") != nullptr;
+    static bool logProfiling = false;
+    if (logFrames && !logProfiling) { bgfx::setDebug(BGFX_DEBUG_PROFILER); logProfiling = true; }
     if (logFrames && std::chrono::duration<double>(Clock::now() - st.started).count() > 5.0) {
         const bgfx::Stats* gs = bgfx::getStats();
         const double gpu = gs && gs->gpuTimerFreq > 0 ? double(gs->gpuTimeEnd - gs->gpuTimeBegin) * 1000.0 / double(gs->gpuTimerFreq) : 0.0;

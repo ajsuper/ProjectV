@@ -1,0 +1,26 @@
+diff --git a/src/renderer_vk.cpp b/src/renderer_vk.cpp
+--- a/src/renderer_vk.cpp
++++ b/src/renderer_vk.cpp
+@@ -8624,7 +8624,12 @@
+ 
+ 		uint32_t frameQueryIdx = UINT32_MAX;
+ 
+-		if (m_timerQuerySupport)
++		// ProjectV (cmake/patches/bgfx-frame-timer-opt-in.patch): the frame's GPU timer runs only
++		// while the profiler is on (BGFX_DEBUG_PROFILER), as the per-view timers already do. The
++		// NVIDIA driver segfaults in TimerQueryVK::begin now and then (ProjectV's known issue #25);
++		// a program that does not ask for GPU times no longer records any.
++		if (m_timerQuerySupport
++		&&  0 != (_render->m_debug & BGFX_DEBUG_PROFILER) )
+ 		{
+ 			frameQueryIdx = m_gpuTimer.begin(BGFX_CONFIG_MAX_VIEWS, _render->m_frameNum);
+ 		}
+@@ -9505,7 +9510,7 @@
+ 		const TimerQueryVK::Result& result = m_gpuTimer.m_result[BGFX_CONFIG_MAX_VIEWS];
+ 		perfStats.gpuTimeBegin  = result.m_begin;
+ 		perfStats.gpuTimeEnd    = result.m_end;
+-		perfStats.gpuTimerFreq  = m_gpuTimer.m_frequency;
++		perfStats.gpuTimerFreq  = UINT32_MAX != frameQueryIdx ? m_gpuTimer.m_frequency : 0; // ProjectV: 0 = not timed
+ 		perfStats.numDraw       = statsKeyType[0];
+ 		perfStats.numCompute    = statsKeyType[1];
+ 		perfStats.numBlit       = _render->m_numBlitItems;

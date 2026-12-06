@@ -128,6 +128,25 @@ projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
   that already has bgfx or glm.
 - A `vcpkg` build installs only ProjectV.
 
+## Patched submodules
+
+Configure applies two patches from `cmake/patches/` to their submodules when they are not in place
+already (with `git apply`; a dependency found through `find_package` instead, as in `vcpkg`, has neither):
+
+| Patch | Submodule | What |
+|---|---|---|
+| `jolt-applied-impulses.patch` | `external/JoltPhysics` | The solver's contact impulses, for breaking under load. Without it, breaking is on impact energy alone. |
+| `bgfx-frame-timer-opt-in.patch` | `external/bgfx` | Vulkan's whole-frame GPU timer runs only while bgfx's profiler is on (`BGFX_DEBUG_PROFILER`), as the per-view timers already do. The NVIDIA driver segfaults in that timer now and then ([known issue #25](../plans/known-latent-issues.md)). |
+
+**GPU times are opt-in.** With the profiler off, `bgfx::Stats::gpuTimerFreq` is 0 and no timer query
+is recorded. Everything that reads GPU times turns the profiler on first: the dev layer while shown,
+the `*_GPU` switches, `SANTA_FE_BENCH`, `ISLAND_BENCH`, `SANTA_FE_FRAMES`, the gallery's `--bench`. The driver's crash can still
+happen while one of them runs. A program of your own: `bgfx::setDebug(BGFX_DEBUG_PROFILER)`, then read
+`bgfx::getStats()` a few frames later.
+
+Both patches show as changes in their submodule (`git status`); that is expected. To take one off,
+`git checkout .` in the submodule and delete the patch from `CMakeLists.txt`.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -135,6 +154,7 @@ projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
 | `bgfx was not found and external/bgfx.cmake is missing` | Submodules not checked out: `git submodule update --init --recursive`. |
 | Configure skips `20-mesh-voxelizer` or `60-scene-editor` | They need their own submodules (Assimp; ImGui and Lua). Same command. |
 | CMake error naming `external/bimg/3rdparty` or `l-smash` | `bgfx.cmake` has drifted from the `bgfx`/`bx`/`bimg` pins. The four move together: `git submodule update --init --recursive`. |
+| `Could not apply cmake/patches/...patch` | The submodule is not at its pinned commit: `git submodule update --init --recursive`. |
 | An example renders nothing | Check the `Loaded N chunk(s)` line. Some bundled scenes are `.data` version 1, which the loader rejects. See [known latent issues](../plans/known-latent-issues.md). |
 | MSVC: `'auto': no variable declared before '='`, `no members defined using this type`, `syntax error: '.'` | A variable or member named `near` or `far`: `<windows.h>` (pulled in through the dependencies) defines both as empty macros, so `auto far = ...` compiles as `auto = ...`. Rename it (`farField`, `nearRing`). Likewise `small`, `interface`, `ERROR`, `OPAQUE`, `TRANSPARENT`, `ABSOLUTE`, `RELATIVE`, `IN`, `OUT`. GCC and Clang on Linux accept the code, so only the Windows CI catches it. |
 | After a killed build (Ctrl-C, OOM, a crash): `undefined reference` to a function plainly defined, or `cmGccStyleDependency ... Assertion '!this->empty()' failed` | The kill left zero-byte objects or dependency files, which make trusts. Configure deletes them (`cmake --preset dev`, then build), or without configuring: `cmake -DBUILD_DIR=build -P cmake/scrub_truncated_build.cmake`. Run either between builds, not during one. |

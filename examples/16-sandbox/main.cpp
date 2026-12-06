@@ -435,7 +435,8 @@ void selfTestSystem(projv::Application& app) {
     int frame = app.frameCount;
 
     // Frame cost: the whole frame from the unscaled clock, and the GPU's share from bgfx's own
-    // timer queries (zero on a backend that does not report them).
+    // timer queries (zero on a backend that does not report them, and on Vulkan unless bgfx's
+    // profiler is on -- the dev layer shown: cmake/patches/bgfx-frame-timer-opt-in.patch).
     if (frame > 10) {
         const bgfx::Stats* stats = bgfx::getStats();
         test->frameSeconds += app.time().unscaledDelta;

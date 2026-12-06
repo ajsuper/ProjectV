@@ -382,6 +382,14 @@ Not the engine's code, but every program pays for it: the island demo autosaves 
 crash saves nothing. Fix: a bgfx upgrade, a patch that lets the frame timer be turned off (as the
 Jolt submodule carries one, `cmake/patches/`), or a report upstream.
 
+**Mitigated.** `cmake/patches/bgfx-frame-timer-opt-in.patch` (applied at configure time, as Jolt's is)
+runs the frame timer only while bgfx's profiler (`BGFX_DEBUG_PROFILER`) is on, and reports
+`gpuTimerFreq` 0 when it did not run; a program that does not ask for GPU times records no timer
+query at all. The crash is the driver's and is not fixed: the dev layer (while shown) and the GPU
+benchmarks turn the profiler on and can still meet it. Upstream bgfx (to 2026-12) has no switch or
+fix for it; its one timer fix since the pin (`de332e593`, per-view queries inside a render pass)
+does not apply here, as the pinned code already ends the pass before each view's query.
+
 ## 26. The physics example's walker checks depend on how F's blow happens to break
 
 Demo 11's self-test sends a walker at "the biggest piece F threw past the wall" and expects it to be

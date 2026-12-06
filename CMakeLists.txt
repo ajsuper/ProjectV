@@ -136,6 +136,40 @@ else()
     set(BGFX_BUILD_TOOLS_TEXTURE  OFF CACHE BOOL "" FORCE)
     set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
     set(BGFX_INSTALL        ${PROJV_INSTALL} CACHE BOOL "" FORCE)
+    # One patch to the bgfx submodule: Vulkan's whole-frame GPU timer runs only while the profiler
+    # is on (BGFX_DEBUG_PROFILER), as the per-view timers already do. The NVIDIA driver segfaults in
+    # that timer now and then (docs/plans/known-latent-issues.md #25), and nothing reads GPU times
+    # without turning the profiler on. Applied here when it is not already, as Jolt's patch is; a
+    # bgfx found elsewhere lacks it and times every frame.
+    set(PROJV_BGFX_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch")
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_BGFX_PATCH}"
+                        WORKING_DIRECTORY "${BGFX_DIR}"
+                        RESULT_VARIABLE PROJV_BGFX_PATCHED OUTPUT_QUIET ERROR_QUIET)
+        if(NOT PROJV_BGFX_PATCHED EQUAL 0)
+            # An earlier version of the patch may be in place: the file it touches carries nothing
+            # else, so it goes back to the pinned commit before this one is applied.
+            execute_process(COMMAND "${GIT_EXECUTABLE}" apply --check "${PROJV_BGFX_PATCH}"
+                            WORKING_DIRECTORY "${BGFX_DIR}"
+                            RESULT_VARIABLE PROJV_BGFX_PATCH_CLEAN OUTPUT_QUIET ERROR_QUIET)
+            if(NOT PROJV_BGFX_PATCH_CLEAN EQUAL 0)
+                message(STATUS "Replacing an earlier bgfx-frame-timer-opt-in.patch in external/bgfx")
+                execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- src/renderer_vk.cpp
+                                WORKING_DIRECTORY "${BGFX_DIR}" OUTPUT_QUIET ERROR_QUIET)
+            endif()
+            execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${PROJV_BGFX_PATCH}"
+                            WORKING_DIRECTORY "${BGFX_DIR}"
+                            RESULT_VARIABLE PROJV_BGFX_PATCH_FAILED)
+            if(PROJV_BGFX_PATCH_FAILED)
+                message(FATAL_ERROR "Could not apply ${PROJV_BGFX_PATCH} to external/bgfx: is the "
+                                    "submodule at the pinned commit (`git submodule update external/bgfx`)?")
+            endif()
+            message(STATUS "Applied cmake/patches/bgfx-frame-timer-opt-in.patch to external/bgfx")
+        endif()
+    else()
+        message(WARNING "git was not found to patch external/bgfx: Vulkan times every frame on the GPU")
+    endif()
     add_subdirectory(external/bgfx.cmake)
 endif()
 
