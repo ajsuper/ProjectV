@@ -56,3 +56,4 @@
 [submodule "examples/98-ultra-res-demo/external/cgltf"]
 	path = examples/98-ultra-res-demo/external/cgltf
 	url = https://github.com/jkuhlmann/cgltf.git
+	shallow = true

@@ -15,6 +15,14 @@ Below are the sources used in this project:
 - [Teardown](https://teardowngame.com) by Tuxedo Labs. Its levels, converted from a local install by the mesh voxelizer's Teardown path (`examples/20-mesh-voxelizer/teardown/`), were the large real-world scenes the renderers, the tile tables and the physics (fracture, debris, impact loads) were measured and tuned on -- West Point Marina, Lee Chemicals, Hollowrock Island, Villa Gordon and others. None of their content is in this repository, and it may not be redistributed; the converter reads only what the person running it has installed.
 - [TTFH's Teardown-Converter](https://github.com/TTFH/Teardown-Converter) - Accessed in October 2026 — Note: the reference for the level format's joints and transforms (`QuatToEuler`, `WriteJoint`, `Joint`); see `docs/plans/teardown-physics.md`.
 
+### Leaf scans (the ultra-res demo)
+- [ambientCG](https://ambientcg.com) leaf atlases LeafSet010, LeafSet013, LeafSet023 and LeafSet024, CC0 1.0 (public domain) - Accessed on 4/12/2026 — Note: the outlines and veins of the diorama's tree leaves, cut out and packed by `examples/98-ultra-res-demo/tools/make_leaf_sprites.py` into `leaf_sprites.h`.
+
+### Scanned surfaces and models (the ultra-res demo)
+- [ambientCG](https://ambientcg.com) materials Rock030, Rock058, Ground037, Moss002 and Bark014, CC0 1.0 (public domain) - Accessed on 4/12/2026 — Note: their height and colour maps, packed by `examples/98-ultra-res-demo/tools/make_scans.py` into `assets/scan_*.png`, are the rock, soil, moss and bark relief.
+- [Poly Haven](https://polyhaven.com) models boulder_01 and namaqualand_boulder_02, CC0 1.0 (public domain) - Accessed on 5/12/2026 — Note: their glTF, mesh and colour texture (1K) are in `examples/98-ultra-res-demo/assets/models/`; the demo makes a distance field of each at startup (`models.h`).
+- [cgltf](https://github.com/jkuhlmann/cgltf) v1.15 by Johannes Kuhlmann, MIT — Note: reads the models' glTF; the demo's own submodule (`examples/98-ultra-res-demo/external/cgltf`).
+
 ### More
 
 For more information on this project, visit our [README.md](/README.md)

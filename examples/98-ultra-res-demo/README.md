@@ -1,9 +1,9 @@
 # 98 — Ultra-res (demo)
 
-A diorama at a millimetre a voxel, every block at full detail: a floating chunk of ground a few metres
-across, warped and full of blobs, holes and overhangs, with rings of rock; grass blade by blade on
+A diorama at a millimetre a voxel, every block at full detail: a floating chunk of ground eight metres
+across, walled in by a ring of cliffs, warped and full of blobs, holes and overhangs, with rings of rock; grass blade by blade on
 everything facing up, flowers, mushrooms, pebbles, bushes and trees leaf by leaf; vines and crystals
-hanging from everything facing down. About 250 blocks of 1024^3 voxels, ~1.4 GB, made at startup on
+hanging from everything facing down. About 1000 blocks of 1024^3 voxels, most drawn coarser past the budget, made at startup on
 worker threads with nothing on disk. Plan: [scene-optimization](../../docs/plans/scene-optimization.md) (D14, S6).
 
 ```bash
@@ -13,6 +13,11 @@ cd build/examples/ultra_res_demo && ./ultra_res_demo
 ./ultra_res_demo --seed 11           # another diorama
 ./ultra_res_demo --renderer film     # the gallery's film (default: its fast)
 ./ultra_res_demo --headless-check    # or ULTRA_SELFTEST=1: the generator and the loader at 4 mm, no window
+./ultra_res_demo --bench-gen         # the generator alone: 18 full-detail blocks, timed (ULTRA_GEN_THREADS=8)
+ULTRA_LOD_CHECK=1 ./ultra_res_demo --bench-gen   # levels 1 and 2 against full detail downsampled (ULTRA_LOD_SLICE=path: a cross-section; ULTRA_LOD_MODELS=1: the scanned boulders' blocks)
+ULTRA_MODEL_SLICE=/tmp/m ./ultra_res_demo --bench-gen   # each scanned model's distance field across its middle, as PPMs
+./ultra_res_demo --renderer film --boulders              # the scanned boulders alone on a flat floor
+ULTRA_STRAY=all ./ultra_res_demo --bench-gen --boulders  # solid voxels well outside every model (ULTRA_TRACE=x,y,z: one voxel's decision)
 ```
 
 ## Controls
@@ -20,14 +25,27 @@ cd build/examples/ultra_res_demo && ./ultra_res_demo
 | | |
 |---|---|
 | **W/A/S/D**, **R/F** | move, up/down |
-| **Shift**, **Ctrl** | fast, slow (slow enough to look at single voxels) |
+| **Shift**, **Ctrl** | fast, slow (slow enough to look at single voxels); 0.35 m/s without, 2.5 with Shift, 0.04 with Ctrl |
 | **mouse** | look (Esc releases it, a click takes it back) |
 | **C** | print the camera as `ULTRA_LOOK` |
+| **,** / **.** | the river's current slower, faster (0 to 0.3 m/s; starts at 0.06) |
 | **F1** | the stats: the pool's fill, blocks and bytes per level |
+| **Left/Right**, **Up/Down** | the sun round the sky, up and down (Shift: faster); **T** plays a day |
+| **[**, **]** | film's contrast |
+| **H** | film's light shafts on/off |
+| **P** | film's indirect light from the probe grid (the default) or its own ReSTIR GI and DI |
 
 `ULTRA_LOOK="x,y,z,tx,ty,tz"` puts the camera there; `ULTRA_CAPTURE=path` saves `path.tga` once every
 block is in and uploaded, then exits (the panels hidden). `ULTRA_MAX_FRAME_MS` (3000) closes it on a
 frame longer than that.
+
+With film the indirect light comes from a grid of probes over the island, 20 cm apart
+([probe-lighting](../../docs/plans/probe-lighting.md)). `ULTRA_PROBES=0` turns it off; `ULTRA_PROBE_SPACING`,
+`ULTRA_PROBE_RAYS` and `ULTRA_PROBE_REACH` change it; `ULTRA_PASS_MS=1` logs the GPU time of each pass.
+
+The generator works out its noise eight points at a time with AVX2 where the CPU has it, and one at a time
+elsewhere; both make the same voxels, bit for bit (`ULTRA_SIMD=0` forces the second; `--bench-gen` compares them).
+A full-detail block takes about half a second on eight threads. Plan: `docs/plans/simd-generation.md`.
 
 ## How it is made
 
