@@ -722,6 +722,19 @@ namespace projv::utils {
         return handle;
     }
 
+    void freeChunkSlot(Scene& scene, ChunkHandle handle) {
+        if (handle >= scene.chunks.size() || !scene.chunks[handle].alive) return;
+        Chunk& chunk = scene.chunks[handle];
+        chunk.alive = false;
+        chunk.geometryPoolIndex = -1;
+        chunk.geometryData.clear();
+        chunk.gridIndex = -1;
+        chunk.cellIndex = -1;
+        chunk.componentHandle = INVALID_COMPONENT_HANDLE;
+        chunk.headerDirty = true;
+        if (scene.slots.enabled) scene.slots.chunks.push_back(handle);
+    }
+
     ComponentRef refOf(const Scene& scene, ComponentHandle handle) {
         if (!isComponentAlive(scene, handle)) return {};
         return {handle, scene.components[handle].generation};

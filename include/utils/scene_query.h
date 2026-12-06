@@ -184,6 +184,10 @@ namespace projv::utils {
     // A chunk row: a freed one when recycling is on and one is waiting, otherwise a new one. The
     // chunk is moved in, given chunkID = its row, and marked headerDirty so the GPU writes the row.
     ChunkHandle allocateChunkSlot(Scene& scene, Chunk&& chunk);
+    // Frees a chunk row for allocateChunkSlot to reuse (when recycling is on): dead, emptied, and
+    // headerDirty so its GPU row becomes the degenerate header. The caller releases the chunk's blob
+    // and clears any grid cell or list naming the row first. For code that made the row by hand.
+    void freeChunkSlot(Scene& scene, ChunkHandle handle);
 
     // Moves `child` from its current parent to `newParent`. Pass INVALID_COMPONENT_HANDLE to
     // make it a root. Re-bakes the subtree world transforms. `newParent` must not be a descendant

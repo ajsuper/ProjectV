@@ -46,6 +46,7 @@
 #include "utils/editing.h"
 #include "utils/voxel_management.h"
 #include "utils/material.h"
+#include "utils/scene_query.h"
 
 #include <nlohmann/json.hpp>
 
@@ -577,13 +578,6 @@ struct TerrainState {
     size_t lodCursor = 0;
     // Set while evictDistantChunks still has chunks outside the radius it has not reached yet.
     bool evictPending = false;
-
-    // Chunk slots freed by eviction, reused before appending to Scene.chunks. Scene.chunks is
-    // "slot-indexed with holes" and never shrinks, and its length drives the GPU header texture
-    // (capped at maxTextureSize/4 slots), so without reuse a long flight would grow it forever.
-    std::vector<projv::ChunkHandle> freeChunkSlots;
-    // Monotonic, so an evicted chunk's ID is never handed to a later chunk.
-    uint32_t nextChunkID = 0;
 
     // Sphere placements whose chunks are still arriving.
     //
@@ -1861,11 +1855,7 @@ static void releaseChunk(projv::Scene& scene, TerrainState& ts, projv::ChunkHand
         }
     }
 
-    c.alive = false;
-    c.geometryPoolIndex = -1;
-    c.gridIndex = -1;
-    c.cellIndex = -1;
-    ts.freeChunkSlots.push_back(h);
+    projv::utils::freeChunkSlot(scene, h);   // dead, its GPU row degenerate, the row free for reuse
 }
 
 // Storage LOD a chunk should be resident at, from its XZ distance to the camera chunk.
@@ -2267,7 +2257,7 @@ static void evictDistantChunks(projv::Scene& scene, TerrainState& ts, projv::cor
         if (dx * dx + dz * dz <= evictR2) { ++it; continue; }
         if (evicted >= kMaxEvictPerCall) { hitCap = true; break; }
         // Defensive: if a refine happened to be in flight for this handle, drop the marker so a
-        // later slot-recycled chunk (freeChunkSlots reuses handles) can never inherit a stale
+        // later slot-recycled chunk (allocateChunkSlot reuses rows) can never inherit a stale
         // "already regenerating" state that isn't actually about it.
         ts.refiningHandles.erase(it->second);
         ts.emptyChunks.erase(it->first);
@@ -2281,9 +2271,9 @@ static void evictDistantChunks(projv::Scene& scene, TerrainState& ts, projv::cor
     if (evicted > 0) {
         double ms = std::chrono::duration<double, std::milli>(
                         std::chrono::high_resolution_clock::now() - t0).count();
-        core_info_every(8, "[EVICT] {} chunks outside radius {} in {:.2f}ms — more={} freeChunkSlots={} blobFreeList={}",
+        core_info_every(8, "[EVICT] {} chunks outside radius {} in {:.2f}ms — more={} freeChunkRows={} blobFreeList={}",
                         evicted, evictR, ms, hitCap,
-                        ts.freeChunkSlots.size(), scene.blobFreeList.size());
+                        scene.slots.chunks.size(), scene.blobFreeList.size());
     }
 }
 
@@ -2427,7 +2417,6 @@ static bool generatePendingChunks(projv::Scene& scene, TerrainState& ts) {
         else             ts.buriedCoords.erase(proc.coord);
 
         // Monotonic: activeChunks.size() repeats once eviction starts removing entries.
-        proc.chunk.header.chunkID = int(ts.nextChunkID++);
         proc.chunk.gridIndex       = ts.gridIndex;
         proc.chunk.cellIndex       = lin;
         proc.chunk.componentHandle = ts.gridCompHandle;
@@ -2444,22 +2433,12 @@ static bool generatePendingChunks(projv::Scene& scene, TerrainState& ts) {
             blob.dirty = true;
         }
 
-        // Reuse a slot freed by eviction when one is available, so Scene.chunks (and with it the
-        // GPU header texture) stays bounded over a long flight. A recycled slot sits below
-        // gpuData.uploadedChunkCount, so updateDirtyHeaders would not consider it new —
-        // headerDirty is what makes it rewrite the row.
-        proc.chunk.headerDirty = true;
+        // allocateChunkSlot reuses a row freed by eviction (releaseChunk) when one is waiting, so
+        // Scene.chunks (and with it the GPU header texture) stays bounded over a long flight. It sets
+        // chunkID to the row and headerDirty, which is what rewrites a recycled row's GPU header.
         int32_t poolIdx = proc.chunk.geometryPoolIndex;   // read before the move
         projv::core::ivec3 coord = proc.coord;
-        projv::ChunkHandle h;
-        if (!ts.freeChunkSlots.empty()) {
-            h = ts.freeChunkSlots.back();
-            ts.freeChunkSlots.pop_back();
-            scene.chunks[h] = std::move(proc.chunk);
-        } else {
-            h = projv::ChunkHandle(scene.chunks.size());
-            scene.chunks.push_back(std::move(proc.chunk));
-        }
+        const projv::ChunkHandle h = projv::utils::allocateChunkSlot(scene, std::move(proc.chunk));
         grid.cellToChunk[lin] = static_cast<int32_t>(h);
         ts.activeChunks[coord] = h;
 
@@ -2524,7 +2503,7 @@ static bool generatePendingChunks(projv::Scene& scene, TerrainState& ts) {
     auto installRefine = [&](ProcessedChunk&& proc) -> bool {
         // Stale if the camera moved far enough away that evictDistantChunks already reclaimed this
         // coord/handle in the meantime (possibly recycling the slot for a different chunk entirely
-        // via freeChunkSlots) -- discard rather than clobber whatever's there now.
+        // via allocateChunkSlot) -- discard rather than clobber whatever's there now.
         auto it = ts.activeChunks.find(proc.coord);
         if (it == ts.activeChunks.end() || it->second != proc.refineHandle) return false;
 

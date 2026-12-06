@@ -107,6 +107,24 @@ TEST_CASE("with recycling off, deleted rows stay tombstones, and refs still noti
     CHECK(utils::resolve(scene, ref) == INVALID_COMPONENT_HANDLE);
 }
 
+TEST_CASE("a chunk row made by hand and freed is the next one handed out") {
+    projv::Scene scene;
+    projv::Chunk first;
+    const ChunkHandle a = utils::allocateChunkSlot(scene, std::move(first));
+    CHECK(scene.chunks[a].header.chunkID == a);
+    scene.chunks[a].headerDirty = false;
+    utils::freeChunkSlot(scene, a);
+    CHECK_FALSE(scene.chunks[a].alive);
+    CHECK(scene.chunks[a].headerDirty);              // its GPU row becomes the degenerate header
+    utils::freeChunkSlot(scene, a);                  // twice is harmless: freed once
+    CHECK(scene.slots.chunks.size() == 1);
+    projv::Chunk second;
+    const ChunkHandle b = utils::allocateChunkSlot(scene, std::move(second));
+    CHECK(b == a);
+    CHECK(scene.chunks[b].alive);
+    CHECK(scene.chunks.size() == 1);
+}
+
 TEST_CASE("spawning and destroying for a long time keeps every table the size of what is alive") {
     projv::Scene scene;
     std::vector<ComponentHandle> alive;

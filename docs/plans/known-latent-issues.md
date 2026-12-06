@@ -255,6 +255,9 @@ and `Scene::slots`. It works because nothing else in that example frees chunk ro
 engine's free list and its `headerDirty`/`chunkID` setup, and it is the pattern AGENTS.md says not
 to copy. Fix: allocate through `allocateChunkSlot` and drop `freeChunkSlots`.
 
+**Resolved.** The streamer allocates with `utils::allocateChunkSlot` and frees with the new `utils::freeChunkSlot`,
+so its rows go through `Scene::slots` and carry `chunkID` = row like every other chunk; `freeChunkSlots` is gone.
+
 ## 14. Turning `PROJV_LOG_MINIMAL` off does not bring the categories back
 
 `PROJV_LOG_MINIMAL=ON` writes `PROJV_LOG_TRACE/PERF/EDIT/RENDER/INFO` into the cache as `OFF` with

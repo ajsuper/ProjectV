@@ -113,7 +113,7 @@ if (h != INVALID_COMPONENT_HANDLE) { /* still the same component */ }   // whate
 |---|---|
 | **Hold a `ComponentRef` across frames**, check it with `utils::resolve` | `deleteComponent` bumps the row's `generation`; a later `addComponent` may take the row |
 | **`utils::isComponentAlive(scene, handle)`** is the liveness check for a bare handle | Deleted rows are renamed `"__deleted__"` and emptied |
-| **Create rows through the engine**: `addComponent`, `reserveComponentSlot` + `placeComponent`, `allocateChunkSlot` | `push_back` skips the free list and the root index |
+| **Create rows through the engine**: `addComponent`, `reserveComponentSlot` + `placeComponent`, `allocateChunkSlot` (freed with `freeChunkSlot`) | `push_back` skips the free list and the root index |
 | **`Scene::deletions`** counts deletes | Code holding handles (the Scene bridge) rechecks only when it moves |
 | **`scene.slots.enabled = false`** keeps rows as tombstones forever | For programs that still keep bare handles (the scene editor) |
 | **Never persist a handle.** Files use `localId` | Handles are positions for one load |
