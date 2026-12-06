@@ -13,8 +13,16 @@
         .seed { position: absolute; right: 20dp; bottom: 20dp; color: #ffffffa0; font-size: 14dp; }
     </style>
 </head>
-<!-- The Terraformer's HUD (docs/plans/terraformer.md, D16). Model "hud": seed. No actions: the mouse goes through it to the land. -->
+<!-- The Terraformer's HUD (docs/plans/terraformer.md, D16). Model "hud": brush, radius, strength, rate, status,
+     seed. No actions: the mouse goes through it to the land. -->
 <body data-model="hud">
+    <div class="panel bar">
+        <p class="brush">{{brush}}</p>
+        <p class="line">{{radius}}</p>
+        <p class="line">{{strength}}</p>
+        <p class="rate">{{rate}}</p>
+        <p class="status">{{status}}</p>
+    </div>
     <p class="seed">{{seed}}</p>
 </body>
 </rml>

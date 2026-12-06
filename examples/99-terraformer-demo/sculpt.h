@@ -1,0 +1,626 @@
+// The Terraformer's strokes (docs/plans/terraformer.md, D6, D7, D10, D19): a tick of a brush and of the settle
+// pass, built on worker threads as new tile tables for the cells it touches, installed on the main thread.
+//
+//   main thread                      the tick's job (a thread of its own, or the caller's)
+//   ───────────                      ──────────────────────────────────────────────────────
+//   snapshot the cells near the  ──▶ A  brush: new heights for the disc's columns, committed to the heightmap
+//   brush and the settle's columns   B  brush: Deep cells near it made real; the voxels gained or lost, as tile
+//   (shared, copy-on-write)             edits on copies of the touched cells
+//                                    C  settle: from the heights now, which loose tops slide where (Jacobi)
+//                                    D  settle: committed, and its moves as tile edits on the same copies
+//   install the copies           ◀── the copies, and the counts
+//
+// Everything a tick does is a function of the heightmap, the voxels and its request -- not of thread timing --
+// so a stroke played twice gives the same voxels (the headless check's hashes).
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <type_traits>
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <memory>
+#include <shared_mutex>
+#include <unordered_map>
+#include <vector>
+
+#include "world.h"
+
+namespace terra {
+    enum class BrushKind : uint8_t { Raise, Lower };
+    inline const char* brushName(BrushKind k) { return k == BrushKind::Raise ? "raise" : "lower"; }
+
+    // A brush where it is now (D6): its centre in the scene's metres (x, z), radius, rate (metres a second at
+    // the centre) and falloff hardness (0: smoothstep from the centre; 0.9: flat to 90% of the radius).
+    struct Stroke {
+        BrushKind kind = BrushKind::Raise;
+        bool  inverse = false;   // the right button: Raise lowers, Lower raises
+        float x = 0.0f, z = 0.0f;
+        float radius = 20.0f;
+        float rate = 1.0f;
+        float hardness = 0.0f;
+    };
+
+    struct TickRequest {
+        bool   brush = false;
+        Stroke stroke;
+        float  seconds = 0.05f;   // the brush's time this tick (D10: a slow tick makes a bigger step)
+        bool   settle = true;
+    };
+
+    struct TickStats {
+        uint64_t added = 0, removed = 0;   // voxels the brush gained and lost (water included)
+        uint64_t slid = 0;                 // voxels the settle moved
+        size_t   brushColumns = 0, settleColumns = 0, activeLeft = 0;
+        size_t   cells = 0, materialized = 0, skipped = 0;   // skipped: should stay 0
+        double   ms[5] = {};               // A, B, C, D, and the main thread's install
+        double   jobMs = 0;
+        uint64_t voxels() const { return added + removed + 2 * slid; }
+    };
+
+    // One cell a tick changes: its new table, built from a copy of the snapshot (or made real, for a Deep cell).
+    struct CellWork {
+        int  grid = 0;   // 0 the ground, 1 the water
+        int  cx = 0, cy = 0, cz = 0;
+        bool materialized = false;   // was Deep
+        bool skip = false;           // not in the tick's snapshots: never installed (a bug if it happens)
+        projv::utils::TileTable tiles;
+        std::vector<projv::utils::TileEdit> edits;
+    };
+
+    struct TickResult {
+        std::vector<std::unique_ptr<CellWork>> cells;
+        TickStats stats;
+    };
+
+    class Sculptor {
+    public:
+        static constexpr size_t SETTLE_CAP = 1000000;   // columns a settle tick looks at (D19)
+        static constexpr int    MIN_HEIGHT = 20;       // the bedrock, 1 m: Lower stops there
+
+        Sculptor(Terrain& t, WorldScene& ws, Workers& w) : t_(t), ws_(ws), workers_(w) {
+            residual_.assign(t.height.size(), 0);
+            bits_.assign((t.height.size() + 63) / 64, 0);
+        }
+
+        // Main thread. The tick, start to install, on this thread (the headless check, recording).
+        TickStats tick(projv::Scene& scene, const TickRequest& r) {
+            prepare(scene, r);
+            TickResult result = run(r);
+            install(scene, result);
+            return result.stats;
+        }
+
+        // Main thread. Starts the tick's job on a thread of its own; false if one is still running.
+        bool start(const projv::Scene& scene, const TickRequest& r) {
+            if (job_.valid()) return false;
+            prepare(scene, r);
+            job_ = std::async(std::launch::async, [this, r] { return run(r); });
+            return true;
+        }
+        bool busy() const { return job_.valid(); }
+        // Main thread. Installs the job's result when it is done; false while it runs (or none).
+        bool poll(projv::Scene& scene, TickStats& out) {
+            if (!job_.valid() || job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+            TickResult result = job_.get();
+            install(scene, result);
+            out = result.stats;
+            return true;
+        }
+        void wait(projv::Scene& scene) {
+            TickStats ignored;
+            if (job_.valid()) { job_.wait(); poll(scene, ignored); }
+        }
+
+        // The cells a request would touch, for back-pressure (D10): every cell column the brush's disc and the
+        // settle's next columns reach, with a margin.
+        std::vector<size_t> cellColumns(const TickRequest& r) const {
+            std::vector<char> mark(size_t(t_.cellsX) * size_t(t_.cellsZ), 0);
+            auto markColumns = [&](int x0, int z0, int x1, int z1) {
+                const int a0 = std::max(0, x0 / CELL - 1), a1 = std::min(t_.cellsX - 1, x1 / CELL + 1);
+                const int b0 = std::max(0, z0 / CELL - 1), b1 = std::min(t_.cellsZ - 1, z1 / CELL + 1);
+                for (int b = b0; b <= b1; b++)
+                    for (int a = a0; a <= a1; a++) mark[size_t(a) + size_t(t_.cellsX) * size_t(b)] = 1;
+            };
+            if (r.brush) {
+                int x0, z0, x1, z1;
+                discRect(r.stroke, x0, z0, x1, z1);
+                if (x0 <= x1 && z0 <= z1) markColumns(x0, z0, x1, z1);
+            }
+            if (r.settle)
+                visitActive(SETTLE_CAP, false, [&](uint32_t c) {
+                    const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
+                    markColumns(x - 3, z - 3, x + 3, z + 3);
+                });
+            std::vector<size_t> out;
+            for (size_t i = 0; i < mark.size(); i++) if (mark[i]) out.push_back(i);
+            return out;
+        }
+
+        size_t activeColumns() const { return activeCount_.load(std::memory_order_relaxed); }
+        // The heightmap's lock: the job holds it exclusively while it commits heights; readers on other threads
+        // (the camera, the brush ring) take it shared.
+        std::shared_mutex& heightLock() { return heightLock_; }
+
+    private:
+        struct Snap {
+            std::shared_ptr<const projv::utils::TileTable> tiles;
+        };
+
+        // The disc's column rectangle, clamped to the world (empty when x0 > x1).
+        void discRect(const Stroke& s, int& x0, int& z0, int& x1, int& z1) const {
+            x0 = std::max(0, int(std::floor((s.x - s.radius) / VOXEL)));
+            z0 = std::max(0, int(std::floor((s.z - s.radius) / VOXEL)));
+            x1 = std::min(t_.nx - 1, int(std::ceil((s.x + s.radius) / VOXEL)));
+            z1 = std::min(t_.nz - 1, int(std::ceil((s.z + s.radius) / VOXEL)));
+        }
+
+        static uint64_t key(int grid, size_t cell) { return uint64_t(cell) * 2u + uint64_t(grid); }
+
+        // Main thread: shared snapshots of every cell the request may read or touch.
+        void prepare(const projv::Scene& scene, const TickRequest& r) {
+            snaps_.clear();
+            for (size_t col : cellColumns(r)) {
+                const int cx = int(col % size_t(t_.cellsX)), cz = int(col / size_t(t_.cellsX));
+                for (int cy = 0; cy < CELLS_Y; cy++) {
+                    const size_t cell = ws_.cellIndex(cx, cy, cz);
+                    snaps_[key(0, cell)] = Snap{cellTiles(scene, ws_.groundGrid, cell)};
+                    snaps_[key(1, cell)] = Snap{cellTiles(scene, ws_.waterGrid, cell)};
+                }
+            }
+        }
+
+        const projv::utils::TileTable* readable(int grid, size_t cell, const std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work) const {
+            auto w = work.find(key(grid, cell));
+            if (w != work.end()) return &w->second->tiles;
+            auto s = snaps_.find(key(grid, cell));
+            return s != snaps_.end() && s->second.tiles ? s->second.tiles.get() : nullptr;
+        }
+
+        // The ground's palette slot at voxel (x, y, z), from this tick's copy or the snapshot; false if empty.
+        bool groundSlot(int x, int y, int z, const std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work, uint8_t& slot) const {
+            const size_t cell = ws_.cellIndex(x / CELL, y / CELL, z / CELL);
+            const projv::utils::TileTable* tiles = readable(0, cell, work);
+            return tiles && projv::utils::tileTableVoxel(*tiles, ivec3(x % CELL, y % CELL, z % CELL), &slot);
+        }
+
+        // Makes sure each cell in `cells` (and, for the ground, every Deep cell beside one) has a copy in `work`:
+        // Deep cells are made real first, in parallel. Serial bookkeeping, parallel making.
+        void ensureCopies(const std::vector<uint64_t>& cells, std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work, TickStats& st) {
+            std::vector<uint64_t> want;
+            for (uint64_t k : cells) {
+                want.push_back(k);
+                if ((k & 1u) != 0) continue;
+                const size_t cell = size_t(k / 2u);
+                const int cx = int(cell % size_t(t_.cellsX)), cy = int((cell / size_t(t_.cellsX)) % CELLS_Y), cz = int(cell / (size_t(t_.cellsX) * CELLS_Y));
+                for (int dz = -1; dz <= 1; dz++)
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++) {
+                            const int ax = cx + dx, ay = cy + dy, az = cz + dz;
+                            if (ax < 0 || ay < 0 || az < 0 || ax >= t_.cellsX || ay >= CELLS_Y || az >= t_.cellsZ) continue;
+                            const size_t n = ws_.cellIndex(ax, ay, az);
+                            if (ws_.kinds[n] == CellKind::Deep) want.push_back(key(0, n));
+                        }
+            }
+            std::sort(want.begin(), want.end());
+            want.erase(std::unique(want.begin(), want.end()), want.end());
+            std::vector<CellWork*> fresh;
+            for (uint64_t k : want) {
+                if (work.count(k)) continue;
+                auto w = std::make_unique<CellWork>();
+                const size_t cell = size_t(k / 2u);
+                w->grid = int(k & 1u);
+                w->cx = int(cell % size_t(t_.cellsX));
+                w->cy = int((cell / size_t(t_.cellsX)) % CELLS_Y);
+                w->cz = int(cell / (size_t(t_.cellsX) * CELLS_Y));
+                w->materialized = w->grid == 0 && ws_.kinds[cell] == CellKind::Deep;
+                fresh.push_back(w.get());
+                work.emplace(k, std::move(w));
+            }
+            workers_.forEach(fresh.size(), [&](size_t i) {
+                CellWork& w = *fresh[i];
+                if (w.materialized) {
+                    makeCell(t_, w.cx, w.cy, w.cz, ws_.slot.data(), true, w.tiles);
+                    return;
+                }
+                auto s = snaps_.find(key(w.grid, ws_.cellIndex(w.cx, w.cy, w.cz)));
+                if (s == snaps_.end()) { w.skip = true; return; }
+                if (s->second.tiles) w.tiles = *s->second.tiles;
+                if (w.tiles.resolution == 0) w.tiles.resolution = CELL;
+            });
+            for (CellWork* w : fresh)
+                if (w->materialized) {
+                    ws_.kinds[ws_.cellIndex(w->cx, w->cy, w->cz)] = CellKind::Surface;
+                    st.materialized++;
+                }
+        }
+
+        // Applies every copy's pending edits, in parallel, and clears them.
+        void applyEdits(std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work) {
+            std::vector<CellWork*> list;
+            for (auto& [k, w] : work) if (!w->edits.empty()) list.push_back(w.get());
+            workers_.forEach(list.size(), [&](size_t i) {
+                projv::utils::applyTileEdits(list[i]->tiles, list[i]->edits);
+                list[i]->edits.clear();
+                list[i]->edits.shrink_to_fit();
+            });
+        }
+
+        TickResult run(const TickRequest& r) {
+            using Clock = std::chrono::steady_clock;
+            auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+            TickResult result;
+            TickStats& st = result.stats;
+            std::unordered_map<uint64_t, std::unique_ptr<CellWork>> work;
+            const auto t0 = Clock::now();
+
+            // ---- A: the brush's new heights (D7) ----
+            int x0 = 0, z0 = 0, x1 = -1, z1 = -1;
+            std::vector<uint16_t> before, after;   // over the disc's rectangle
+            if (r.brush) {
+                discRect(r.stroke, x0, z0, x1, z1);
+                if (x0 <= x1 && z0 <= z1) {
+                    const int w = x1 - x0 + 1, h = z1 - z0 + 1;
+                    before.resize(size_t(w) * size_t(h));
+                    after.resize(before.size());
+                    const Stroke& s = r.stroke;
+                    const float up = (s.kind == BrushKind::Raise) != s.inverse ? 1.0f : -1.0f;
+                    const float peak = up * s.rate * r.seconds / VOXEL * 256.0f;   // 1/256 voxels at the centre
+                    const float hard = std::clamp(s.hardness, 0.0f, 0.95f);
+                    workers_.rows(h, [&](int a, int b) {
+                        for (int j = a; j < b; j++)
+                            for (int i = 0; i < w; i++) {
+                                const int x = x0 + i, z = z0 + j;
+                                const size_t col = t_.column(x, z);
+                                const size_t o = size_t(i) + size_t(w) * size_t(j);
+                                const uint16_t old = t_.height[col];
+                                before[o] = after[o] = old;
+                                const float dx = (float(x) + 0.5f) * VOXEL - s.x, dz = (float(z) + 0.5f) * VOXEL - s.z;
+                                const float d = std::sqrt(dx * dx + dz * dz) / s.radius;
+                                if (d >= 1.0f) continue;
+                                const float fall = 1.0f - smoothstep(hard, 1.0f, d);
+                                const int total = int(residual_[col]) + int(std::lround(peak * fall));
+                                const int steps = total >= 0 ? total / 256 : -((-total + 255) / 256);
+                                residual_[col] = uint8_t(total - steps * 256);
+                                const int nh = std::clamp(int(old) + steps, std::min<int>(old, MIN_HEIGHT), HEIGHT - 1);
+                                after[o] = uint16_t(nh);
+                            }
+                    }, 32);
+                    std::unique_lock lock(heightLock_);
+                    for (int j = 0; j < h; j++)
+                        for (int i = 0; i < w; i++) {
+                            const size_t o = size_t(i) + size_t(w) * size_t(j);
+                            if (after[o] != before[o]) {
+                                t_.height[t_.column(x0 + i, z0 + j)] = after[o];
+                                st.brushColumns++;
+                            }
+                        }
+                }
+            }
+            const auto t1 = Clock::now();
+            st.ms[0] = ms(t0, t1);
+
+            // ---- B: the brush's voxels ----
+            if (st.brushColumns) {
+                const int w = x1 - x0 + 1;
+                // The cells it touches: per cell column, the y range of the columns that moved.
+                std::vector<uint64_t> cells;
+                {
+                    std::vector<std::pair<int, int>> range(size_t(t_.cellsX) * size_t(t_.cellsZ), {HEIGHT, -1});
+                    for (int z = z0; z <= z1; z++)
+                        for (int x = x0; x <= x1; x++) {
+                            const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
+                            if (before[o] == after[o]) continue;
+                            auto& rg = range[size_t(x / CELL) + size_t(t_.cellsX) * size_t(z / CELL)];
+                            const int lo = std::min(before[o], after[o]), hi = std::max(before[o], after[o]) - 1;
+                            rg.first = std::min(rg.first, lo);
+                            rg.second = std::max(rg.second, hi);
+                        }
+                    for (size_t c = 0; c < range.size(); c++) {
+                        if (range[c].second < 0) continue;
+                        const int cx = int(c % size_t(t_.cellsX)), cz = int(c / size_t(t_.cellsX));
+                        for (int cy = range[c].first / CELL; cy <= range[c].second / CELL; cy++) {
+                            cells.push_back(key(0, ws_.cellIndex(cx, cy, cz)));
+                            cells.push_back(key(1, ws_.cellIndex(cx, cy, cz)));
+                        }
+                    }
+                }
+                ensureCopies(cells, work, st);
+                // Each touched ground cell's edits from its columns, on the workers.
+                std::vector<CellWork*> grounds;
+                for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
+                std::atomic<uint64_t> added{0}, removed{0};
+                workers_.forEach(grounds.size(), [&](size_t gi) {
+                    CellWork& g = *grounds[gi];
+                    CellWork& wet = *work.at(key(1, ws_.cellIndex(g.cx, g.cy, g.cz)));
+                    const int ya = g.cy * CELL, yb = ya + CELL;
+                    const int cx0 = std::max(x0, g.cx * CELL), cx1 = std::min(x1, g.cx * CELL + CELL - 1);
+                    const int cz0 = std::max(z0, g.cz * CELL), cz1 = std::min(z1, g.cz * CELL + CELL - 1);
+                    std::unordered_map<uint32_t, Skin> skins;
+                    uint64_t add = 0, rem = 0;
+                    for (int z = cz0; z <= cz1; z++)
+                        for (int x = cx0; x <= cx1; x++) {
+                            const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
+                            const int hb = before[o], ha = after[o];
+                            if (hb == ha) continue;
+                            const int level = t_.brick(x, z).water;
+                            const ivec3 local(x - g.cx * CELL, 0, z - g.cz * CELL);
+                            if (ha > hb) {   // gained: the skin and strata by the rule, under the new heights
+                                const uint32_t bk = uint32_t(x >> 2) + uint32_t(t_.bx()) * uint32_t(z >> 2);
+                                auto it = skins.find(bk);
+                                if (it == skins.end()) it = skins.emplace(bk, skinAt(t_, x >> 2, z >> 2)).first;
+                                for (int y = std::max(hb, ya); y < std::min(ha, yb); y++) {
+                                    const Mat m = brickMaterial(t_, it->second, x >> 2, y >> 2, z >> 2);
+                                    g.edits.push_back({ivec3(local.x, y - ya, local.z), true, ws_.slot[m]});
+                                    add++;
+                                    if (y < level) { wet.edits.push_back({ivec3(local.x, y - ya, local.z), false, 0}); rem++; }
+                                }
+                            } else {         // lost; water over it fills the deepened bed to its level
+                                for (int y = std::max(ha, ya); y < std::min(hb, yb); y++) {
+                                    g.edits.push_back({ivec3(local.x, y - ya, local.z), false, 0});
+                                    rem++;
+                                    if (y < level) { wet.edits.push_back({ivec3(local.x, y - ya, local.z), true, ws_.waterSlot}); add++; }
+                                }
+                            }
+                        }
+                    added += add;
+                    removed += rem;
+                });
+                st.added = added;
+                st.removed = removed;
+                applyEdits(work);
+            }
+            const auto t2 = Clock::now();
+            st.ms[1] = ms(t1, t2);
+
+            // ---- C: the settle's slides (D19) ----
+            // The columns the brush moved, and the ones within three of them, become the settle's (row by row, a
+            // run at a time).
+            if (r.settle && st.brushColumns) {
+                const int w = x1 - x0 + 1;
+                for (int z = z0; z <= z1; z++)
+                    for (int x = x0; x <= x1;) {
+                        const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
+                        if (before[o] == after[o]) { x++; continue; }
+                        int e = x;
+                        while (e + 1 <= x1 && before[size_t(e + 1 - x0) + size_t(w) * size_t(z - z0)] != after[size_t(e + 1 - x0) + size_t(w) * size_t(z - z0)]) e++;
+                        activateRun(z, x, e);
+                        x = e + 1;
+                    }
+            }
+            std::vector<uint32_t> processed;
+            // A slide: `count` voxels off the top of `from` onto `to`, their slots at `offset` (bottom first).
+            struct Move { uint32_t from, to, offset; uint16_t count; };
+            std::vector<Move> moves;
+            std::vector<uint8_t> movedSlots;
+            if (r.settle && activeCount_ > 0) {
+                visitActive(SETTLE_CAP, true, [&](uint32_t c) { processed.push_back(c); });
+                const size_t n = processed.size();
+                st.settleColumns = n;
+                const size_t grain = 4096;
+                struct Part { std::vector<Move> moves; std::vector<uint8_t> slots; };
+                std::vector<Part> parts((n + grain - 1) / grain);
+                workers_.forEach(parts.size(), [&](size_t p) {
+                    for (size_t i = p * grain; i < std::min(n, (p + 1) * grain); i++) {
+                        const uint32_t c = processed[i];
+                        const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
+                        const int h = t_.height[c];
+                        if (h <= MIN_HEIGHT) continue;
+                        // The steepest way down: a cliff to the next column (a drop of 2+), else over three
+                        // columns steeper than 2 in 3 (~34 deg) -- the voxel lands three columns on.
+                        static const int DX[4] = {1, -1, 0, 0}, DZ[4] = {0, 0, 1, -1};
+                        int best = 0, bestTo = -1, cliff = 0;
+                        for (int d = 0; d < 4; d++) {
+                            const int x1n = x + DX[d], z1n = z + DZ[d];
+                            if (x1n < 0 || z1n < 0 || x1n >= t_.nx || z1n >= t_.nz) continue;
+                            const int drop1 = h - t_.height[t_.column(x1n, z1n)];
+                            if (drop1 >= 2) {
+                                if (drop1 - 1 > best) { best = drop1 - 1; bestTo = int(t_.column(x1n, z1n)); cliff = drop1; }
+                                continue;
+                            }
+                            const int x3 = x + 3 * DX[d], z3 = z + 3 * DZ[d];
+                            if (x3 < 0 || z3 < 0 || x3 >= t_.nx || z3 >= t_.nz) continue;
+                            const int drop3 = h - t_.height[t_.column(x3, z3)];
+                            if (drop3 >= 3 && drop3 - 2 > best) { best = drop3 - 2; bestTo = int(t_.column(x3, z3)); cliff = 0; }
+                        }
+                        if (bestTo < 0) continue;
+                        // Only loose ground slides (looked up only where it could: most columns are at rest).
+                        uint8_t slot = 0;
+                        if (!groundSlot(x, h - 1, z, work, slot)) continue;
+                        const int8_t m = ws_.matOf[slot];
+                        if (m < 0 || !info(Mat(m)).loose) continue;
+                        // Off a cliff, a quarter of its drop goes at once (four neighbours giving a quarter each
+                        // never pile over the giver), as deep as the loose layer goes: rock never moves.
+                        const int want = cliff ? std::clamp((cliff - 1) / 4, 1, 64) : 1;
+                        uint8_t taken[64];
+                        int got = 0;
+                        for (; got < want; got++) {
+                            const int y = h - 1 - got;
+                            uint8_t sl = 0;
+                            if (y < MIN_HEIGHT || !groundSlot(x, y, z, work, sl)) break;
+                            const int8_t mm = ws_.matOf[sl];
+                            if (mm < 0 || !info(Mat(mm)).loose) break;
+                            taken[got] = sl;
+                        }
+                        Part& part = parts[p];
+                        part.moves.push_back({c, uint32_t(bestTo), uint32_t(part.slots.size()), uint16_t(got)});
+                        for (int k = got - 1; k >= 0; k--) part.slots.push_back(taken[k]);
+                    }
+                });
+                for (Part& part : parts) {
+                    const uint32_t base = uint32_t(movedSlots.size());
+                    for (Move mv : part.moves) { mv.offset += base; moves.push_back(mv); }
+                    movedSlots.insert(movedSlots.end(), part.slots.begin(), part.slots.end());
+                }
+            }
+            const auto t3 = Clock::now();
+            st.ms[2] = ms(t2, t3);
+
+            // ---- D: the slides committed ----
+            if (!moves.empty()) {
+                // Per column: what leaves its top and what lands, in the givers' order, each giver's voxels in
+                // the order they lay.
+                std::sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.to != b.to ? a.to < b.to : a.from < b.from; });
+                std::unordered_map<uint32_t, int> out;
+                for (const Move& mv : moves) out[mv.from] = mv.count;
+                struct Change { uint32_t column; int oldH, newH; std::vector<std::pair<int, int>> writes; };   // (y, slot or -1)
+                std::vector<Change> changes;
+                std::unordered_map<uint32_t, size_t> at;
+                auto changeOf = [&](uint32_t c) -> Change& {
+                    auto it = at.find(c);
+                    if (it != at.end()) return changes[it->second];
+                    at.emplace(c, changes.size());
+                    changes.push_back({c, t_.height[c], t_.height[c], {}});
+                    return changes.back();
+                };
+                for (const auto& [c, k] : out) {
+                    Change& ch = changeOf(c);
+                    ch.newH -= k;
+                }
+                for (size_t i = 0; i < moves.size();) {
+                    size_t j = i;
+                    while (j < moves.size() && moves[j].to == moves[i].to) j++;
+                    Change& ch = changeOf(moves[i].to);
+                    // A grass top buried under what lands becomes soil.
+                    if (!out.count(moves[i].to)) {
+                        uint8_t topSlot = 0;
+                        const int x = int(moves[i].to % uint32_t(t_.nx)), z = int(moves[i].to / uint32_t(t_.nx));
+                        if (groundSlot(x, ch.oldH - 1, z, work, topSlot) && topSlot == ws_.slot[Grass]) ch.writes.push_back({ch.oldH - 1, ws_.slot[Soil]});
+                    }
+                    int y = ch.newH;   // after its own voxels left, if any did
+                    const size_t first = ch.writes.size();
+                    for (size_t k = i; k < j; k++)
+                        for (int v = 0; v < moves[k].count; v++) ch.writes.push_back({y++, movedSlots[moves[k].offset + uint32_t(v)]});
+                    for (size_t w = first; w + 1 < ch.writes.size(); w++)
+                        if (ch.writes[w].second == ws_.slot[Grass]) ch.writes[w].second = ws_.slot[Soil];
+                    st.slid += uint64_t(y - ch.newH);
+                    ch.newH = y;
+                    i = j;
+                }
+                // The vacated tops: cleared down to the new height (anything landed there overwrote the rest).
+                for (Change& ch : changes)
+                    for (int y = ch.newH; y < ch.oldH; y++) ch.writes.push_back({y, -1});
+                // Committed, in column order.
+                std::sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.column < b.column; });
+                {
+                    std::unique_lock lock(heightLock_);
+                    for (const Change& ch : changes) t_.height[ch.column] = uint16_t(ch.newH);
+                }
+                std::vector<uint64_t> cells;
+                for (const Change& ch : changes) {
+                    const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
+                    for (const auto& [y, s] : ch.writes) cells.push_back(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
+                }
+                std::sort(cells.begin(), cells.end());
+                cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+                ensureCopies(cells, work, st);
+                for (const Change& ch : changes) {
+                    const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
+                    for (const auto& [y, s] : ch.writes) {
+                        CellWork& g = *work.at(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
+                        g.edits.push_back({ivec3(x % CELL, y % CELL, z % CELL), s >= 0, uint8_t(std::max(s, 0))});
+                    }
+                    addActive(ch.column);
+                }
+                applyEdits(work);
+            }
+            st.activeLeft = activeCount_;
+            const auto t4 = Clock::now();
+            st.ms[3] = ms(t3, t4);
+            st.jobMs = ms(t0, t4);
+
+            // The changed copies, in key order (the install order, so the scene's chunk rows are the same each run).
+            std::vector<uint64_t> keys;
+            for (auto& [k, w] : work) keys.push_back(k);
+            std::sort(keys.begin(), keys.end());
+            for (uint64_t k : keys) result.cells.push_back(std::move(work[k]));
+            st.cells = result.cells.size();
+            return result;
+        }
+
+        // The settle's columns: a bit each. A column and the ones within three along each axis become active.
+        void setRange(int z, int a, int b) {
+            if (z < 0 || z >= t_.nz) return;
+            a = std::max(a, 0);
+            b = std::min(b, t_.nx - 1);
+            if (a > b) return;
+            const size_t first = t_.column(a, z), last = t_.column(b, z);
+            for (size_t wi = first / 64; wi <= last / 64; wi++) {
+                const size_t lo = std::max(first, wi * 64) - wi * 64, hi = std::min(last, wi * 64 + 63) - wi * 64;
+                const uint64_t mask = (hi - lo == 63 ? ~0ull : ((1ull << (hi - lo + 1)) - 1ull)) << lo;
+                activeCount_ += size_t(std::popcount(mask & ~bits_[wi]));
+                bits_[wi] |= mask;
+            }
+        }
+        void activateRun(int z, int a, int b) {
+            setRange(z, a - 3, b + 3);
+            for (int k = 1; k <= 3; k++) { setRange(z - k, a, b); setRange(z + k, a, b); }
+        }
+        void addActive(uint32_t c) {
+            const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
+            activateRun(z, x, x);
+        }
+        // The next `cap` active columns from the cursor, in index order, wrapping round (so no part of the world
+        // waits on another forever); `take`: cleared, and the cursor moved past them.
+        template <typename Visit>
+        void visitActive(size_t cap, bool take, Visit&& visit) { visitActiveOf(*this, cap, take, visit); }
+        template <typename Visit>
+        void visitActive(size_t cap, bool, Visit&& visit) const { visitActiveOf(*this, cap, false, visit); }
+        template <typename Self, typename Visit>
+        static void visitActiveOf(Self& self, size_t cap, bool take, Visit& visit) {
+            if (self.activeCount_ == 0) return;
+            size_t seen = 0, wi = self.cursor_;
+            const size_t words = self.bits_.size();
+            for (size_t step = 0; step < words && seen < cap; step++, wi = (wi + 1 == words ? 0 : wi + 1)) {
+                uint64_t word = self.bits_[wi];
+                while (word && seen < cap) {
+                    const int bit = std::countr_zero(word);
+                    word &= word - 1;
+                    visit(uint32_t(wi * 64 + size_t(bit)));
+                    seen++;
+                    if constexpr (!std::is_const_v<Self>)
+                        if (take) { self.bits_[wi] &= ~(1ull << bit); self.activeCount_--; }
+                }
+                if constexpr (!std::is_const_v<Self>)
+                    if (take) self.cursor_ = word ? wi : (wi + 1 == words ? 0 : wi + 1);
+            }
+        }
+
+        // Main thread: the copies into the scene.
+        void install(projv::Scene& scene, TickResult& result) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (auto& w : result.cells) {
+                if (w->skip) {
+                    result.stats.skipped++;
+                    continue;
+                }
+                if (w->grid == 1 && w->tiles.texels.empty() && scene.grids[size_t(ws_.waterGrid)].cellToChunk[ws_.cellIndex(w->cx, w->cy, w->cz)] < 0)
+                    continue;   // no water before or after
+                if (w->grid == 0 && w->tiles.texels.empty() && !w->materialized &&
+                    scene.grids[size_t(ws_.groundGrid)].cellToChunk[ws_.cellIndex(w->cx, w->cy, w->cz)] < 0)
+                    continue;
+                const projv::ChunkHandle h = installCell(scene, w->grid == 0 ? ws_.groundGrid : ws_.waterGrid, w->cx, w->cy, w->cz, std::move(w->tiles));
+                if (onInstalled) onInstalled(scene, h);
+            }
+            result.stats.ms[4] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+
+    public:
+        // Called for each chunk a tick installs (the program puts back its GPU level, D2).
+        std::function<void(projv::Scene&, projv::ChunkHandle)> onInstalled;
+
+    private:
+        Terrain& t_;
+        WorldScene& ws_;
+        Workers& workers_;
+        std::vector<uint8_t> residual_;          // per column, the fraction of a voxel a brush has not yet moved, 1/256ths
+        std::vector<uint64_t> bits_;               // the settle's active columns, a bit each
+        std::atomic<size_t> activeCount_{0};       // read by the main thread while a job runs (the HUD)
+        size_t cursor_ = 0;
+        std::unordered_map<uint64_t, Snap> snaps_;
+        std::future<TickResult> job_;
+        std::shared_mutex heightLock_;
+    };
+}

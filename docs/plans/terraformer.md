@@ -2,8 +2,9 @@
 
 Status: **approved** (2026-12-06), with the answers to its three questions folded in: **512 m at 5 cm**
 (D1), **soil and sand slump** through a settle pass in the demo while rock falls through physics (D19), and
-**a fresh seed each run**, scripts the way to repeat a session; saving is out of scope (D20). **T1 built**
-(the world, headless-checked; its look and frame time wait for a GPU run). Asked for: "A god's-eye view of a landscape at
+**a fresh seed each run**, scripts the way to repeat a session; saving is out of scope (D20). **T1 and T2
+built** and headless-checked (the world; Raise, Lower and the settle through D10's pipeline); their look, feel and
+frame time wait for a GPU run. Asked for: "A god's-eye view of a landscape at
 10 cm voxels over ~a km. Huge brushes raise mountains, cut canyons and rivers, flatten plateaus. Each
 stroke is millions of voxels in real time, with film's light and shadow updating and physics collapsing
 anything undercut. A scripted sequence mode records it as GIFs." It is a showcase (docs, social media)
@@ -370,3 +371,42 @@ Measured (`--bench`, seed 7, 512 m, 32 threads; `--headless-check` for 64 m):
 | Maps | 210 MB | 300 MB (heightmap 200, per brick column 100) |
 | Peak RSS | -- | 1.1 GB (generation's buffers included) |
 | GPU pool, frame time | 0.6-1.0 GB; 60 fps at 1080p | not measured yet (needs the GPU) |
+
+### T2: Raise and Lower, and the settle (2026-12-06)
+
+`sculpt.h`: a tick is a job on a thread of its own, its work on the workers: **A** the brush's new heights for its
+disc (a per-column residual in 1/256 voxel carries what a tick did not move, so slow strokes and soft edges do not
+terrace), committed to the heightmap under a lock the camera reads through; **B** Deep cells within a cell of the
+touched ones made real, then the voxels gained (by the material rule, under the new heights) or lost, as tile edits on
+copies of the touched cells; **C** the settle's slides from the heights; **D** those committed as edits on the same
+copies. The main thread snapshots the cells it may touch (`shareBlobTiles`) before, and installs the copies
+(`replaceChunkTiles`, then the cell's GPU level put back) after. Back-pressure as D10: a dirty blob among the
+request's cells holds the tick; the time held makes the next step bigger.
+
+- **The settle (D19) as built**: a loose top slides when the next column is 2+ lower (a cliff: a quarter of the drop
+  goes at once, so four neighbours giving never pile over the giver) or when the column three on is 3+ lower (one
+  voxel lands there): at rest, slopes are at most 2 in 3. Only as deep as the loose layer; grass buried by what
+  lands becomes soil. The active columns are a bitmap (a column and the three on each axis), read from a wrapping
+  cursor, a million a tick; heights are checked before any voxel is read, so resting ground costs a few reads.
+- Water: a raise into water clears it; a lower under water fills the deepened bed to the old level (D11's "stays
+  where it was", without an air pocket under it).
+- The old top's grass is not turned to soil under a raise (D7): it stays as the buried line D8 calls a paleosol.
+- **Controls** (D6 and D16 both gave the right button and the wheel two jobs): the wheel zooms, Ctrl+wheel the
+  radius, Shift+wheel the strength, H the hardness; middle drag turns; left applies, right the inverse; F flies with
+  R/E up and down. The ring is a loose chunk of 256^3 voxels, rebuilt when the cursor moves, its line scaled with
+  the camera's distance, gold or red, glowing.
+- `TERRA_AUTOSTROKE=seconds`: a stroke that plays itself and logs the frame time while it lasts.
+
+Measured (`--bench`, 512 m, 32 threads, 1 m/s, 20 ticks; D10's target was 2-3 M voxels/s):
+
+| Brush | Without the settle | With it | Job a tick (with) |
+|---|---|---|---|
+| Raise r5 / r20 / r50 / r75 | 9 / 12 / 54 / 61 M voxels/s | 3 / 13 / 30 / 39 M/s | 4 / 13 / 32 / 55 ms |
+| Lower r5 / r20 / r50 / r75 | 10 / 42 / 64 / 63 M/s | 3 / 11 / 26 / 39 M/s | 5 / 16 / 39 / 60 ms |
+
+A tick at r75 moves about 2 M voxels in 55-60 ms, a little over the 50 ms step, so the biggest brush ticks at ~17 Hz
+with bigger steps (D10). The baseline (D10): half a million voxels through the engine's edit queue on the main thread
+(`queueVoxelAdd` + `updateScene`, what `editVoxels` applies) took 33 ms, 14 M voxels/s -- far better than this plan
+feared; the workers did the same in 4.7 ms off the main thread. A whole session of the bench grew the ground's
+tables from 319 to 344 MB. The headless check now plays a raise, a lower and a hard-edged pit on two copies (the same
+hashes), checks the settle leaves no loose top over its angle and the heightmap matches the voxels: 2.5 s.

@@ -1,23 +1,27 @@
 // ProjectV Terraformer demo (docs/plans/terraformer.md)
 //
 // A god's-eye view of a landscape 512 m across at 5 cm voxels: a valley with a river and a lake, foothills, a
-// ridge with strata under it, made on worker threads at startup. Drawn with the renderer gallery's film.
+// ridge with strata under it. Huge brushes raise and lower it by millions of voxels, built on worker threads and
+// installed as whole cells; soil and sand slump to rest after them. Drawn with the renderer gallery's film.
 //
 //   ./terraformer_demo                  a fresh seed (printed); --seed n repeats one
 //   ./terraformer_demo --size 128       a smaller world, metres (a multiple of 6.4; default 512)
 //   ./terraformer_demo --sun 120,22     the sun's azimuth and elevation, degrees
-//   ./terraformer_demo --headless-check (or TERRA_SELFTEST=1) no window: generation, its hash on one thread and
-//                                       on all; prints TERRATEST lines, exits 0 or 1
-//   ./terraformer_demo --bench          no window: generation of the whole world and its memory; prints
-//                                       TERRABENCH lines
+//   ./terraformer_demo --headless-check (or TERRA_SELFTEST=1) no window: generation, strokes and the settle,
+//                                       their hashes twice; prints TERRATEST lines, exits 0 or 1
+//   ./terraformer_demo --bench          no window: generation of the whole world, its memory, and voxels a
+//                                       second per brush and radius; prints TERRABENCH lines
 //
 // Controls: the orbit camera -- middle drag turns, the wheel zooms, W/A/S/D pan, Q/E turn; F flies (W/A/S/D,
-// R/E up and down, Shift fast, middle drag looks; F again: back to the orbit). Arrows: the sun. G: frame
-// generation. C prints the camera as TERRA_LOOK. F1: the dev layer.
+// R/E up and down, Shift fast, middle drag looks; F again: back to the orbit). Brushes: 1 Raise, 2 Lower; the
+// left button applies, the right button the inverse; Ctrl+wheel the radius, Shift+wheel the strength, H the
+// falloff's hardness. Arrows: the sun. G: frame generation. C prints the camera as TERRA_LOOK. F1: the dev layer.
 //
 //   TERRA_VIEW=overview|working|low   where the camera starts (default overview)
 //   TERRA_LOOK="x,y,z,tx,ty,tz"       a fixed camera
 //   TERRA_CAPTURE=path                once every cell is on the GPU, a second more, then path.tga; exits
+//   TERRA_AUTOSTROKE=seconds          a stroke plays itself (a raise round a circle, then a lower) for the frame
+//                                     time while stroking; the log says what it cost; exits after
 
 #include <algorithm>
 #include <atomic>
@@ -44,9 +48,10 @@
 #include "ui/dev.h"
 #include "ui/ui.h"
 #include "ui/user.h"
+#include "utils/editing.h"
 
 #include "film.h"
-#include "world.h"
+#include "sculpt.h"
 
 using projv::core::vec2;
 using projv::core::vec3;
@@ -109,12 +114,88 @@ namespace {
         return b;
     }
 
+    // A stroke as ticks of 1/20 s (D10), settling as it goes; then `settleTicks` more of the settle alone (until
+    // nothing is active). The sum of the ticks' stats.
+    struct StrokeTotals {
+        terra::TickStats sum;
+        double jobMs = 0, installMs = 0, wallMs = 0;
+        int ticks = 0;
+    };
+    StrokeTotals playStroke(terra::Sculptor& s, projv::Scene& scene, const terra::Stroke& stroke, float seconds, bool settle,
+                            int settleTicks) {
+        StrokeTotals tot;
+        const auto t0 = Clock::now();
+        auto add = [&](const terra::TickStats& st) {
+            tot.sum.added += st.added;
+            tot.sum.removed += st.removed;
+            tot.sum.slid += st.slid;
+            tot.sum.materialized += st.materialized;
+            tot.sum.skipped += st.skipped;
+            tot.sum.cells += st.cells;
+            for (int i = 0; i < 5; i++) tot.sum.ms[i] += st.ms[i];
+            tot.jobMs += st.jobMs;
+            tot.installMs += st.ms[4];
+            tot.ticks++;
+        };
+        const int ticks = std::max(1, int(std::lround(seconds * 20.0f)));
+        for (int i = 0; i < ticks; i++) {
+            terra::TickRequest r;
+            r.brush = true;
+            r.stroke = stroke;
+            r.seconds = 0.05f;
+            r.settle = settle;
+            add(s.tick(scene, r));
+        }
+        static const bool debug = std::getenv("TERRA_DEBUG") != nullptr;
+        for (int i = 0; i < settleTicks && settle && s.activeColumns() > 0; i++) {
+            terra::TickRequest r;
+            r.settle = true;
+            const terra::TickStats st = s.tick(scene, r);
+            add(st);
+            if (debug && i % 50 == 0)
+                std::printf("TERRADEBUG: settle tick %d: %zu columns looked at, %llu slid, %zu active, %zu cells, %.1f ms\n", i, st.settleColumns,
+                            (unsigned long long)st.slid, st.activeLeft, st.cells, st.jobMs);
+        }
+        tot.wallMs = msSince(t0);
+        return tot;
+    }
+
     // ---- The headless check (D18) --------------------------------------------------------------------------
 
     int fails = 0;
     void check(bool ok, const std::string& what) {
         std::printf("TERRATEST: %s %s\n", ok ? "ok  " : "FAIL", what.c_str());
         if (!ok) fails++;
+    }
+
+    // Columns that changed between two heightmaps, and of those, how many have a loose top standing over the
+    // settle's angle (a drop of 2 to the next column, or of 3 over three: what D19 leaves none of).
+    size_t unsettled(const terra::Terrain& t, const projv::Scene& scene, const terra::WorldScene& ws, const std::vector<uint16_t>& before,
+                     size_t* changedOut) {
+        size_t changed = 0, bad = 0;
+        for (int z = 0; z < t.nz; z++)
+            for (int x = 0; x < t.nx; x++) {
+                const size_t c = t.column(x, z);
+                if (t.height[c] == before[c]) continue;
+                changed++;
+                const int h = t.height[c];
+                if (h <= terra::Sculptor::MIN_HEIGHT) continue;
+                const auto tiles = terra::cellTiles(scene, ws.groundGrid, ws.cellIndex(x / terra::CELL, (h - 1) / terra::CELL, z / terra::CELL));
+                uint8_t slot = 0;
+                if (!tiles || !projv::utils::tileTableVoxel(*tiles, ivec3(x % terra::CELL, (h - 1) % terra::CELL, z % terra::CELL), &slot)) continue;
+                const int8_t m = ws.matOf[slot];
+                if (m < 0 || !terra::info(terra::Mat(m)).loose) continue;
+                static const int DX[4] = {1, -1, 0, 0}, DZ[4] = {0, 0, 1, -1};
+                for (int d = 0; d < 4; d++) {
+                    const int x1 = x + DX[d], z1 = z + DZ[d], x3 = x + 3 * DX[d], z3 = z + 3 * DZ[d];
+                    if (x1 < 0 || z1 < 0 || x1 >= t.nx || z1 >= t.nz) continue;
+                    if (h - t.height[t.column(x1, z1)] >= 2) { bad++; break; }
+                    if (x3 < 0 || z3 < 0 || x3 >= t.nx || z3 >= t.nz) continue;
+                    if (h - t.height[t.column(x3, z3)] >= 3) { bad++; break; }
+                }
+            }
+        if (changedOut) *changedOut = changed;
+        return bad;
     }
 
     // The heightmap agrees with the voxels: each column's top voxel is where the heightmap says, and the one over
@@ -171,6 +252,52 @@ namespace {
                         (unsigned long long)m.fullBlocks);
         }
 
+        // The strokes, on two worlds made alike: the same hashes after each.
+        Built b = build(o.seed, cells, workers, true);
+        terra::Sculptor sa(*a.terrain, *a.world, workers), sb(*b.terrain, *b.world, workers);
+        const float mid = 0.5f * float(cells) * terra::CELL * terra::VOXEL;
+        // Find a flat, grassy place for the soil cut: the brick column nearest the middle with grass on top.
+        struct Step { const char* name; terra::Stroke stroke; float seconds; };
+        std::vector<Step> steps;
+        {
+            terra::Stroke raise;
+            raise.kind = terra::BrushKind::Raise;
+            raise.x = mid - 12.0f; raise.z = mid - 8.0f; raise.radius = 10.0f; raise.rate = 2.0f;
+            steps.push_back({"raise r10 2 m/s 2 s", raise, 2.0f});
+            terra::Stroke lower = raise;
+            lower.kind = terra::BrushKind::Lower;
+            lower.x = mid + 10.0f; lower.z = mid + 6.0f; lower.radius = 8.0f; lower.rate = 1.5f;
+            steps.push_back({"lower r8 1.5 m/s 2 s", lower, 2.0f});
+            terra::Stroke cut = lower;   // a hard-edged pit: vertical walls through the soil, which must slump
+            cut.x = mid - 10.0f; cut.z = mid + 12.0f; cut.radius = 3.0f; cut.rate = 4.0f; cut.hardness = 0.95f;
+            steps.push_back({"cut r3 hard 4 m/s 0.5 s", cut, 0.5f});
+        }
+        for (const Step& st : steps) {
+            const std::vector<uint16_t> before = a.terrain->height;
+            const uint64_t h0 = terra::voxelHash(*a.scene, *a.terrain, *a.world);
+            const StrokeTotals ta = playStroke(sa, *a.scene, st.stroke, st.seconds, true, 2000);
+            const StrokeTotals tb = playStroke(sb, *b.scene, st.stroke, st.seconds, true, 2000);
+            const uint64_t ha = terra::voxelHash(*a.scene, *a.terrain, *a.world), hb = terra::voxelHash(*b.scene, *b.terrain, *b.world);
+            size_t changed = 0;
+            const size_t bad = unsettled(*a.terrain, *a.scene, *a.world, before, &changed);
+            const double rate = ta.jobMs > 0 ? double(ta.sum.voxels()) / (ta.jobMs + ta.installMs) * 1000.0 : 0.0;
+            std::printf("TERRATEST: %s: %d ticks, +%llu -%llu voxels, %llu slid, %zu cells made real; %zu columns changed, %zu over the "
+                        "angle, %zu still settling; %.0f ms of jobs (A %.0f B %.0f C %.0f D %.0f) + %.0f ms installs = %.2f M voxels/s; "
+                        "hash %016llx\n", st.name, ta.ticks, (unsigned long long)ta.sum.added, (unsigned long long)ta.sum.removed,
+                        (unsigned long long)ta.sum.slid, ta.sum.materialized, changed, bad, sa.activeColumns(), ta.jobMs, ta.sum.ms[0],
+                        ta.sum.ms[1], ta.sum.ms[2], ta.sum.ms[3], ta.installMs, rate / 1e6, (unsigned long long)ha);
+            check(ha == hb, std::string(st.name) + ": the same voxels in both runs");
+            check(ha != h0 && ta.sum.added + ta.sum.removed > 0, std::string(st.name) + ": changed the voxels");
+            check(sa.activeColumns() == 0 && bad == 0, std::string(st.name) + ": settled, no loose top over its angle");
+            check(ta.sum.skipped == 0 && tb.sum.skipped == 0, std::string(st.name) + ": every cell it touched was in its snapshot");
+            check(heightMismatches(*a.terrain, *a.scene, *a.world, 3) == 0, std::string(st.name) + ": the heightmap matches the voxels");
+            if (std::strncmp(st.name, "cut", 3) == 0) check(ta.sum.slid > 0, "the cut's soil walls slumped");
+        }
+        bool formed = true;
+        for (const projv::Chunk& ch : a.scene->chunks)
+            if (ch.alive && ch.geometryPoolIndex >= 0 && !projv::utils::tileTableWellFormed(projv::utils::blobTiles(a.scene->geometryPool[size_t(ch.geometryPoolIndex)])))
+                formed = false;
+        check(formed, "every tile table is well formed after the strokes");
         std::printf("TERRATEST: %s\n", fails ? "FAIL" : "PASS");
         return fails ? 1 : 0;
     }
@@ -192,6 +319,80 @@ namespace {
         std::printf("TERRABENCH: memory: ground %.0f MB (%zu chunks, %zu blobs), water %.0f MB (%zu chunks), maps %.0f MB; %.1f M partial "
                     "bricks, %.1f M full bricks, %.2f M full blocks\n", m.groundBytes / 1048576.0, m.groundChunks, m.uniqueBlobs,
                     m.waterBytes / 1048576.0, m.waterChunks, m.mapBytes / 1048576.0, m.partialBricks / 1e6, m.fullBricks / 1e6, m.fullBlocks / 1e6);
+        terra::Sculptor s(*a.terrain, *a.world, workers);
+        const float mid = 0.5f * float(o.cells) * terra::CELL * terra::VOXEL;
+        const float reach = std::min(mid * 0.8f, 75.0f);
+        for (terra::BrushKind kind : {terra::BrushKind::Raise, terra::BrushKind::Lower})
+            for (float radius : {5.0f, 20.0f, 50.0f, 75.0f}) {
+                if (radius > reach) continue;
+                for (bool settle : {false, true}) {
+                    terra::Stroke st;
+                    st.kind = kind;
+                    st.x = mid + (kind == terra::BrushKind::Raise ? -0.3f : 0.3f) * reach;
+                    st.z = mid;
+                    st.radius = radius;
+                    st.rate = 1.0f;
+                    const StrokeTotals t = playStroke(s, *a.scene, st, 1.0f, settle, 0);
+                    const double rate = double(t.sum.voxels()) / ((t.jobMs + t.installMs) / 1000.0);
+                    std::printf("TERRABENCH: %-5s r%-3.0f 1 m/s %-9s %2d ticks: %6.2f M voxels changed (+%.2f -%.2f, %.2f slid), %3zu cells "
+                                "(%zu made real); job %.1f ms a tick (A %.1f B %.1f C %.1f D %.1f), install %.2f ms: %.2f M voxels/s\n",
+                                terra::brushName(kind), radius, settle ? "settling" : "", t.ticks, t.sum.voxels() / 1e6, t.sum.added / 1e6,
+                                t.sum.removed / 1e6, t.sum.slid / 1e6, t.sum.cells / size_t(std::max(t.ticks, 1)), t.sum.materialized,
+                                t.jobMs / t.ticks, t.sum.ms[0] / t.ticks, t.sum.ms[1] / t.ticks, t.sum.ms[2] / t.ticks, t.sum.ms[3] / t.ticks,
+                                t.installMs / t.ticks, rate / 1e6);
+                }
+            }
+        // What the settle does to a raised disc left to itself (D19's cap: columns a tick).
+        {
+            size_t ticks = 0;
+            uint64_t slid = 0;
+            double ms = 0;
+            const auto t0 = Clock::now();
+            while (s.activeColumns() > 0 && ticks < 4000) {
+                terra::TickRequest r;
+                r.settle = true;
+                const terra::TickStats st = s.tick(*a.scene, r);
+                slid += st.slid;
+                ms += st.jobMs + st.ms[4];
+                ticks++;
+            }
+            std::printf("TERRABENCH: the settle after: %zu ticks to rest, %.2f M voxels slid, %.1f ms a tick (%.1f s wall)\n", ticks, slid / 1e6,
+                        ticks ? ms / double(ticks) : 0.0, msSince(t0) / 1000.0);
+        }
+        // The baseline (D10): a voxel more on every column of a 20 m disc, through the engine's edit queue on this
+        // thread (utils::queueVoxelAdd + updateScene, what runtime::editVoxels applies at a step), then the same
+        // through the workers (a hard-edged raise of one voxel, one tick, no settle).
+        {
+            const float bx = mid + 0.3f * reach, bz = mid - 0.3f * reach, r = std::min(20.0f, reach);
+            std::vector<projv::PendingVoxelOp> ops;
+            for (int z = int((bz - r) / terra::VOXEL); z <= int((bz + r) / terra::VOXEL); z++)
+                for (int x = int((bx - r) / terra::VOXEL); x <= int((bx + r) / terra::VOXEL); x++) {
+                    const float dx = (float(x) + 0.5f) * terra::VOXEL - bx, dz = (float(z) + 0.5f) * terra::VOXEL - bz;
+                    if (dx * dx + dz * dz > r * r * 0.9f) continue;
+                    ops.push_back({true, ivec3(x, a.terrain->height[a.terrain->column(x, z)], z), 0u, a.world->slot[terra::Soil]});
+                }
+            auto t0 = Clock::now();
+            projv::utils::queueVoxelAdd(*a.scene, a.world->ground, ops);
+            projv::utils::updateScene(*a.scene);
+            const double queueMs = msSince(t0);
+            for (const projv::PendingVoxelOp& op : ops) a.terrain->height[a.terrain->column(op.position.x, op.position.z)]++;
+            terra::Stroke st;
+            st.kind = terra::BrushKind::Raise;
+            st.x = bx; st.z = bz; st.radius = r; st.hardness = 0.95f;
+            st.rate = terra::VOXEL / 0.05f;   // one voxel a tick
+            terra::TickRequest req;
+            req.brush = true;
+            req.stroke = st;
+            req.settle = false;
+            t0 = Clock::now();
+            const terra::TickStats ts = s.tick(*a.scene, req);
+            const double workerMs = msSince(t0);
+            std::printf("TERRABENCH: baseline: %.2f M voxels through the edit queue on one thread: %.0f ms (%.2f M voxels/s); %.2f M through "
+                        "the workers: %.1f ms (%.1f M voxels/s)\n", ops.size() / 1e6, queueMs, ops.size() / 1e6 / (queueMs / 1000.0),
+                        ts.voxels() / 1e6, workerMs, ts.voxels() / 1e6 / (workerMs / 1000.0));
+        }
+        const terra::MemoryStats after = terra::memoryStats(*a.scene, *a.terrain, *a.world);
+        std::printf("TERRABENCH: memory after: ground %.0f MB, water %.0f MB\n", after.groundBytes / 1048576.0, after.waterBytes / 1048576.0);
         return 0;
     }
 
@@ -219,7 +420,7 @@ namespace {
     };
 
     struct Hud {
-        std::string seed;
+        std::string brush = "Raise", radius, strength, rate, status, seed;
         std::string loadingTitle = "Making the land", loadingDetail;
     };
 
@@ -232,8 +433,26 @@ namespace {
         std::unique_ptr<terra::Terrain> terrain;
         std::unique_ptr<terra::WorldScene> world;
         std::unique_ptr<terra::Workers> workers;
+        std::unique_ptr<terra::Sculptor> sculptor;
         bool ready = false;
         Clock::time_point began = Clock::now();
+        // The brush.
+        terra::BrushKind brush = terra::BrushKind::Raise;
+        float radius = 20.0f, rate = 1.0f, hardness = 0.0f;
+        bool  cursorHit = false;
+        vec3  cursorPoint{0.0f};
+        double tickClock = 0.0;      // simulated seconds since the last tick was started
+        double lastTickAt = 0.0;
+        uint64_t voxelsThisSecond = 0;
+        double ratePerSecond = 0.0;
+        double waitedMs = 0.0;       // back-pressure this second
+        // The brush ring (D16): a loose chunk of its own.
+        projv::ComponentHandle ringComponent = projv::INVALID_COMPONENT_HANDLE;
+        projv::ChunkHandle ringChunk = projv::INVALID_CHUNK_HANDLE;
+        uint8_t ringSlot[2] = {0, 0};
+        vec3 ringAt{-1.0f};
+        float ringRadius = -1.0f, ringThick = -1.0f;
+        int ringInverse = -1;
         // The GPU levels by distance (D2).
         double lodAge = 1.0;
         // Drawing.
@@ -249,6 +468,11 @@ namespace {
         double logAge = 0.0, worstMs = 0.0, flushMs = 0.0, flushWorst = 0.0;
         int    logFrames = 0, settledFrames = 0;
         Hud hud;
+        // TERRA_AUTOSTROKE
+        double autoSeconds = 0.0, autoAt = 0.0;
+        double strokeFrameMs = 0.0, strokeWorstMs = 0.0;
+        int strokeFrames = 0;
+        uint64_t strokeVoxels = 0;
         vec3 sun() const {
             const float az = glm::radians(sunAzimuth), el = glm::radians(sunElevation);
             return {std::cos(el) * std::cos(az), std::sin(el), std::cos(el) * std::sin(az)};
@@ -262,6 +486,7 @@ namespace {
         if (!d.terrain) return 0.0f;
         const int vx = int(std::floor(x / terra::VOXEL)), vz = int(std::floor(z / terra::VOXEL));
         if (vx < 0 || vz < 0 || vx >= d.terrain->nx || vz >= d.terrain->nz) return 0.0f;
+        std::shared_lock lock(d.sculptor->heightLock());
         return float(d.terrain->height[d.terrain->column(vx, vz)]) * terra::VOXEL;
     }
 
@@ -269,6 +494,7 @@ namespace {
     bool pickGround(Demo& d, vec3 origin, vec3 dir, vec3& hit) {
         if (!d.terrain) return false;
         const float size = worldSize(d);
+        std::shared_lock lock(d.sculptor->heightLock());
         auto below = [&](vec3 p) {
             const int vx = int(std::floor(p.x / terra::VOXEL)), vz = int(std::floor(p.z / terra::VOXEL));
             if (vx < 0 || vz < 0 || vx >= d.terrain->nx || vz >= d.terrain->nz) return false;
@@ -293,6 +519,64 @@ namespace {
             step = std::min(2.0f, 0.5f + t * 0.002f);
         }
         return false;
+    }
+
+    // The ring's voxels where the brush meets the ground: a circle of `radius` round `at`, its line `thick` metres
+    // wide, gold or red (the inverse).
+    void updateRing(Demo& d, projv::Scene& scene, bool show, bool inverse) {
+        if (d.ringChunk == projv::INVALID_CHUNK_HANDLE) return;
+        projv::Chunk& chunk = scene.chunks[d.ringChunk];
+        const float dist = glm::length(d.camera.position() - d.cursorPoint);
+        const float thick = std::max(0.1f, dist * 0.003f);
+        const bool moved = glm::length(d.cursorPoint - d.ringAt) > thick * 0.5f || std::abs(d.radius - d.ringRadius) > 1e-3f ||
+                           std::abs(thick - d.ringThick) > thick * 0.25f || int(inverse) != d.ringInverse;
+        auto hide = [&] {
+            auto& loose = scene.looseChunks;
+            loose.erase(std::remove(loose.begin(), loose.end(), d.ringChunk), loose.end());
+            scene.looseChunkCount = uint32_t(loose.size());
+        };
+        if (!show) { hide(); d.ringRadius = -1.0f; return; }
+        if (!moved) return;
+        d.ringAt = d.cursorPoint;
+        d.ringRadius = d.radius;
+        d.ringThick = thick;
+        d.ringInverse = int(inverse);
+        constexpr int RES = 256;
+        const float span = 2.0f * (d.radius + thick) * 1.08f;
+        const float voxel = span / float(RES);
+        const vec3 corner = d.cursorPoint - vec3(0.5f * span);
+        projv::utils::TileTableBuilder builder(RES);
+        std::map<int, projv::utils::TileBlockCells> blocks;
+        const int line = std::max(1, int(std::ceil(thick / voxel)));
+        const int samples = int(std::ceil(6.2832f * d.radius / (voxel * 0.5f)));
+        const uint8_t slot = d.ringSlot[inverse ? 1 : 0];
+        for (int i = 0; i < samples; i++) {
+            const float a = 6.2832f * float(i) / float(samples);
+            const float x = d.cursorPoint.x + d.radius * std::cos(a), z = d.cursorPoint.z + d.radius * std::sin(a);
+            const float y = groundAt(d, x, z) + 0.5f * thick;
+            const ivec3 v(int((x - corner.x) / voxel), int((y - corner.y) / voxel), int((z - corner.z) / voxel));
+            for (int dy = 0; dy < line; dy++)
+                for (int dz = 0; dz < line; dz++)
+                    for (int dx = 0; dx < line; dx++) {
+                        const ivec3 p = v + ivec3(dx - line / 2, dy, dz - line / 2);
+                        if (p.x < 0 || p.y < 0 || p.z < 0 || p.x >= RES || p.y >= RES || p.z >= RES) continue;
+                        const int key = (p.x >> 4) + 16 * ((p.y >> 4) + 16 * (p.z >> 4));
+                        auto it = blocks.find(key);
+                        if (it == blocks.end()) { it = blocks.emplace(key, projv::utils::TileBlockCells{}).first; it->second.fill(0); }
+                        it->second[size_t((p.x & 15) + 16 * ((p.y & 15) + 16 * (p.z & 15)))] = uint16_t(slot + 1);
+                    }
+        }
+        for (auto& [key, cells] : blocks) builder.add(ivec3(key % 16, (key / 16) % 16, key / 256), cells);
+        chunk.header.position = corner;
+        chunk.header.scale = span;
+        chunk.header.voxelScale = voxel;
+        chunk.nativeScale = span;
+        chunk.headerDirty = true;
+        projv::utils::replaceChunkTiles(scene, d.ringChunk, builder.finish());
+        if (std::find(scene.looseChunks.begin(), scene.looseChunks.end(), d.ringChunk) == scene.looseChunks.end()) {
+            scene.looseChunks.push_back(d.ringChunk);
+            scene.looseChunkCount = uint32_t(scene.looseChunks.size());
+        }
     }
 
     // The level a ground cell is drawn at by its distance from the camera (D2): full detail to 100 m, level 1
@@ -333,7 +617,9 @@ namespace {
         const fs::path here = projv::core::executableDirectory();
         projv::ui::user::loadFont(app, (here / "shared_ui/fonts/LatoLatin-Regular.ttf").string());
         projv::ui::user::loadFont(app, (here / "shared_ui/fonts/LatoLatin-Bold.ttf").string());
-        projv::ui::user::model(app, "hud").bind("seed", &d.hud.seed);
+        projv::ui::user::model(app, "hud")
+            .bind("brush", &d.hud.brush).bind("radius", &d.hud.radius).bind("strength", &d.hud.strength)
+            .bind("rate", &d.hud.rate).bind("status", &d.hud.status).bind("seed", &d.hud.seed);
         projv::ui::user::model(app, "loading").bind("title", &d.hud.loadingTitle).bind("detail", &d.hud.loadingDetail);
         projv::ui::user::open(app, "loading", (here / "ui/loading.rml").string());
     }
@@ -363,18 +649,49 @@ namespace {
         });
     }
 
-    // The world made: taken into the scene, the GPU's copy made again, the camera set.
+    // The world made: taken into the scene, the GPU's copy made again, the ring and the camera set.
     void takeWorld(projv::Application& app, Demo& d) {
         d.loader.join();
         auto& scene = app.world.ctx().get<projv::Scene>();
         scene = std::move(*d.pending.scene);
         d.terrain = std::move(d.pending.terrain);
         d.world = std::move(d.pending.world);
+        d.sculptor = std::make_unique<terra::Sculptor>(*d.terrain, *d.world, *d.workers);
+        d.sculptor->onInstalled = [&d](projv::Scene& s, projv::ChunkHandle h) {
+            const uint32_t level = levelFor(cellDistance(d, s.chunks[h], d.camera.position()), 0);
+            if (level) projv::requestChunkLOD(s, h, terra::CELL >> (2 * level));
+        };
         const terra::GenStats& g = d.pending.gen;
         const terra::MemoryStats m = terra::memoryStats(scene, *d.terrain, *d.world);
         projv::core::info("terraformer: made in {:.1f} s (maps {:.1f}, cells {:.1f}): {} surface cells, {} deep, {} water; ground {:.0f} MB, "
                           "water {:.0f} MB, maps {:.0f} MB", g.totalMs / 1000.0, g.mapsMs / 1000.0, g.cellsMs / 1000.0, g.surfaceCells,
                           g.deepCells, g.waterCells, m.groundBytes / 1048576.0, m.waterBytes / 1048576.0, m.mapBytes / 1048576.0);
+
+        // The brush ring: a loose chunk of its own, gold or red, glowing a little (no collider: nothing spawns it).
+        {
+            projv::ComponentRecord rec;
+            rec.kind = projv::ComponentKind::Chunk;
+            rec.name = "brush ring";
+            rec.sourcePath = "internal/terraformer";
+            d.ringComponent = projv::utils::reserveComponentSlot(scene);
+            projv::utils::placeComponent(scene, d.ringComponent, std::move(rec));
+            const uint32_t gold = projv::packRGB10(1.0f, 0.72f, 0.18f), red = projv::packRGB10(0.95f, 0.16f, 0.10f);
+            d.ringSlot[0] = projv::utils::internMaterial(scene, scene.components[d.ringComponent], "ring", gold);
+            d.ringSlot[1] = projv::utils::internMaterial(scene, scene.components[d.ringComponent], "ring inverse", red);
+            for (int i = 0; i < 2; i++)
+                projv::utils::setMaterialProperties(scene, d.ringComponent, d.ringSlot[i], i ? red : gold, projv::packSurfaceWord(0.3f, 0.0f, 0.0f, 1.0f),
+                                                    projv::packExtraWord(1.5f, 0.0f, 0u));
+            projv::ChunkHeader hdr;
+            hdr.position = vec3(0.0f);
+            hdr.scale = 1.0f;
+            hdr.voxelScale = 1.0f / 256.0f;
+            hdr.resolution = 256;
+            projv::Chunk chunk = projv::utils::createChunk(hdr);
+            chunk.componentHandle = d.ringComponent;
+            chunk.alive = true;
+            projv::internChunkGeometry(scene, chunk);
+            d.ringChunk = projv::utils::allocateChunkSlot(scene, std::move(chunk));
+        }
 
         // Film at 5 cm: its reach in metres as the island's.
         const float size = worldSize(d);
@@ -412,6 +729,7 @@ namespace {
                 cam.fixedTarget = vec3(v[3], v[4], v[5]);
             }
         }
+        if (const char* s = std::getenv("TERRA_AUTOSTROKE")) d.autoSeconds = std::max(1.0, std::atof(s));
 
         // The scene changed whole: the GPU's copy is made again; far cells start coarse.
         applyLevels(d, scene);
@@ -459,7 +777,16 @@ namespace {
         }
         const bool ctrl = input.down(projv::Key::LeftControl) || input.down(projv::Key::RightControl);
         const bool shift = input.down(projv::Key::LeftShift) || input.down(projv::Key::RightShift);
-        if (input.scroll.y != 0.0f && !cam.flying) cam.distance = std::clamp(cam.distance / std::pow(1.15f, input.scroll.y), 15.0f, 750.0f);
+        // The brush.
+        if (input.pressed(projv::Key::Num1)) d.brush = terra::BrushKind::Raise;
+        if (input.pressed(projv::Key::Num2)) d.brush = terra::BrushKind::Lower;
+        if (input.pressed(projv::Key::H)) d.hardness = d.hardness > 0.5f ? 0.0f : (d.hardness > 0.0f ? 0.9f : 0.5f);
+        if (input.scroll.y != 0.0f) {
+            const float k = std::pow(1.15f, input.scroll.y);
+            if (ctrl) d.radius = std::clamp(d.radius * k, 2.5f, 75.0f);
+            else if (shift) d.rate = std::clamp(d.rate * k, 0.05f, 10.0f);
+            else if (!cam.flying) cam.distance = std::clamp(cam.distance / k, 15.0f, 750.0f);
+        }
         if (cam.fixed) return;
         // Middle drag turns (the orbit) or looks (the flight).
         if (input.down(projv::MouseButton::Middle)) {
@@ -505,6 +832,112 @@ namespace {
         }
     }
 
+    // ---- The stroke (D10) ----
+
+    void sculpting(projv::Application& app) {
+        Demo& d = app.world.ctx().get<Demo>();
+        if (!d.ready) return;
+        auto& scene = app.world.ctx().get<projv::Scene>();
+        auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
+        const auto& input = app.world.ctx().get<projv::Input>();
+        const float dt = app.time().unscaledDelta;
+
+        // Where the cursor meets the ground.
+        const vec2 window = renderInstance.getWindowResolution();
+        vec2 cursor = input.cursor;
+        bool applying = !input.wantCaptureMouse && (input.down(projv::MouseButton::Left) || input.down(projv::MouseButton::Right));
+        bool inverse = input.down(projv::MouseButton::Right) && !input.down(projv::MouseButton::Left);
+        terra::BrushKind kind = d.brush;
+        // TERRA_AUTOSTROKE: a raise round a circle for the first half, a lower for the second.
+        if (d.autoSeconds > 0.0) {
+            d.autoAt += dt;
+            const double phase = d.autoAt / d.autoSeconds;
+            applying = phase > 0.1 && phase < 1.1;
+            inverse = false;
+            kind = phase < 0.6 ? terra::BrushKind::Raise : terra::BrushKind::Lower;
+            const float a = float(d.autoAt) * 0.8f;
+            const float size = worldSize(d);
+            d.cursorPoint = vec3(0.5f * size + 0.15f * size * std::cos(a), 0.0f, 0.5f * size + 0.15f * size * std::sin(a));
+            d.cursorPoint.y = groundAt(d, d.cursorPoint.x, d.cursorPoint.z);
+            d.cursorHit = true;
+            d.radius = std::min(30.0f, 0.1f * size);
+            if (phase > 1.3) {
+                projv::core::info("terraformer: autostroke: {} frames while stroking, mean {:.1f} ms, worst {:.1f} ms; {:.1f} M voxels changed "
+                                  "({:.2f} M/s)", d.strokeFrames, d.strokeFrames ? d.strokeFrameMs / d.strokeFrames : 0.0, d.strokeWorstMs,
+                                  d.strokeVoxels / 1e6, d.strokeVoxels / 1e6 / d.autoSeconds);
+                app.closeRequested = true;
+            }
+        } else {
+            const Camera& cam = d.camera;
+            const vec3 fwd = glm::normalize(cam.forward());
+            const vec3 right = glm::normalize(glm::cross(fwd, vec3(0.0f, 1.0f, 0.0f)));
+            const vec3 up = glm::cross(right, fwd);
+            const float tanHalf = std::tan(glm::radians(30.0f));
+            const float nx = 2.0f * cursor.x / std::max(window.x, 1.0f) - 1.0f, ny = 1.0f - 2.0f * cursor.y / std::max(window.y, 1.0f);
+            const vec3 ray = glm::normalize(fwd + right * (nx * tanHalf * window.x / std::max(window.y, 1.0f)) + up * (ny * tanHalf));
+            d.cursorHit = pickGround(d, cam.position(), ray, d.cursorPoint);
+        }
+        if (!d.cursorHit) applying = false;
+
+        // A finished tick: installed.
+        terra::TickStats done;
+        if (d.sculptor->poll(scene, done)) {
+            d.voxelsThisSecond += done.voxels();
+            if (d.autoSeconds > 0.0) d.strokeVoxels += done.voxels();
+        }
+
+        // The next tick, on the 20 Hz step: its amount is the time since the last one (D10), at most a quarter of a
+        // second. A cell whose last edit is not on the GPU yet holds it back (back-pressure).
+        d.tickClock += dt;
+        const bool settling = d.sculptor->activeColumns() > 0;
+        if (!d.sculptor->busy() && d.tickClock >= 0.05 && (applying || settling)) {
+            terra::TickRequest r;
+            r.brush = applying;
+            r.stroke.kind = kind;
+            r.stroke.inverse = inverse;
+            r.stroke.x = d.cursorPoint.x;
+            r.stroke.z = d.cursorPoint.z;
+            r.stroke.radius = d.radius;
+            r.stroke.rate = d.rate;
+            r.stroke.hardness = d.hardness;
+            r.seconds = float(std::min(d.tickClock, 0.25));
+            r.settle = true;
+            bool held = false;
+            for (size_t col : d.sculptor->cellColumns(r)) {
+                const int cx = int(col % size_t(d.world->cellsX)), cz = int(col / size_t(d.world->cellsX));
+                for (int cy = 0; cy < terra::CELLS_Y && !held; cy++)
+                    for (int32_t gi : {d.world->groundGrid, d.world->waterGrid}) {
+                        const int32_t h = scene.grids[size_t(gi)].cellToChunk[d.world->cellIndex(cx, cy, cz)];
+                        if (h < 0) continue;
+                        const int32_t pool = scene.chunks[size_t(h)].geometryPoolIndex;
+                        if (pool >= 0 && pool != d.world->placeholderBlob && scene.geometryPool[size_t(pool)].dirty) { held = true; break; }
+                    }
+                if (held) break;
+            }
+            if (held) d.waitedMs += dt * 1000.0;
+            else {
+                d.sculptor->start(scene, r);
+                d.tickClock = 0.0;
+            }
+        }
+        if (!applying && !settling && !d.sculptor->busy()) d.tickClock = std::min(d.tickClock, 0.05);
+
+        updateRing(d, scene, d.cursorHit, inverse != (kind == terra::BrushKind::Lower));
+
+        // The HUD.
+        d.hud.brush = kind == terra::BrushKind::Raise ? "1 Raise" : "2 Lower";
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "radius %.1f m", d.radius);
+        d.hud.radius = buf;
+        std::snprintf(buf, sizeof buf, "%.2f m/s, hardness %.1f", d.rate, d.hardness);
+        d.hud.strength = buf;
+        std::snprintf(buf, sizeof buf, "%.2f M voxels/s", d.ratePerSecond / 1e6);
+        d.hud.rate = buf;
+        if (d.sculptor->activeColumns() > 0) std::snprintf(buf, sizeof buf, "settling: %zu columns", d.sculptor->activeColumns());
+        else buf[0] = 0;
+        d.hud.status = buf;
+    }
+
     // ---- Drawing ----
 
     void render(projv::Application& app) {
@@ -520,7 +953,7 @@ namespace {
             if (d.lodAge > 0.25) { applyLevels(d, scene); d.lodAge = 0.0; }
         }
         const vec3 position = d.camera.position(), direction = d.camera.forward();
-        projv::graphics::setVoxelStreamingFocus(gpu, position);
+        projv::graphics::setVoxelStreamingFocus(gpu, d.cursorHit ? d.cursorPoint : position);
         const auto t0 = Clock::now();
         projv::graphics::flushSceneUpdates(scene, gpu);
         const double flush = msSince(t0);
@@ -559,16 +992,24 @@ namespace {
         // Once a second: the frame time, the flush, the stroke's rate, the GPU's pool.
         const double ms = double(seconds) * 1000.0;
         d.worstMs = std::max(d.worstMs, d.frame > 2 ? ms : 0.0);
+        if (d.autoSeconds > 0.0 && d.sculptor && (d.sculptor->busy() || d.sculptor->activeColumns() > 0)) {
+            d.strokeFrameMs += ms;
+            d.strokeWorstMs = std::max(d.strokeWorstMs, ms);
+            d.strokeFrames++;
+        }
         d.logAge += seconds;
         d.logFrames++;
         if (d.logAge >= 1.0) {
             const projv::VoxelMemoryStats p = projv::graphics::voxelMemoryStats(gpu);
-            projv::core::info("terraformer: frame mean {:.1f} ms worst {:.1f}; flush mean {:.1f} worst {:.1f} ms; pool {:.0f} MB in use, {} blobs, "
-                              "{} waiting", 1000.0 * d.logAge / std::max(d.logFrames, 1), d.worstMs, d.flushMs / std::max(d.logFrames, 1),
-                              d.flushWorst, double(p.allocatedBytes[0] + p.allocatedBytes[1]) / 1048576.0, p.blobs, p.pendingBlobs);
+            d.ratePerSecond = double(d.voxelsThisSecond) / d.logAge;
+            projv::core::info("terraformer: frame mean {:.1f} ms worst {:.1f}; flush mean {:.1f} worst {:.1f} ms; {:.2f} M voxels/s, {:.0f} ms "
+                              "held back; pool {:.0f} MB in use, {} blobs, {} waiting", 1000.0 * d.logAge / std::max(d.logFrames, 1), d.worstMs,
+                              d.flushMs / std::max(d.logFrames, 1), d.flushWorst, d.ratePerSecond / 1e6, d.waitedMs,
+                              double(p.allocatedBytes[0] + p.allocatedBytes[1]) / 1048576.0, p.blobs, p.pendingBlobs);
             d.logAge = 0.0;
             d.logFrames = 0;
-            d.worstMs = d.flushMs = d.flushWorst = 0.0;
+            d.worstMs = d.flushMs = d.flushWorst = d.waitedMs = 0.0;
+            d.voxelsThisSecond = 0;
         }
         // A frame over 3 s ends the run, rather than leaving a window that does not answer.
         if (d.ready && d.frame > 30 && ms > 3000.0) {
@@ -593,13 +1034,15 @@ namespace {
         ImGui::Text("seed %u, %.0f m at %.0f cm", d.options.seed, worldSize(d), terra::VOXEL * 100.0f);
         ImGui::Text("pool %.0f MB in use, %u blobs, %u waiting", double(p.allocatedBytes[0] + p.allocatedBytes[1]) * mb, p.blobs, p.pendingBlobs);
         ImGui::Text("by level: %.0f / %.0f / %.0f MB", p.bytesPerLevel[0] * mb, p.bytesPerLevel[1] * mb, p.bytesPerLevel[2] * mb);
-        ImGui::Text("camera %.1f %.1f %.1f", d.camera.position().x, d.camera.position().y, d.camera.position().z);
+        ImGui::Text("camera %.1f %.1f %.1f, cursor %.1f %.1f %.1f", d.camera.position().x, d.camera.position().y, d.camera.position().z,
+                    d.cursorPoint.x, d.cursorPoint.y, d.cursorPoint.z);
         ImGui::SliderFloat("contrast", &d.filmSettings.contrast, 0.3f, 2.0f);
     }
 
     void shutdown(projv::Application& app) {
         Demo& d = app.world.ctx().get<Demo>();
         if (d.loader.joinable()) d.loader.join();
+        if (d.sculptor) d.sculptor->wait(app.world.ctx().get<projv::Scene>());
         projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
     }
 }
@@ -616,6 +1059,7 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Startup,   "startup",  startup);
     app.addSystem(projv::Stage::PreUpdate, "loading",  loading);
     app.addSystem(projv::Stage::Update,    "controls", controls);
+    app.addSystem(projv::Stage::Update,    "sculpt",   sculpting);
     app.addSystem(projv::Stage::Render,    "render",   render);
     app.addSystem(projv::Stage::Shutdown,  "shutdown", shutdown);
     projv::ui::dev::addPanel(app, "Terraformer", panel);
