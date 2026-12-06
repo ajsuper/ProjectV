@@ -8,6 +8,12 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 **built** / **done** / **delivered** · **partly built** / **delivered in part** · **not built**
 (agreed, set aside) · **superseded** · **log** (a record) · **living** (kept current).
 
+## Direction
+
+| Plan | Status | What |
+|---|---|---|
+| [direction.md](direction.md) | proposal | Where the engine goes next: lean into fine-detail destructible voxels, let one flagship game drive the work, then audio, scripting, rigid-part animation, navigation |
+
 ## Living documents
 
 | Plan | Status | What |
@@ -27,6 +33,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 | [teardown-physics.md](teardown-physics.md) | draft | Converted Teardown levels as physics scenes: props, holes, joints |
 | [world-loading.md](world-loading.md) | built (L0–L3) | One rule decides what is loaded: blocks, entities, physics under loading |
 | [scene-optimization.md](scene-optimization.md) | in progress (S0-S6 done; S7 if measured) | Bigger worlds in the same memory: the rule picks detail, `.data` v5 pyramids, one paged voxel pool with a program-set budget, an ultra-res demo |
+| [world-scale.md](world-scale.md) | proposal | What limits world size (VRAM split, CPU copies at full resolution, files) and five small fixes |
 | [networking.md](networking.md) | built (N0–N7) | Server-authoritative on the deterministic simulation: transport, replication, prediction, interest, a hundred clients |
 | [runtime-spine-entt.md](runtime-spine-entt.md) | built (P1–P4) | EnTT registry, stages and scheduler, `Time`, `Events`, the Scene bridge. P5 unscheduled |
 | [authored-entities.md](authored-entities.md) | built | Gameplay data saved as ECS components in `entities.json` |
@@ -106,6 +113,10 @@ The twelve shader experiments:
 | [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
 | [film-renderer.md](film-renderer.md) | in progress (F1, F2 built; F3 tuning next) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
 | [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
+| [probe-lighting.md](probe-lighting.md) | in progress (M1) | Film's indirect light from a world-space probe grid: steady at millimetre voxels, editable |
+| [simd-generation.md](simd-generation.md) | M1-M3 built | The ultra-res demo's density eight points at a time (AVX2), bit for bit the scalar result |
+| [scanned-models.md](scanned-models.md) | in progress | Photogrammetry boulders, roots and plants (Poly Haven, CC0) voxelized offline and placed in the ultra-res demo |
+| [river.md](river.md) | M1-M3 built | A river through the ultra-res island: a course from the seed, a bed carved into the density, water as voxels of film's water material |
 | [island-plants-merge.md](island-plants-merge.md) | proposed | The island's plants written into its own voxels (one grid, not two), and physics materials that do not collide |
 
 ## Platforms
