@@ -262,6 +262,9 @@ to copy. Fix: allocate through `allocateChunkSlot` and drop `freeChunkSlots`.
 Workaround: pass the categories explicitly (`-DPROJV_LOG_INFO=ON ...`) or delete the cache. Fix:
 derive the effective set without writing the user-facing options.
 
+**Resolved.** `PROJV_LOG_MINIMAL` masks the optional categories when `PROJV_LOG_DEFS` is worked out and writes
+nothing to the cache, so turning it off restores what the `PROJV_LOG_<CATEGORY>` switches say.
+
 ## 15. `ConstantVelocity`'s spin calls libm, which feeds a kinematic pose
 
 `runtime/physics.cpp` turns a kinematic body flying on a `ConstantVelocity` with

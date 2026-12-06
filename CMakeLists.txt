@@ -72,15 +72,15 @@ option(PROJV_LOG_ERROR  "Enable error logging"              ON)
 
 # Preset: disable everything except WARN+ERROR for release/production builds.
 # Usage: cmake -DPROJV_LOG_MINIMAL=ON ..
+# It masks the optional categories when the set is worked out below, and never writes them: the
+# PROJV_LOG_<CATEGORY> cache entries keep what the user chose, so turning it off brings them back.
 option(PROJV_LOG_MINIMAL "Disable all optional logging (keep only WARN+ERROR)" OFF)
-if(PROJV_LOG_MINIMAL)
-    foreach(category TRACE PERF EDIT RENDER INFO)
-        set(PROJV_LOG_${category} OFF CACHE BOOL "" FORCE)
-    endforeach()
-endif()
 
 set(PROJV_LOG_DEFS "")
 foreach(category TRACE PERF EDIT RENDER INFO WARN ERROR)
+    if(PROJV_LOG_MINIMAL AND NOT category MATCHES "^(WARN|ERROR)$")
+        continue()
+    endif()
     if(PROJV_LOG_${category})
         list(APPEND PROJV_LOG_DEFS PROJV_ENABLE_${category})
     endif()

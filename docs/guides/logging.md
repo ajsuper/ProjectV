@@ -49,8 +49,8 @@ cmake --preset dev -DPROJV_LOG_TRACE=OFF -DPROJV_LOG_EDIT=OFF
 cmake --preset release                         # PROJV_LOG_MINIMAL=ON: WARN and ERROR only
 ```
 
-- **`PROJV_LOG_MINIMAL` forces the optional categories off in the cache.** Turning it back off does
-  not restore them; set them `ON` explicitly.
+- **`PROJV_LOG_MINIMAL` masks the optional categories; it does not change their switches.** Turning it
+  back off restores whatever `PROJV_LOG_<CATEGORY>` says.
 - **The switches are `PUBLIC`** (`PROJV_ENABLE_<CATEGORY>` defines), so consumers inherit the
   library's set. A different set means different inline code, not just different output.
 - **Guard bookkeeping that only feeds a log line:**
