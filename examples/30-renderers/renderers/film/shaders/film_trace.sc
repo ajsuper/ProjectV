@@ -30,6 +30,15 @@
 #define FILM_KIND_SHADOW_THROUGH 8   // the sun's ray carried on past foliage (gbuffer, D14): FILM_KIND_SHADOW's
                                      // question, marched as bricks from the start -- the light left is a few
                                      // tenths at most, and a crown as bricks is a crown
+#define FILM_KIND_PROBE 9   // the probe grid's rays (probe_update): nearest surface and its material within maxDistance,
+                            // coarse from the start (FILM_PROBE_START_LOD, FILM_PROBE_FINISH_LOD): probes sit
+                            // centimetres apart (docs/plans/probe-lighting.md)
+#ifndef FILM_PROBE_START_LOD
+#define FILM_PROBE_START_LOD 2   // the probe rays' tree level at their origin (16 finest voxels a node)...
+#endif
+#ifndef FILM_PROBE_FINISH_LOD
+#define FILM_PROBE_FINISH_LOD 3  // ...and past 256 finest voxels
+#endif
 #define FILM_LIGHT_MARGIN 6.0
 #define FILM_STEPS 512u
 #ifndef FILM_SKY_LOD
@@ -113,6 +122,11 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     if (kind == FILM_KIND_SKY || kind == FILM_KIND_FAR) {
         query.maxDistance = maxDistance;
         pjvQueryLinearLOD(query, 1u, uint(FILM_SKY_LOD));
+    }
+    if (kind == FILM_KIND_PROBE) {
+        query.maxDistance = maxDistance;
+        pjvQueryLinearLOD(query, uint(FILM_PROBE_FINISH_LOD), 256u);
+        query.startLOD = uint(FILM_PROBE_START_LOD);
     }
 #if FILM_BOUNCE_LOD
     if (kind == FILM_KIND_BOUNCE) pjvQueryLinearLOD(query, 1u, uint(FILM_BOUNCE_LOD));

@@ -23,6 +23,7 @@ struct FilmLight {
     mat3  R;          // the chunk's rotation: its faces' normals are R's columns, signed
     vec3  facesNeg;   // exposed faces towards -x, -y, -z (in the chunk's frame)
     vec3  facesPos;   // ... and towards +x, +y, +z
+    float hold;       // the nearest the light is taken to be, in voxels: half the brick it was merged over
     float power;
 };
 
@@ -51,8 +52,10 @@ FilmLight filmLightAt(int index) {
     vec3 v = vec3(mod(a.y, 4096.0), floor(a.y / 4096.0), a.z) * 0.25;   // quarter voxels
     l.centre = l.R * (v * l.edge) + vec3(h.positionX, h.positionY, h.positionZ);
     l.emission = pjvDecodeMaterial(pjvMaterialPaletteTexel(uint(a.w) + h.paletteOffset)).emission;
-    l.facesNeg = vec3(mod(c.x, 65.0), mod(c.y, 65.0), mod(c.z, 65.0));
-    l.facesPos = vec3(floor(c.x / 65.0), floor(c.y / 65.0), floor(c.z / 65.0));
+    float faceScale = max(mod(c.w, 2048.0), 1.0);   // a light of more than 64 faces a side stores them over a scale
+    l.facesNeg = vec3(mod(c.x, 65.0), mod(c.y, 65.0), mod(c.z, 65.0)) * faceScale;
+    l.facesPos = vec3(floor(c.x / 65.0), floor(c.y / 65.0), floor(c.z / 65.0)) * faceScale;
+    l.hold = max(2.0, 0.5 * floor(c.w / 2048.0));   // half its brick, in voxels (2 at the default 4)
     l.power = b.z;
     return l;
 }
@@ -71,7 +74,7 @@ float filmLightProjected(FilmLight l, vec3 towards) {
 // distance (held to a brick's size: the merge's own extent).
 vec3 filmLightContribution(FilmLight l, vec3 P, vec3 N) {
     vec3 toLight = l.centre - P;
-    float d2 = max(dot(toLight, toLight), 4.0 * l.edge * l.edge);
+    float d2 = max(dot(toLight, toLight), l.hold * l.hold * l.edge * l.edge);
     vec3 w = toLight * inversesqrt(d2);
     float cosHere = dot(N, w);
     if (cosHere <= 0.0) return vec3(0.0, 0.0, 0.0);

@@ -5,6 +5,9 @@
         {"name": "filmDenoise", "type": "vec4"},
         {"name": "filmJitter", "type": "vec4"},
         {"name": "filmSettings", "type": "vec4"},
+        {"name": "filmProbeGrid", "type": "vec4"},
+        {"name": "filmProbeDims", "type": "vec4"},
+        {"name": "filmProbeUpdate", "type": "vec4"},
         {"name": "filmLook", "type": "vec4"},
         {"name": "filmPost", "type": "vec4"},
         {"name": "filmDof", "type": "vec4"},
@@ -67,7 +70,9 @@
         {"shaderID": 38, "path": "./renderers/film/shaders/bloom_up1.bin"},
         {"shaderID": 15, "path": "./renderers/film/shaders/display.bin"},
         {"shaderID": 41, "path": "./renderers/film/shaders/framegen.bin"},
-        {"shaderID": 42, "path": "./renderers/film/shaders/display_gen.bin"}
+        {"shaderID": 42, "path": "./renderers/film/shaders/display_gen.bin"},
+        {"shaderID": 43, "path": "./renderers/film/shaders/probe_update.bin"},
+        {"shaderID": 44, "path": "./renderers/film/shaders/probe_gather.bin"}
     ],
     "textures": [
         {"texID": 1, "name": "gPos", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
@@ -119,6 +124,10 @@
         {"texID": 116, "name": "sunRaw", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
         {"texID": 117, "name": "sunPenumbra", "format": "RG16_FLOAT", "sizeMode": "relative", "scale": 0.5, "origin": "CreateNew"},
         {"texID": 118, "name": "genColor", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},
+        {"texID": 119, "name": "volR", "format": "RGBA16_FLOAT", "sizeMode": "fixed", "resX": 2048, "resY": 1024, "origin": "CreateNew"},
+        {"texID": 120, "name": "volG", "format": "RGBA16_FLOAT", "sizeMode": "fixed", "resX": 2048, "resY": 1024, "origin": "CreateNew"},
+        {"texID": 121, "name": "volB", "format": "RGBA16_FLOAT", "sizeMode": "fixed", "resX": 2048, "resY": 1024, "origin": "CreateNew"},
+        {"texID": 122, "name": "volState", "format": "RGBA16_FLOAT", "sizeMode": "fixed", "resX": 2048, "resY": 1024, "origin": "CreateNew"},
         {"texID": 70, "name": "reconstructed", "format": "RGBA16_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},
         {"texID": 71, "name": "resolved", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},
         {"texID": 80, "name": "meter", "format": "R32_FLOAT", "sizeMode": "fixed", "resX": 64, "resY": 64, "origin": "CreateNew"},
@@ -176,6 +185,8 @@
         {"fboID": 29, "textureIDs": [83]},
         {"fboID": 30, "textureIDs": [110]},
         {"fboID": 34, "textureIDs": [116, 117]},
-        {"fboID": 43, "textureIDs": [118]}
+        {"fboID": 43, "textureIDs": [118]},
+        {"fboID": 44, "textureIDs": [119, 120, 121, 122]},
+        {"fboID": 45, "textureIDs": [24, 51]}
     ]
 }

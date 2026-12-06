@@ -13,6 +13,8 @@
         {"shaderID": 5, "frameBufferInputIDs": [], "resourceTexturesIDs": [23, 1, 2, 52], "frameBufferOutputID": 9, "multiPass": 0},
         {"shaderID": 9, "frameBufferInputIDs": [], "resourceTexturesIDs": [33, 1, 2, 53], "frameBufferOutputID": 31, "multiPass": 0},
         {"shaderID": 20, "frameBufferInputIDs": [], "resourceTexturesIDs": [34, 1, 2], "frameBufferOutputID": 5, "multiPass": 0},
+        {"shaderID": 43, "frameBufferInputIDs": [44], "resourceTexturesIDs": [], "frameBufferOutputID": 44, "multiPass": 0},
+        {"shaderID": 44, "frameBufferInputIDs": [44], "resourceTexturesIDs": [1, 2], "frameBufferOutputID": 45, "multiPass": 0},
         {"shaderID": 10, "frameBufferInputIDs": [1], "resourceTexturesIDs": [], "frameBufferOutputID": 10, "multiPass": 0},
         {"shaderID": 18, "frameBufferInputIDs": [1], "resourceTexturesIDs": [110], "frameBufferOutputID": 34, "multiPass": 0},
         {"shaderID": 27, "frameBufferInputIDs": [34], "resourceTexturesIDs": [1, 2], "frameBufferOutputID": 17, "multiPass": 0},

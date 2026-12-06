@@ -4,7 +4,7 @@
 //
 // Only components whose palette has an emissive entry are looked at, and in their chunks only the voxels of
 // those entries. **A light is a brick's worth**: the exposed emissive voxels of one palette entry inside one
-// 4x4x4 brick, merged -- at their centroid, with how many of their faces are exposed towards each of the six
+// 4x4x4 brick (Settings::emitterBrick: more for millimetre voxels), merged -- at their centroid, with how many of their faces are exposed towards each of the six
 // axes, so the light's projected area towards any point is the voxels' own. A Teardown map has a few thousand
 // such bricks; a Minecraft build voxelized with a resource pack's emission maps had over 262144 single voxels
 // (the texture's size) and lost the rest, which merging brings under it. A light is chunk-relative -- the
@@ -42,13 +42,14 @@ namespace film {
     constexpr uint32_t EMITTER_TEXTURE_WIDTH = 1536;      // a multiple of EMITTER_TEXELS: no light straddles a row
     constexpr uint32_t EMITTER_TEXTURE_HEIGHT = 512;
     constexpr uint32_t MAX_EMITTERS = EMITTER_TEXTURE_WIDTH / EMITTER_TEXELS * EMITTER_TEXTURE_HEIGHT;
-    constexpr int      EMITTER_BRICK = 4;                 // voxels a merged light spans, each way
+    constexpr int      EMITTER_BRICK = 4;                 // voxels a merged light spans, each way (Settings::emitterBrick)
 
     struct Emitters {
         // Three RGBA32F texels a light (ids and packed counts are integers below 2^24: exact in a float):
         //   0: header row, cx + 4096 cy, cz, palette slot   (c: the centroid in quarter voxels)
         //   1: alias probability, alias index, power, voxels merged
-        //   2: exposed faces towards -x + 65 x towards +x, the same for y, for z, 0   (each 0..64)
+        //   2: exposed faces towards -x + 65 x towards +x, the same for y, for z, brick x 2048 + faces' scale
+        //      (each 0..64, times the scale: a light of more than 64 faces a side stores them over it)
         std::vector<float> texels;
         uint32_t count = 0;
         uint64_t voxels = 0;            // exposed emissive voxels in all
@@ -62,12 +63,13 @@ namespace film {
         float scanMs = 0.0f, assembleMs = 0.0f;
         std::vector<uint32_t> hosts;    // the chunks (header rows) that carry lights: film.h watches their poses
         size_t blobsScanned = 0;
+        int brick = EMITTER_BRICK;      // voxels a light spans, each way, for the lights built (a change rebuilds all)
         // Per blob and component (a blob instanced by two components is lit by each one's palette): its merged
         // lights, local, and the blob content and palette version they were found for.
         struct BlobLights {
             uint64_t contentStamp = ~0ull;
             uint32_t paletteVersion = 0;
-            struct Local { uint16_t cx, cy, cz; uint8_t slot; uint8_t faces[6]; uint16_t voxels; };   // c in quarter voxels
+            struct Local { uint16_t cx, cy, cz; uint8_t slot; uint16_t faces[6]; uint32_t voxels; };   // c in quarter voxels
             std::vector<Local> lights;
         };
         std::unordered_map<uint64_t, BlobLights> blobs;   // key: geometry pool index << 32 | component
@@ -92,7 +94,7 @@ namespace film {
     }
 
     // One blob's emissive voxels of the slots `emissive` marks, merged by brick and slot.
-    inline void scanBlobEmitters(const projv::GeometryBlob& blob, const bool* emissive, std::vector<Emitters::BlobLights::Local>& out) {
+    inline void scanBlobEmitters(const projv::GeometryBlob& blob, const bool* emissive, int brick, std::vector<Emitters::BlobLights::Local>& out) {
         static const projv::core::ivec3 faceDirs[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
         struct Acc { uint32_t sx = 0, sy = 0, sz = 0, voxels = 0; uint32_t faces[6] = {}; };
         std::unordered_map<uint64_t, Acc> bricks;
@@ -114,8 +116,8 @@ namespace film {
                 any = any || exposed[f] != 0u;
             }
             if (!any) return;   // buried: it lights nothing
-            const uint64_t key = (uint64_t(v.x / EMITTER_BRICK) & 0xFFFFull) | ((uint64_t(v.y / EMITTER_BRICK) & 0xFFFFull) << 16) |
-                                 ((uint64_t(v.z / EMITTER_BRICK) & 0xFFFFull) << 32) | (uint64_t(slot) << 48);
+            const uint64_t key = (uint64_t(v.x / brick) & 0xFFFFull) | ((uint64_t(v.y / brick) & 0xFFFFull) << 16) |
+                                 ((uint64_t(v.z / brick) & 0xFFFFull) << 32) | (uint64_t(slot) << 48);
             Acc& a = bricks[key];
             a.sx += uint32_t(4 * v.x + 2);   // voxel centres, in quarter voxels
             a.sy += uint32_t(4 * v.y + 2);
@@ -130,14 +132,22 @@ namespace film {
             l.cy = uint16_t(a.sy / a.voxels);
             l.cz = uint16_t(a.sz / a.voxels);
             l.slot = uint8_t(key >> 48);
-            for (int f = 0; f < 6; f++) l.faces[f] = uint8_t(std::min(a.faces[f], 64u));
-            l.voxels = uint16_t(a.voxels);
+            for (int f = 0; f < 6; f++) l.faces[f] = uint16_t(std::min(a.faces[f], 65535u));
+            l.voxels = a.voxels;
             out.push_back(l);
         }
     }
 
     // Rebuilds the list if the scene's voxels, chunks or palettes changed since it was built. True when it did.
-    inline bool updateEmitters(const projv::Scene& scene, Emitters& out) {
+    // `brick`: the voxels a light spans each way. 4 by default; a scene of very fine voxels (millimetres) asks
+    // for more, or its emitters pass the texture's size.
+    inline bool updateEmitters(const projv::Scene& scene, Emitters& out, int brick = EMITTER_BRICK) {
+        brick = std::clamp(brick, 1, 256);
+        if (brick != out.brick) {   // every cached blob's lights were merged at the old size
+            out.blobs.clear();
+            out.builtStamp = ~0ull;
+            out.brick = brick;
+        }
         const uint64_t stamp = projv::latestBlobContentStamp();
         const uint64_t palettes = paletteSignature(scene);
         static const bool forced = std::getenv("FILM_EMITTER_REBUILD") != nullptr;   // measure a break's cost
@@ -206,7 +216,7 @@ namespace film {
             auto work = [&] {
                 for (size_t i = next++; i < jobs.size(); i = next++) {
                     const Job& j = jobs[i];
-                    scanBlobEmitters(scene.geometryPool[j.blob], slotTables[size_t(j.slots)].emissive, j.cache->lights);
+                    scanBlobEmitters(scene.geometryPool[j.blob], slotTables[size_t(j.slots)].emissive, brick, j.cache->lights);
                 }
             };
             const size_t workers = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), jobs.size());
@@ -274,10 +284,16 @@ namespace film {
             t[5] = float(alias[i]);
             t[6] = lights[i].power;
             t[7] = float(l.voxels);
-            t[8] = float(l.faces[0] + 65u * l.faces[1]);
-            t[9] = float(l.faces[2] + 65u * l.faces[3]);
-            t[10] = float(l.faces[4] + 65u * l.faces[5]);
-            t[11] = 0.0f;
+            // At most 64 faces a side fit the packing: more are stored over a scale (rounded, never to none).
+            uint32_t most = 0;
+            for (int f = 0; f < 6; f++) most = std::max<uint32_t>(most, l.faces[f]);
+            const uint32_t scale = std::max(1u, (most + 63u) / 64u);
+            uint32_t f6[6];
+            for (int f = 0; f < 6; f++) f6[f] = l.faces[f] == 0 ? 0u : std::clamp((l.faces[f] + scale / 2u) / scale, 1u, 64u);
+            t[8] = float(f6[0] + 65u * f6[1]);
+            t[9] = float(f6[2] + 65u * f6[3]);
+            t[10] = float(f6[4] + 65u * f6[5]);
+            t[11] = float(uint32_t(brick) * 2048u + scale);
         }
         const double totalMs = std::chrono::duration<double, std::milli>(clock::now() - start).count();
         out.count = uint32_t(n);

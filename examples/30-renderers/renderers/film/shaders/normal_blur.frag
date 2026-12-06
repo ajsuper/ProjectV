@@ -27,7 +27,7 @@ SAMPLER2D(gNormal, 1);
 SAMPLER2D(gDirect, 3);
 SAMPLER2D(gFace, 4);
 
-uniform vec4 filmNormals;   // x the blur's width, in voxel edges (0: off); y seconds, for the waves
+uniform vec4 filmNormals;   // x the blur's width, in voxel edges (0: off); y seconds, for the waves; zw the current's drift (x, z)
 
 // The water: flow noise (Perlin and Neyret, "Flow Noise", 2001). Gradient noise whose lattice gradients
 // each turn on the spot -- at its own speed, in its own sense -- so the surface churns: nothing travels
@@ -115,7 +115,7 @@ vec3 filmWaves(vec3 P, float texel, vec3 V, out float lost) {
         float a = float(i) * 2.39996323;
         vec2 d = (across * (cos(a) * texel) + along * (sin(a) * footprint)) * r;
         float l;
-        sum += filmWaveSlope(P.xz + d, footprint, l);
+        sum += filmWaveSlope(P.xz - filmNormals.zw + d, footprint, l);   // carried downstream by the current
         lost += l;
     }
     sum *= 1.0 / float(WATER_TAPS);

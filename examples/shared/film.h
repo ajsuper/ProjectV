@@ -100,6 +100,47 @@ namespace film {
     constexpr int   VIEWS = 7;
     constexpr float RENDER_SCALE = 0.5f;             // its G-buffer, each way; resources.json's 0.5 targets
 
+    // The probe grid (docs/plans/probe-lighting.md): a box of probes in world space that carries the indirect light
+    // -- the sky's, the bounce's and the emitters' -- in place of the per-pixel ReSTIR GI and DI. Off by default.
+    // The atlas holds PROBE_ATLAS_WIDTH x PROBE_ATLAS_HEIGHT probes: dims.x x dims.y a z layer, layers side by side.
+    constexpr int PROBE_ATLAS_WIDTH = 2048, PROBE_ATLAS_HEIGHT = 1024;
+    struct ProbeVolume {
+        bool  on = false;
+        vec3  origin{0.0f};       // the probe (0,0,0)'s position
+        float spacing = 0.1f;     // world units between probes
+        int   dims[3] = {0, 0, 0};
+        int   rays = 24;          // an update's rays (at most 64)
+        int   budget = 1536;      // probe updates a frame, about (rock and first fills aside): the bands' periods are
+                                  // slowed by a power of two until the expected count fits (probeSlowdown)
+        float blend = 0.08f;      // the least an update blends into a probe's history
+        float reach = 8.0f;       // a probe ray's reach, world units
+        // The z layers an atlas row holds, and whether the grid fits the atlas at all.
+        int layers() const { return dims[0] > 0 ? PROBE_ATLAS_WIDTH / dims[0] : 0; }
+        bool fits() const {
+            const int l = layers();
+            return dims[0] > 0 && dims[1] > 0 && dims[2] > 0 && l > 0 && ((dims[2] + l - 1) / l) * dims[1] <= PROBE_ATLAS_HEIGHT;
+        }
+    };
+
+    // The factor probe_update slows its distance bands' periods (4, 16 and 64 frames within 1.5, 4 and beyond) by:
+    // the least power of two that keeps the expected updates a frame within the budget. Counts every eighth probe
+    // each way (a 512th), from the camera's position.
+    inline int probeSlowdown(const ProbeVolume& g, vec3 camera) {
+        double expected = 0.0;
+        const int step = 8;
+        for (int z = 0; z < g.dims[2]; z += step)
+            for (int y = 0; y < g.dims[1]; y += step)
+                for (int x = 0; x < g.dims[0]; x += step) {
+                    const vec3 p = g.origin + vec3(float(x), float(y), float(z)) * g.spacing;
+                    const float d = glm::length(p - camera);
+                    expected += d < 1.5f ? 1.0 / 4.0 : d < 4.0f ? 1.0 / 16.0 : 1.0 / 64.0;
+                }
+        expected *= double(step * step * step);
+        int factor = 1;
+        while (factor < 64 && expected / factor > double(std::max(g.budget, 1))) factor *= 2;
+        return factor;
+    }
+
     struct Settings {
         int   view = 0;             // the image, the sky light, the direct, the contact AO, the sky before albedo, the bounce, the shafts
         bool  softShadow = true;    // the sun's penumbra (D3); off: hard
@@ -114,11 +155,13 @@ namespace film {
         bool  specular = true;                // screen-space specular (D12); off: the sky as a rough reflection
         float specularBlur = SPECULAR_BLUR;   // how far a glossy reflection is spread (reflect_spatial): 1 the lobe's own
         bool  emitters = true;                // ReSTIR DI on the emissive voxels (D13); off: the sky rays find them
+        int   emitterBrick = EMITTER_BRICK;   // voxels one light merges, each way: more for very fine voxels
         float baseGloss = BASE_GLOSS;         // every material's least glossiness (gbuffer.frag)
         float leafGlow = LEAF_GLOW;           // foliage light (D14); 0: off
         float skyReach = SKY_REACH_VOXELS;    // in the finest voxels
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
+        float waterFlowX = 0.0f, waterFlowZ = 0.0f;   // the water's current, world units a second: its waves drift with it (0: still)
         float softness = SOFTNESS;
         float grain = GRAIN;
         float aberration = ABERRATION_PIXELS;
@@ -133,9 +176,15 @@ namespace film {
         struct Post { bool on = true, lens = true, halation = true, bloom = true, vignette = true, exposure = true,
                       print = true, grain = true, dof = true, motionBlur = true; } post;
         bool  fog = true, shafts = true, air = true;
+        // The near haze the shafts scatter in: its strength, and how far from the camera it builds up, in world
+        // units (0: SHAFT_FALLOFF_VOXELS of the finest voxel -- right for centimetre voxels; at millimetres it is
+        // a few centimetres, and every surface past them wears the whole veil).
+        float shaftStrength = SHAFT_STRENGTH;
+        float shaftFalloff = 0.0f;
         // Frame generation (docs/plans/frame-generation.md): every other frame the last real one warped to the
         // camera's newest pose (beginGenerated / endGenerated, called by the program). Needs vsync.
         bool  frameGen = false;
+        ProbeVolume probeGrid;   // the world-space probe grid (not `probes`: the screen-space sky probes)
     };
 
     // The scene's scale: the finest voxel (what surfaces are offset by, and the sky's reach is counted in),
@@ -257,6 +306,18 @@ namespace film {
         for (const char* pass : {"bloom_down3", "bloom_down4", "bloom_down5", "bloom_up4", "bloom_up3", "bloom_up2", "bloom_up1"})
             projv::graphics::setPassEnabled(*renderer, pass, bloom);
         projv::graphics::setPassEnabled(*renderer, "shafts", shaftsOn);
+        // The probe grid in place of the sky's ReSTIR GI, the emitters' DI and their histories and filters (the
+        // screen-space sky probes stay: the reflections read them).
+        const bool probesOn = s.probeGrid.on && s.probeGrid.fits();
+        for (const char* pass : {"gi_candidate", "gi_sample", "di_sample", "gi_spatial", "gi_upsample", "sky_accumulate",
+                                 "sky_filter1", "sky_filter2", "sky_filter3", "sky_filter4"})
+            projv::graphics::setPassEnabled(*renderer, pass, !probesOn);
+        projv::graphics::setPassEnabled(*renderer, "probe_update", probesOn);
+        projv::graphics::setPassEnabled(*renderer, "probe_gather", probesOn);
+        set("filmProbeGrid", vec4{s.probeGrid.origin, s.probeGrid.spacing});
+        set("filmProbeDims", vec4{float(s.probeGrid.dims[0]), float(s.probeGrid.dims[1]), float(s.probeGrid.dims[2]), float(s.probeGrid.layers())});
+        set("filmProbeUpdate", vec4{probesOn ? float(probeSlowdown(s.probeGrid, frame.position)) : 0.0f,
+                                    float(std::clamp(s.probeGrid.rays, 1, 64)), s.probeGrid.blend, s.probeGrid.reach});
         // A real frame: the generated frame's two passes are off (beginGenerated turns them on, alone).
         projv::graphics::setPassEnabled(*renderer, "framegen", false);
         projv::graphics::setPassEnabled(*renderer, "display_gen", false);
@@ -277,7 +338,11 @@ namespace film {
         set("filmRestir", vec4{s.restirTemporal ? 1.0f : 0.0f, float(std::clamp(s.restirNeighbours, 0, 8)), RESTIR_M_CAP, s.restirRadius});
         // The contact AO's radius scale and strength; the sun's penumbra per unit of blocker distance; the
         // leaves' glow (D14).
-        vec4 look{CONTACT_AO_VOXELS * finest, finalRender ? s.contactAO : 0.0f, s.softShadow ? 2.0f * std::tan(sunHalfAngle) : 0.0f,
+        // Under the probe grid the AO reaches to half a probe spacing: the grid has no occlusion finer than that
+        // (docs/plans/probe-lighting.md Q2).
+        const float aoScale = s.probeGrid.on && s.probeGrid.fits() ? std::max(CONTACT_AO_VOXELS * finest, 0.25f * s.probeGrid.spacing)
+                                                                   : CONTACT_AO_VOXELS * finest;
+        vec4 look{aoScale, finalRender ? s.contactAO : 0.0f, s.softShadow ? 2.0f * std::tan(sunHalfAngle) : 0.0f,
                   std::max(s.leafGlow, 0.0f)};
         setUniformToValue(renderer, "filmLook", look);
 
@@ -287,14 +352,19 @@ namespace film {
         const float airDensity = finalRender && s.fog && s.air ? AIR_DEPTH / fogLength : 0.0f;
         vec4 air{airDensity, scene.ground, airHeight, fogLength};
         setUniformToValue(renderer, "filmAir", air);
-        vec4 shafts{shaftsOn ? SHAFT_STRENGTH : 0.0f, 1.0f / (SHAFT_FALLOFF_VOXELS * finest), SHAFT_PHASE_G, SHAFT_HISTORY};
+        const float shaftFalloff = s.shaftFalloff > 0.0f ? s.shaftFalloff : SHAFT_FALLOFF_VOXELS * finest;
+        vec4 shafts{shaftsOn ? s.shaftStrength : 0.0f, 1.0f / shaftFalloff, SHAFT_PHASE_G, SHAFT_HISTORY};
         setUniformToValue(renderer, "filmShafts", shafts);
         const float airAtCamera = airDensity * std::exp(-std::max(frame.position.y - scene.ground, 0.0f) / airHeight);
         vec4 shaftsAir{AIR_SHAFT_STRENGTH, airAtCamera, fogLength, 0.0f};
         setUniformToValue(renderer, "filmShaftsAir", shaftsAir);
         static float clock = 0.0f;
         clock = std::fmod(clock + frame.seconds, 3600.0f);
-        vec4 normals{s.normalBlur, clock, 0.0f, 0.0f};
+        // The current's drift, summed here so a change of speed moves the waves on from where they are.
+        static float driftX = 0.0f, driftZ = 0.0f;
+        driftX = std::fmod(driftX + s.waterFlowX * frame.seconds, 1.0e4f);
+        driftZ = std::fmod(driftZ + s.waterFlowZ * frame.seconds, 1.0e4f);
+        vec4 normals{s.normalBlur, clock, driftX, driftZ};
         setUniformToValue(renderer, "filmNormals", normals);
 
         projv::CameraView camera;
@@ -350,7 +420,8 @@ namespace film {
         static const projv::ConstructedRenderer* uploadedTo = nullptr;
         bool rebuilt = false;
         if (world)
-            if (const projv::Scene* scene = world->ctx().find<projv::Scene>()) rebuilt = updateEmitters(*scene, emitters);
+            if (const projv::Scene* scene = world->ctx().find<projv::Scene>(); scene && !probesOn)   // the probes find emitters by their rays
+                rebuilt = updateEmitters(*scene, emitters, s.emitterBrick);
         if ((rebuilt || uploadedTo != renderer.get()) && emitters.count > 0) {
             auto handle = renderer->resources.textures.textureHandles.find(42);
             if (handle != renderer->resources.textures.textureHandles.end() && bgfx::isValid(handle->second)) {
