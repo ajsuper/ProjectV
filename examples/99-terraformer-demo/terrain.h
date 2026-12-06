@@ -30,7 +30,7 @@ namespace terra {
     constexpr int CELLS_Y = 25;      // 160 m
     constexpr int HEIGHT = CELL * CELLS_Y;
     constexpr float LANDSCAPE = 512.0f;   // the landscape's square, metres; a smaller world is its middle
-    constexpr int SKIN_DEPTH = 24;   // the deepest the skin goes under a column's top, voxels (grass row + 5 soil rows)
+    constexpr int SKIN_DEPTH = 40;   // the deepest the skin goes under a column's top, voxels (up to 4 top rows + 5 soil rows)
 
     // ---- Materials (D5) --------------------------------------------------------------------------------------
 
@@ -307,15 +307,22 @@ namespace terra {
     // The material of brick (bx, by, bz), the rule every voxel is made by -- at generation and by the brushes
     // (D7): the skin by depth under the brick column's lowest top and by slope, else the strata. Faces steeper than
     // loose ground rests show the rock; soil thins with slope, 0.2-1 m.
+    //
+    // The top material reaches down to the bottom of the 16-voxel block the top is in (D21): far cells are drawn
+    // 16 voxels to one, and a coarse voxel takes the material of the first solid voxel in Z order -- its lowest
+    // corner. With the top material one brick deep, three in four coarse surface voxels showed the soil (or the
+    // rock) a brick or more under the grass, in 80 cm contour bands across every gentle slope. Brick-aligned
+    // levels (4 voxels to one) are exact either way: a brick is one material.
     inline Mat brickMaterial(const Terrain& t, const Skin& s, int bx, int by, int bz) {
         const BrickColumn& b = t.bricks[size_t(bx) + size_t(t.bx()) * size_t(bz)];
         const int topRow = s.minTop >> 2;
-        if (s.slope < SKIN_SLOPE && by >= topRow - 5) {
-            if (s.sandy) { if (by >= topRow - 2) return Sand; }
+        const int coarseRow = topRow & ~3;   // the lowest brick row of the 16-voxel block holding the top
+        if (s.slope < SKIN_SLOPE && by >= coarseRow - 5) {
+            if (s.sandy) { if (by >= std::min(coarseRow, topRow - 2)) return Sand; }
             else {
                 const int soilRows = std::clamp(int(std::lround(5.0f * (1.0f - s.slope / SKIN_SLOPE))), 1, 5);
-                if (by >= topRow) return s.slope < 0.45f ? Grass : Soil;
-                if (by >= topRow - soilRows) return Soil;
+                if (by >= coarseRow) return s.slope < 0.45f ? Grass : Soil;
+                if (by >= coarseRow - soilRows) return Soil;
             }
         }
         return strataAt(t, b, by);

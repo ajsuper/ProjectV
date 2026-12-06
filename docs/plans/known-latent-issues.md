@@ -534,3 +534,13 @@ memory exists with no memory bound, and the blit or uploads into it write throug
 `06ce1de92` (2026-12-02, "VK: Don't recycle failed allocations") touches the same path. `bgfx::isValid` on the
 handle cannot see it. With #32's bound in place that allocation should not fail; if the fault comes back, check
 the log for a grow just before it, and try a bgfx upgrade.
+
+## 34. Film's `gi_sample` binds ten inputs, one more than fit below the scene's stages
+
+Found 2026-12-06 from the terraformer demo's log; every program that draws with film logs it once at start-up
+(the island demo's logs carry it too): "Render pass 4 binds 10 input textures. Only 9 fit below the scene's
+stages (9..15)". Pass 4 is `gi_sample`: fbo 6 (the four reservoir targets) plus gPos, gNormal, gMotion and the
+candidate's three targets, so `cand2` lands on stage 9, the voxel pool's material bank. The engine binds the scene
+first, so the pass's own input wins and `cand2` reads correctly; `gi_sample` traces no ray ("No ray is traced
+here"), so the lost bank is never read and nothing is drawn wrong today -- the same class as #29. It becomes a bug
+if `gi_sample` ever traces. Fix if so: read `cand2`'s channels from fewer targets, or split the reservoir fbo.

@@ -34,6 +34,9 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 `TERRA_VIEW=overview|working|low` picks where the camera starts; `TERRA_LOOK="x,y,z,tx,ty,tz"` fixes it.
 `TERRA_CAPTURE=path` saves `path.tga` once every cell is on the GPU, then exits. `TERRA_AUTOSTROKE=seconds`
 plays a stroke by itself (a raise round a circle, then a lower) and logs the frame time while it lasts.
+`TERRA_SIZE=WxH` holds the window at a size (a capture is 2560x1440); `TERRA_FOG=metres` sets the air's length
+(6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
+`TERRA_EMITTERS=0` turns film's emissive-voxel lights off. A frame over 500 ms logs where its time went.
 
 ## How it is made
 

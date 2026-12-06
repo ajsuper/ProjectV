@@ -20,6 +20,10 @@
 //   TERRA_VIEW=overview|working|low   where the camera starts (default overview)
 //   TERRA_LOOK="x,y,z,tx,ty,tz"       a fixed camera
 //   TERRA_CAPTURE=path                once every cell is on the GPU, a second more, then path.tga; exits
+//   TERRA_SIZE=WxH                    the window's size, held (default 1600x900; a capture 2560x1440)
+//   TERRA_FOG=metres                  the air's length (default 6x the world's size: clear, a little blue far off)
+//   TERRA_RING_GLOW=n                 the brush ring's emission (default 1.5; 0 a plain ring)
+//   TERRA_EMITTERS=0                  film's emissive-voxel lights off (the ring then glows unlit)
 //   TERRA_AUTOSTROKE=seconds          a stroke plays itself (a raise round a circle, then a lower) for the frame
 //                                     time while stroking; the log says what it cost; exits after
 
@@ -37,6 +41,7 @@
 #include <thread>
 
 #include <bgfx/bgfx.h>
+#include <GLFW/glfw3.h>
 
 #include "core/application.h"
 #include "core/log.h"
@@ -467,6 +472,8 @@ namespace {
         Clock::time_point last = Clock::now();
         double logAge = 0.0, worstMs = 0.0, flushMs = 0.0, flushWorst = 0.0;
         int    logFrames = 0, settledFrames = 0;
+        double renderCallMs = 0.0;
+        int    slowReports = 0;   // 1: the frame after a slow one reports too
         Hud hud;
         // TERRA_AUTOSTROKE
         double autoSeconds = 0.0, autoAt = 0.0;
@@ -627,7 +634,17 @@ namespace {
     void startup(projv::Application& app) {
         Demo& d = app.world.ctx().get<Demo>();
         auto& renderInstance = app.world.ctx().emplace<projv::graphics::RenderInstance>();
-        renderInstance.initialize(1600, 900, "ProjectV Terraformer");
+        // An unattended run's window keeps its size (a tiling window manager would give it whatever shape the
+        // screen has room for): 1600 x 900, a capture 2560 x 1440, or TERRA_SIZE=WxH.
+        const bool unattended = std::getenv("TERRA_CAPTURE") || std::getenv("TERRA_AUTOSTROKE");
+        int width = 1600, height = 900;
+        if (std::getenv("TERRA_CAPTURE")) width = 2560, height = 1440;
+        if (const char* v = std::getenv("TERRA_SIZE")) std::sscanf(v, "%dx%d", &width, &height);
+        renderInstance.initialize(width, height, "ProjectV Terraformer");
+        if (unattended || std::getenv("TERRA_SIZE")) {
+            glfwSetWindowAttrib(renderInstance.window, GLFW_RESIZABLE, GLFW_FALSE);
+            glfwSetWindowSize(renderInstance.window, width, height);
+        }
         projv::graphics::installPlatform(app, renderInstance);
         projv::ui::UiOptions ui;
         ui.devShown = false;
@@ -678,9 +695,11 @@ namespace {
             const uint32_t gold = projv::packRGB10(1.0f, 0.72f, 0.18f), red = projv::packRGB10(0.95f, 0.16f, 0.10f);
             d.ringSlot[0] = projv::utils::internMaterial(scene, scene.components[d.ringComponent], "ring", gold);
             d.ringSlot[1] = projv::utils::internMaterial(scene, scene.components[d.ringComponent], "ring inverse", red);
+            const char* glow = std::getenv("TERRA_RING_GLOW");
+            const float ringGlow = glow ? std::max(0.0f, float(std::atof(glow))) : 1.5f;
             for (int i = 0; i < 2; i++)
                 projv::utils::setMaterialProperties(scene, d.ringComponent, d.ringSlot[i], i ? red : gold, projv::packSurfaceWord(0.3f, 0.0f, 0.0f, 1.0f),
-                                                    projv::packExtraWord(1.5f, 0.0f, 0u));
+                                                    projv::packExtraWord(ringGlow, 0.0f, 0u));
             projv::ChunkHeader hdr;
             hdr.position = vec3(0.0f);
             hdr.scale = 1.0f;
@@ -702,7 +721,13 @@ namespace {
         d.filmSettings.skyReach = 8.0f / terra::VOXEL;
         d.filmSettings.farReach = 64.0f / terra::VOXEL;
         d.filmSettings.shaftFalloff = 30.0f;
-        d.filmSettings.shaftStrength = 0.1f;
+        // The air at 512 m: film's default length (1.6x the scene's radius, ~600 m) puts most of the world under
+        // a grey veil from the overview. Six times the size keeps the far side clear with a little blue in it;
+        // the shafts' near haze, built up over 30 m, would veil every surface past that.
+        const char* fog = std::getenv("TERRA_FOG");
+        d.filmScene.fogLength = fog ? std::max(50.0f, float(std::atof(fog))) : 6.0f * size;
+        d.filmSettings.shaftStrength = 0.04f;
+        if (const char* e = std::getenv("TERRA_EMITTERS")) d.filmSettings.emitters = std::atoi(e) != 0;
         d.filmSettings.waterFlowX = 0.0f;
         d.filmSettings.waterFlowZ = 0.15f;
 
@@ -979,7 +1004,9 @@ namespace {
             f.window = renderInstance.getWindowResolution();
             f.seconds = seconds;
             film::upload(renderer, f, d.filmScene, d.filmSettings, &app.world);
+            const auto r0 = Clock::now();
             projv::graphics::renderConstructedRenderer(renderInstance, renderer, &gpu);
+            d.renderCallMs = msSince(r0);
             d.generator.realDrawn(position, direction, generating);
             d.prevPosition = position;
             d.prevDirection = direction;
@@ -1010,6 +1037,20 @@ namespace {
             d.logFrames = 0;
             d.worstMs = d.flushMs = d.flushWorst = d.waitedMs = 0.0;
             d.voxelsThisSecond = 0;
+        }
+        // A slow frame says where its time went: this frame's flush and render call, and the systems of the last
+        // frame the application finished (a frame's own Render systems after this one are in the next report).
+        if (d.ready && (ms > 500.0 || d.slowReports == 1)) {
+            std::string systems;
+            for (int stage = 0; stage < int(projv::STAGE_COUNT); stage++) {
+                const auto& names = app.systemNames(projv::Stage(stage));
+                const std::vector<double> secs = app.systemSeconds(projv::Stage(stage));
+                for (size_t i = 0; i < names.size() && i < secs.size(); i++)
+                    if (secs[i] > 0.02) systems += " " + names[i] + " " + std::to_string(int(secs[i] * 1000.0)) + " ms;";
+            }
+            projv::core::warn("terraformer: frame {} took {:.0f} ms: flush {:.0f} ms, render call {:.0f} ms; last frame's systems over 20 ms:{}",
+                              d.frame, ms, flush, d.renderCallMs, systems.empty() ? " none" : systems);
+            d.slowReports = ms > 500.0 ? 1 : 2;
         }
         // A frame over 3 s ends the run, rather than leaving a window that does not answer.
         if (d.ready && d.frame > 30 && ms > 3000.0) {
@@ -1043,7 +1084,14 @@ namespace {
         Demo& d = app.world.ctx().get<Demo>();
         if (d.loader.joinable()) d.loader.join();
         if (d.sculptor) d.sculptor->wait(app.world.ctx().get<projv::Scene>());
+        // In a known order, while the scene and the threads' owners are all still here: the sculptor (its job
+        // done), then the pool's threads, then what they read.
+        d.sculptor.reset();
+        d.workers.reset();
+        d.world.reset();
+        d.terrain.reset();
         projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
+        projv::core::info("terraformer: shut down");
     }
 }
 
@@ -1064,5 +1112,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Shutdown,  "shutdown", shutdown);
     projv::ui::dev::addPanel(app, "Terraformer", panel);
     app.run();
+    projv::core::info("terraformer: exiting");   // a crash after this line is in static teardown or the driver
     return 0;
 }

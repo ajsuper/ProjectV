@@ -296,6 +296,20 @@ sculpted world (the compose format, as the island). *Why:* the user's answer to 
 are pure functions on fixed steps, and physics is deterministic, so seed plus script is the session; a
 saved world would be gigabytes of tile tables (D3) for what a few lines repeat.
 
+### Added after the first GPU run
+
+**D21. The top material reaches down to its 16-voxel block's floor.** Far cells are drawn 16 voxels to one
+(D2's levels: 4 voxels to one past 100 m, 16 past 300 m), and a coarse voxel takes the material of the first
+solid voxel in Z order, its lowest corner (`downsampleTileTable`). With grass one brick (4 voxels) deep, three
+in four coarse surface voxels showed what lay a brick or more under the grass -- soil or rock in 80 cm contour
+bands across every gentle slope of the first overview. So the top material (grass, or soil on 0.45-0.6 slopes;
+sand) fills every brick row from the bottom of the 16-voxel block that holds the brick column's lowest top, and
+the soil rows count down from there: 0-3 extra brick rows, 30 cm on average. The 4-to-1 level is exact either
+way (a brick is one material). *Why not dither or blend:* a dither changes which rows are grass but not that
+the lowest one wins, and a blend needs the engine's downsample to know about surfaces. *Cost:* a pit dug in a
+meadow shows grass walls down to at most 60 cm before the soil; Deep cells now start 48 voxels under the
+lowest top (was 32).
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its
@@ -410,3 +424,25 @@ with bigger steps (D10). The baseline (D10): half a million voxels through the e
 feared; the workers did the same in 4.7 ms off the main thread. A whole session of the bench grew the ground's
 tables from 319 to 344 MB. The headless check now plays a raise, a lower and a hard-edged pit on two copies (the same
 hashes), checks the settle leaves no loose top over its angle and the heightmap matches the voxels: 2.5 s.
+
+### After the first GPU run (2026-12-06)
+
+The coordinator's captures: the overview drew, autostroke ran at 12.4 ms mean (28.6 worst, 7 M voxels/s, nothing
+held back, pool 9 MB), and a session by hand at 5-20 ms with the ring lit (up to 1,690 lights). Fixed from them:
+
+- **Captures are 2560 x 1440** (`TERRA_SIZE=WxH` otherwise), the window held at that size when unattended: a tiling
+  window manager had made the first one 547 x 1899.
+- **The air is clear at 512 m**: film's default air length (1.6x the scene's radius, ~600 m) veiled the far half of
+  the overview in grey; the demo sets it to 6x the world's size (`TERRA_FOG=metres` to tune) and the shafts' near
+  haze to 0.04.
+- **Far meadows show grass** (D21).
+- **The ring keeps its glow** (the user liked it). The working and low views stalled on their first frames after
+  the upload (39-40 s) and the demo's 3 s guard stopped them; the session by hand ran with as many lights, so the
+  ring's light count alone is not the cause. Seen in the logs: both stalled runs started close, so their first
+  upload held 44-51 MB of level-0 cells against 2 MB from the overview, whose first frame also took 2.7 s. Not
+  found without a GPU run; a slow frame (over 500 ms) now logs its flush, its render call and every system over
+  20 ms, and `TERRA_RING_GLOW=0` and `TERRA_EMITTERS=0` split the ring's light from the rest.
+- Film's "Render pass 4 binds 10 input textures" is film's own `gi_sample`, harmless today
+  ([known-latent-issues](known-latent-issues.md) #34).
+- Shutdown releases the sculptor, the workers and the world in order and logs "terraformer: shut down", then
+  "exiting" after the loop, so a crash on close says whether it is the demo's teardown or after it.
