@@ -447,6 +447,10 @@ defect or memory corrupted elsewhere; one crash, not reproduced. Note also that 
 ring every frame (`last_formatted(0)`), which is slow with a full ring. Next step if it recurs: an ASan build
 of the demo.
 
+**The cost is fixed; the crash stays open.** The panel's sink (`LogLineSink`) formats each line once, as it is
+written, and the panel copies only the lines that arrived since it last looked, so `last_formatted` and the
+per-frame formatting are gone. The crash was never reproduced, so this does not claim to fix it.
+
 ## 31. The island self-test's "pieces pulled in are gone" fails now and then
 
 Found 2026-11-29: `ISLAND_SELFTEST=1 ./island_demo` failed one run in three with `FAIL and the pieces pulled in

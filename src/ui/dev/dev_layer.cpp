@@ -9,12 +9,15 @@
 #include <map>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <spdlog/sinks/ringbuffer_sink.h>
+#include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
 #include "ui/dev.h"
@@ -68,20 +71,59 @@ namespace projv::ui::dev {
             {Key::Period, ImGuiKey_Period}, {Key::Slash, ImGuiKey_Slash}, {Key::GraveAccent, ImGuiKey_GraveAccent},
         };
 
-        // The log, as the log panel shows it: every line spdlog writes, the last few thousand.
-        std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> logSink() {
-            static std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> sink = [] {
-                auto s = std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(4000);
+        // The categories core/log.h tags each line with.
+        constexpr const char* LOG_TAGS[] = {"[TRC]", "[PRF]", "[EDT]", "[RND]", "[INF]", "[WRN]", "[ERR]"};
+        constexpr size_t LOG_TAG_COUNT = sizeof(LOG_TAGS) / sizeof(LOG_TAGS[0]);
+        constexpr size_t LOG_LINES = 4000;   // the last few thousand lines
+
+        struct LogLine {
+            std::string text;
+            size_t tag = LOG_TAG_COUNT;   // index into LOG_TAGS; LOG_TAG_COUNT: untagged
+        };
+
+        // The log, as the log panel shows it: every line spdlog writes, formatted once, as it is
+        // written. The panel takes only the lines that arrived since it last looked (known issue #30:
+        // it used to format the whole ring, every frame).
+        class LogLineSink final : public spdlog::sinks::base_sink<std::mutex> {
+        public:
+            // Appends the lines written after the first `seen` (a count of every line ever written)
+            // to `out`, and returns the new count. Lines that already left the ring are skipped.
+            uint64_t take(uint64_t seen, std::deque<LogLine>& out) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                const uint64_t oldest = written_ - lines_.size();
+                for (uint64_t i = std::max(seen, oldest); i < written_; i++) out.push_back(lines_[size_t(i - oldest)]);
+                return written_;
+            }
+
+        protected:
+            void sink_it_(const spdlog::details::log_msg& msg) override {
+                spdlog::memory_buf_t formatted;
+                formatter_->format(msg, formatted);
+                LogLine line;
+                line.text.assign(formatted.data(), formatted.size());
+                while (!line.text.empty() && (line.text.back() == '\n' || line.text.back() == '\r')) line.text.pop_back();
+                for (size_t i = 0; i < LOG_TAG_COUNT; i++)
+                    if (line.text.find(LOG_TAGS[i]) != std::string::npos) { line.tag = i; break; }
+                lines_.push_back(std::move(line));
+                if (lines_.size() > LOG_LINES) lines_.pop_front();
+                written_++;
+            }
+            void flush_() override {}
+
+        private:
+            std::deque<LogLine> lines_;
+            uint64_t written_ = 0;
+        };
+
+        std::shared_ptr<LogLineSink> logSink() {
+            static std::shared_ptr<LogLineSink> sink = [] {
+                auto s = std::make_shared<LogLineSink>();
                 s->set_pattern("%H:%M:%S.%e %v");
                 spdlog::default_logger()->sinks().push_back(s);
                 return s;
             }();
             return sink;
         }
-
-        // The categories core/log.h tags each line with.
-        constexpr const char* LOG_TAGS[] = {"[TRC]", "[PRF]", "[EDT]", "[RND]", "[INF]", "[WRN]", "[ERR]"};
-        constexpr size_t LOG_TAG_COUNT = sizeof(LOG_TAGS) / sizeof(LOG_TAGS[0]);
 
         // ---- The engine's panels ------------------------------------------------------------------
 
@@ -264,15 +306,16 @@ namespace projv::ui::dev {
             ImGui::Checkbox("follow", &follow);
             filter.Draw("filter", 200.0f);
             ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
-            for (const std::string& line : logSink()->last_formatted()) {
-                size_t tag = LOG_TAG_COUNT;
-                for (size_t i = 0; i < LOG_TAG_COUNT; i++)
-                    if (line.find(LOG_TAGS[i]) != std::string::npos) { tag = i; break; }
-                if (tag < LOG_TAG_COUNT && !show[tag]) continue;
-                if (!filter.PassFilter(line.c_str())) continue;
-                const bool warn = tag == 5, error = tag == 6;
+            static std::deque<LogLine> lines;
+            static uint64_t seen = 0;
+            seen = logSink()->take(seen, lines);
+            while (lines.size() > LOG_LINES) lines.pop_front();
+            for (const LogLine& line : lines) {
+                if (line.tag < LOG_TAG_COUNT && !show[line.tag]) continue;
+                if (!filter.PassFilter(line.text.c_str())) continue;
+                const bool warn = line.tag == 5, error = line.tag == 6;
                 if (warn || error) ImGui::PushStyleColor(ImGuiCol_Text, error ? ImVec4(1.0f, 0.45f, 0.4f, 1.0f) : ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
-                ImGui::TextUnformatted(line.c_str());
+                ImGui::TextUnformatted(line.text.c_str());
                 if (warn || error) ImGui::PopStyleColor();
             }
             if (follow && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f) ImGui::SetScrollHereY(1.0f);
