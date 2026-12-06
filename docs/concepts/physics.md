@@ -220,8 +220,8 @@ body pieces). Plan: [cheap-debris](../plans/cheap-debris.md).
 
 ## Splitting and support
 
-One pass for every voxel body, run after its voxels change: its face-connected islands are found across
-all its chunks (grids too) and each stays or comes away. `BodyBroken` (`cause`: `Edit`, `Support`,
+One pass for every voxel body, run after its voxels change: its islands (a moving body's joined by faces,
+a static collider's by faces, edges and corners) are found across all its chunks (grids too) and each stays or comes away. `BodyBroken` (`cause`: `Edit`, `Support`,
 `Strike`, `Impact`, `Replicated`) says which, and is delivered **inside the step**, before the pieces'
 bodies exist, so a handler can shape them in the step that made them.
 

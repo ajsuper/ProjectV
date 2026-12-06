@@ -121,12 +121,15 @@ namespace projv {
         float                 restitution = 0.0f;
         runtime::PhysicsLayer layer = runtime::PhysicsLayer::Static;
         // Whether what an edit or a fracture leaves unsupported falls. After its voxels change, every
-        // face-connected island of them with nothing to hold it up becomes a dynamic body of its own
+        // island of them with nothing to hold it up becomes a dynamic body of its own
         // (BodyBroken), of this collider's friction, restitution, material and breaksOnImpact. What
         // holds up is data: voxels of an anchor material (PhysicsMaterial::anchor), and with
         // anchorBase the component's own y = 0 and below. Off by default (the physics plan, D4):
         // floating terrain falling is a choice. Checked only after a change. A collider with no
-        // anchor of either kind drops nothing, and says so.
+        // anchor of either kind drops nothing, and says so. Voxels join an island through faces, edges
+        // and corners (a diagonal brace is a staircase of voxels touching at corners), so two things
+        // that only touch at an edge or a corner hold each other up: keep a one-voxel gap round what
+        // should fall on its own, in all 26 directions.
         bool                  splits = false;
         // The component's own y = 0 and below holds it up (build a wall standing on its y = 0): for a
         // collider with no anchor material under it.
@@ -298,8 +301,9 @@ namespace projv {
     enum class BreakCause : uint8_t { Edit, Support, Strike, Impact, Replicated };
 
     // A voxel body came apart, and `pieces` came away from it. Whatever the cause, it is one pass,
-    // run after a body's voxels change: its face-connected islands are found across all its chunks,
-    // and each stays or comes away -- a moving body keeps its largest; a static collider that splits
+    // run after a body's voxels change: its islands are found across all its chunks -- a moving body's
+    // joined through faces, a static collider's through faces, edges and corners (StaticCollider::splits)
+    // -- and each stays or comes away -- a moving body keeps its largest; a static collider that splits
     // keeps what an anchor holds up; a struck body's shards (the groups its material's fracture
     // pattern made) always come away. Each piece is a new entity linked to a new top-level component
     // holding exactly those voxels, with their palette entries, a NetId if the body had one, a

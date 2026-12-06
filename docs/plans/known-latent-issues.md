@@ -370,6 +370,10 @@ cut through, until the generator kept a one-voxel gap round each tree in all 26 
 `splits`' comment (and `BodyBroken`'s, which also says face-connected), or flood through faces only if
 that was the intent.
 
+**Resolved.** Joining through edges and corners is meant (`aroundVoxel`: a diagonal brace is a staircase
+of corners); `StaticCollider::splits`, `BodyBroken` and the concepts page now say a static collider's
+islands join that way and a moving body's by faces. Behaviour unchanged.
+
 ## 24. Pieces of a static collider keep its link policy
 
 A piece that breaks off is linked with the broken entity's `OnUnlink` (`src/runtime/physics.cpp`, about

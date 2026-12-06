@@ -1461,7 +1461,8 @@ namespace projv::runtime {
         }
 
         // The one pass, run after a voxel body's voxels changed for whatever reason -- an edit, a strike
-        // (`strike`, its shards not yet cut), support lost: its face-connected islands, across all its
+        // (`strike`, its shards not yet cut), support lost: its islands -- a moving body's joined through
+        // faces, a static collider's through faces, edges and corners (aroundVoxel) -- across all its
         // chunks (a grid's cells too), each stay or come away as a body of their own (BodyBroken). A
         // strike's shards are islands of their own (voxels of two shards do not join), and always come
         // away. Of the rest:
