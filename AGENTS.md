@@ -102,7 +102,7 @@ The log switches (`PROJV_ENABLE_<CATEGORY>`), `PROJV_USE_X11` and `PROJV_BUILD_U
 
 Full build documentation, including platform notes and troubleshooting: `docs/getting-started/build.md`.
 
-`20-mesh-voxelizer` and `60-scene-editor` need their submodules; without them the configure step
+`20-mesh-voxelizer`, `60-scene-editor` and `98-ultra-res-demo` need their submodules; without them the configure step
 skips each with a message naming what to check out.
 
 ```bash

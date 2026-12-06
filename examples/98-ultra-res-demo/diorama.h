@@ -568,8 +568,8 @@ namespace ultra {
         // The greatest density of the models placed at p; lowest() where there are none.
         float modelsAt(vec3 p) const {
             float d = std::numeric_limits<float>::lowest();
-            if (const std::vector<uint16_t>* near = modelsNear(p))
-                for (uint16_t i : *near) {
+            if (const std::vector<uint16_t>* nearby = modelsNear(p))
+                for (uint16_t i : *nearby) {
                     const ModelInstance& m = placed[i];
                     if (p.x < m.lo.x || p.y < m.lo.y || p.z < m.lo.z || p.x > m.hi.x || p.y > m.hi.y || p.z > m.hi.z) continue;
                     d = std::max(d, m.scale * m.model->density(m.toModel * (p - m.at)));
@@ -578,8 +578,8 @@ namespace ultra {
         }
         // The palette slot of a model's surface within `reach` (world metres) of p, or 0.
         uint8_t modelSlotAt(vec3 p, float reach) const {
-            if (const std::vector<uint16_t>* near = modelsNear(p))
-                for (uint16_t i : *near) {
+            if (const std::vector<uint16_t>* nearby = modelsNear(p))
+                for (uint16_t i : *nearby) {
                     const ModelInstance& m = placed[i];
                     if (p.x < m.lo.x || p.y < m.lo.y || p.z < m.lo.z || p.x > m.hi.x || p.y > m.hi.y || p.z > m.hi.z) continue;
                     const vec3 local = m.toModel * (p - m.at);
@@ -611,7 +611,7 @@ namespace ultra {
         static constexpr float WARP_A = 0.22f, WARP_WAVE_A = 1.6f, WARP_B = 0.06f, WARP_WAVE_B = 0.5f;
         static constexpr float WARP_SLOPE = 1.7321f * (WARP_A * PERLIN_SLOPE / WARP_WAVE_A + WARP_B * PERLIN_SLOPE / WARP_WAVE_B);
         static constexpr float SHAPE_SLOPE = 2.2f;   // the shapes' gradient bound, in warped space (the underside's)
-        static constexpr float FAR = 1.5f;           // a blob or hole farther than this is left out (it reads as FAR)
+        static constexpr float SHAPE_REACH = 1.5f;   // a blob or hole farther than this is left out (it reads as this). Not FAR: a Windows macro
 
         struct Sphere { vec3 c; float r; };
         struct Ring { vec3 c, u, v, n; float radius, thick; };
@@ -620,7 +620,7 @@ namespace ultra {
         std::vector<Prim> prims;
         vec3 low{0.0f}, high{0.0f};   // what holds voxels
 
-        // Blobs and holes by 0.5 m cell (each lists those nearer than FAR to it), prims by 0.25 m cell.
+        // Blobs and holes by 0.5 m cell (each lists those nearer than SHAPE_REACH to it), prims by 0.25 m cell.
         static constexpr float SHAPE_CELL = 0.5f, PRIM_CELL = 0.25f;
         vec3 shapeLow{0.0f};
         ivec3 shapeDims{0};
@@ -683,21 +683,21 @@ namespace ultra {
             const ivec3 k = glm::clamp(c, ivec3(0), shapeDims - 1);
             return size_t(k.x + shapeDims.x * (k.y + shapeDims.y * k.z));
         }
-        // max(-FAR, the blobs), min(FAR, the holes): the same function by cell or by all.
+        // max(-SHAPE_REACH, the blobs), min(SHAPE_REACH, the holes): the same function by cell or by all.
         float blobsAt(vec3 w, size_t cell, bool inside) const {
-            float v = -FAR;
+            float v = -SHAPE_REACH;
             if (inside) for (uint16_t i : blobCells[cell]) v = std::max(v, blobs[i].r - glm::length(w - blobs[i].c));
             else for (const Sphere& s : blobs) v = std::max(v, s.r - glm::length(w - s.c));
             return v;
         }
         float holesAt(vec3 w, size_t cell, bool inside) const {
-            float v = FAR;
+            float v = SHAPE_REACH;
             if (inside) for (uint16_t i : holeCells[cell]) v = std::min(v, glm::length(w - holes[i].c) - holes[i].r);
             else for (const Sphere& s : holes) v = std::min(v, glm::length(w - s.c) - s.r);
             return v;
         }
         float ringsAt(vec3 w) const {
-            float v = -FAR;
+            float v = -SHAPE_REACH;
             for (const Ring& g : rings) {
                 const vec3 q = w - g.c;
                 const float a = glm::dot(q, g.u), b = glm::dot(q, g.v), n = glm::dot(q, g.n);
@@ -1067,13 +1067,13 @@ namespace ultra {
             }
             __m256 blob, hole;
             if (same) {
-                blob = _mm256_set1_ps(-FAR);
+                blob = _mm256_set1_ps(-SHAPE_REACH);
                 for (uint16_t i : blobCells[cells[0]]) {
                     const Sphere& b = blobs[i];
                     const __m256 l = length8(_mm256_sub_ps(w.x, _mm256_set1_ps(b.c.x)), _mm256_sub_ps(w.y, _mm256_set1_ps(b.c.y)), _mm256_sub_ps(w.z, _mm256_set1_ps(b.c.z)));
                     blob = max8(blob, _mm256_sub_ps(_mm256_set1_ps(b.r), l));
                 }
-                hole = _mm256_set1_ps(FAR);
+                hole = _mm256_set1_ps(SHAPE_REACH);
                 for (uint16_t i : holeCells[cells[0]]) {
                     const Sphere& h = holes[i];
                     const __m256 l = length8(_mm256_sub_ps(w.x, _mm256_set1_ps(h.c.x)), _mm256_sub_ps(w.y, _mm256_set1_ps(h.c.y)), _mm256_sub_ps(w.z, _mm256_set1_ps(h.c.z)));
@@ -1091,7 +1091,7 @@ namespace ultra {
                 blob = _mm256_load_ps(bl);
                 hole = _mm256_load_ps(ho);
             }
-            __m256 ring = _mm256_set1_ps(-FAR);
+            __m256 ring = _mm256_set1_ps(-SHAPE_REACH);
             for (const Ring& g : rings) {
                 const __m256 qx = _mm256_sub_ps(w.x, _mm256_set1_ps(g.c.x)), qy = _mm256_sub_ps(w.y, _mm256_set1_ps(g.c.y)), qz = _mm256_sub_ps(w.z, _mm256_set1_ps(g.c.z));
                 const __m256 a = dot8(qx, qy, qz, g.u), b = dot8(qx, qy, qz, g.v), n = dot8(qx, qy, qz, g.n);
@@ -1285,7 +1285,7 @@ namespace ultra {
                     for (int x = 0; x < shapeDims.x; x++) {
                         const vec3 lo = shapeLow + vec3(x, y, z) * SHAPE_CELL, hi = lo + vec3(SHAPE_CELL);
                         const size_t k = size_t(x + shapeDims.x * (y + shapeDims.y * z));
-                        auto reaches = [&](const Sphere& s) { return glm::length(glm::clamp(s.c, lo, hi) - s.c) <= s.r + FAR; };
+                        auto reaches = [&](const Sphere& s) { return glm::length(glm::clamp(s.c, lo, hi) - s.c) <= s.r + SHAPE_REACH; };
                         for (size_t i = 0; i < blobs.size(); i++) if (reaches(blobs[i])) blobCells[k].push_back(uint16_t(i));
                         for (size_t i = 0; i < holes.size(); i++) if (reaches(holes[i])) holeCells[k].push_back(uint16_t(i));
                     }

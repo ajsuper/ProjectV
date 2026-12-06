@@ -1395,10 +1395,10 @@ namespace {
                     // A meadow in the sun: its middle sees it.
                     if (projv::utils::pickVoxel(world.ctx().get<projv::Scene>(), c.butterflies[i].home + vec3(0.0f, 0.6f, 0.0f), sunward, 60.0f).hit)
                         continue;
-                    int near = 0;
+                    int nearby = 0;
                     for (const critters::Butterfly& other : c.butterflies)
-                        if (glm::length(other.home - c.butterflies[i].home) < 6.0f) near++;
-                    if (near > most) { most = near; followed = int(i); }
+                        if (glm::length(other.home - c.butterflies[i].home) < 6.0f) nearby++;
+                    if (nearby > most) { most = nearby; followed = int(i); }
                 }
                 // The standpoint: round the meadow, 2.5 m out and 1.8 m up, the first (nearest the sun's side)
                 // whose view of the sun is clear and which is not inside anything -- not in a tree's shade.

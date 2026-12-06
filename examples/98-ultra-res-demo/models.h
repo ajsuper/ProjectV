@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -219,7 +220,7 @@ namespace ultra::models {
         s.bricks = glm::max(ivec3(1), ivec3(glm::ceil((s.hi - s.lo + vec3(2.0f * margin)) / (8.0f * cell))));
         const size_t brickCount = size_t(s.bricks.x) * size_t(s.bricks.y) * size_t(s.bricks.z);
         // Each brick's triangles: those within the band of it.
-        std::vector<std::vector<uint32_t>> near(brickCount);
+        std::vector<std::vector<uint32_t>> byBrick(brickCount);
         for (size_t t = 0; t < triangles; t++) {
             const vec3 a = mesh.positions[mesh.indices[3 * t]], b = mesh.positions[mesh.indices[3 * t + 1]], c = mesh.positions[mesh.indices[3 * t + 2]];
             const vec3 lo = glm::min(a, glm::min(b, c)) - vec3(s.band), hi = glm::max(a, glm::max(b, c)) + vec3(s.band);
@@ -227,12 +228,12 @@ namespace ultra::models {
             const ivec3 b1 = glm::clamp(ivec3(glm::floor((hi - s.origin) / (8.0f * cell))), ivec3(0), s.bricks - 1);
             for (int z = b0.z; z <= b1.z; z++)
                 for (int y = b0.y; y <= b1.y; y++)
-                    for (int x = b0.x; x <= b1.x; x++) near[s.brickIndex(ivec3(x, y, z))].push_back(uint32_t(t));
+                    for (int x = b0.x; x <= b1.x; x++) byBrick[s.brickIndex(ivec3(x, y, z))].push_back(uint32_t(t));
         }
         s.brickOf.assign(brickCount, SolidModel::OUTSIDE);
         std::vector<size_t> surface;
         for (size_t i = 0; i < brickCount; i++)
-            if (!near[i].empty()) {
+            if (!byBrick[i].empty()) {
                 s.brickOf[i] = int32_t(surface.size());
                 surface.push_back(i);
             }
@@ -251,7 +252,7 @@ namespace ultra::models {
                     uint32_t bestTri = 0;
                     int bestFeature = 0;
                     vec3 bestPoint(0.0f), bestBary(0.0f);
-                    for (uint32_t t : near[i]) {
+                    for (uint32_t t : byBrick[i]) {
                         vec3 bary;
                         int feature;
                         const vec3 q = nearestOnTriangle(p, mesh.positions[mesh.indices[3 * t]], mesh.positions[mesh.indices[3 * t + 1]],

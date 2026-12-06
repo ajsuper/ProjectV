@@ -314,8 +314,8 @@ TEST_CASE("physics loading: a block drawn coarse has no body; full detail gives 
     CHECK(w.named("floor") == projv::NullEntity);
 
     // The near cells at full detail: the floor has a body, of them alone.
-    const utils::DetailBand near[] = {{10.0f, 0, utils::Presence::Active}, {1000.0f, 1}};
-    runtime::setLoadRule(world, utils::loadByDistance(near));
+    const utils::DetailBand bands[] = {{10.0f, 0, utils::Presence::Active}, {1000.0f, 1}};
+    runtime::setLoadRule(world, utils::loadByDistance(bands));
     runtime::settleWorld(world);
     w.frames(2);
     Entity floor = w.named("floor");

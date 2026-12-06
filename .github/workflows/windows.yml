@@ -102,9 +102,10 @@ jobs:
 
       - uses: actions/checkout@v4
 
-      # external/ and the examples' own: Assimp (the mesh voxelizer) and Lua (the scene editor, the terrain baker).
+      # external/ and the examples' own: Assimp (the mesh voxelizer), Lua (the scene editor, the terrain baker) and
+      # cgltf (the ultra-res demo).
       - name: Dependencies (submodules)
-        run: git submodule update --init --recursive --depth 1 external examples/20-mesh-voxelizer/external examples/60-scene-editor/external
+        run: git submodule update --init --recursive --depth 1 external examples/20-mesh-voxelizer/external examples/60-scene-editor/external examples/98-ultra-res-demo/external
 
       - name: GLFW
         run: vcpkg install glfw3:x64-windows
