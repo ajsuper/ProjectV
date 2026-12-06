@@ -149,7 +149,8 @@ Island).
 
 ## Part C: engine joints that act like Teardown's
 
-Engine, `src/runtime/physics*`. Mechanism only (T1); these go in as physics-jolt R11 items.
+Engine, `src/runtime/physics*`. Mechanism only (T1); these go in as physics-jolt R11 items, planned in
+[physics-joints.md](physics-joints.md) (C1 is its J5, C2 its J3).
 
 - **C1. Joints bound to voxels.** New `Joint` fields: `bindRadius` (metres, 0 = unbound) and the
   binding itself, the voxel cells of `a` and of `b` within `bindRadius` of the anchor, recorded when

@@ -1,6 +1,7 @@
 # Frame generation (film, prototype)
 
-Status: **prototype built** (2026-11-29). Asked for: a frame generator that works with film, using nothing
+Status: **prototype built** (2026-11-29); **finishing proposed** (2026-12-06): F1-F6 in "Finishing", with
+measurement gates and what the user judges by eye. Asked for: a frame generator that works with film, using nothing
 vendor-specific; with VR as a possible later goal.
 
 ## What it does
@@ -88,8 +89,51 @@ on. Best on a refresh rate at least twice the real frame rate (the monitor here 
 - Past the screen's edge the image stretches; VR would render with overscan.
 - Pacing is vsync's alone: a real frame over two refreshes shows a generated one for two.
 
+## Finishing (proposal, 2026-12-06)
+
+Where it is used today: the gallery (`FILM_FRAMEGEN=1`, off by default), and the island demo, **on by default**
+with film (`Drawing::filmSettings`, off for captures and the self-test; its Graphics menu toggles it). The code:
+`examples/shared/film.h` (`FrameGenerator`, `beginGenerated` / `endGenerated`), film's `framegen.frag` and
+`display_gen.frag`, `RenderInstance::setVsync`, `voxel_renderer::WithCamera`. Restir-pt has none. VR leaves it
+out ([xr.md](xr.md): its previous-camera math is not ported).
+
+**Finished means:** a generated frame a player does not notice as one, at a cost and latency that make it worth
+having on, and a rule for where it is on.
+
+| Area | What is wrong or unknown today | Measured by | Judged by the user |
+|---|---|---|---|
+| Disocclusion | Holes are filled from the farthest converged candidate: right for a background, smeared where the revealed thing is a mid-ground surface | Error in the uncovered region against the real render (the wobble harness, below) | Edges of things the camera passes, in motion |
+| Silhouettes | Depth is the half-resolution G-buffer's (`gPos` at scale 0.5): a band along edges, placed to two pixels | Width of the error band at silhouettes; p99 error | Shimmer on edges while strafing |
+| Thin features | Grass, leaves, twigs, a pickaxe handle: a texel's half-resolution depth stands for several surfaces | Error on the island's grass and canopy views | Grass and leaves while walking |
+| Moving objects | Carried on linearly by `gMotion` less the camera's part: a body that turns or stops (a falling block landing, a butterfly turning, wind sway) overshoots | Error on a scene with moving bodies (the island while breaking: pieces, debris, falling leaves) | Breaking things, wind |
+| Screen edge | The image stretches past the edge; a fast turn shows it | Error in the outer 5% | Fast mouse turns |
+| UI | The UI host (RmlUi, the dev layer) draws after the renderer on every displayed frame, so it is never warped -- **unverified** on the island's HUD and menus | A capture of a generated frame with the HUD; a menu open | Nothing, if verified |
+| Latency | Extrapolation adds no frame, but vsync is forced on; the pose a displayed frame shows has never been measured | Input-to-present age of the camera pose per displayed frame, real and generated, vsync on and off | Mouse feel with it on against off |
+| Pacing | A real frame over two refreshes shows a generated one for two; nothing adapts | Present intervals (a frame log): their spread, and how often a frame shows twice | Judder |
+| Cost | ~1.4 ms a generated frame at 2560x1440 | The same, after each change | -- |
+
+### Milestones
+
+Every measurement run with nothing else on the GPU. "The user judges" is a session where the user plays it with
+frame generation on and off (AGENTS.md: how things look and feel is asked for, not guessed).
+
+| # | What | Size | Gate |
+|---|---|---|---|
+| F1 | **The harness and a baseline.** The gallery's wobble check (`GALLERY_WOBBLE`, a generated frame against the real render of its pose) made a mode that writes the table below for named views: Evertides Mall (emissive), island forest (thin features), island beach while breaking (moving bodies), a fast turn (edge). The island gains the same (`ISLAND_FRAMEGEN_CHECK`), and a frame log of present intervals and pose age | S | The baseline table written here; the HUD capture answers the UI row |
+| F2 | **Silhouettes and holes.** framegen reads a full-resolution depth (the reconstruction's, or one written beside it) for its search and depth test, and a hole is filled from the side the motion uncovers, not the farthest candidate | M | Mean error and p99 down against F1 on every view, none worse; silhouette band to <= 1 px; cost <= 1.6 ms. **The user judges** edges and holes in motion |
+| F3 | **Moving objects and thin features.** A body's motion extrapolated from its last two real frames (acceleration clamped), or held where it is when the two disagree; thin features that do not converge fall back to the real frame's texel rather than a background | M | Error on the moving-body and forest views down against F2; no new error on still scenery. **The user judges** breaking things and grass while walking |
+| F4 | **Screen edge and UI.** The real frame rendered with an overscan margin (film's targets a few percent larger, cropped by display) so a turn warps pixels that exist; the UI checked on every displayed frame (fixed if F1 found otherwise) | S-M | Edge error down against F3; cost of the margin measured on the island at 2560x1440 (film-island-60fps's budget: it must not undo that plan's cuts); HUD sharp and current in generated frames |
+| F5 | **Pacing and latency.** Measured (F1's log), then a rule: generate only when the display's refresh is at least ~1.8x the real frame rate, and stop (back to real frames, vsync as the program set it) when real frames fall under it | M | Pose age of generated frames <= real frames'; no frame shown twice in a 60 s island walk at 144 Hz; the rule switches without a visible hitch. **The user judges** mouse feel, on against off |
+| F6 | **Defaults and docs.** On by default in the island (as now) if F2-F5 pass and the user agrees; off by default in the gallery (a reference); the film README and the island's docs say when it turns itself off | S | The user's call on the default, written here; status **built** |
+
+F2 and F3 are where the risk is; F1 decides whether F4's overscan is worth its cost.
+
 ## Open questions
 
-1. Interpolation as an option for the desktop, where a frame of latency may be worth fewer holes?
+1. Interpolation as an option for the desktop, where a frame of latency may be worth fewer holes? (F1's numbers
+   would say how many holes are left to buy back.)
 2. For VR: one real frame per eye pair at 45 Hz, generated frames from the headset's predicted pose -- or leave
    reprojection to the runtime (OpenXR's), and give it depth and motion vectors?
+3. Engine or example? It lives in `examples/shared/film.h` and film's shaders. Restir-pt and the `_demo`s'
+   voxel renderer could use it too; promoting it (a G-buffer contract every renderer meets) is its own plan.
+4. On by default anywhere but the island: Voxel Mayhem under restir-pt, if it gets one?

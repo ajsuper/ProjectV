@@ -27,14 +27,15 @@ removed; git history keeps it (`git log --diff-filter=D --name-only -- docs/plan
 
 | Plan | Status | What |
 |---|---|---|
-| [physics-jolt.md](physics-jolt.md) | in progress | Jolt physics from voxels, deterministic and networkable. M0–M6, R1–R8, joints, materials, fracture (policy in systems), debris and support built; R11 (joints) agreed, its plan next |
+| [physics-jolt.md](physics-jolt.md) | in progress | Jolt physics from voxels, deterministic and networkable. M0–M6, R1–R8, joints, materials, fracture (policy in systems), debris and support built; R11 (joints) agreed, planned in physics-joints |
+| [physics-joints.md](physics-joints.md) | proposal | physics-jolt's R11: a lock, gears and rack-and-pinion between joints, a mass-ratio warning, ball joints with friction and cones, joints held by voxels (teardown C1, C2). J1–J6 |
 | [cheap-debris.md](cheap-debris.md) | built | A break's small pieces are not bodies: drawn, falling and bouncing against the static world |
 | [impact-loads.md](impact-loads.md) | in progress | What decides a break and how big it is: energy, load share, ragged rims. How big a break a big slow body buys is open |
 | [voxel-collision-shape.md](voxel-collision-shape.md) | Phases 1–3 built | Bodies collide as their tile tables, read in place. Phase 4 (the default) not started |
 | [teardown-physics.md](teardown-physics.md) | draft | Converted Teardown levels as physics scenes: props, holes, joints |
 | [world-loading.md](world-loading.md) | built (L0–L3) | One rule decides what is loaded: blocks, entities, physics under loading |
 | [scene-optimization.md](scene-optimization.md) | built (S0–S6; S7 if measured) | Bigger worlds in the same memory: the rule picks detail, `.data` v5 pyramids, one paged voxel pool with a program-set budget, an ultra-res demo |
-| [world-scale.md](world-scale.md) | proposal; S1, S3, S4 built by scene-optimization | What limits world size (VRAM split, CPU copies at full resolution, files) and five small fixes |
+| [world-scale.md](world-scale.md) | proposal; S1, S3, S4 built by scene-optimization; finishing proposed (W0–W5) | What limits world size, restated against the paged pool: S2 dropped for now, merged far chunks if measured, upload stalls, coarse levels for looks |
 | [networking.md](networking.md) | built (N0–N7) | Server-authoritative on the deterministic simulation: transport, replication, prediction, interest, a hundred clients |
 | [runtime-spine-entt.md](runtime-spine-entt.md) | built (P1–P4) | EnTT registry, stages and scheduler, `Time`, `Events`, the Scene bridge. P5 unscheduled |
 | [authored-entities.md](authored-entities.md) | built | Gameplay data saved as ECS components in `entities.json` |
@@ -88,7 +89,7 @@ differ, the README is what the code does.
 | [color-convention.md](color-convention.md) | K0–K2 built | One meaning for a stored colour (sRGB), one transform to the screen |
 | [film-renderer.md](film-renderer.md) | built (F1–F6, D14; signed off) | A gallery renderer for a finished look: a soft sun, traced sky occlusion, and a film's tone curve, halation, lens and grain |
 | [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
-| [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
+| [frame-generation.md](frame-generation.md) | prototype built; finishing proposed (F1–F6) | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
 | [probe-lighting.md](probe-lighting.md) | in progress (M1) | Film's indirect light from a world-space probe grid: steady at millimetre voxels, editable |
 
 ## Interface
@@ -111,7 +112,7 @@ differ, the README is what the code does.
 | Plan | Status | What |
 |---|---|---|
 | [biome-canyonlands.md](biome-canyonlands.md) | approved; C1, C2 built; C3 two passes (2026-10-24); C4, C5 not started | The terrain generator's first biome: a Colorado Plateau canyon network |
-| [mountains-santa-fe.md](mountains-santa-fe.md) | approved; M1–M3, M4a, M7 built, M5 two passes; continued as santa-fe-reference | Mountains in the style of the Sangre de Cristo at Santa Fe: a clipmap of voxel rings to a ~100 km horizon, a fast renderer with aerial perspective |
+| [mountains-santa-fe.md](mountains-santa-fe.md) | approved; M1–M3, M4a, M7 built, M5 two passes; continued as santa-fe-reference; closing proposed | Mountains in the style of the Sangre de Cristo at Santa Fe: a clipmap of voxel rings to a ~100 km horizon, a fast renderer with aerial perspective |
 | [santa-fe-reference.md](santa-fe-reference.md) | in progress; S0–S28 built, S29 in progress | The Santa Fe mountains as a quality reference (`56-santa-fe`): a progressive path-traced renderer, volumetric clouds and haze, the far field as terrain with trees, brush-grown trees, every feature a switch -- to find what an optimised version needs |
 | [island-demo.md](island-demo.md) | delivered (wind deferred) | A generated island to break, gather and build with: tools, rubble into a hotbar, blocks placed back, a compass, saved worlds |
 | [simd-generation.md](simd-generation.md) | built (M1–M3) | The ultra-res demo's density eight points at a time (AVX2), bit for bit the scalar result |

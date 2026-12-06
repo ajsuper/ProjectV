@@ -4,7 +4,8 @@ Status: **approved**, 2026-10-09. **M0-M6 done** (2026-10-13); joints (2026-10-1
 (2026-10-14), fracture, the debris budget and support (2026-10-14/15) built, and fracture policy moved out
 of the engine (2026-10-15, "Mechanism in the engine, policy in systems"). M7 (contours) waits on the
 contour work. "One rule set for voxel bodies" below is done (2026-10-15), and Roadmap R1-R8
-(2026-10-16). **Next: R11 (joints), scope agreed 2026-11-06, its plan first**; then R9, R10, R12-R14 in "Roadmap", revised 2026-10-15 from a review of which games the
+(2026-10-16). **Next: R11 (joints), scope agreed 2026-11-06; finishing it is proposed in
+[physics-joints.md](physics-joints.md) (2026-12-06)**; then R9, R10, R12-R14 in "Roadmap", revised 2026-10-15 from a review of which games the
 system serves and where it gets in their way.
 
 ## Decisions made
@@ -899,6 +900,8 @@ it leaves to data or systems (policy); every default leaves behaviour as it is.
     one joint driving several are others.
   - **A mass-ratio warning:** joined bodies whose masses differ too much to simulate stably are reported.
   - **Ropes: left out** of this step.
+  *Planned 2026-12-06 (proposal): [physics-joints.md](physics-joints.md), J1-J6, with teardown-physics C1 and C2
+  folded in.*
 - **R12. Scale.** Start-asleep for authored stacks; a profile of a settling pyramid. (8.)
 - **R13. A debug view** of shapes, contacts, joints and sleep. (9.)
 - **R14. Settled debris merged back into static geometry**, as a system a game installs (policy:
