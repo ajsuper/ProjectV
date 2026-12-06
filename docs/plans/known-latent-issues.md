@@ -459,6 +459,9 @@ frames after the gather (step 20); the pull is timed in seconds, so a slow frame
 the driver) leaves a piece still in flight. Fix: wait on the pull's own time, or until `pulling` empties with a
 frame limit.
 
+**Resolved.** Step 21 waits until `pulling` empties, up to 600 frames past the 30, and reports how many frames it
+took (needs an `ISLAND_SELFTEST=1` run to confirm).
+
 ## 32. A voxel pool bank growing near the budget can pass the GPU's memory
 
 Found 2026-12-04: `./ultra_res_demo --renderer film` with a 5.5 GB voxel budget on an 8 GB card froze the

@@ -218,6 +218,7 @@ namespace {
     struct SelfTest {
         bool  on = false;
         int   step = 0, wait = 0, tries = 0;
+        int   waited = 0;        // frames a step has waited for something to finish
         int   shardsBefore = 0, breaksBefore = 0;
         vec3  struck{0.0f};      // where the pickaxe hit the ground
         std::string material;    // what the blocks are built of
@@ -869,8 +870,12 @@ namespace {
                 break;
             }
             case 21: {
+                // The pull is timed in seconds (gather::PULL_SECONDS), so a slow frame or two can leave a piece
+                // in flight after a fixed count of frames: wait for it to end, up to ten seconds at 60 Hz.
                 const gather::Gather& g = world.ctx().get<gather::Gather>();
-                check(st, g.pulling.empty(), "and the pieces pulled in are gone");
+                if (!g.pulling.empty() && st.waited < 600) { st.waited++; break; }
+                check(st, g.pulling.empty(), "and the pieces pulled in are gone (" + std::to_string(30 + st.waited) + " frames)");
+                st.waited = 0;
                 st.step = 22;
                 break;
             }
