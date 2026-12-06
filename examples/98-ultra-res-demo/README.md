@@ -39,6 +39,17 @@ ULTRA_STRAY=all ./ultra_res_demo --bench-gen --boulders  # solid voxels well out
 block is in and uploaded, then exits (the panels hidden). `ULTRA_MAX_FRAME_MS` (3000) closes it on a
 frame longer than that.
 
+`ULTRA_RECORD=fps` with `ULTRA_CAPTURE=prefix` records instead: a fixed window (`ULTRA_RECORD_SIZE=WxH`,
+2560x1440), every frame 1/fps s of film's time, and once every block is in and `ULTRA_RECORD_SETTLE` s (2) more
+have passed, `ULTRA_RECORD_SECONDS` s (5) of frames saved as `prefix_00000.tga`, ..., then it exits.
+`ULTRA_GLIDE=m/s` moves the camera forward along its look while it records:
+
+```bash
+mkdir -p rec
+ULTRA_RECORD=30 ULTRA_GLIDE=0.06 ULTRA_LOOK=1.9,0.75,2.1,0,0.2,0 ULTRA_CAPTURE=rec/f ./ultra_res_demo --renderer film
+ffmpeg -framerate 30 -i rec/f_%05d.tga -c:v libx264 -crf 18 -pix_fmt yuv420p glide.mp4
+```
+
 With film the indirect light comes from a grid of probes over the island, 20 cm apart
 ([probe-lighting](../../docs/plans/probe-lighting.md)). `ULTRA_PROBES=0` turns it off; `ULTRA_PROBE_SPACING`,
 `ULTRA_PROBE_RAYS` and `ULTRA_PROBE_REACH` change it; `ULTRA_PASS_MS=1` logs the GPU time of each pass.

@@ -31,6 +31,7 @@ cd build/examples/mountains && ./mountains
 | `MOUNTAINS_CAMERA` | `plaza` (default), `atalaya`, `baldy`, `aerial`, or `x,z,above,yaw,pitch` (m and radians; yaw 0 is east) |
 | `MOUNTAINS_SEASON` | `october` (default: gold aspens, rust oak) or `november` (bare, more snow) |
 | `MOUNTAINS_SUN` | `azimuth,elevation`, degrees, azimuth clockwise from north (default `250,22`, late afternoon) |
+| `SANTA_FE_SKY` | The sky as the panel left it: clouds, rain, haze, fog and exposure, 17 numbers. The panel's "print camera" prints it beside `MOUNTAINS_CAMERA`, `MOUNTAINS_SUN` and `SANTA_FE_MOON`, so a hand-set view can be captured again |
 | `MOUNTAINS_SEED` | The world |
 | `MOUNTAINS_RINGS`, `MOUNTAINS_VOXEL_RINGS`, `MOUNTAINS_N` | How many rings (11), how many of them are voxels (5; the rest are heightfields), and how many voxels from a ring's centre to its edge (512) |
 | `MOUNTAINS_CAPTURE` | Save a screenshot once everything has generated, print the frame time and GPU time by pass, exit |

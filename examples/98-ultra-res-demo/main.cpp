@@ -22,6 +22,11 @@
 //
 // ULTRA_LOOK="x,y,z,tx,ty,tz" puts the camera there; ULTRA_CAPTURE=path saves a frame once every
 // block is in and uploaded (path.tga), then exits.
+//
+// ULTRA_RECORD=fps (with ULTRA_CAPTURE=prefix): a fixed window (ULTRA_RECORD_SIZE=WxH, 2560x1440), every frame
+// 1/fps s of film's time; once every block is in and uploaded and ULTRA_RECORD_SETTLE s (2) more have passed,
+// ULTRA_RECORD_SECONDS s (5) of frames saved as prefix_00000.tga, ..., then it exits. ULTRA_GLIDE=m/s moves the
+// camera forward along its look while it records, the look held.
 
 #include <algorithm>
 #include <atomic>
@@ -265,6 +270,24 @@ namespace {
         vec3 forward() const { return {std::cos(pitch) * std::cos(yaw), std::sin(pitch), std::cos(pitch) * std::sin(yaw)}; }
     };
 
+    // ULTRA_RECORD: a recording's settings and where it is (see the header).
+    struct Record {
+        float fps = 0.0f, settle = 2.0f, seconds = 5.0f, glide = 0.0f;
+        bool active = false;   // past the settle: saving frames, the camera gliding
+        int settledFrames = 0, saved = 0;
+    };
+    Record& record() {
+        static Record r = [] {
+            Record r;
+            if (const char* v = std::getenv("ULTRA_RECORD")) r.fps = std::clamp(float(std::atof(v)), 10.0f, 120.0f);
+            if (const char* v = std::getenv("ULTRA_RECORD_SETTLE")) r.settle = std::max(0.0f, float(std::atof(v)));
+            if (const char* v = std::getenv("ULTRA_RECORD_SECONDS")) r.seconds = std::max(0.1f, float(std::atof(v)));
+            if (const char* v = std::getenv("ULTRA_GLIDE")) r.glide = float(std::atof(v));
+            return r;
+        }();
+        return r;
+    }
+
     struct Demo {
         Options options;
         Setup setup;
@@ -307,7 +330,14 @@ namespace {
     void startup(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
         auto& renderInstance = app.world.ctx().emplace<projv::graphics::RenderInstance>();
-        renderInstance.initialize(1600, 900, "ProjectV Ultra-Res");
+        if (record().fps > 0.0f) {   // a recording: one fixed size (a tiling window manager would fit it to its layout)
+            int w = 2560, h = 1440;
+            if (const char* v = std::getenv("ULTRA_RECORD_SIZE")) std::sscanf(v, "%dx%d", &w, &h);
+            renderInstance.resizable = false;
+            renderInstance.initialize(w, h, "ProjectV Ultra-Res");
+        } else {
+            renderInstance.initialize(1600, 900, "ProjectV Ultra-Res");
+        }
         projv::graphics::installPlatform(app, renderInstance);
         projv::ui::UiOptions ui;
         ui.devShown = std::getenv("ULTRA_CAPTURE") == nullptr;   // the stats (not in a capture)
@@ -464,6 +494,8 @@ namespace {
             demo.camera.pitch = -0.1f;
             return;
         }
+        if (const Record& r = record(); r.saved > 0 && r.glide != 0.0f)   // ULTRA_GLIDE: forward along the look from frame 1
+            demo.camera.position += demo.camera.forward() * (r.glide / r.fps);
         if (demo.fixedLook) return;
         auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
         Camera& camera = demo.camera;
@@ -540,7 +572,7 @@ namespace {
             f.first = fresh;
             f.count = demo.frame;
             f.window = renderInstance.getWindowResolution();
-            f.seconds = seconds;
+            f.seconds = record().fps > 0.0f ? 1.0f / record().fps : seconds;   // a recording: film's time by the frame
             film::upload(renderer, f, demo.filmScene, demo.filmSettings, &app.world);
             demo.stepMs[2] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
         } else {
@@ -618,7 +650,19 @@ namespace {
         }
 
         // ULTRA_CAPTURE: once nothing is loading or waiting to upload, a second more, then the frame.
-        if (const char* capture = std::getenv("ULTRA_CAPTURE")) {
+        if (const char* capture = std::getenv("ULTRA_CAPTURE"); capture && record().fps > 0.0f) {
+            Record& r = record();
+            const utils::LoaderStats s = demo.loader->stats();
+            const bool settled = s.pendingReads == 0 && gpu.pendingBlobs == 0 && demo.frame > 30;
+            if (!r.active) {
+                r.settledFrames = settled ? r.settledFrames + 1 : 0;
+                if (float(r.settledFrames) >= r.settle * r.fps) r.active = true;   // saving from the next frame
+            } else if (float(r.saved) < r.seconds * r.fps) {
+                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, fmt::format("{}_{:05d}", capture, r.saved++).c_str());
+            } else if (++r.saved > int(r.seconds * r.fps) + 4) {   // a few frames for the last screenshots
+                app.closeRequested = true;
+            }
+        } else if (const char* capture = std::getenv("ULTRA_CAPTURE")) {
             const utils::LoaderStats s = demo.loader->stats();
             const bool settled = s.pendingReads == 0 && gpu.pendingBlobs == 0 && demo.frame > 30;
             demo.settledFrames = settled ? demo.settledFrames + 1 : 0;

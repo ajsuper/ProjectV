@@ -54,10 +54,15 @@
 //                                      reports the overlaps and exits); its world collides as its tile tables
 //                                      (MAYHEM_COLLISION=boxes: as boxes); pieces of up to 64 voxels are cheap
 //                                      debris (MAYHEM_DEBRIS=<voxels>, 0: bodies)
-//   MAYHEM_LOOK=x,y,z,tx,ty,tz          a still from there, at 4 s, then exits (MAYHEM_FIRE, MAYHEM_AO,
-//                                      MAYHEM_GI, MAYHEM_DEBUG set it up); MAYHEM_GPU=1 prints each pass's GPU time
+//   MAYHEM_LOOK=x,y,z,tx,ty,tz          a still from there, at 4 s, then exits (MAYHEM_FIRE, MAYHEM_FIRE_TOOL,
+//                                      MAYHEM_AO, MAYHEM_GI, MAYHEM_DEBUG set it up); MAYHEM_GPU=1 prints each pass's GPU time
+//   MAYHEM_RECORD=fps                   with MAYHEM_LOOK: every frame 1/fps s of the game, 1920x1080, saved as
+//                                      <MAYHEM_CAPTURE>_00000.tga.. from MAYHEM_RECORD_FROM to MAYHEM_RECORD_TO s
+//                                      (MAYHEM_LOOK: no camera shake; MAYHEM_FIRE takes ';'-separated aims, all at
+//                                      once or MAYHEM_FIRE_EVERY s apart; MAYHEM_FIREBALL_SCALE: the fireball's size, times this, 0 hides it)
 
 #include <algorithm>
+#include <cstring>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -301,7 +306,9 @@ void addShake(World& world, vec3 at, float amount) {
     float distance = glm::length(at - world.ctx().get<Camera>().position);
     float reach = std::clamp((SHAKE_FAR - distance) / (SHAKE_FAR - SHAKE_NEAR), 0.0f, 1.0f);
     Shake& shake = world.ctx().get<Shake>();
-    shake.trauma = std::min(1.0f, shake.trauma + amount * reach);
+    // MAYHEM_LOOK (a still or a recording): a steady camera.
+    static const bool steady = std::getenv("MAYHEM_LOOK") != nullptr;
+    if (!steady) shake.trauma = std::min(1.0f, shake.trauma + amount * reach);
 }
 
 // A rope, drawn only: links strung between a point on `a` and a point on `b` (or a world point), for
@@ -1823,7 +1830,9 @@ void presentDecorations(projv::Application& app) {
         f.age += app.time().delta;
         if (!world.valid(f.e)) continue;
         if (f.age > 0.5f) { world.destroy(f.e); continue; }
-        world.patch<projv::Transform>(f.e, [&](projv::Transform& t) { t.scale = 0.6f + f.age * 9.0f; });
+        // MAYHEM_FIREBALL_SCALE: the fireball's size, times this (1; 0 hides it).
+        static const float fireballScale = std::getenv("MAYHEM_FIREBALL_SCALE") ? float(std::atof(std::getenv("MAYHEM_FIREBALL_SCALE"))) : 1.0f;
+        world.patch<projv::Transform>(f.e, [&](projv::Transform& t) { t.scale = std::max(1e-3f, (0.6f + f.age * 9.0f) * fireballScale); });
     }
     std::erase_if(m.flashes, [&](const auto& f) { return f.age > 0.5f || !world.valid(f.e); });
 }
@@ -2295,25 +2304,59 @@ void lookTest(projv::Application& app) {
     camera.pitch = std::asin(d.y);
     static bool shot = false, fired = false;
     float t = world.ctx().get<Mayhem>().clock;
-    // MAYHEM_FIRE="x,y,z,tx,ty,tz": a cannonball from x,y,z at tx,ty,tz at 1 s, to have rubble to look at.
-    vec3 gun, target;
-    if (const char* fire = std::getenv("MAYHEM_FIRE"); !fired && t > 1.0f && fire &&
-        std::sscanf(fire, "%f,%f,%f,%f,%f,%f", &gun.x, &gun.y, &gun.z, &target.x, &target.y, &target.z) == 6) {
-        fired = true;
-        Camera aimer = camera;
-        aimer.position = gun;
-        vec3 g = glm::normalize(target - gun);
-        aimer.yaw = std::atan2(g.z, g.x);
-        aimer.pitch = std::asin(g.y);
+    // MAYHEM_FIRE="x,y,z,tx,ty,tz": a cannonball from x,y,z at tx,ty,tz at 1 s, to have rubble to look at
+    // (MAYHEM_FIRE_TOOL=blast: the blast tool instead, going off where that aim meets something). Several aims,
+    // ';'-separated, go at once, or MAYHEM_FIRE_EVERY seconds apart (a fracture takes one strike per body a step,
+    // so blasts across one wall need a step or more between them).
+    static const float fireEvery = std::getenv("MAYHEM_FIRE_EVERY") ? float(std::atof(std::getenv("MAYHEM_FIRE_EVERY"))) : 0.0f;
+    static int nextAim = 0;
+    if (const char* fire = std::getenv("MAYHEM_FIRE"); !fired && fire && t > 1.0f + fireEvery * float(nextAim)) {
         auto& m = world.ctx().get<Mayhem>();
-        m.tool = Tool::Cannon;
-        use(world, m, aimer);
+        const char* tool = std::getenv("MAYHEM_FIRE_TOOL");
+        m.tool = tool && std::string(tool) == "blast" ? Tool::Blast : Tool::Cannon;
+        // MAYHEM_FIRE_ENERGY=joules: each blast's energy (the tool's is 150 kJ, which only chips the composite wall).
+        const char* energy = std::getenv("MAYHEM_FIRE_ENERGY");
+        int index = 0;
+        fired = true;
+        for (const char* p = fire; p && *p; index++) {
+            vec3 gun, target;
+            const bool now = fireEvery <= 0.0f || index == nextAim;
+            if (index > nextAim && fireEvery > 0.0f) fired = false;   // more to come
+            if (now && std::sscanf(p, "%f,%f,%f,%f,%f,%f", &gun.x, &gun.y, &gun.z, &target.x, &target.y, &target.z) == 6) {
+                Camera aimer = camera;
+                aimer.position = gun;
+                vec3 g = glm::normalize(target - gun);
+                aimer.yaw = std::atan2(g.z, g.x);
+                aimer.pitch = std::asin(g.y);
+                if (m.tool == Tool::Blast && energy) {
+                    if (auto hit = aim(world, aimer)) explode(world, m, hit->position - aimer.forward() * 0.3f, float(std::atof(energy)), 4.5f);
+                } else {
+                    use(world, m, aimer);
+                }
+            }
+            p = std::strchr(p, ';');
+            if (p) p++;
+        }
+        nextAim++;
     }
     // MAYHEM_LOOK_AT=seconds: when the still is taken (default 4 s; earlier catches the rubble in flight).
     static const float shotAt = std::getenv("MAYHEM_LOOK_AT") ? float(std::atof(std::getenv("MAYHEM_LOOK_AT"))) : 4.0f;
+    // MAYHEM_RECORD=fps (startup makes each frame 1/fps s of the game): every frame from MAYHEM_RECORD_FROM (0.9 s)
+    // to MAYHEM_RECORD_TO (3 s) saved as <MAYHEM_CAPTURE>_00000.tga, _00001, ..., then it exits.
+    static const bool recording = std::getenv("MAYHEM_RECORD") != nullptr;
+    static const float recordFrom = std::getenv("MAYHEM_RECORD_FROM") ? float(std::atof(std::getenv("MAYHEM_RECORD_FROM"))) : 0.9f;
+    static const float recordTo = std::getenv("MAYHEM_RECORD_TO") ? float(std::atof(std::getenv("MAYHEM_RECORD_TO"))) : 3.0f;
+    const char* prefix = std::getenv("MAYHEM_CAPTURE");
+    if (recording) {
+        static int recorded = 0;
+        if (prefix && t >= recordFrom && t <= recordTo)
+            bgfx::requestScreenShot(BGFX_INVALID_HANDLE, fmt::format("{}_{:05d}", prefix, recorded++).c_str());
+        if (t > recordTo + 0.1f) app.closeRequested = true;
+        return;
+    }
     if (!shot && t > shotAt) {
         shot = true;
-        if (const char* prefix = std::getenv("MAYHEM_CAPTURE")) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, prefix);
+        if (prefix) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, prefix);
     }
     if (t > 4.6f) app.closeRequested = true;
 }
@@ -2675,7 +2718,15 @@ void startup(projv::Application& app) {
                             std::getenv("MAYHEM_LOOK") != nullptr;
 
     auto& renderInstance = world.ctx().emplace<projv::graphics::RenderInstance>();
-    renderInstance.initialize(1600, 900, "Voxel Mayhem");
+    // MAYHEM_RECORD=fps (with MAYHEM_LOOK): a fixed 1920x1080 window (a tiling window manager would otherwise
+    // fit it to its layout), and every frame exactly 1/fps s of the game, however long it takes to draw.
+    if (const char* record = std::getenv("MAYHEM_RECORD")) {
+        renderInstance.resizable = false;
+        app.time().maxDelta = 0.002f;
+        app.time().scale = 1.0f / (std::clamp(float(std::atof(record)), 10.0f, 120.0f) * app.time().maxDelta);
+    }
+    if (std::getenv("MAYHEM_RECORD")) renderInstance.initialize(1920, 1080, "Voxel Mayhem");
+    else renderInstance.initialize(1600, 900, "Voxel Mayhem");
     projv::graphics::installPlatform(app, renderInstance);
     projv::ui::installUi(app, renderInstance);   // the dev layer: F1
     projv::graphics::setCursorCaptured(app, renderInstance, !unattended);
