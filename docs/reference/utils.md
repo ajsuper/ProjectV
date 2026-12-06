@@ -106,7 +106,7 @@ components, never interpreted by the engine.
 | `TileTable` | `resolution`, `texels`, `leafStart`, `materials`, counts |
 | `TileLayout`, `tileTableLayout(table)` | Where the arrays are, from the header texel; `regionIndex`, `blockIndex` |
 | `buildTileTable(tree64, materials, res)` | From a tree (old files, the brick-map path) |
-| `TileTableBuilder(res)`, `add(block, cells)`, `addSolid(block, slot)`, `finish()`; `TileBlockCells` | A table a 16³ block at a time, from cells of slot + 1 (0 empty): what a generator builds without a whole grid in memory |
+| `TileTableBuilder(res)`, `add(block, cells)`, `addSolid(block, slot)`, `absorb(other)`, `finish()`; `TileBlockCells` | A table a 16³ block at a time, from cells of slot + 1 (0 empty): what a generator builds without a whole grid in memory. `absorb` merges a builder filled on another thread (its blocks win) |
 | `tileTableVoxel(table, v, &slot)` | One voxel, looked up as the shader does |
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
 | `downsampleTileTable(table, steps)` | Storage LOD, 4× per axis a step |
@@ -160,14 +160,14 @@ Plan: [world-loading](../plans/world-loading.md). The entity side: [`runtime/loa
 
 | Name | What |
 |---|---|
-| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse`, `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock`; `voxelBytesAt(id, lod)` (resident, or from the block table, else what that level of the block or its level's blocks have measured) |
-| `SceneLoader` | Drives it: `open` (or `openGenerated`), `setRule`, `setViewers`, `update(scene)`, `settle`, `stats`; `lod(id)` the level given, `ruleLod(id)` the rule's |
+| `SceneBlocks` | The blocks of a scene opened lazily (`open`, `load`, `unload`, `edited`, `bounds`, `adopt`, `setKeptLimit`); coarse copies: `loadAt(id, lod)`, `installCoarse` (`staged`: made but not drawn until `promoteStaged`; `stagedChunk`, `dropStaged`), `unloadCoarse`, `loadedLod`, `needsCoarseRead`, `readCoarseBlock`; `voxelBytesAt(id, lod)` (resident, or from the block table, else what that level of the block or its level's blocks have measured) |
+| `SceneLoader` | Drives it: `open` (or `openGenerated`), `setRule`, `setViewers`, `update(scene)`, `settle`, `stats`; `lod(id)` the level given, `ruleLod(id)` the rule's. Loads blocks with nothing drawn first, then nearest first; coarse reads before full-detail ones, which hold at most half the workers, so a moving viewer leaves no holes |
 | `LoaderConfig::detailBudgetBytes`, `budgetHigh`, `budgetLow`; `SceneLoader::setDetailBudget` | The detail budget: past 90% of it the farthest Kept blocks go a level coarser at a time to under 80%, and come back nearest first when there is room. Active blocks never coarsen. `LoaderStats::plannedBytes`, `budgetCoarsened` |
 | `LoadPolicy`, `loadEverything()`, `loadNear(active, kept, margin)`, `loadInside(box, presence)` | Ready-made rules; or write a `LoadRule` |
 | `loadByDistance(bands, margin)`, `DetailBand{radius, lod, presence}` | Detail by distance: full near, 4x coarser per axis per level farther out, a margin on each band edge |
 | `Presence`, `LoadDecision{presence, lod}` | `Absent`, `Kept`, `Active`; a rule returns a `LoadDecision` (implicit from a `Presence`). `lod > 0` is drawn only: no body, edits dropped, not saved; Active is always lod 0 |
 | `GeneratedGrid`, `BlockGenerator`; `SceneLoader::openGenerated`, `SceneBlocks::openGenerated` | A world made, not read: one grid whose listed cells are blocks made by `generate(source, lod)` at the level asked, on the loader's workers. Made blocks are not downsampled from full detail; an edited one is |
-| `Viewer`, `LoadCandidate`, `LoadHint`, `LoaderConfig`, `LoaderStats`, `WorldBox` | Rule inputs and settings; `LoaderConfig::workerThreads` (1) reads or makes blocks on that many threads |
+| `Viewer`, `LoadCandidate`, `LoadHint`, `LoaderConfig`, `LoaderStats`, `WorldBox` | Rule inputs and settings; `LoaderConfig::workerThreads` (1) reads or makes blocks on that many threads; `maxDetailReads` (0: half of them) caps the full-detail reads at once; `holdUntilUploaded` (off) keeps what a block draws until its new level's voxels are on the GPU, for a program that flushes the scene every frame |
 | `residentVoxelBytes(scene)` | What is in memory |
 
 A block out reads `CELL_NOT_LOADED` (empty to everything that draws or collides); edits to it are

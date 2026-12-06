@@ -87,6 +87,12 @@ one, and the reads and downsampling land exactly where the world is biggest. Sto
 4^lod and `scale` multiplied by 4^lod, which is the path `replaceChunkGeometry` already supports. A
 change of level swaps the blob in place: the old level stays drawn until the new one is installed, so
 nothing pops out. `renderLOD` stays, for programs that hold full detail and only want to save VRAM.
+*Amended 2026-12-04:* "installed" was the scene, not the GPU. A large blob reaches the GPU frames later (prepared
+on a thread, the upload rate), so the old level went and left a gap until it did. `LoaderConfig::holdUntilUploaded`
+keeps the old level until the new one's blob is uploaded (no longer dirty): a new coarse copy is staged, made but
+not listed, and listed then; new full detail loads beside its coarse copy, which the renderer draws instead until
+the full detail is up. Off by default: a program that never uploads would hold forever. The ultra-res demo's
+window turns it on.
 
 **D5. Physics and edits need level 0.** A block loaded at `lod > 0` is for drawing only:
 - **Physics:** it has no body. Support treats it as an unloaded block (W4: a voxel touching it is anchored).

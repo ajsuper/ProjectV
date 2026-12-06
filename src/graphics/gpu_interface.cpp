@@ -15,6 +15,7 @@
 #include <atomic>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace projv::graphics {
@@ -373,6 +374,16 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         //
         // Then, with `sealable` given, buried colour goes (D15, utils::sealBuriedBricks): a solid brick of
         // mixed slots no ray can reach is uploaded as one slot. Only the GPU's copy; the blob is untouched.
+        const utils::TileTable& effectiveTiles(const utils::TileTable& base, uint32_t renderLOD, utils::TileTable& scratch,
+                                               const std::bitset<256>* sealable, utils::TileTable& sealScratch) {
+            const utils::TileTable* tiles = &base;
+            if (renderLOD != 0) {
+                scratch = utils::downsampleTileTable(*tiles, renderLOD);
+                tiles = &scratch;
+            }
+            if (sealable && sealable->any() && utils::sealBuriedBricks(*tiles, *sealable, sealScratch)) return sealScratch;
+            return *tiles;
+        }
         const utils::TileTable& effectiveBlobTiles(const GeometryBlob& blob, utils::TileTable& scratch,
                                                    const std::bitset<256>* sealable, utils::TileTable& sealScratch) {
             const utils::TileTable* tiles = &utils::blobTiles(blob);
@@ -920,16 +931,41 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // Compute the loose-handle list the shader iterates. Compose scenes carry it explicitly (may
         // be empty when every chunk is gridded); a legacy scene with neither loose list nor grids
         // treats all live chunks as loose.
-        std::vector<uint32_t> computeLooseList(const projv::Scene& scene) {
+        // Whether a chunk's voxels, as they are now, are on the GPU: its blob uploaded and not waiting for an
+        // upload. A chunk with no blob counts as on it (nothing to wait for).
+        bool voxelsOnGPU(const projv::Scene& scene, const GPUData& gpuData, uint32_t h) {
+            if (h >= scene.chunks.size()) return false;
+            const int32_t pool = scene.chunks[h].geometryPoolIndex;
+            if (pool < 0 || size_t(pool) >= scene.geometryPool.size()) return true;
+            return !scene.geometryPool[size_t(pool)].dirty && size_t(pool) < gpuData.blobRanges.size() &&
+                   gpuData.blobRanges[size_t(pool)].uploaded;
+        }
+
+        std::vector<uint32_t> computeLooseList(const projv::Scene& scene, const GPUData& gpuData) {
             std::vector<uint32_t> loose;
             if (scene.grids.empty() && scene.looseChunks.empty() && scene.coarseChunks.empty()) {
                 for (uint32_t h = 0; h < scene.chunks.size(); h++)
                     if (scene.chunks[h].alive) loose.push_back(h);
-            } else {
-                loose.assign(scene.looseChunks.begin(), scene.looseChunks.end());
+                return loose;
             }
-            // Coarse blocks of single-block components draw as loose chunks (Chunk::loadLod).
-            loose.insert(loose.end(), scene.coarseChunks.begin(), scene.coarseChunks.end());
+            // Coarse blocks of single-block components draw as loose chunks (Chunk::loadLod). A component with
+            // both -- its loader holding the coarse block while full detail uploads (holdUntilUploaded) -- draws
+            // one: the full detail once its voxels are on the GPU, the coarse block until then.
+            std::unordered_map<uint32_t, uint32_t> coarseOf;   // component -> its coarse chunk
+            for (ChunkHandle h : scene.coarseChunks)
+                if (h < scene.chunks.size()) coarseOf[scene.chunks[h].componentHandle] = h;
+            std::unordered_set<uint32_t> coarseHidden;
+            for (ChunkHandle h : scene.looseChunks) {
+                auto it = h < scene.chunks.size() ? coarseOf.find(scene.chunks[h].componentHandle) : coarseOf.end();
+                if (it == coarseOf.end()) {
+                    loose.push_back(h);
+                } else if (voxelsOnGPU(scene, gpuData, h)) {
+                    loose.push_back(h);
+                    coarseHidden.insert(it->second);
+                }
+            }
+            for (ChunkHandle h : scene.coarseChunks)
+                if (!coarseHidden.count(h)) loose.push_back(h);
             return loose;
         }
 
@@ -943,7 +979,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         void syncSceneTables(projv::Scene& scene, GPUData& gpuData) {
             auto t0 = std::chrono::high_resolution_clock::now();
-            std::vector<uint32_t> looseList = computeLooseList(scene);
+            std::vector<uint32_t> looseList = computeLooseList(scene, gpuData);
 
             // The loose-chunk BVH (utils/loose_bvh.h), rebuilt from the current headers on every
             // flush -- moved bodies included. The list is rewritten in leaf order, so each leaf is a
@@ -1027,8 +1063,12 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 // shader would read a tree from the start of its empty range, which is someone else's.
                 // A cell with no chunk of its own draws its coarse block, if it has one (Chunk::loadLod).
                 const bool coarse = g.coarseCells.size() == g.cellToChunk.size();
+                // A cell with both -- its loader holding the coarse block while full detail uploads
+                // (LoaderConfig::holdUntilUploaded) -- draws the coarse block until the full detail's voxels
+                // are on the GPU, so a block gaining detail never leaves a gap.
                 for (size_t i = 0; i < g.cellToChunk.size(); i++) {
                     int32_t c = g.rendered ? g.cellToChunk[i] : -1;
+                    if (c >= 0 && coarse && g.coarseCells[i] >= 0 && !voxelsOnGPU(scene, gpuData, uint32_t(c))) c = g.coarseCells[i];
                     if (c < 0 && coarse && g.rendered) c = g.coarseCells[i];
                     if (c >= 0 && !utils::chunkHasGeometry(scene, ChunkHandle(c))) c = -1;
                     cellMapData[base + i] = c < 0 ? 0xFFFFFFFFu : static_cast<uint32_t>(c);
@@ -1301,6 +1341,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // level, a sealed copy), so blobs can be prepared on several threads at once.
         struct PreparedBlob {
             const utils::TileTable* stored = nullptr;   // the blob's own, when used as it is
+            std::shared_ptr<const utils::TileTable> keep;   // what `stored` points into, when prepared off the main thread
             utils::TileTable owned;
             std::vector<uint32_t> materials, env, envMotion;
             uint32_t envLeafStart = 0, matBytes = 0, envMotBytes = 0;
@@ -1314,6 +1355,28 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         // Touches only `blob` (blobTiles may derive and cache its table), so different blobs can be
         // prepared on different threads.
+        // The same from a snapshot of a blob (shareBlobTiles, its envelope copied): what a thread of its own
+        // prepares while the blob goes on changing.
+        PreparedBlob prepareSnapshot(std::shared_ptr<const utils::TileTable> base, uint32_t renderLOD, const std::bitset<256>* sealable,
+                                     const std::vector<uint32_t>& envelope, const std::vector<uint8_t>& envelopeMotion) {
+            PreparedBlob p;
+            utils::TileTable lod, seal;
+            const utils::TileTable& tiles = effectiveTiles(*base, renderLOD, lod, sealable, seal);
+            if (&tiles == &seal) p.owned = std::move(seal);
+            else if (&tiles == &lod) p.owned = std::move(lod);
+            else {
+                p.stored = &tiles;
+                p.keep = std::move(base);
+            }
+            p.materials = packMaterialTexels(p.table().materials);
+            p.matBytes = uint32_t(p.table().materials.size());
+            std::vector<uint8_t> envMaterials;
+            p.env = packTiles(envelope, envelopeMotion, p.envLeafStart, envMaterials);
+            p.envMotion = packMaterialTexels(envMaterials);
+            p.envMotBytes = uint32_t(envMaterials.size());
+            return p;
+        }
+
         PreparedBlob prepareBlob(const GeometryBlob& blob, const std::bitset<256>* sealable) {
             PreparedBlob p;
             utils::TileTable lod, seal;
@@ -1353,6 +1416,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             for (std::thread& w : workers) w.join();
             return out;
         }
+
+        // A blob's stored table this large or more (bytes) is prepared off the main thread: sealing and packing a
+        // full-detail 1024^3 block took 300 ms and more, on the thread that draws.
+        constexpr uint64_t ASYNC_PREP_BYTES = 2ull << 20;
+        constexpr size_t   ASYNC_PREP_THREADS = 4;   // at most this many at once
 
         // The bank each of a blob's four ranges lives in: geometry, materials, envelope, envelope motion.
         constexpr uint32_t kRangeBank[4] = {GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS, GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS};
@@ -1560,6 +1628,26 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // P6: per-blob over-allocation. Allocations use paddedAlloc() so in-place edits that grow the
     // blob slightly fit without reallocation. The reallocation check compares against the *allocated*
     // size, not the used size. When freeing, the padded allocated length is returned, not the used.
+    // Large blobs being prepared off the main thread (ASYNC_PREP_BYTES). A job prepares a snapshot of its blob --
+    // the table shared (shareBlobTiles), the envelope and the sealable set copied -- on a detached thread, which
+    // touches nothing but its own Job; the flush uploads the result once it is done, if the blob is still what
+    // was snapshotted (its contentStamp, renderLOD and sealable set), and starts it again if not.
+    struct BlobPrepQueue {
+        struct Job {
+            uint64_t contentStamp = 0;
+            uint32_t renderLOD = 0;
+            std::bitset<256> sealable;
+            std::atomic<bool> done{false};
+            PreparedBlob out;
+        };
+        std::unordered_map<uint32_t, std::shared_ptr<Job>> jobs;   // by pool index
+        size_t running() const {
+            size_t n = 0;
+            for (const auto& [b, job] : jobs) n += !job->done.load(std::memory_order_acquire);
+            return n;
+        }
+    };
+
     static std::optional<std::unordered_set<uint32_t>> uploadDirtyBlobs(projv::Scene& scene, GPUData& gpuData) {
         auto t0 = std::chrono::high_resolution_clock::now();
         std::unordered_set<uint32_t> uploadedPools;
@@ -1594,14 +1682,88 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             if (blob.dirty) dirty.push_back(uint32_t(b));
         }
 
-        // With an upload rate set, this flush takes the nearest blobs that fit in it (always at least
-        // one), by the size of their stored tables; the rest wait for the next flush (D12).
-        const uint64_t rate = gpuData.memory.uploadBytesPerFrame;
-        if (rate && !dirty.empty()) {
-            if (gpuData.streamFocusSet) {
-                const std::vector<float> dist = blobDistances(scene, gpuData);
-                std::stable_sort(dirty.begin(), dirty.end(), [&](uint32_t x, uint32_t y) { return dist[x] < dist[y]; });
+        // Large blobs go to the prep queue: started here (nearest first, a few at once), uploaded from here when
+        // done. Only the small ones are prepared below, on this thread.
+        if (!gpuData.blobPrep) gpuData.blobPrep = std::make_shared<BlobPrepQueue>();
+        BlobPrepQueue& queue = *gpuData.blobPrep;
+        std::vector<std::bitset<256>> sealable;
+        if (!dirty.empty()) sealable = blobSealable(scene, gpuData);
+        if (gpuData.streamFocusSet && dirty.size() > 1) {
+            const std::vector<float> dist = blobDistances(scene, gpuData);
+            std::stable_sort(dirty.begin(), dirty.end(), [&](uint32_t x, uint32_t y) { return dist[x] < dist[y]; });
+        }
+        for (auto it = queue.jobs.begin(); it != queue.jobs.end();) {   // blobs no longer waiting: their jobs go
+            const uint32_t b = it->first;
+            const bool waiting = b < scene.geometryPool.size() && scene.geometryPool[b].refCount > 0 && scene.geometryPool[b].dirty;
+            it = waiting ? std::next(it) : queue.jobs.erase(it);
+        }
+        std::vector<uint32_t> readyBlobs;
+        std::vector<PreparedBlob> readyPrepared;
+        {
+            std::vector<uint32_t> small;
+            for (uint32_t b : dirty) {
+                const GeometryBlob& blob = scene.geometryPool[b];
+                const std::bitset<256> seal = b < sealable.size() ? sealable[b] : std::bitset<256>();
+                const utils::TileTable& t = utils::blobTiles(blob);
+                if (uint64_t(t.texels.size()) * 4 + t.materials.size() < ASYNC_PREP_BYTES) {
+                    small.push_back(b);
+                    continue;
+                }
+                auto found = queue.jobs.find(b);
+                const bool current = found != queue.jobs.end() && found->second->contentStamp == blob.contentStamp &&
+                                     found->second->renderLOD == blob.renderLOD && found->second->sealable == seal;
+                if (current) {
+                    if (found->second->done.load(std::memory_order_acquire)) {
+                        readyBlobs.push_back(b);
+                        readyPrepared.push_back(std::move(found->second->out));
+                        queue.jobs.erase(found);
+                    }
+                    continue;
+                }
+                if (found != queue.jobs.end()) queue.jobs.erase(found);   // stale: its thread finishes into nothing
+                if (queue.running() >= ASYNC_PREP_THREADS) continue;
+                auto job = std::make_shared<BlobPrepQueue::Job>();
+                job->contentStamp = blob.contentStamp;
+                job->renderLOD = blob.renderLOD;
+                job->sealable = seal;
+                std::thread([job, table = utils::shareBlobTiles(blob), env = blob.envelope, motion = blob.envelopeMotion]() mutable {
+                    job->out = prepareSnapshot(std::move(table), job->renderLOD, &job->sealable, env, motion);
+                    job->done.store(true, std::memory_order_release);
+                }).detach();
+                queue.jobs.emplace(b, std::move(job));
             }
+            dirty.swap(small);
+        }
+
+        // With an upload rate set, this flush takes the nearest blobs that fit in it (always at least
+        // one), by the size of their stored tables; the rest wait for the next flush (D12). Blobs prepared
+        // off the thread count against it first.
+        const uint64_t rate = gpuData.memory.uploadBytesPerFrame;
+        if (rate && !readyBlobs.empty()) {
+            uint64_t bytes = 0;
+            size_t take = 0;
+            while (take < readyBlobs.size()) {
+                const uint64_t est = readyPrepared[take].bytes();
+                if (take > 0 && bytes + est > rate) break;
+                bytes += est;
+                take++;
+            }
+            // What is left over keeps its result for the next flush: back in the queue, done.
+            for (size_t i = take; i < readyBlobs.size(); i++) {
+                auto job = std::make_shared<BlobPrepQueue::Job>();
+                const GeometryBlob& blob = scene.geometryPool[readyBlobs[i]];
+                job->contentStamp = blob.contentStamp;
+                job->renderLOD = blob.renderLOD;
+                job->sealable = readyBlobs[i] < sealable.size() ? sealable[readyBlobs[i]] : std::bitset<256>();
+                job->out = std::move(readyPrepared[i]);
+                job->done.store(true, std::memory_order_release);
+                queue.jobs.emplace(readyBlobs[i], std::move(job));
+            }
+            readyBlobs.resize(take);
+            readyPrepared.resize(take);
+            dirty.clear();   // this flush's room went to them
+        }
+        if (rate && !dirty.empty()) {
             uint64_t bytes = 0;
             size_t take = 0;
             while (take < dirty.size()) {
@@ -1615,9 +1777,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             dirty.resize(take);
         }
 
-        std::vector<std::bitset<256>> sealable;
-        if (!dirty.empty()) sealable = blobSealable(scene, gpuData);
-        const std::vector<PreparedBlob> prepared = prepareBlobs(scene, dirty, sealable);
+        std::vector<PreparedBlob> prepared = prepareBlobs(scene, dirty, sealable);
+        for (size_t i = 0; i < readyBlobs.size(); i++) {
+            dirty.push_back(readyBlobs[i]);
+            prepared.push_back(std::move(readyPrepared[i]));
+        }
 
         for (size_t i = 0; i < dirty.size(); ++i) {
             const size_t b = dirty[i];

@@ -440,28 +440,31 @@ namespace projv::utils {
         return true;
     }
 
-    bool SceneBlocks::loadAt(Scene& scene, BlockId id, uint8_t lod) {
+    bool SceneBlocks::loadAt(Scene& scene, BlockId id, uint8_t lod, bool staged) {
         lod = clampLod(id, lod);
         if (lod == 0) {
             if (!load(scene, id)) return false;
             unloadCoarse(scene, id);
             return true;
         }
-        if (!needsCoarseRead(scene, id, lod)) return installCoarse(scene, id, lod, nullptr);
+        if (!needsCoarseRead(scene, id, lod)) return installCoarse(scene, id, lod, nullptr, staged);
         DataBlock data = readCoarseBlock(sources_[id], lod);
-        return installCoarse(scene, id, lod, &data);
+        return installCoarse(scene, id, lod, &data, staged);
     }
 
-    bool SceneBlocks::installCoarse(Scene& scene, BlockId id, uint8_t lod, DataBlock* data) {
+    bool SceneBlocks::installCoarse(Scene& scene, BlockId id, uint8_t lod, DataBlock* data, bool staged) {
         if (id >= blocks_.size() || !alive(scene, id)) return false;
         lod = clampLod(id, lod);
         if (lod == 0) return false;
         Block& block = blocks_[id];
-        if (block.coarse != INVALID_CHUNK_HANDLE && block.coarseLod == lod) return true;
+        if (block.coarse != INVALID_CHUNK_HANDLE && block.coarseLod == lod) {
+            dropStaged(scene, id);   // drawn at that level already
+            return true;
+        }
+        if (staged && block.staged != INVALID_CHUNK_HANDLE && block.stagedLod == lod) return true;
         const SceneBlockSource& s = sources_[id];
         Placement p = placement(scene, s);
         if (!p.valid) return false;
-        ComponentRecord& rec = scene.components[s.component];
 
         // The voxels, coarse: an edit wins (the kept copy, or the block as loaded now -- D6), then a copy
         // another instance already made at this level (D7), then what was read.
@@ -517,11 +520,27 @@ namespace projv::utils {
         chunk.componentHandle = s.component;   // its palette; gridIndex stays -1, so it is no cell
         chunk.loadLod = lod;
         const ChunkHandle handle = allocateChunkSlot(scene, std::move(chunk));
+        noteBytes(scene, id, lod, handle);
+        if (staged) {   // not listed: nothing draws it until promoteStaged
+            if (blocks_[id].staged != INVALID_CHUNK_HANDLE) freeCoarseRow(scene, blocks_[id].staged);
+            blocks_[id].staged = handle;
+            blocks_[id].stagedLod = lod;
+            return true;
+        }
+        dropStaged(scene, id);
+        listCoarse(scene, id, handle, lod);
+        return true;
+    }
 
+    void SceneBlocks::listCoarse(Scene& scene, BlockId id, ChunkHandle handle, uint8_t lod) {
+        Block& block = blocks_[id];
+        const SceneBlockSource& s = sources_[id];
+        ComponentRecord& rec = scene.components[s.component];
         // Listed where only the renderer looks, replacing a copy at another level.
         const ChunkHandle old = block.coarse;
         if (rec.kind == ComponentKind::Grid) {
             SceneGrid& grid = scene.grids[size_t(rec.gridIndex)];
+            const Placement p = placement(scene, s);
             if (grid.coarseCells.size() != grid.cellToChunk.size()) grid.coarseCells.assign(grid.cellToChunk.size(), -1);
             grid.coarseCells[size_t(p.cell)] = int32_t(handle);
         } else {
@@ -531,8 +550,28 @@ namespace projv::utils {
         block.coarse = handle;
         block.coarseLod = lod;
         if (old != INVALID_CHUNK_HANDLE) freeCoarseRow(scene, old);
-        noteBytes(scene, id, lod, handle);
+    }
+
+    bool SceneBlocks::promoteStaged(Scene& scene, BlockId id) {
+        if (id >= blocks_.size() || blocks_[id].staged == INVALID_CHUNK_HANDLE) return false;
+        const ChunkHandle handle = blocks_[id].staged;
+        const uint8_t lod = blocks_[id].stagedLod;
+        blocks_[id].staged = INVALID_CHUNK_HANDLE;
+        blocks_[id].stagedLod = 0;
+        if (!alive(scene, id) || !placement(scene, sources_[id]).valid) {
+            freeCoarseRow(scene, handle);
+            return false;
+        }
+        listCoarse(scene, id, handle, lod);
         return true;
+    }
+
+    void SceneBlocks::dropStaged(Scene& scene, BlockId id) {
+        if (id >= blocks_.size() || blocks_[id].staged == INVALID_CHUNK_HANDLE) return;
+        const ChunkHandle handle = blocks_[id].staged;
+        blocks_[id].staged = INVALID_CHUNK_HANDLE;
+        blocks_[id].stagedLod = 0;
+        freeCoarseRow(scene, handle);
     }
 
     void SceneBlocks::freeCoarseRow(Scene& scene, ChunkHandle handle) {
@@ -562,6 +601,7 @@ namespace projv::utils {
     }
 
     void SceneBlocks::unloadCoarse(Scene& scene, BlockId id) {
+        dropStaged(scene, id);
         if (id >= blocks_.size() || blocks_[id].coarse == INVALID_CHUNK_HANDLE) return;
         Block& block = blocks_[id];
         const ChunkHandle handle = block.coarse;
@@ -581,7 +621,8 @@ namespace projv::utils {
 
     void SceneBlocks::dropDeadCoarse(Scene& scene) {
         for (BlockId id = 0; id < blocks_.size(); id++)
-            if (blocks_[id].coarse != INVALID_CHUNK_HANDLE && !alive(scene, id)) unloadCoarse(scene, id);
+            if ((blocks_[id].coarse != INVALID_CHUNK_HANDLE || blocks_[id].staged != INVALID_CHUNK_HANDLE) && !alive(scene, id))
+                unloadCoarse(scene, id);
     }
 
     void SceneBlocks::replaceContent(Scene& scene, BlockId id, TileTable tiles) {
@@ -818,6 +859,7 @@ namespace projv::utils {
         std::deque<Job>         jobs;
         std::vector<Result>     results;
         size_t                  inFlight = 0;   // queued or being read
+        size_t                  detailInFlight = 0;   // full-detail reads being made (not queued)
         bool                    stop = false;
         std::vector<std::thread> threads;
 
@@ -836,14 +878,20 @@ namespace projv::utils {
                     std::unique_lock lock(mutex);
                     wake.wait(lock, [this] { return stop || !jobs.empty(); });
                     if (stop) return;
-                    job = std::move(jobs.front());
-                    jobs.pop_front();
+                    // A coarse read first: it is quick and fills a hole; a full-detail one can take seconds.
+                    auto pick = jobs.begin();
+                    for (auto it = jobs.begin(); it != jobs.end(); ++it)
+                        if (it->lod > 0) { pick = it; break; }
+                    job = std::move(*pick);
+                    jobs.erase(pick);
+                    if (job.lod == 0) detailInFlight++;
                 }
                 DataBlock data = SceneBlocks::readCoarseBlock(job.source, job.lod);
                 {
                     std::lock_guard lock(mutex);
                     results.push_back({job.id, job.serial, std::move(data), job.lod});
                     inFlight--;
+                    if (job.lod == 0) detailInFlight--;
                 }
                 done.notify_all();
             }
@@ -1126,20 +1174,44 @@ namespace projv::utils {
         // 3. What to unload and what to load: a block is wanted at a level, and drawn at one (0, a coarse
         //    level, or not at all). A read for a level no longer wanted is dropped when it lands.
         blocks_.dropDeadCoarse(scene);
+        // holdUntilUploaded: a chunk's voxels are on the GPU once its blob is no longer dirty.
+        const bool hold = config_.holdUntilUploaded;
+        auto onGPU = [&](ChunkHandle h) {
+            if (h >= scene.chunks.size() || !scene.chunks[h].alive) return false;
+            const int32_t pool = scene.chunks[h].geometryPoolIndex;
+            return pool < 0 || size_t(pool) >= scene.geometryPool.size() || !scene.geometryPool[size_t(pool)].dirty;
+        };
         std::vector<BlockId> unload, load;
         for (BlockId id = 0; id < n; id++) {
             bool wanted = want_[id] != Presence::Absent;
             if (reading_[id] && (!wanted || readingLod_[id] != targetLod_[id])) {
                 reading_[id] = 0;
-                readSerial_[id]++;   // its read lands and is dropped
+                readSerial_[id]++;   // its read lands and is dropped...
+                if (worker_) {       // ...or, still queued, never starts: a worker is not spent on it
+                    std::lock_guard lock(worker_->mutex);
+                    for (auto it = worker_->jobs.begin(); it != worker_->jobs.end(); ++it)
+                        if (it->id == id) {
+                            worker_->jobs.erase(it);
+                            worker_->inFlight--;
+                            break;
+                        }
+                }
+            }
+            // A staged copy: dropped if no longer the level wanted; listed once on the GPU, and the full
+            // detail it replaces, if any, goes then.
+            if (wanted && blocks_.stagedChunk(id) != INVALID_CHUNK_HANDLE) {
+                if (blocks_.stagedLod(id) != targetLod_[id]) blocks_.dropStaged(scene, id);
+                else if (onGPU(blocks_.stagedChunk(id)) && blocks_.promoteStaged(scene, id) && blocks_.loaded(id))
+                    blocks_.unload(scene, id);   // kept first if edited
             }
             const uint8_t have = blocks_.loadedLod(id);
+            const bool staging = blocks_.stagedChunk(id) != INVALID_CHUNK_HANDLE;   // the wanted level, on its way
             if (!wanted) {
-                if (have != SceneBlocks::NOT_LOADED) unload.push_back(id);
-            } else if (have != targetLod_[id] && !reading_[id] && !failed_[id]) {
+                if (have != SceneBlocks::NOT_LOADED || staging) unload.push_back(id);
+            } else if (have != targetLod_[id] && !reading_[id] && !failed_[id] && !staging) {
                 load.push_back(id);
-            } else if (have == 0 && blocks_.coarseChunk(id) != INVALID_CHUNK_HANDLE) {
-                blocks_.unloadCoarse(scene, id);   // full detail is in: the coarse copy goes
+            } else if (have == 0 && blocks_.coarseChunk(id) != INVALID_CHUNK_HANDLE && (!hold || onGPU(blocks_.chunk(id)))) {
+                blocks_.unloadCoarse(scene, id);   // full detail is in (on the GPU, if held): the coarse copy goes
             }
         }
         for (size_t i = 0; i < unload.size() && i < config_.maxUnloadsPerUpdate; i++) {
@@ -1147,11 +1219,18 @@ namespace projv::utils {
             blocks_.unloadCoarse(scene, unload[i]);
         }
 
-        // A block now at `lod`: what it was drawn at before goes, after, so nothing pops out (D4).
+        // A block now at `lod`: what it was drawn at before goes, after, so nothing pops out (D4) -- or, held,
+        // once the new level is on the GPU (above: a coarse copy waits staged, full detail beside its coarse one).
         auto installed = [&](BlockId id, uint8_t lod) {
-            if (lod == 0) blocks_.unloadCoarse(scene, id);
-            else if (blocks_.loaded(id)) blocks_.unload(scene, id);   // kept first if edited
+            if (lod == 0) {
+                if (hold) blocks_.dropStaged(scene, id);
+                else blocks_.unloadCoarse(scene, id);
+            } else if (!hold && blocks_.loaded(id)) {
+                blocks_.unload(scene, id);   // kept first if edited
+            }
         };
+        // Held, a coarse level comes in staged when the block draws something now.
+        auto stage = [&](BlockId id) { return hold && blocks_.loadedLod(id) != SceneBlocks::NOT_LOADED; };
 
         // 4. Reads that have landed.
         uint32_t made = 0;
@@ -1172,7 +1251,7 @@ namespace projv::utils {
                     worker_->results.push_back(std::move(r));
                     continue;
                 }
-                const bool ok = r.lod > 0 ? blocks_.installCoarse(scene, r.id, r.lod, &r.data)
+                const bool ok = r.lod > 0 ? blocks_.installCoarse(scene, r.id, r.lod, &r.data, stage(r.id))
                                           : blocks_.install(scene, r.id, &r.data);
                 if (ok) installed(r.id, r.lod);
                 else failed_[r.id] = 1;
@@ -1180,17 +1259,23 @@ namespace projv::utils {
             }
         }
 
-        // 5. New loads, nearest a viewer first.
+        // 5. New loads: blocks with nothing drawn first (a hole in the world), then nearest a viewer first. A
+        //    full-detail read can take seconds; while a viewer moves, the blocks it upgrades must not hold back the
+        //    quick coarse reads that fill the rest of the view.
         if (!viewers_.empty()) {
             std::vector<float> distance(load.size());
+            std::vector<uint8_t> drawn(load.size());
             for (size_t i = 0; i < load.size(); i++) {
                 float d = std::numeric_limits<float>::max();
                 for (const Viewer& v : viewers_) d = std::min(d, distanceToBox(bounds_[load[i]], v.position));
                 distance[i] = d;
+                drawn[i] = blocks_.loadedLod(load[i]) != SceneBlocks::NOT_LOADED || blocks_.coarseChunk(load[i]) != INVALID_CHUNK_HANDLE;
             }
             std::vector<size_t> order(load.size());
             for (size_t i = 0; i < order.size(); i++) order[i] = i;
-            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return distance[a] < distance[b]; });
+            std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                return drawn[a] != drawn[b] ? drawn[a] < drawn[b] : distance[a] < distance[b];
+            });
             std::vector<BlockId> sorted(load.size());
             for (size_t i = 0; i < order.size(); i++) sorted[i] = load[order[i]];
             load.swap(sorted);
@@ -1199,7 +1284,7 @@ namespace projv::utils {
             if (made >= config_.maxLoadsPerUpdate) break;
             const uint8_t lod = targetLod_[id];
             if (!blocks_.needsCoarseRead(scene, id, lod) || !worker_) {
-                const bool ok = lod > 0 ? blocks_.loadAt(scene, id, lod) : blocks_.load(scene, id);
+                const bool ok = lod > 0 ? blocks_.loadAt(scene, id, lod, stage(id)) : blocks_.load(scene, id);
                 if (ok) installed(id, lod);
                 else failed_[id] = 1;
                 made++;
@@ -1207,6 +1292,14 @@ namespace projv::utils {
             }
             std::lock_guard lock(worker_->mutex);
             if (worker_->inFlight >= config_.maxPendingReads) break;
+            // Full-detail reads on at most maxDetailReads (half the workers), queued or running: the rest stay free
+            // for coarse ones.
+            if (lod == 0) {
+                size_t detail = worker_->detailInFlight;
+                for (const Worker::Job& j : worker_->jobs) detail += j.lod == 0;
+                const size_t cap = config_.maxDetailReads ? config_.maxDetailReads : std::max<size_t>(worker_->threads.size() / 2, 1);
+                if (detail >= cap) continue;
+            }
             worker_->jobs.push_back({id, readSerial_[id], blocks_.source(id), lod});
             worker_->inFlight++;
             reading_[id] = 1;
@@ -1222,7 +1315,8 @@ namespace projv::utils {
             for (BlockId id = 0; id < blocks_.size() && !busy; id++) {
                 const bool wanted = want_[id] != Presence::Absent;
                 const uint8_t have = blocks_.loadedLod(id);
-                busy = reading_[id] || (wanted ? have != targetLod_[id] && !failed_[id] : have != SceneBlocks::NOT_LOADED);
+                const bool staged = blocks_.stagedChunk(id) != INVALID_CHUNK_HANDLE && blocks_.stagedLod(id) == targetLod_[id];
+                busy = reading_[id] || (wanted ? have != targetLod_[id] && !staged && !failed_[id] : have != SceneBlocks::NOT_LOADED);
             }
             if (!busy) return;
             if (worker_) {

@@ -2,6 +2,7 @@
 #define PROJV_GPU_DATA_H
 #include <bitset>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include <bgfx/bgfx.h>
@@ -10,6 +11,7 @@
 #include "utils/animation.h"
 
 namespace projv {
+    namespace graphics { struct BlobPrepQueue; }   // gpu_interface.cpp: large blobs prepared off the main thread
     // What the program gives the voxel pool (graphics::setVoxelMemory, createTexturesForScene;
     // docs/plans/scene-optimization.md D10, D12).
     struct VoxelMemory {
@@ -140,6 +142,9 @@ namespace projv {
         core::vec3 streamFocus{0.0f};
         bool streamFocusSet = false;
         uint32_t pendingBlobs = 0, grows = 0, repacks = 0;
+        // Large blobs (a full-detail streamed block) are sealed and packed on a thread of their own and uploaded
+        // when ready, so the flush that takes them is not the one that pays for them (gpu_interface.cpp).
+        std::shared_ptr<graphics::BlobPrepQueue> blobPrep;
         // The streaming now under way, for the line it logs when it ends: flushes, and their time.
         uint32_t streamFlushes = 0;
         double streamTotalMs = 0.0, streamMaxMs = 0.0;

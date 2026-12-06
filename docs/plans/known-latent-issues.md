@@ -431,3 +431,25 @@ are gone`, on a change that touched only rendering. Step 21 checks `gather::Gath
 frames after the gather (step 20); the pull is timed in seconds, so a slow frame or two (a first frame of a pass,
 the driver) leaves a piece still in flight. Fix: wait on the pull's own time, or until `pulling` empties with a
 frame limit.
+
+## 32. A voxel pool bank growing near the budget can pass the GPU's memory
+
+Found 2026-12-04: `./ultra_res_demo --renderer film` with a 5.5 GB voxel budget on an 8 GB card froze the
+machine while flying (a GPU hang, then a reboot). `growBank` (`src/graphics/gpu_interface.cpp`) makes a bank
+twice the size and blits the old one across, so for a frame it holds old + new: a bank of half the budget doubling
+to the whole needs 1.5x the budget, beside the desktop and the renderer's targets. `VoxelMemory::budgetBytes`
+documents the copy, but nothing bounds it by what the GPU has. The ultra-res demo works around it
+(`safeVoxelBudget`: free memory less 1.5 GB, over 1.5). Fix in the engine: bound a grow by
+`budget - other - old` once near the budget, or by the GPU's free memory (`bgfx::Stats::gpuMemoryMax`), and
+grow by less than double there.
+
+## 33. The ultra-res demo faulted the GPU's copy engine, and later froze the machine
+
+Found 2026-12-04, not reproduced. The kernel logged `NVRM: Xid 31 ... name=ultra_res_demo ... MMU Fault: ENGINE CE0
+... faulted @ 0x0_00000000 ... ACCESS_TYPE_VIRT_WRITE` while the demo streamed with film: the copy engine wrote to
+address 0, as an upload (`bgfx::updateTexture`) or a bank grow's blit into a texture already destroyed would. Two
+hours later, with the demo open again (streaming full-detail blocks, film's probe grid on), the machine froze and
+rebooted with nothing logged. Suspects: `growBank` (#32) destroying the old bank while an upload into it is queued
+in the same frame, and the async blob prep (`BlobPrepQueue`, `gpu_interface.cpp`) handing a flush more uploads
+than before. Next: run with `PROJV_VALIDATE_GPU_RANGES`, log each grow and the uploads around it, and fly with
+`ULTRA_FLY` to reproduce -- with nothing else on the GPU.

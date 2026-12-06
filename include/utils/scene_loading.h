@@ -107,12 +107,22 @@ namespace projv::utils {
         // downsampled instead), not shared with another instance at the same level.
         bool needsCoarseRead(const Scene& scene, BlockId id, uint8_t lod) const;
         // Loads the block `lod` levels coarse (0: load()). Reads and downsamples here when it must.
-        bool loadAt(Scene& scene, BlockId id, uint8_t lod);
+        // `staged`: as installCoarse's.
+        bool loadAt(Scene& scene, BlockId id, uint8_t lod, bool staged = false);
         // The coarse copy at clampLod(lod), made from `data` -- what readCoarseBlock gave, already at
         // that level -- or from the kept copy, the loaded block, or a shared one when `data` is null.
         // Replaces a coarse copy at another level; leaves the full-detail block, if loaded, alone.
-        bool installCoarse(Scene& scene, BlockId id, uint8_t lod, DataBlock* data);
-        // Frees the coarse copy, if any.
+        // `staged`: made but not listed -- nothing draws it, and what the block draws now stays -- until
+        // promoteStaged (LoaderConfig::holdUntilUploaded: once its voxels are on the GPU). A copy staged
+        // before is replaced.
+        bool installCoarse(Scene& scene, BlockId id, uint8_t lod, DataBlock* data, bool staged = false);
+        ChunkHandle stagedChunk(BlockId id) const { return blocks_[id].staged; }   // or INVALID_CHUNK_HANDLE
+        uint8_t stagedLod(BlockId id) const { return blocks_[id].stagedLod; }
+        // Lists the staged copy in place of the coarse copy (freed). False if none is staged.
+        bool promoteStaged(Scene& scene, BlockId id);
+        // Frees the staged copy, if any.
+        void dropStaged(Scene& scene, BlockId id);
+        // Frees the coarse copy and the staged one, if any.
         void unloadCoarse(Scene& scene, BlockId id);
         // Bytes of voxels the block holds at `lod` (clamped): its blob's when it is resident at that level,
         // else its block table's (a v5 level's size; before v5, full detail / 16 a level), else what it
@@ -161,6 +171,8 @@ namespace projv::utils {
             ChunkHandle  chunk = INVALID_CHUNK_HANDLE;
             ChunkHandle  coarse = INVALID_CHUNK_HANDLE;   // the coarse copy, drawing only
             uint8_t      coarseLod = 0;
+            ChunkHandle  staged = INVALID_CHUNK_HANDLE;   // a coarse copy made but not listed yet (installCoarse)
+            uint8_t      stagedLod = 0;
             uint64_t     readStamp = 0;   // the blob's content stamp as loaded
             bool         edited = false;  // came back from kept_, or made at runtime: stays edited
             uint32_t     seenBytes[8] = {}; // what it held at each level when last made there
@@ -196,6 +208,8 @@ namespace projv::utils {
         uint64_t                                levelBytes_[8] = {}, levelBlocks_[8] = {};
         void reset();
         void noteBytes(const Scene& scene, BlockId id, uint8_t lod, ChunkHandle chunk);
+        // Lists `handle` as the block's coarse copy at `lod`, where the renderer looks, freeing the one before.
+        void listCoarse(Scene& scene, BlockId id, ChunkHandle handle, uint8_t lod);
     };
 
     // ---- The rule ---------------------------------------------------------------------------------
@@ -267,6 +281,7 @@ namespace projv::utils {
         uint32_t maxLoadsPerUpdate = 32;     // chunks made per update()
         uint32_t maxUnloadsPerUpdate = 64;   // chunks freed per update()
         uint32_t maxPendingReads = 64;       // reads queued on the worker at once
+        uint32_t maxDetailReads = 0;         // full-detail reads queued or running at once (0: half the workers)
         uint32_t recheckUpdates = 30;        // every block is asked again within this many updates
         uint32_t adoptCellsPerUpdate = 4096; // grid cells scanned per update for ones an edit made
         float    viewerMoveRecheck = 2.0f;   // a viewer this far (m) from where blocks were last asked
@@ -285,6 +300,12 @@ namespace projv::utils {
         float    budgetLow = 0.8f;
         size_t   keptMemoryBytes = size_t(256) << 20;
         std::string spillFolder;             // empty: under the system temp folder
+        // Keep what a block draws until the level replacing it is on the GPU: a new coarse copy is staged
+        // (SceneBlocks::installCoarse) and listed once its blob is no longer dirty, and a coarse copy stays
+        // beside newly loaded full detail until that is uploaded -- the renderer draws the coarse one
+        // meanwhile -- so a block changing level never leaves a gap. Only for a program that uploads the
+        // scene (graphics::flushSceneUpdates clears a blob's dirty flag): without one, the old level stays.
+        bool holdUntilUploaded = false;
     };
 
     struct LoaderStats {
@@ -305,7 +326,9 @@ namespace projv::utils {
     // a viewer comes or goes or moves viewerMoveRecheck from where they were last asked from, all of
     // them (within the hint); otherwise a slice per update, so each is asked again within
     // recheckUpdates; and with a hint, any block a viewer has just come within range of, at once.
-    // Loads go nearest viewer first. A block the rule stops wanting is unloaded even if its read is
+    // Loads go to blocks with nothing drawn first, then nearest a viewer first; the workers take coarse reads
+    // before full-detail ones, and full-detail reads hold at most half the workers. A read no longer wanted
+    // that has not started is taken off the queue. A block the rule stops wanting is unloaded even if its read is
     // still pending.
     class SceneLoader {
     public:

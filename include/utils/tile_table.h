@@ -95,6 +95,9 @@ namespace projv::utils {
         void add(core::ivec3 block, const TileBlockCells& cells);
         // Block `block` solid, all `slot`.
         void addSolid(core::ivec3 block, uint8_t slot);
+        // Takes `other`'s blocks, which replace any of these at the same place; `other` is empty after. Builders
+        // filled on different threads (disjoint blocks) merge into one table this way.
+        void absorb(TileTableBuilder&& other);
         // The table; the builder is empty after.
         TileTable finish();
     private:

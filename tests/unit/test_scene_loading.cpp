@@ -987,3 +987,85 @@ TEST_CASE("generated world: blocks are made at the level they are drawn at, on w
     loader.settle(scene);
     CHECK(floors.calls[0] == int(2 * full));
 }
+
+TEST_CASE("loader: held until uploaded, a block keeps what it draws until its new level is on the GPU") {
+    Floors floors;
+    projv::Scene scene;
+    utils::LoaderConfig config = unthreaded();
+    config.viewerMoveRecheck = 0.1f;
+    config.holdUntilUploaded = true;
+    utils::SceneLoader loader(config);
+    const ComponentHandle comp = loader.openGenerated(scene, floors.grid());
+    REQUIRE(comp != INVALID_COMPONENT_HANDLE);
+    const utils::DetailBand bands[] = {{12.0f, 0, utils::Presence::Active}, {40.0f, 1}, {200.0f, 2}};
+    loader.setRule(utils::loadByDistance(bands));
+    const utils::SceneBlocks& blocks = loader.blocks();
+    const projv::SceneGrid& grid = scene.grids[size_t(scene.components[comp].gridIndex)];
+
+    // The block at the grid's bottom corner (x and z in [-8, 8]), seen from `distance` m along -x.
+    utils::BlockId id = 0;
+    while (id < blocks.size() && !(blocks.source(id).entry.gridX == 0 && blocks.source(id).entry.gridY == 0 &&
+                                   blocks.source(id).entry.gridZ == 0))
+        id++;
+    REQUIRE(id < blocks.size());
+    auto standAt = [&](float distance) {
+        loader.setViewers({{vec3(-8.0f - distance, 1.0f, 0.0f)}});
+        loader.settle(scene);
+    };
+    // What flushSceneUpdates does to the scene: every blob uploaded.
+    auto upload = [&] {
+        for (projv::GeometryBlob& b : scene.geometryPool)
+            if (b.refCount > 0) b.dirty = false;
+        loader.update(scene);
+    };
+    auto listed = [&](projv::ChunkHandle h) {
+        return std::find(grid.coarseCells.begin(), grid.coarseCells.end(), int32_t(h)) != grid.coarseCells.end();
+    };
+
+    standAt(5.0f);
+    upload();
+    REQUIRE(blocks.loadedLod(id) == 0);
+    CHECK(blocks.coarseChunk(id) == INVALID_CHUNK_HANDLE);
+
+    // Full detail to a level coarser: the coarse copy is staged, the full block still drawn...
+    standAt(20.0f);
+    CHECK(blocks.loadedLod(id) == 0);
+    REQUIRE(blocks.stagedChunk(id) != INVALID_CHUNK_HANDLE);
+    CHECK(blocks.stagedLod(id) == 1);
+    CHECK_FALSE(listed(blocks.stagedChunk(id)));
+    for (int i = 0; i < 5; i++) loader.update(scene);   // nothing uploaded: nothing changes
+    CHECK(blocks.loadedLod(id) == 0);
+    // ...until it is uploaded: then listed, and the full block gone.
+    upload();
+    CHECK(blocks.loadedLod(id) == 1);
+    CHECK_FALSE(blocks.loaded(id));
+    CHECK(blocks.stagedChunk(id) == INVALID_CHUNK_HANDLE);
+    CHECK(listed(blocks.coarseChunk(id)));
+
+    // One coarse level to the next: the first stays listed until the second is uploaded.
+    standAt(60.0f);
+    CHECK(blocks.loadedLod(id) == 1);
+    CHECK(blocks.stagedLod(id) == 2);
+    const projv::ChunkHandle first = blocks.coarseChunk(id);
+    CHECK(listed(first));
+    upload();
+    CHECK(blocks.loadedLod(id) == 2);
+    CHECK(listed(blocks.coarseChunk(id)));
+    CHECK(floors.calls[2] >= 1);
+
+    // Back to full detail: it loads beside the coarse copy, which stays until the full block is uploaded.
+    standAt(5.0f);
+    CHECK(blocks.loaded(id));
+    CHECK(blocks.coarseChunk(id) != INVALID_CHUNK_HANDLE);
+    upload();
+    CHECK(blocks.loaded(id));
+    CHECK(blocks.coarseChunk(id) == INVALID_CHUNK_HANDLE);
+
+    // Out of every band: everything goes at once, staged or not.
+    standAt(20.0f);
+    REQUIRE(blocks.stagedChunk(id) != INVALID_CHUNK_HANDLE);
+    standAt(500.0f);
+    CHECK(blocks.loadedLod(id) == utils::SceneBlocks::NOT_LOADED);
+    CHECK(blocks.stagedChunk(id) == INVALID_CHUNK_HANDLE);
+    CHECK(utils::residentVoxelBytes(scene) == 0);
+}

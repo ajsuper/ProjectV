@@ -365,6 +365,12 @@ namespace projv::utils {
         else blocks_->map[keyOf(block)] = std::move(d);
     }
 
+    void TileTableBuilder::absorb(TileTableBuilder&& other) {
+        if (!other.blocks_ || other.blocks_.get() == blocks_.get()) return;
+        for (auto& [key, data] : other.blocks_->map) blocks_->map[key] = std::move(data);
+        other.blocks_->map.clear();
+    }
+
     void TileTableBuilder::addSolid(core::ivec3 block, uint8_t slot) {
         if (resolution_ < 16) {
             TileBlockCells cells;
