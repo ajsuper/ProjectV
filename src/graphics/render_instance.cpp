@@ -1,6 +1,24 @@
 #include "graphics/render_instance.h"
 #include "graphics/engine_shaders.h"
 
+// The native window handle bgfx draws into. Here and not in render_instance.h: glfw3native.h brings in
+// the platform's window headers (<windows.h>, X11, Wayland), and their macros, for every consumer.
+#include <bgfx/platform.h>
+#if defined(_WIN32)
+    #define GLFW_EXPOSE_NATIVE_WIN32
+#elif defined(__APPLE__)
+    #define GLFW_EXPOSE_NATIVE_COCOA
+#elif defined(__linux__)
+    #if defined(PROJV_USE_X11)
+        #define GLFW_EXPOSE_NATIVE_X11
+    #else
+        #define GLFW_EXPOSE_NATIVE_WAYLAND
+    #endif
+#else
+    #error "Unsupported platform for GLFW native access"
+#endif
+#include "GLFW/glfw3native.h"
+
 #include <algorithm>
 
 namespace projv::graphics {

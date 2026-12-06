@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <iostream>
 #include <optional>
 
 #include "data_structures/constructedRenderer.h"

@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#include <iostream>
 #include <type_traits>
 
 #include "data_structures/constructedRenderer.h"

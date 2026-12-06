@@ -3,7 +3,6 @@
 
 #include <array>
 #include <stdint.h>
-#include <iostream>
 #include <map>
 #include "core/math.h"
 #include "data_structures/voxel.h"

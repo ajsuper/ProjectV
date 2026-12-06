@@ -18,6 +18,8 @@
 //                       sampled colors are quantized into a palette the engine can hold (see below)
 //   - Z-Order Indexing: createZOrderIndex / reverseZOrderIndex for Morton-coded spatial layout within chunks
 
+#include <fstream>
+
 #include "core/math.h"
 #include "core/log.h"
 #include "utils/voxel_management.h"

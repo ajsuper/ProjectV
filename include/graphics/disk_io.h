@@ -3,8 +3,6 @@
 
 #include <vector>
 #include <string>
-#include <iostream>
-#include <fstream>
 
 #include "data_structures/uniform.h"
 #include "data_structures/shader.h"

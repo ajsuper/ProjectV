@@ -8,7 +8,6 @@
 #include <unordered_map>
 #include <cstdint>
 #include <vector>
-#include <iostream>
 
 #include "data_structures/texture.h"
 #include "data_structures/framebuffer.h"

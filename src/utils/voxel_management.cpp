@@ -1,6 +1,7 @@
 #include "utils/voxel_management.h"
 #include "utils/material.h"
 #include "data_structures/nodeStructure.h"
+#include <iostream>
 #include <bit>
 #include <numeric>
 

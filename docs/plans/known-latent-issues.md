@@ -51,6 +51,11 @@ forced to encode by hand.
 Deferred deliberately: removing them means moving definitions into the `.cpp` files and
 touching many call sites.
 
+**Resolved.** No public header includes `<iostream>` (none used it) or `<fstream>`, and `render_instance.h` no
+longer brings in `glfw3native.h` and the platform's window headers (`<windows.h>`, X11, Wayland) with their
+macros: `render_instance.cpp` does. `nlohmann/json.hpp` stays where it is part of the API (component and
+attachment traits, `loadUniformTypes`), and so does `GLFW/glfw3.h` (`RenderInstance::window`).
+
 ---
 
 ## 4. `core/math.h` forced bx's debug configuration on every consumer

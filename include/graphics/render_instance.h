@@ -9,7 +9,6 @@
 #include <functional>
 #include <memory>
 #include <vector>
-#include <iostream>
 
 #include "data_structures/rendererSpecification.h"
 #include "data_structures/constructedRenderer.h"
@@ -19,22 +18,7 @@
 #include "core/log.h"
 
 #include "GLFW/glfw3.h"
-#include <bgfx/platform.h>
-// Define the correct platform-specific macro
-#if defined(_WIN32)
-    #define GLFW_EXPOSE_NATIVE_WIN32
-#elif defined(__APPLE__)
-    #define GLFW_EXPOSE_NATIVE_COCOA
-#elif defined(__linux__)
-    #if defined(PROJV_USE_X11)
-        #define GLFW_EXPOSE_NATIVE_X11
-    #else
-        #define GLFW_EXPOSE_NATIVE_WAYLAND
-    #endif
-#else
-    #error "Unsupported platform for GLFW native access"
-#endif
-#include "GLFW/glfw3native.h"
+#include <bgfx/bgfx.h>
 
 namespace projv::graphics {
     /** The view endFrame copies an unconsumed frame texture to the window in: under every overlay's. */

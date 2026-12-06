@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <string>
 #include <vector>
-#include <iostream>
 
 #include "data_structures/uniform.h"
 #include "data_structures/texture.h"

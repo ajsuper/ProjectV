@@ -1,4 +1,5 @@
 #include "graphics/disk_io.h"
+#include <fstream>
 
 namespace projv::graphics {
     bgfx::ShaderHandle loadShader(const std::string &path) {
