@@ -39,7 +39,7 @@ Four notes on what the build settled differently, or found:
   assemblies exist. Snapping has to be idempotent for that to be safe, which rounding to a lattice is.
 
 A replacement flow for the Shape/Reference half of
-[`stamp_system.md`](stamp_system.md). It keeps every mechanism that document built and changes what
+`stamp_system.md` (removed; `git show 8b6c4a8:docs/plans/stamp_system.md`). It keeps every mechanism that document built and changes what
 those mechanisms are *arranged around*: the stamp stops being a thing in flight between a dropdown
 and a target, and becomes a member of a persistent, re-editable boolean stack.
 

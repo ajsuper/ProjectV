@@ -6,7 +6,8 @@ build differed.
 
 Status: **proposal** / **draft** (not agreed) · **approved** (not started) · **in progress** ·
 **built** / **done** / **delivered** · **partly built** / **delivered in part** · **not built**
-(agreed, set aside) · **superseded** · **log** (a record) · **living** (kept current).
+(agreed, set aside) · **log** (a record) · **living** (kept current). A superseded plan is
+removed; git history keeps it (`git log --diff-filter=D --name-only -- docs/plans`).
 
 ## Direction
 
@@ -67,7 +68,6 @@ differ, the README is what the code does.
 |---|---|---|
 | [asset_model.md](asset_model.md) | built (stages 1–4) | One container all the way down: the open asset is the stack |
 | [assembly_system.md](assembly_system.md) | built; container half superseded by asset_model | Constructive solid modelling: the fold, ops, bake |
-| [stamp_system.md](stamp_system.md) | superseded by assembly_system | Shape placement and region copy/move |
 | [scene_composition.md](scene_composition.md) | built (stages 1–3) | Booleans and snapping between finished `.data`s; stage 4 designed |
 | [brush_system.md](brush_system.md) | built (stages 1–3) | The Brush Lab: Lua brushes, material roles, the Custom tool |
 | [symmetry_system.md](symmetry_system.md) | built (stage 1) | Mirrored editing on a lattice; stages 2+ design only |
@@ -90,22 +90,6 @@ differ, the README is what the code does.
 | [film-island-60fps.md](film-island-60fps.md) | in progress (16.1 ms from 18.7; P6 next) | Film on the island at 60 fps at 2560x1440 with frame generation off: the per-pass costs and the steps to cut 5 ms |
 | [frame-generation.md](frame-generation.md) | prototype built | Film every other frame warped to the camera's newest pose: our own extrapolating frame generator, no vendor SDK |
 | [probe-lighting.md](probe-lighting.md) | in progress (M1) | Film's indirect light from a world-space probe grid: steady at millimetre voxels, editable |
-| [region_tree64_layout.md](region_tree64_layout.md) | superseded by [voxel-storage-tiles.md](voxel-storage-tiles.md) | Column-based region allocator for the tree64 texture |
-| [shader_optimization/](shader_optimization/README.md) | superseded (its base, `pjv_utils_DDA.sc`, went in `fe7ab9e`) | Twelve independent DDA shader experiments, written against the pre-Phase-10 shader (`voxelTypeData`, the old `docs/examples/` paths) |
-
-The twelve shader experiments:
-[01 subtree-empty flag](shader_optimization/01_subtree_empty_flag.md) ·
-[02 coarse cellMap mip](shader_optimization/02_coarse_cellmap_mip.md) ·
-[03 redundant headers](shader_optimization/03_redundant_headers.md) ·
-[04 MOVE_LUT arithmetic](shader_optimization/04_move_lut_arithmetic.md) ·
-[05 direct voxelType address](shader_optimization/05_voxeltype_direct_address.md) ·
-[06 voxelType fallback fix](shader_optimization/06_fix_voxeltype_fallback.md) ·
-[07 forward mask skip](shader_optimization/07_forward_mask_skip.md) ·
-[08 cache node data](shader_optimization/08_cache_node_data.md) ·
-[09 maxDistance early exit](shader_optimization/09_maxdistance_early_exit.md) ·
-[10 root empty check](shader_optimization/10_root_empty_check.md) ·
-[11 single-child fast path](shader_optimization/11_single_child_fastpath.md) ·
-[12 cache and prefetch](shader_optimization/12_cache_and_prefetch.md)
 
 ## Interface
 
