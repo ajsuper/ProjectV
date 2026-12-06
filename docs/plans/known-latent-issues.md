@@ -416,6 +416,10 @@ by the real clock) the piece is big enough, but `./physics --headless` (one step
 borderline: 50-60% in some windowed runs. Fix: build the walker's obstacle and the shards' target
 for the test (a piece of known size, a strike of known energy) rather than picking from what F made.
 
+**Resolved** for the walker: the self-test builds a concrete block on a one-voxel stem, cuts the stem, and
+sends the walker at the 216-voxel cube that comes away (`--headless`: stopped 0.7 m short). "F's shards
+went on through the wall" still reads F's own break (92 of 147 headless); left as it is.
+
 ## 27. The Teardown converter corrupts the heap on some levels unless it runs on one thread
 
 `mesh_voxelizer --td-level evertidesmall --no-transparent` (with or without water) died in all three

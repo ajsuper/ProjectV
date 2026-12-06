@@ -1454,6 +1454,8 @@ uint32_t towerBrick(int x, int y, int z) {
 // within about 0.4 m of where it lands; the bricks come out of their mortar, the boards splinter along their grain, and the
 // glass, the weakest, goes furthest.
 constexpr float COMPOSITE_VOXEL = 0.125f;
+// Demo 11's self-test: the side, in composite voxels, of the concrete cube the second walker is sent at.
+constexpr int OBSTACLE_VOXELS = 6;
 constexpr ivec3 COMPOSITE_SIZE(96, 64, 4);
 const vec3 COMPOSITE_CORNER(20.0f, 0.0f, 5.0f);
 
@@ -2097,6 +2099,9 @@ void selfTest(projv::Application& app) {
     };
     static Walk walks[2];
     static float walkStart = 0.0f;
+    // Demo 11: the block the second walker's piece is broken from, and whether its stem is cut yet.
+    static Entity obstacle = projv::NullEntity;
+    static bool obstacleCut = false;
     struct Clicker { Entity walker = projv::NullEntity; uint64_t before = 0; bool clicked = false, done = false; };
     static Clicker clicker;
     // DEMOS_CAPTURE=<prefix>: a frame of each demo, mid-action, as <prefix>-<demo>.tga.
@@ -2553,39 +2558,76 @@ void selfTest(projv::Application& app) {
               fmt::format("aiming sees through small debris: a plain ray stops on {} of {}, the aim's on none of them "
                           "({} did)", hitSmall, smallOnes, smallOnes - aimedThrough));
 
-        // Two walkers, each sent down a lane of empty floor at a piece moved there and left to settle
-        // -- debris F threw is still rolling now, and would wander into the way: the biggest crumb,
-        // which it walks through, and the biggest piece F threw past the wall, which stops it or is
-        // climbed.
+        // Two walkers, each sent down a lane of empty floor at a piece left to settle there -- debris F
+        // threw is still rolling now, and would wander into the way. The first walks at the biggest
+        // crumb F made, moved into its lane, and goes through it. The second walks at a piece of known
+        // size, which stops it or is climbed: not one F made, since which pieces a blow makes depends on
+        // how the session's steps fell (windowed or headless), but a cube of the wall's concrete broken
+        // off a block built for the test -- it stands on a one-voxel stem, which is cut (below), and
+        // comes away whole.
         for (int k = 0; k < 2; k++) {
             const bool crumb = k == 0;
-            uint32_t best = 0;
-            for (const projv::BodyBroken& e : demos.overhangs.fell) {
-                if (!crumb && e.entity != demos.overhangs.wall) continue;
-                for (Entity piece : e.pieces) {
-                    if (!world.valid(piece) || !runtime::hasBody(world, piece)) continue;
-                    const uint32_t voxels = voxelsOf(piece);
-                    if ((voxels <= SMALL_DEBRIS_VOXELS) != crumb || voxels <= best) continue;
-                    if (!crumb && runtime::bodyPose(world, piece).centerOfMass.z < back + 1.0f) continue;
-                    best = voxels;
-                    walks[k].piece = piece;
-                }
-            }
-            if (!best) {
-                check(*test, false, fmt::format("no {} to walk at", crumb ? "crumb" : "big piece past the wall"));
-                continue;
-            }
-            walks[k].voxels = best;
-            // The lane: floor 10 m long and 2 m wide with nothing on it, the piece dropped in its
-            // middle from just above.
+            // The lane: floor 10 m long and 2 m wide with nothing on it, the piece in its middle.
             const vec3 middle(0.0f, 0.0f, k == 0 ? -14.0f : -18.0f);
             const bool empty = runtime::overlapBox(world, middle + vec3(0, 1.0f, 0), vec3(5.0f, 0.9f, 1.0f), quat(1, 0, 0, 0)).empty();
             check(*test, empty, fmt::format("the walkers' lane at z = {:.0f} is empty floor", middle.z));
+            if (!crumb) {
+                const float half = 0.5f * float(OBSTACLE_VOXELS) * COMPOSITE_VOXEL;
+                const uint32_t concrete = rgb(0.62f, 0.62f, 0.6f);
+                const int stem = OBSTACLE_VOXELS / 2;
+                ComponentHandle h = voxels(world.ctx().get<projv::Scene>(), "test block", ivec3(OBSTACLE_VOXELS, OBSTACLE_VOXELS + 1, OBSTACLE_VOXELS),
+                                           COMPOSITE_VOXEL, middle - vec3(half, 0.0f, half), [&](int x, int y, int z) {
+                                               return y >= 1 || (x == stem && z == stem) ? concrete : 0u;
+                                           });
+                obstacle = runtime::spawnComponent(world, h, projv::LinkMode::Root, projv::OnUnlink::Destroy);
+                projv::StaticCollider c;
+                c.material = "concrete";
+                c.splits = true;
+                c.anchorBase = true;
+                world.emplace<projv::StaticCollider>(obstacle, c);
+                demos.owned.push_back(obstacle);
+                walks[k].voxels = uint32_t(OBSTACLE_VOXELS * OBSTACLE_VOXELS * OBSTACLE_VOXELS);
+                continue;
+            }
+            uint32_t best = 0;
+            for (const projv::BodyBroken& e : demos.overhangs.fell)
+                for (Entity piece : e.pieces) {
+                    if (!world.valid(piece) || !runtime::hasBody(world, piece)) continue;
+                    const uint32_t voxels = voxelsOf(piece);
+                    if (voxels > SMALL_DEBRIS_VOXELS || voxels <= best) continue;
+                    best = voxels;
+                    walks[k].piece = piece;
+                }
+            if (!best) {
+                check(*test, false, "no crumb to walk at");
+                continue;
+            }
+            walks[k].voxels = best;
             const runtime::BodyState pose = runtime::bodyPose(world, walks[k].piece);
             runtime::teleport(world, walks[k].piece, middle + vec3(0, 0.8f, 0) - (pose.centerOfMass - pose.position), pose.rotation);
             runtime::setVelocity(world, walks[k].piece, vec3(0), vec3(0));
         }
-        walkStart = t + 1.0f;   // when the pieces have landed
+        walkStart = t + 1.3f;   // when the crumb has landed, and the test block's cube has come away and settled
+    }
+    // The test block's stem is cut once it has its body; what stood on it is a piece of known size.
+    if (stage == 11 && obstacle != projv::NullEntity && !obstacleCut && t > walkStart - 1.0f && world.valid(obstacle) &&
+        runtime::hasBody(world, obstacle)) {
+        const int stem = OBSTACLE_VOXELS / 2;
+        runtime::editVoxels(world, obstacle, {projv::PendingVoxelOp{false, ivec3(stem, 0, stem), 0}});
+        obstacleCut = true;
+    }
+    if (stage == 11 && obstacleCut && walks[1].piece == projv::NullEntity && !walks[1].done && t >= walkStart) {
+        for (const projv::BodyBroken& e : demos.overhangs.fell)
+            if (e.entity == obstacle && e.pieces.size() == 1) walks[1].piece = e.pieces.front();
+        if (walks[1].piece == projv::NullEntity) {
+            check(*test, false, "the test block's cube came away whole when its stem was cut");
+            walks[1].done = true;
+        } else {
+            const uint32_t got = utils::getComponentVoxelCount(world.ctx().get<projv::Scene>(),
+                                                               world.get<projv::VoxelComponent>(walks[1].piece).handle);
+            check(*test, got == walks[1].voxels,
+                  fmt::format("the test block's cube came away whole: {} voxels of {}", got, walks[1].voxels));
+        }
     }
     for (int k = 0; k < 2 && stage == 11; k++) {
         Walk& w = walks[k];
