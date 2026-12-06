@@ -43,7 +43,6 @@ namespace projv::graphics {
 
     void drawBasicRenderer(RenderInstance& renderInstance, const std::shared_ptr<ConstructedRenderer>& renderer,
                            GPUData& gpuData, const CameraView& camera, const BasicRendererOptions& options) {
-        // Locals: setUniformToValue dispatches on its argument's exact, non-const type.
         core::vec4 values[] = {
             core::vec4(glm::normalize(options.sunDirection), 0.0f),
             core::vec4(options.sunColour, 0.0f),

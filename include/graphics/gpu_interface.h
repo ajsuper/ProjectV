@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include <iostream>
 #include <type_traits>
@@ -23,10 +24,14 @@ namespace projv::graphics {
      * Sets the uniform value in constructed renderer. Values are passed to the GPU automatically when the constructed renderer is performed.
      * @param constructedRenderer The constructed renderer where the values will be updated.
      * @param uniformName The name of the uniform to be updated in constructedRenderer. This corresponds to the name specified in the resource json.
-     * @param data A reference to the data to set the uniform to. ONLY supports: vec4, mat3, mat4, but float, vec2, and vec3 will be automatically converted to vec4.
+     * @param data The value to set the uniform to: vec4, mat3 or mat4; float, vec2 and vec3 are widened
+     * to a vec4. Const values and temporaries are fine; any other type is a compile error.
      */
     template <typename T>
-    void setUniformToValue(std::shared_ptr<ConstructedRenderer> constructedRenderer, std::string uniformName, T& data) {
+    void setUniformToValue(std::shared_ptr<ConstructedRenderer> constructedRenderer, std::string uniformName, const T& data) {
+        static_assert(std::is_same_v<T, float> || std::is_same_v<T, core::vec2> || std::is_same_v<T, core::vec3> ||
+                          std::is_same_v<T, core::vec4> || std::is_same_v<T, core::mat3> || std::is_same_v<T, core::mat4>,
+                      "setUniformToValue takes a float, vec2, vec3, vec4, mat3 or mat4");
         std::vector<uint8_t> buffer;
         if constexpr (std::is_same_v<T, float>) {
             core::trace("Function: setUniformToValue. Typename T for data is a float. float is not supported, it will be passed as a vec4");
@@ -49,12 +54,9 @@ namespace projv::graphics {
         } else if constexpr (std::is_same_v<T, core::mat3>) {
             buffer.resize(sizeof(float[9]));
             memcpy(buffer.data(), &data, sizeof(float[9]));
-        } else if constexpr (std::is_same_v<T, core::mat4>) {
+        } else {   // mat4, by the static_assert
             buffer.resize(sizeof(float[16]));
             memcpy(buffer.data(), &data, sizeof(float[16]));
-        } else {
-            core::error("Function: setUniformToValue. Typename T for data is unknown. Maybe you are passing a const reference (e.g. const vec3& from a const struct member)? Copy to a local variable first.");
-            return;
         }
 
         constructedRenderer->resources.uniformValues[uniformName] = std::move(buffer);

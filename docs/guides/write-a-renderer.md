@@ -159,15 +159,15 @@ G-buffer at half resolution and reconstructs to full (`shaders/reconstruct.frag`
 
 ```cpp
 auto renderer = renderInstance.getActiveRenderer();
-core::vec4 frame{float(frames), float(cameraMoved), 0, 0};      // non-const locals
+const core::vec4 frame{float(frames), float(cameraMoved), 0, 0};
 graphics::setUniformToValue(renderer, "frameCount", frame);
 graphics::renderConstructedRenderer(renderInstance, renderer, &gpuData);
 
 renderer->dependencyGraph[2].enabled = false;                    // skip pass 2 outright
 ```
 
-`setUniformToValue` takes non-const `float`/`vec2`/`vec3` (widened to `vec4`), `vec4`, `mat3`,
-`mat4`. A `const` value matches nothing and is dropped with an error.
+`setUniformToValue` takes a `float`/`vec2`/`vec3` (widened to `vec4`), `vec4`, `mat3` or `mat4`, const
+or not; any other type is a compile error.
 
 ## Limits
 

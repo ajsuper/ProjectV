@@ -171,6 +171,9 @@ Hit while writing `00-hello-voxel`, whose uniform locals were declared `const` o
 before the dispatch, so const and reference arguments simply work. That is a small change to a
 template in `gpu_interface.h`, deliberately not made as part of the build/docs work.
 
+**Resolved.** It takes `const T&`, so const values, references and temporaries dispatch by their type, and a
+type it cannot upload is a `static_assert`, not a runtime error (`test_render_passes.cpp`).
+
 ## 10. `RelWithDebInfo` silently dropped optimisation from -O3 to -O2
 
 The pre-CMake-rewrite build hard-appended `-O3` to `CMAKE_CXX_FLAGS` for every configuration.

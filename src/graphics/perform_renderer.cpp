@@ -19,7 +19,7 @@ namespace projv::graphics {
         for(auto& uniform : uniformHandles) {
             auto it = uniformValues.find(uniform.first);
             if (it == uniformValues.end()) {
-                core::error("Missing uniform value: '{}'. Maybe you are passing a const reference to setUniformToValue?", uniform.first);
+                core::error("Missing uniform value: '{}'. Set it with setUniformToValue before drawing.", uniform.first);
                 continue;
             }
             bgfx::setUniform(uniform.second, it->second.data());

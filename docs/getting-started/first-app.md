@@ -132,11 +132,10 @@ void render(Application& app) {
 }
 ```
 
-!!! warning "Pass non-const values to `setUniformToValue`"
-    A renderer's own uniforms (none in this one) are set with `setUniformToValue(renderer, name, value)`.
-    It picks the upload by the deduced type. A `const vec3` matches nothing, logs
-    `Typename T for data is unknown` and the uniform never reaches the shader. Copy to a local
-    first.
+!!! note "A renderer's own uniforms"
+    A renderer's own uniforms (none in this one) are set with `setUniformToValue(renderer, name, value)`:
+    a `float`, `vec2`, `vec3` (widened to `vec4`), `vec4`, `mat3` or `mat4`, const or not. Any other type
+    does not compile.
 
 ## 5. Shutdown and main
 
