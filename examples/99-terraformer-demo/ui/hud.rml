@@ -4,17 +4,30 @@
     <link type="text/rcss" href="../shared_ui/base.rcss"/>
     <style>
         body { width: 100%; height: 100%; pointer-events: none; font-size: 16dp; }
-        /* The brush bar (D16): bottom left, frosted, quiet. */
+        /* The brush readout (D16): bottom left, frosted, quiet. */
         .bar { position: absolute; left: 20dp; bottom: 20dp; width: 300dp; padding: 12dp 16dp; }
         .brush { font-size: 22dp; font-weight: bold; color: #ffd27a; margin-bottom: 4dp; }
         .line { color: #dfe6ee; }
         .rate { color: #9fe3a8; margin-top: 4dp; }
         .status { color: #f0b37a; margin-top: 2dp; }
         .seed { position: absolute; right: 20dp; bottom: 20dp; color: #ffffffa0; font-size: 14dp; }
+        /* The tool bar (D22): bottom middle, a slot a tool -- its glyph, its name, its key; the current one raised
+           and gold. The slots take the mouse (a click selects); the rest of the HUD lets it through. */
+        .tools { position: absolute; left: 50%; bottom: 16dp; width: 552dp; margin-left: -276dp; padding: 8dp 8dp 6dp 8dp;
+                 text-align: center; }
+        .tool { display: inline-block; position: relative; width: 82dp; height: 74dp; margin: 0 2dp; pointer-events: auto;
+                border: 1dp #ffffff30; border-radius: 6dp; background-color: #10161e60; cursor: pointer; }
+        .tool:hover { background-color: #2a3a4c90; }
+        .tool img { display: block; width: 32dp; height: 32dp; margin: 7dp auto 2dp auto; image-color: #dfe6ee; }
+        .tool .name { display: block; color: #dfe6ee; font-size: 13dp; }
+        .tool .key { position: absolute; left: 5dp; top: 2dp; color: #ffffff80; font-size: 12dp; }
+        .tool.sel { margin-top: -6dp; border-color: #ffd27a; background-color: #4a3a1ac0; }
+        .tool.sel img { image-color: #ffd27a; }
+        .tool.sel .name { color: #ffd27a; font-weight: bold; }
     </style>
 </head>
-<!-- The Terraformer's HUD (docs/plans/terraformer.md, D16). Model "hud": brush, radius, strength, rate, status,
-     seed. No actions: the mouse goes through it to the land. -->
+<!-- The Terraformer's HUD (docs/plans/terraformer.md, D16, D22). Model "hud": brush, radius, strength, rate,
+     status, seed, tool. The tool bar's slots send "tool n" (a UiAction) when clicked. -->
 <body data-model="hud">
     <div class="panel bar">
         <p class="brush">{{brush}}</p>
@@ -22,6 +35,14 @@
         <p class="line">{{strength}}</p>
         <p class="rate">{{rate}}</p>
         <p class="status">{{status}}</p>
+    </div>
+    <div class="panel tools">
+        <div class="tool" data-class-sel="tool == 0" onclick="tool 0"><span class="key">1</span><img src="icons/raise.tga"/><span class="name">Raise</span></div>
+        <div class="tool" data-class-sel="tool == 1" onclick="tool 1"><span class="key">2</span><img src="icons/lower.tga"/><span class="name">Lower</span></div>
+        <div class="tool" data-class-sel="tool == 2" onclick="tool 2"><span class="key">3</span><img src="icons/flatten.tga"/><span class="name">Flatten</span></div>
+        <div class="tool" data-class-sel="tool == 3" onclick="tool 3"><span class="key">4</span><img src="icons/mountain.tga"/><span class="name">Mountain</span></div>
+        <div class="tool" data-class-sel="tool == 4" onclick="tool 4"><span class="key">5</span><img src="icons/sphere-add.tga"/><span class="name">Sphere add</span></div>
+        <div class="tool" data-class-sel="tool == 5" onclick="tool 5"><span class="key">6</span><img src="icons/sphere-remove.tga"/><span class="name">Sphere remove</span></div>
     </div>
     <p class="seed">{{seed}}</p>
 </body>

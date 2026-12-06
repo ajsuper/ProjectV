@@ -13,9 +13,10 @@
 //                                       second per brush and radius; prints TERRABENCH lines
 //
 // Controls: the orbit camera -- middle drag turns, the wheel zooms, W/A/S/D pan, Q/E turn; F flies (W/A/S/D,
-// R/E up and down, Shift fast, middle drag looks; F again: back to the orbit). Brushes: 1 Raise, 2 Lower; the
-// left button applies, the right button the inverse; Ctrl+wheel the radius, Shift+wheel the strength, H the
-// falloff's hardness. Arrows: the sun. G: frame generation. C prints the camera as TERRA_LOOK. F1: the dev layer.
+// R/E up and down, Shift fast, middle drag looks; F again: back to the orbit). Tools (the bar at the bottom, or
+// 1-6): Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove; M Sphere add's material. The left button
+// applies, the right button the inverse; Ctrl+wheel the radius, Shift+wheel the strength, H the falloff's
+// hardness. Arrows: the sun. G: frame generation. C prints the camera as TERRA_LOOK. F1: the dev layer.
 //
 //   TERRA_VIEW=overview|working|low   where the camera starts (default overview)
 //   TERRA_LOOK="x,y,z,tx,ty,tz"       a fixed camera
@@ -35,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -262,7 +264,9 @@ namespace {
         terra::Sculptor sa(*a.terrain, *a.world, workers), sb(*b.terrain, *b.world, workers);
         const float mid = 0.5f * float(cells) * terra::CELL * terra::VOXEL;
         // Find a flat, grassy place for the soil cut: the brick column nearest the middle with grass on top.
-        struct Step { const char* name; terra::Stroke stroke; float seconds; };
+        // `place`: 1 the sphere's centre on the ground, 2 buried `depth` metres under it; Flatten's target is the ground
+        // at its centre plus `depth`.
+        struct Step { const char* name; terra::Stroke stroke; float seconds; int place = 0; float depth = 0.0f; };
         std::vector<Step> steps;
         {
             terra::Stroke raise;
@@ -276,8 +280,45 @@ namespace {
             terra::Stroke cut = lower;   // a hard-edged pit: vertical walls through the soil, which must slump
             cut.x = mid - 10.0f; cut.z = mid + 12.0f; cut.radius = 3.0f; cut.rate = 4.0f; cut.hardness = 0.95f;
             steps.push_back({"cut r3 hard 4 m/s 0.5 s", cut, 0.5f});
+            // The T2b tools (D23-D25).
+            terra::Stroke flat;
+            flat.kind = terra::BrushKind::Flatten;
+            flat.x = mid + 14.0f; flat.z = mid - 14.0f; flat.radius = 6.0f; flat.rate = 2.0f;   // on a hillside: 2 m either way at half the radius
+            steps.push_back({"flatten r6 2 m/s 4 s", flat, 4.0f, 0, 0.5f});
+            terra::Stroke peak;
+            peak.kind = terra::BrushKind::Mountain;
+            peak.x = mid - 16.0f; peak.z = mid + 18.0f; peak.radius = 12.0f; peak.rate = 3.0f; peak.seed = 1234u;
+            steps.push_back({"mountain r12 3 m/s 3 s", peak, 3.0f});
+            terra::Stroke cave = peak;   // under the new peak: a carve with rock over it
+            cave.kind = terra::BrushKind::SphereRemove;
+            cave.radius = 2.5f;
+            steps.push_back({"sphere remove r2.5 buried", cave, 0.25f, 2, 4.0f});
+            terra::Stroke into = cave;   // a lower through its roof: the tops read down through the hollow (D26)
+            into.kind = terra::BrushKind::Lower;
+            into.radius = 1.5f; into.rate = 4.0f; into.hardness = 0.9f;
+            steps.push_back({"lower into the cave", into, 0.75f});
+            terra::Stroke ball;
+            ball.kind = terra::BrushKind::SphereAdd;
+            ball.x = mid - 2.0f; ball.z = mid - 22.0f; ball.radius = 3.0f; ball.material = terra::Granite;
+            steps.push_back({"sphere add r3 granite", ball, 0.25f, 1});
+            terra::Stroke bowl = ball;
+            bowl.kind = terra::BrushKind::SphereRemove;
+            bowl.x = mid + 20.0f; bowl.z = mid + 20.0f;
+            steps.push_back({"sphere remove r3 at the surface", bowl, 0.25f, 1});
         }
-        for (const Step& st : steps) {
+        auto heightAt = [&](const Built& w, float x, float z) {
+            return int(w.terrain->height[w.terrain->column(int(x / terra::VOXEL), int(z / terra::VOXEL))]);
+        };
+        auto solidAt = [&](const Built& w, int x, int y, int z) {
+            const auto tiles = terra::cellTiles(*w.scene, w.world->groundGrid, w.world->cellIndex(x / terra::CELL, y / terra::CELL, z / terra::CELL));
+            uint8_t slot = 0;
+            const bool solid = tiles && projv::utils::tileTableVoxel(*tiles, ivec3(x % terra::CELL, y % terra::CELL, z % terra::CELL), &slot);
+            return solid ? int(slot) : -1;
+        };
+        for (Step st : steps) {
+            const int groundAtCentre = heightAt(a, st.stroke.x, st.stroke.z);
+            if (st.place) st.stroke.y = float(groundAtCentre) * terra::VOXEL - (st.place == 2 ? st.depth : 0.0f);
+            if (st.stroke.kind == terra::BrushKind::Flatten) st.stroke.target = float(groundAtCentre) * terra::VOXEL + st.depth;
             const std::vector<uint16_t> before = a.terrain->height;
             const uint64_t h0 = terra::voxelHash(*a.scene, *a.terrain, *a.world);
             const StrokeTotals ta = playStroke(sa, *a.scene, st.stroke, st.seconds, true, 2000);
@@ -297,6 +338,42 @@ namespace {
             check(ta.sum.skipped == 0 && tb.sum.skipped == 0, std::string(st.name) + ": every cell it touched was in its snapshot");
             check(heightMismatches(*a.terrain, *a.scene, *a.world, 3) == 0, std::string(st.name) + ": the heightmap matches the voxels");
             if (std::strncmp(st.name, "cut", 3) == 0) check(ta.sum.slid > 0, "the cut's soil walls slumped");
+            const int cx = int(st.stroke.x / terra::VOXEL), cz = int(st.stroke.z / terra::VOXEL), r = int(st.stroke.reach() / terra::VOXEL);
+            if (st.stroke.kind == terra::BrushKind::Flatten) {
+                // The middle of the pad at the press's height (a voxel either way: the settle's slides at its rim).
+                const int target = int(std::lround(st.stroke.target / terra::VOXEL));
+                size_t at = 0, all = 0;
+                for (int z = cz - r / 2; z <= cz + r / 2; z++)
+                    for (int x = cx - r / 2; x <= cx + r / 2; x++) {
+                        if ((x - cx) * (x - cx) + (z - cz) * (z - cz) > r * r / 4) continue;
+                        all++;
+                        if (std::abs(int(a.terrain->height[a.terrain->column(x, z)]) - target) <= 1) at++;
+                    }
+                check(at * 100 >= all * 95, "flatten: the pad's middle is at the press's height (" + std::to_string(at) + " of " + std::to_string(all) + ")");
+            }
+            if (st.stroke.kind == terra::BrushKind::Mountain) {
+                int rose = 0, rock = 0;
+                for (int z = cz - r; z <= cz + r; z += 2)
+                    for (int x = cx - r; x <= cx + r; x += 2) {
+                        const size_t c = a.terrain->column(x, z);
+                        rose = std::max(rose, int(a.terrain->height[c]) - int(before[c]));
+                        const int slot = solidAt(a, x, a.terrain->height[c] - 1, z);
+                        if (slot >= 0 && a.world->matOf[size_t(slot)] >= 0 && !terra::info(terra::Mat(a.world->matOf[size_t(slot)])).loose) rock++;
+                    }
+                check(float(rose) * terra::VOXEL >= 3.0f, "mountain: the peak rose " + std::to_string(float(rose) * terra::VOXEL) + " m");
+                check(rock > 0, "mountain: rock shows on its steep faces");
+            }
+            if (st.place == 2) {
+                const int top = heightAt(a, st.stroke.x, st.stroke.z), cy = int(st.stroke.y / terra::VOXEL);
+                check(ta.sum.removed > 0 && top == groundAtCentre, "sphere remove buried: carved, and no column's top moved");
+                check(solidAt(a, cx, cy, cz) < 0, "sphere remove buried: the middle is hollow");
+                check(solidAt(a, cx, cy + r + 10, cz) >= 0 && solidAt(a, cx, top - 1, cz) >= 0, "sphere remove buried: the overhang over it stands");
+            }
+            if (st.stroke.kind == terra::BrushKind::SphereAdd) {
+                const int cy = int(st.stroke.y / terra::VOXEL);
+                check(solidAt(a, cx, cy, cz) == int(a.world->slot[terra::Granite]) && heightAt(a, st.stroke.x, st.stroke.z) > groundAtCentre + r / 2,
+                      "sphere add: a granite ball stands over the ground");
+            }
         }
         bool formed = true;
         for (const projv::Chunk& ch : a.scene->chunks)
@@ -347,6 +424,29 @@ namespace {
                                 t.installMs / t.ticks, rate / 1e6);
                 }
             }
+        // The T2b tools: a mountain held, and the spheres at their largest dragged half a metre a tick (D24, D25).
+        for (terra::BrushKind kind : {terra::BrushKind::Mountain, terra::BrushKind::SphereAdd, terra::BrushKind::SphereRemove}) {
+            terra::Stroke st;
+            st.kind = kind;
+            st.x = mid;
+            st.z = mid + (kind == terra::BrushKind::Mountain ? -0.4f : 0.4f) * reach;
+            st.radius = kind == terra::BrushKind::Mountain ? std::min(50.0f, reach) : terra::SPHERE_MAX;
+            st.rate = 3.0f;
+            StrokeTotals sum;
+            double worst = 0.0;
+            for (int i = 0; i < 20; i++) {
+                if (terra::isSphere(kind)) st.y = float(a.terrain->height[a.terrain->column(int(st.x / terra::VOXEL), int(st.z / terra::VOXEL))]) * terra::VOXEL;
+                const StrokeTotals t = playStroke(s, *a.scene, st, 0.05f, true, 0);
+                sum.sum.added += t.sum.added; sum.sum.removed += t.sum.removed; sum.sum.slid += t.sum.slid;
+                sum.jobMs += t.jobMs; sum.installMs += t.installMs;
+                worst = std::max(worst, t.jobMs);
+                if (terra::isSphere(kind)) st.x += 0.5f;
+            }
+            std::printf("TERRABENCH: %-13s r%-3.0f 20 ticks: %.2f M voxels (+%.2f -%.2f, %.2f slid); job %.1f ms a tick, worst %.1f: %.2f M voxels/s\n",
+                        terra::brushName(kind), st.radius, (sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / 1e6, sum.sum.added / 1e6,
+                        sum.sum.removed / 1e6, sum.sum.slid / 1e6, sum.jobMs / 20.0, worst,
+                        double(sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / ((sum.jobMs + sum.installMs) / 1000.0) / 1e6);
+        }
         // What the settle does to a raised disc left to itself (D19's cap: columns a tick).
         {
             size_t ticks = 0;
@@ -424,6 +524,10 @@ namespace {
         }
     };
 
+    // Sphere add's materials (D25), M cycles.
+    constexpr terra::Mat SPHERE_MATERIALS[] = {terra::Granite, terra::Limestone, terra::Sandstone2, terra::Soil, terra::Sand};
+    constexpr const char* SPHERE_MATERIAL_NAMES[] = {"granite", "limestone", "sandstone", "soil", "sand"};
+
     struct Hud {
         std::string brush = "Raise", radius, strength, rate, status, seed;
         std::string loadingTitle = "Making the land", loadingDetail;
@@ -443,6 +547,11 @@ namespace {
         Clock::time_point began = Clock::now();
         // The brush.
         terra::BrushKind brush = terra::BrushKind::Raise;
+        int   materialIndex = 0;          // Sphere add's material, in SPHERE_MATERIALS (M)
+        bool  wasApplying = false;        // the button was down last frame: a press starts when it goes down
+        float flattenTarget = 0.0f;       // the height under the press (D23)
+        uint32_t presses = 0;             // a mountain's ridges are seeded per press (D24)
+        int   toolIndex = 0;              // the tool bar's highlighted slot (D22), the brush as an int for the HUD
         float radius = 20.0f, rate = 1.0f, hardness = 0.0f;
         bool  cursorHit = false;
         vec3  cursorPoint{0.0f};
@@ -530,12 +639,12 @@ namespace {
 
     // The ring's voxels where the brush meets the ground: a circle of `radius` round `at`, its line `thick` metres
     // wide, gold or red (the inverse).
-    void updateRing(Demo& d, projv::Scene& scene, bool show, bool inverse) {
+    void updateRing(Demo& d, projv::Scene& scene, bool show, bool inverse, float radius) {
         if (d.ringChunk == projv::INVALID_CHUNK_HANDLE) return;
         projv::Chunk& chunk = scene.chunks[d.ringChunk];
         const float dist = glm::length(d.camera.position() - d.cursorPoint);
         const float thick = std::max(0.1f, dist * 0.003f);
-        const bool moved = glm::length(d.cursorPoint - d.ringAt) > thick * 0.5f || std::abs(d.radius - d.ringRadius) > 1e-3f ||
+        const bool moved = glm::length(d.cursorPoint - d.ringAt) > thick * 0.5f || std::abs(radius - d.ringRadius) > 1e-3f ||
                            std::abs(thick - d.ringThick) > thick * 0.25f || int(inverse) != d.ringInverse;
         auto hide = [&] {
             auto& loose = scene.looseChunks;
@@ -545,21 +654,21 @@ namespace {
         if (!show) { hide(); d.ringRadius = -1.0f; return; }
         if (!moved) return;
         d.ringAt = d.cursorPoint;
-        d.ringRadius = d.radius;
+        d.ringRadius = radius;
         d.ringThick = thick;
         d.ringInverse = int(inverse);
         constexpr int RES = 256;
-        const float span = 2.0f * (d.radius + thick) * 1.08f;
+        const float span = 2.0f * (radius + thick) * 1.08f;
         const float voxel = span / float(RES);
         const vec3 corner = d.cursorPoint - vec3(0.5f * span);
         projv::utils::TileTableBuilder builder(RES);
         std::map<int, projv::utils::TileBlockCells> blocks;
         const int line = std::max(1, int(std::ceil(thick / voxel)));
-        const int samples = int(std::ceil(6.2832f * d.radius / (voxel * 0.5f)));
+        const int samples = int(std::ceil(6.2832f * radius / (voxel * 0.5f)));
         const uint8_t slot = d.ringSlot[inverse ? 1 : 0];
         for (int i = 0; i < samples; i++) {
             const float a = 6.2832f * float(i) / float(samples);
-            const float x = d.cursorPoint.x + d.radius * std::cos(a), z = d.cursorPoint.z + d.radius * std::sin(a);
+            const float x = d.cursorPoint.x + radius * std::cos(a), z = d.cursorPoint.z + radius * std::sin(a);
             const float y = groundAt(d, x, z) + 0.5f * thick;
             const ivec3 v(int((x - corner.x) / voxel), int((y - corner.y) / voxel), int((z - corner.z) / voxel));
             for (int dy = 0; dy < line; dy++)
@@ -626,8 +735,14 @@ namespace {
         projv::ui::user::loadFont(app, (here / "shared_ui/fonts/LatoLatin-Bold.ttf").string());
         projv::ui::user::model(app, "hud")
             .bind("brush", &d.hud.brush).bind("radius", &d.hud.radius).bind("strength", &d.hud.strength)
-            .bind("rate", &d.hud.rate).bind("status", &d.hud.status).bind("seed", &d.hud.seed);
+            .bind("rate", &d.hud.rate).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tool", &d.toolIndex);
         projv::ui::user::model(app, "loading").bind("title", &d.hud.loadingTitle).bind("detail", &d.hud.loadingDetail);
+        // The tool bar's slots send "tool n" when clicked (D22).
+        app.events().on<projv::ui::UiAction>([&app](const projv::ui::UiAction& a) {
+            if (a.name != "tool" || a.args.empty()) return;
+            const int i = std::atoi(a.args[0].c_str());
+            if (i >= 0 && i < terra::BRUSH_COUNT) app.world.ctx().get<Demo>().brush = terra::BrushKind(i);
+        });
         projv::ui::user::open(app, "loading", (here / "ui/loading.rml").string());
     }
 
@@ -803,8 +918,11 @@ namespace {
         const bool ctrl = input.down(projv::Key::LeftControl) || input.down(projv::Key::RightControl);
         const bool shift = input.down(projv::Key::LeftShift) || input.down(projv::Key::RightShift);
         // The brush.
-        if (input.pressed(projv::Key::Num1)) d.brush = terra::BrushKind::Raise;
-        if (input.pressed(projv::Key::Num2)) d.brush = terra::BrushKind::Lower;
+        static const projv::Key toolKeys[terra::BRUSH_COUNT] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3,
+                                                               projv::Key::Num4, projv::Key::Num5, projv::Key::Num6};
+        for (int i = 0; i < terra::BRUSH_COUNT; i++)
+            if (input.pressed(toolKeys[i])) d.brush = terra::BrushKind(i);
+        if (input.pressed(projv::Key::M)) d.materialIndex = (d.materialIndex + 1) % int(std::size(SPHERE_MATERIALS));
         if (input.pressed(projv::Key::H)) d.hardness = d.hardness > 0.5f ? 0.0f : (d.hardness > 0.0f ? 0.9f : 0.5f);
         if (input.scroll.y != 0.0f) {
             const float k = std::pow(1.15f, input.scroll.y);
@@ -903,6 +1021,13 @@ namespace {
             d.cursorHit = pickGround(d, cam.position(), ray, d.cursorPoint);
         }
         if (!d.cursorHit) applying = false;
+        // A press: Flatten takes the height under it, Mountain a fresh seed for its ridges.
+        if (applying && !d.wasApplying) {
+            d.flattenTarget = d.cursorPoint.y;
+            d.presses++;
+        }
+        d.wasApplying = applying;
+        const float reach = terra::isSphere(kind) ? std::min(d.radius, terra::SPHERE_MAX) : d.radius;
 
         // A finished tick: installed.
         terra::TickStats done;
@@ -921,7 +1046,11 @@ namespace {
             r.stroke.kind = kind;
             r.stroke.inverse = inverse;
             r.stroke.x = d.cursorPoint.x;
+            r.stroke.y = d.cursorPoint.y;
             r.stroke.z = d.cursorPoint.z;
+            r.stroke.target = d.flattenTarget;
+            r.stroke.seed = d.options.seed * 0x9E3779B1u + d.presses * 0x85EBCA77u;
+            r.stroke.material = SPHERE_MATERIALS[d.materialIndex];
             r.stroke.radius = d.radius;
             r.stroke.rate = d.rate;
             r.stroke.hardness = d.hardness;
@@ -947,15 +1076,23 @@ namespace {
         }
         if (!applying && !settling && !d.sculptor->busy()) d.tickClock = std::min(d.tickClock, 0.05);
 
-        updateRing(d, scene, d.cursorHit, inverse != (kind == terra::BrushKind::Lower));
+        const bool removing = kind == terra::BrushKind::Lower || kind == terra::BrushKind::SphereRemove;
+        const bool twoWay = kind == terra::BrushKind::Raise || kind == terra::BrushKind::Lower || terra::isSphere(kind);
+        updateRing(d, scene, d.cursorHit, twoWay && inverse != removing, reach);
 
         // The HUD.
-        d.hud.brush = kind == terra::BrushKind::Raise ? "1 Raise" : "2 Lower";
+        d.hud.brush = terra::brushName(kind);
         char buf[160];
-        std::snprintf(buf, sizeof buf, "radius %.1f m", d.radius);
+        if (terra::isSphere(kind) && d.radius > terra::SPHERE_MAX) std::snprintf(buf, sizeof buf, "radius %.1f m (a sphere's most)", reach);
+        else std::snprintf(buf, sizeof buf, "radius %.1f m", reach);
         d.hud.radius = buf;
-        std::snprintf(buf, sizeof buf, "%.2f m/s, hardness %.1f", d.rate, d.hardness);
+        if (kind == terra::BrushKind::SphereAdd) std::snprintf(buf, sizeof buf, "%s (M: material)", SPHERE_MATERIAL_NAMES[d.materialIndex]);
+        else if (terra::isSphere(kind)) std::snprintf(buf, sizeof buf, "right button: %s", kind == terra::BrushKind::SphereAdd ? "carve" : "add");
+        else if (kind == terra::BrushKind::Flatten) std::snprintf(buf, sizeof buf, "%.2f m/s toward %.1f m, hardness %.1f", d.rate, d.flattenTarget, d.hardness);
+        else if (kind == terra::BrushKind::Mountain) std::snprintf(buf, sizeof buf, "%.2f m/s at the peak; drag for a ridge", d.rate);
+        else std::snprintf(buf, sizeof buf, "%.2f m/s, hardness %.1f", d.rate, d.hardness);
         d.hud.strength = buf;
+        d.toolIndex = int(kind);
         std::snprintf(buf, sizeof buf, "%.2f M voxels/s", d.ratePerSecond / 1e6);
         d.hud.rate = buf;
         if (d.sculptor->activeColumns() > 0) std::snprintf(buf, sizeof buf, "settling: %zu columns", d.sculptor->activeColumns());

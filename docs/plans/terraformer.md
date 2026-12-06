@@ -2,8 +2,8 @@
 
 Status: **approved** (2026-12-06), with the answers to its three questions folded in: **512 m at 5 cm**
 (D1), **soil and sand slump** through a settle pass in the demo while rock falls through physics (D19), and
-**a fresh seed each run**, scripts the way to repeat a session; saving is out of scope (D20). **T1 and T2
-built** and headless-checked (the world; Raise, Lower and the settle through D10's pipeline); their look, feel and
+**a fresh seed each run**, scripts the way to repeat a session; saving is out of scope (D20). **T1, T2 and
+T2b built** and headless-checked (the world; Raise, Lower and the settle through D10's pipeline); their look, feel and
 frame time wait for a GPU run. Asked for: "A god's-eye view of a landscape at
 10 cm voxels over ~a km. Huge brushes raise mountains, cut canyons and rivers, flatten plateaus. Each
 stroke is millions of voxels in real time, with film's light and shadow updating and physics collapsing
@@ -310,6 +310,54 @@ the lowest one wins, and a blend needs the engine's downsample to know about sur
 meadow shows grass walls down to at most 60 cm before the soil; Deep cells now start 48 voxels under the
 lowest top (was 32).
 
+### Tools (T2b, from the first session by hand)
+
+The user, after a session at seed 7: "Ring is very impressive. But we need better editing tools. Add a bar at
+the bottom where I can select different tools. I want to be able to draw a mountain easily. Maybe a sphere
+add/remove tool." These come before physics (T3); D6's other brushes stay in T4.
+
+**D22. A tool bar at the bottom: six slots, keys 1-6, a click selects.** Raise, Lower, Flatten, Mountain,
+Sphere add, Sphere remove; each slot a drawn glyph (32 px, `ui/icons/`), its name and its key, the current one
+raised and gold. It is the HUD's RmlUi document (the user layer), so a click on it is the UI's and never reaches
+the land (`Input::maskMouse`). The radius, strength and rate readout stays at the bottom left; Sphere add's
+material (M cycles: granite, limestone, sandstone, soil, sand) shows there. *Why:* the island's hotbar is pixel
+art in wood; this demo's HUD is frosted panels, so the bar is its own in that style, the same idea.
+
+**D23. Flatten pulls each column toward the height under the press.** The height at the cursor when the button
+goes down is the target for the whole press; each tick a column moves toward it by the brush's rate times its
+falloff (the 1/256 residual as Raise), never past it. Inverse: none (the right button flattens too). *Why:* the
+cheap, useful one of D6's list -- terraces, roads, building pads -- through the 2.5D path as it is.
+
+**D24. Mountain: a peak grows while the button is held, a ridge where it is dragged.** Each tick adds, at every
+column of the disc, `rate x seconds x (1 - d)^2 x ridges`, d the distance from the cursor over the radius, and
+`ridges = 0.45 + 0.85 x ridged(x, z)`, three octaves of ridged noise at a wavelength of a third of the radius,
+in world coordinates, seeded per press. *Why this profile:* `(1 - d)^2` is steepest at the summit (a slope of
+2H/R there) and flattens to nothing at the rim, the concave profile of real ranges -- a steep upper cone
+easing into broad foothills -- where a smoothstep bump is convex and reads as a blister. Added rather than
+stamped, holding still grows one peak, and dragging sums the profile along the path into a ridge line, with no
+path bookkeeping. The noise in world coordinates is continuous under a drag, so the ridges run on across it.
+The material rule needs nothing new: faces over 0.6 come out as rock (the strata), the foothills as grass. A
+50 m radius held 10 s at 3 m/s is a 30 m peak, rock in its upper third. No uplift map yet (D8 is T4).
+
+**D25. Sphere add and remove: true 3D, at the cursor, capped at 6 m.** A ball of the chosen material is added
+(empty voxels inside it become that material) or carved (solid voxels inside it go, never under the 1 m of
+bedrock), centred where the cursor meets the ground, every tick while held -- so a drag sweeps a tube. On a
+cliff the cursor meets the face partway up, so a carve there leaves the rock over it standing: an overhang. The
+right button is the other one. Each column's height becomes its top solid voxel again (D9's meaning; a carve
+that reaches a column's top reads down through the voxels to the next solid one). Water: a ball added into
+water clears it; a carve under the water level, open to the sky, fills with water to the level, as Lower. *Why
+the cap:* the work is the ball's volume, read voxel by voxel; a 6 m ball is 7 M voxels read and up to half of
+them changed, a few tenths of a second on the workers -- a 75 m one would be 14 billion. The HUD shows the
+radius as capped.
+
+**D26. Overhangs and floating pieces stay as they are until T3.** The settle (D19) reads tops: a loose top
+slides only if what it leaves rests on something (the voxel under the run it gives is solid), so a soil
+overhang, or a soil lip over a carve, stays put rather than turning the heightmap to nonsense. Lower over a
+cave reads the new top from the voxels, as D25. Rock and soil hanging in the air are left hanging; at T3 the
+terrain collider's support pass finds what is unsupported and drops it (D13, D19's "soil cut in 3D falls
+there too"). *Why:* the settle is 2.5D by design (cheap, deterministic); physics is where 3D support belongs,
+and it is next.
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its
@@ -330,6 +378,7 @@ No new dependency. `ffmpeg` is the user's, named in the README, never linked.
 |---|---|---|
 | **T1** | The world: generator, materials, water grid, film, orbit and flight, GPU levels by distance, a fresh seed (D20); memory and frame time measured (D3) | `--headless-check`'s generation (hash, seed determinism); captures from above and low; the numbers in "As built" |
 | **T2** | Raise and Lower through D10's pipeline, with back-pressure, the brush ring and HUD; `editVoxels` as the baseline, then the worker install; the settle pass (D19) | a headless stroke's hash; a settle case (a vertical soil cut comes to rest, the same hash twice); `--bench` voxels a second and frame time while stroking; the user's feel of a stroke |
+| **T2b** | The tool bar (D22); Flatten (D23), Mountain (D24), Sphere add and remove (D25); overhangs left to T3 (D26) | the headless check per tool: the same hash on two copies, tile tables well formed, the heightmap still matches; a buried carve leaves its roof; a mountain grows its peak and the same one twice; the user's feel |
 | **T3** | Physics: the collider, Excavate, collapse, shatter, debris, baking back; E1 (and E2, E3 if measured) | the self-check's excavate breaks a cap; support and compound costs by stage; `ctest --preset dev`, and `soak` and `DEMOS_SELFTEST=1 ./physics` for any engine change |
 | **T4** | Smooth, Flatten/Plateau, Mountain, Canyon, River; the uplift map; undo and redo | a headless case per brush; undo's exact hash; captures of strata arched in a cut |
 | **T5** | Scripts, `TERRA_RECORD`, `TERRA_SCRIPT_OUT`, the three scripts, the README's video line | a script played twice gives the same hashes; a recorded GIF |
@@ -446,3 +495,31 @@ held back, pool 9 MB), and a session by hand at 5-20 ms with the ring lit (up to
   ([known-latent-issues](known-latent-issues.md) #34).
 - Shutdown releases the sculptor, the workers and the world in order and logs "terraformer: shut down", then
   "exiting" after the loop, so a crash on close says whether it is the demo's teardown or after it.
+
+### T2b: the tool bar, Flatten, Mountain and the spheres (2026-12-06)
+
+As D22-D26. The bar is six static slots in `ui/hud.rml` (`onclick="tool n"`, a `UiAction` the demo handles), glyphs
+drawn by `ui/icons/make_icons.py`. Sphere add's material cycles with M. A press (the button going down) takes
+Flatten's target and a new seed for Mountain's ridges. The spheres' work is `sphere()` in `sculpt.h`: the cells the
+ball reaches are copied (Deep ones made real), each cell's chord voxels read and changed on the workers, the edits
+applied, then the tops read back (an added ball's top from the highest voxel it set, a carve's by reading down from
+under the chord), a carve under water open to the sky filled to the level. Lower and Flatten read a lowered
+column's top back the same way when it lands in a hollow, and the settle skips a loose top whose run would leave
+it over air (D26).
+
+- Sphere add stacks: with the centre where the cursor meets the ground, a held press grows toward the camera, each
+  ball on the last one's face -- a sculptor's add brush.
+- D21 moved 945 cells from Deep to surface (the skin now reaches 48 voxels down): the ground's tables at 512 m are
+  334 MB (319 before).
+
+Measured (`--bench`, 512 m, 32 threads, 20 ticks each; the spheres dragged 0.5 m a tick):
+
+| Tool | Voxels | Job a tick (worst) | Rate |
+|---|---|---|---|
+| Mountain r50, 3 m/s | 31.6 M | 59 ms (78) | 27 M voxels/s |
+| Sphere add r6 | 98.6 M (stacking: each ball on the last) | 54 ms (87) | 92 M voxels/s |
+| Sphere remove r6 | 53.9 M | 49 ms (65) | 55 M voxels/s |
+
+The headless check plays all six tools (with a carve under the new peak and a lower through its roof) on two
+copies: the same hashes, the heightmap still matching, every tile table well formed, the roof standing: 5 s.
+**Not yet seen**: the bar, the glyphs and the tools' feel wait for a GPU run.

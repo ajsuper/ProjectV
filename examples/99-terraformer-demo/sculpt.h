@@ -29,18 +29,30 @@
 #include "world.h"
 
 namespace terra {
-    enum class BrushKind : uint8_t { Raise, Lower };
-    inline const char* brushName(BrushKind k) { return k == BrushKind::Raise ? "raise" : "lower"; }
+    // The tools (D6, D22-D25): 2.5D ones change each column's height; the spheres are 3D.
+    enum class BrushKind : uint8_t { Raise, Lower, Flatten, Mountain, SphereAdd, SphereRemove };
+    constexpr int BRUSH_COUNT = 6;
+    inline const char* brushName(BrushKind k) {
+        static const char* names[BRUSH_COUNT] = {"Raise", "Lower", "Flatten", "Mountain", "Sphere add", "Sphere remove"};
+        return names[int(k)];
+    }
+    inline bool isSphere(BrushKind k) { return k == BrushKind::SphereAdd || k == BrushKind::SphereRemove; }
+    constexpr float SPHERE_MAX = 6.0f;   // the spheres' largest radius, metres (D25: the work is the ball's volume)
 
-    // A brush where it is now (D6): its centre in the scene's metres (x, z), radius, rate (metres a second at
-    // the centre) and falloff hardness (0: smoothstep from the centre; 0.9: flat to 90% of the radius).
+    // A brush where it is now (D6): its centre in the scene's metres (x, z; y for the spheres), radius, rate
+    // (metres a second at the centre) and falloff hardness (0: smoothstep from the centre; 0.9: flat to 90% of the
+    // radius).
     struct Stroke {
         BrushKind kind = BrushKind::Raise;
-        bool  inverse = false;   // the right button: Raise lowers, Lower raises
-        float x = 0.0f, z = 0.0f;
+        bool  inverse = false;   // the right button: Raise lowers, Lower raises, a sphere adds or carves the other way
+        float x = 0.0f, y = 0.0f, z = 0.0f;
         float radius = 20.0f;
         float rate = 1.0f;
         float hardness = 0.0f;
+        float target = 0.0f;       // Flatten: the height it pulls toward, metres (D23)
+        uint32_t seed = 0;         // Mountain: its ridges' noise, one per press (D24)
+        Mat   material = Granite;  // Sphere add's material (D25)
+        float reach() const { return isSphere(kind) ? std::min(radius, SPHERE_MAX) : radius; }
     };
 
     struct TickRequest {
@@ -151,10 +163,20 @@ namespace terra {
 
         // The disc's column rectangle, clamped to the world (empty when x0 > x1).
         void discRect(const Stroke& s, int& x0, int& z0, int& x1, int& z1) const {
-            x0 = std::max(0, int(std::floor((s.x - s.radius) / VOXEL)));
-            z0 = std::max(0, int(std::floor((s.z - s.radius) / VOXEL)));
-            x1 = std::min(t_.nx - 1, int(std::ceil((s.x + s.radius) / VOXEL)));
-            z1 = std::min(t_.nz - 1, int(std::ceil((s.z + s.radius) / VOXEL)));
+            const float r = s.reach();
+            x0 = std::max(0, int(std::floor((s.x - r) / VOXEL)));
+            z0 = std::max(0, int(std::floor((s.z - r) / VOXEL)));
+            x1 = std::min(t_.nx - 1, int(std::ceil((s.x + r) / VOXEL)));
+            z1 = std::min(t_.nz - 1, int(std::ceil((s.z + r) / VOXEL)));
+        }
+
+        // The top solid voxel at or under `from` in column (x, z), plus one: the column's height (D9) when what was
+        // over it went. 0 if nothing is solid under it.
+        int topFrom(int x, int z, int from, const std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work) const {
+            uint8_t slot = 0;
+            for (int y = std::min(from, HEIGHT - 1); y >= 0; y--)
+                if (groundSlot(x, y, z, work, slot)) return y + 1;
+            return 0;
         }
 
         static uint64_t key(int grid, size_t cell) { return uint64_t(cell) * 2u + uint64_t(grid); }
@@ -259,16 +281,20 @@ namespace terra {
             // ---- A: the brush's new heights (D7) ----
             int x0 = 0, z0 = 0, x1 = -1, z1 = -1;
             std::vector<uint16_t> before, after;   // over the disc's rectangle
-            if (r.brush) {
+            if (r.brush && !isSphere(r.stroke.kind)) {
                 discRect(r.stroke, x0, z0, x1, z1);
                 if (x0 <= x1 && z0 <= z1) {
                     const int w = x1 - x0 + 1, h = z1 - z0 + 1;
                     before.resize(size_t(w) * size_t(h));
                     after.resize(before.size());
                     const Stroke& s = r.stroke;
-                    const float up = (s.kind == BrushKind::Raise) != s.inverse ? 1.0f : -1.0f;
+                    const bool raising = s.kind == BrushKind::Raise || s.kind == BrushKind::Mountain;
+                    const float up = s.kind == BrushKind::Mountain || s.kind == BrushKind::Flatten ? 1.0f
+                                                                                                   : (raising != s.inverse ? 1.0f : -1.0f);
                     const float peak = up * s.rate * r.seconds / VOXEL * 256.0f;   // 1/256 voxels at the centre
                     const float hard = std::clamp(s.hardness, 0.0f, 0.95f);
+                    const int target = std::clamp(int(std::lround(s.target / VOXEL)), MIN_HEIGHT, HEIGHT - 1);
+                    const float wave = std::max(s.radius / 3.0f, 1.0f);   // the mountain's ridges' wavelength (D24)
                     workers_.rows(h, [&](int a, int b) {
                         for (int j = a; j < b; j++)
                             for (int i = 0; i < w; i++) {
@@ -280,11 +306,26 @@ namespace terra {
                                 const float dx = (float(x) + 0.5f) * VOXEL - s.x, dz = (float(z) + 0.5f) * VOXEL - s.z;
                                 const float d = std::sqrt(dx * dx + dz * dz) / s.radius;
                                 if (d >= 1.0f) continue;
+                                if (s.kind == BrushKind::Mountain) {
+                                    // The concave profile, steepest at the summit, with ridges (D24).
+                                    const float px = (float(x) + 0.5f) * VOXEL / wave, pz = (float(z) + 0.5f) * VOXEL / wave;
+                                    const float fall = (1.0f - d) * (1.0f - d) * (0.45f + 0.85f * ridged(px, pz, s.seed, 3));
+                                    const int total = int(residual_[col]) + int(std::lround(peak * fall));
+                                    residual_[col] = uint8_t(total % 256);
+                                    after[o] = uint16_t(std::min(int(old) + total / 256, HEIGHT - 1));
+                                    continue;
+                                }
                                 const float fall = 1.0f - smoothstep(hard, 1.0f, d);
-                                const int total = int(residual_[col]) + int(std::lround(peak * fall));
+                                int amount = int(std::lround(peak * fall));
+                                if (s.kind == BrushKind::Flatten) {   // toward the press's height, never past it (D23)
+                                    if (int(old) == target) { residual_[col] = 0; continue; }
+                                    if (int(old) > target) amount = -amount;
+                                }
+                                const int total = int(residual_[col]) + amount;
                                 const int steps = total >= 0 ? total / 256 : -((-total + 255) / 256);
                                 residual_[col] = uint8_t(total - steps * 256);
-                                const int nh = std::clamp(int(old) + steps, std::min<int>(old, MIN_HEIGHT), HEIGHT - 1);
+                                int nh = std::clamp(int(old) + steps, std::min<int>(old, MIN_HEIGHT), HEIGHT - 1);
+                                if (s.kind == BrushKind::Flatten && (int(old) - target) * (nh - target) < 0) { nh = target; residual_[col] = 0; }
                                 after[o] = uint16_t(nh);
                             }
                     }, 32);
@@ -303,7 +344,7 @@ namespace terra {
             st.ms[0] = ms(t0, t1);
 
             // ---- B: the brush's voxels ----
-            if (st.brushColumns) {
+            if (st.brushColumns && !isSphere(r.stroke.kind)) {
                 const int w = x1 - x0 + 1;
                 // The cells it touches: per cell column, the y range of the columns that moved.
                 std::vector<uint64_t> cells;
@@ -371,7 +412,27 @@ namespace terra {
                 st.added = added;
                 st.removed = removed;
                 applyEdits(work);
+                // A column lowered over a cave or a carve: its top is the next solid voxel down (D26).
+                std::vector<int> fixed(before.size(), -1);
+                workers_.rows(z1 - z0 + 1, [&](int a, int b) {
+                    for (int j = a; j < b; j++)
+                        for (int i = 0; i < w; i++) {
+                            const size_t o = size_t(i) + size_t(w) * size_t(j);
+                            if (after[o] >= before[o] || after[o] == 0) continue;
+                            uint8_t slot = 0;
+                            if (!groundSlot(x0 + i, after[o] - 1, z0 + j, work, slot)) fixed[o] = topFrom(x0 + i, z0 + j, after[o] - 2, work);
+                        }
+                }, 32);
+                std::unique_lock lock(heightLock_);
+                for (size_t o = 0; o < fixed.size(); o++)
+                    if (fixed[o] >= 0) {
+                        after[o] = uint16_t(fixed[o]);
+                        t_.height[t_.column(x0 + int(o % size_t(w)), z0 + int(o / size_t(w)))] = after[o];
+                    }
             }
+
+            // ---- B': a sphere (D25): every voxel inside it, read and changed; the heights read back ----
+            if (r.brush && isSphere(r.stroke.kind)) sphere(r.stroke, work, st, x0, z0, x1, z1, before, after);
             const auto t2 = Clock::now();
             st.ms[1] = ms(t1, t2);
 
@@ -443,6 +504,12 @@ namespace terra {
                             const int8_t mm = ws_.matOf[sl];
                             if (mm < 0 || !info(Mat(mm)).loose) break;
                             taken[got] = sl;
+                        }
+                        // What it leaves must rest on something: a loose lip over a carve stays (D26).
+                        {
+                            uint8_t under = 0;
+                            const int yb = h - 1 - got;
+                            if (got == 0 || (yb >= 0 && !groundSlot(x, yb, z, work, under))) continue;
                         }
                         Part& part = parts[p];
                         part.moves.push_back({c, uint32_t(bestTo), uint32_t(part.slots.size()), uint16_t(got)});
@@ -538,6 +605,127 @@ namespace terra {
             for (uint64_t k : keys) result.cells.push_back(std::move(work[k]));
             st.cells = result.cells.size();
             return result;
+        }
+
+        // A sphere stamped (D25): `x0..z1` and `before`/`after` are set to its columns and their heights, so the
+        // settle wakes where the tops moved.
+        void sphere(const Stroke& s, std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work, TickStats& st, int& x0, int& z0,
+                    int& x1, int& z1, std::vector<uint16_t>& before, std::vector<uint16_t>& after) {
+            discRect(s, x0, z0, x1, z1);
+            if (x0 > x1 || z0 > z1) return;
+            const bool adding = (s.kind == BrushKind::SphereAdd) != s.inverse;
+            const float rv = s.reach() / VOXEL;
+            const float cx = s.x / VOXEL, cy = s.y / VOXEL, cz = s.z / VOXEL;
+            const int ylo = std::max(adding ? 0 : MIN_HEIGHT, int(std::floor(cy - rv))), yhi = std::min(HEIGHT - 1, int(std::ceil(cy + rv)));
+            if (ylo > yhi) return;
+            const int w = x1 - x0 + 1, h = z1 - z0 + 1;
+            before.resize(size_t(w) * size_t(h));
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++) before[size_t(i) + size_t(w) * size_t(j)] = t_.height[t_.column(x0 + i, z0 + j)];
+            after = before;
+            // A column's chord through the ball: the voxels whose centres are inside it. False if it misses.
+            auto chord = [&](int x, int z, int& lo, int& hi) {
+                const float dx = float(x) + 0.5f - cx, dz = float(z) + 0.5f - cz;
+                const float rr = rv * rv - dx * dx - dz * dz;
+                if (rr < 0.0f) return false;
+                const float half = std::sqrt(rr);
+                lo = std::max(ylo, int(std::ceil(cy - half - 0.5f)));
+                hi = std::min(yhi, int(std::floor(cy + half - 0.5f)));
+                return lo <= hi;
+            };
+            std::vector<uint64_t> cells;
+            for (int bz = z0 / CELL; bz <= z1 / CELL; bz++)
+                for (int bx = x0 / CELL; bx <= x1 / CELL; bx++)
+                    for (int by = ylo / CELL; by <= yhi / CELL; by++) {
+                        cells.push_back(key(0, ws_.cellIndex(bx, by, bz)));
+                        cells.push_back(key(1, ws_.cellIndex(bx, by, bz)));
+                    }
+            ensureCopies(cells, work, st);
+            std::vector<CellWork*> grounds;
+            for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
+            std::vector<std::atomic<int>> topAdded(before.size());
+            for (auto& a : topAdded) a.store(-1, std::memory_order_relaxed);
+            std::atomic<uint64_t> added{0}, removed{0};
+            const uint8_t slot = ws_.slot[s.material];
+            workers_.forEach(grounds.size(), [&](size_t gi) {
+                CellWork& g = *grounds[gi];
+                CellWork& wet = *work.at(key(1, ws_.cellIndex(g.cx, g.cy, g.cz)));
+                const int ya = g.cy * CELL, yb = ya + CELL - 1;
+                const int ax = std::max(x0, g.cx * CELL), bx = std::min(x1, g.cx * CELL + CELL - 1);
+                const int az = std::max(z0, g.cz * CELL), bz = std::min(z1, g.cz * CELL + CELL - 1);
+                uint64_t add = 0, rem = 0;
+                for (int z = az; z <= bz; z++)
+                    for (int x = ax; x <= bx; x++) {
+                        int lo, hi;
+                        if (!chord(x, z, lo, hi)) continue;
+                        lo = std::max(lo, ya);
+                        hi = std::min(hi, yb);
+                        if (lo > hi) continue;
+                        const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
+                        const int level = t_.brick(x, z).water, oldTop = before[o];
+                        int top = -1;
+                        for (int y = lo; y <= hi; y++) {
+                            const ivec3 local(x - g.cx * CELL, y - ya, z - g.cz * CELL);
+                            const bool solid = projv::utils::tileTableVoxel(g.tiles, local);
+                            if (adding && !solid) {
+                                g.edits.push_back({local, true, slot});
+                                add++;
+                                top = y;
+                                if (y >= oldTop && y < level) { wet.edits.push_back({local, false, 0}); rem++; }
+                            } else if (!adding && solid) {
+                                g.edits.push_back({local, false, 0});
+                                rem++;
+                            }
+                        }
+                        if (top >= 0) {
+                            int seen = topAdded[o].load(std::memory_order_relaxed);
+                            while (top > seen && !topAdded[o].compare_exchange_weak(seen, top, std::memory_order_relaxed)) {}
+                        }
+                    }
+                added += add;
+                removed += rem;
+            });
+            applyEdits(work);
+            // The new tops: over what was added, or read down through what was carved.
+            workers_.rows(h, [&](int a, int b) {
+                for (int j = a; j < b; j++)
+                    for (int i = 0; i < w; i++) {
+                        const size_t o = size_t(i) + size_t(w) * size_t(j);
+                        if (adding) {
+                            after[o] = uint16_t(std::max<int>(before[o], topAdded[o].load(std::memory_order_relaxed) + 1));
+                            continue;
+                        }
+                        int lo, hi;
+                        if (before[o] == 0 || !chord(x0 + i, z0 + j, lo, hi) || before[o] - 1 < lo || before[o] - 1 > hi) continue;
+                        after[o] = uint16_t(topFrom(x0 + i, z0 + j, lo - 1, work));
+                    }
+            }, 32);
+            // A carve under the water's level, open to the sky, fills to the level (as Lower).
+            if (!adding) {
+                for (int j = 0; j < h; j++)
+                    for (int i = 0; i < w; i++) {
+                        const size_t o = size_t(i) + size_t(w) * size_t(j);
+                        if (after[o] >= before[o]) continue;
+                        const int x = x0 + i, z = z0 + j, level = t_.brick(x, z).water;
+                        for (int y = std::max<int>(after[o], ylo); y < std::min<int>(level, before[o]); y++) {
+                            auto it = work.find(key(1, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
+                            if (it == work.end()) continue;
+                            it->second->edits.push_back({ivec3(x % CELL, y % CELL, z % CELL), true, ws_.waterSlot});
+                            added++;
+                        }
+                    }
+                applyEdits(work);
+            }
+            std::unique_lock lock(heightLock_);
+            for (int j = 0; j < h; j++)
+                for (int i = 0; i < w; i++) {
+                    const size_t o = size_t(i) + size_t(w) * size_t(j);
+                    if (after[o] == before[o]) continue;
+                    t_.height[t_.column(x0 + i, z0 + j)] = after[o];
+                    st.brushColumns++;
+                }
+            st.added = added;
+            st.removed = removed;
         }
 
         // The settle's columns: a bit each. A column and the ones within three along each axis become active.

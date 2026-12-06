@@ -23,8 +23,9 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 | **wheel** | zoom (15-750 m) |
 | **W/A/S/D**, **Q/E** | pan the target over the ground, turn |
 | **F** | fly (W/A/S/D, R/E up and down, Shift fast, Ctrl slow); F again: back to the orbit round what the flight looks at |
-| **1**, **2** | Raise, Lower |
-| **left button**, **right button** | apply the brush, its inverse (a gold ring where it meets the ground; red for a lowering one) |
+| **1**-**6**, or a click on the tool bar | Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove (below) |
+| **left button**, **right button** | apply the tool, its inverse (a gold ring where it meets the ground; red for a removing one) |
+| **M** | Sphere add's material: granite, limestone, sandstone, soil, sand |
 | **Ctrl+wheel**, **Shift+wheel**, **H** | the brush's radius (2.5-75 m), its strength (metres a second at its middle), its falloff's hardness |
 | **arrows** | the sun round the sky, up and down (Shift: faster) |
 | **G** | film's frame generation |
@@ -38,14 +39,28 @@ plays a stroke by itself (a raise round a circle, then a lower) and logs the fra
 (6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
 `TERRA_EMITTERS=0` turns film's emissive-voxel lights off. A frame over 500 ms logs where its time went.
 
+## Tools
+
+| Tool | Does |
+|---|---|
+| **Raise**, **Lower** | lift or wear away the ground under the disc, most at its middle (the right button: the other one) |
+| **Flatten** | pulls the ground under the disc toward the height where the press began: pads, terraces, roads |
+| **Mountain** | hold to grow a peak (steep at the top, easing into foothills, ridged; rock shows on its steep faces); drag to pull a ridge |
+| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the cursor meets the ground, while held (up to 6 m across a radius). On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
+
+Overhangs and floating pieces stay as they are carved: the slump only moves loose tops that rest on
+something. Physics drops what is unsupported in a later milestone.
+
 ## How it is made
 
 | File | What |
 |---|---|
 | [`terrain.h`](terrain.h) | The landscape (a 2D height function, the river, the lake, the strata from the seed) and the one rule every voxel is made by: the skin (grass, soil, sand) by depth under its brick column's top and by slope, else the strata, read at `y - uplift`. Materials are uniform per 4^3 brick, so a buried stratum costs a byte a brick. |
 | [`world.h`](world.h) | The scene: the ground and the water as two grid components of 128^3 cells (6.4 m), made on worker threads through `utils::TileTableBuilder`. A cell buried under the skin everywhere is a shared all-granite placeholder until an edit comes within a cell of it, then made real. The voxel hash and the memory count. |
-| [`sculpt.h`](sculpt.h) | A tick of a brush and of the settle: new heights for the brush's disc, the voxels gained or lost as tile edits on copies of the touched cells, then which loose tops slide where (a cliff gives a quarter of its drop, a slope steeper than 2 in 3 gives a voxel three columns on), all on worker threads; the copies installed on the main thread (`replaceChunkTiles`). A cell whose last edit is not on the GPU yet holds the next tick back. |
+| [`sculpt.h`](sculpt.h) | A tick of a brush and of the settle: new heights for the brush's disc, the voxels gained or lost as tile edits on copies of the touched cells, then which loose tops slide where (a cliff gives a quarter of its drop, a slope steeper than 2 in 3 gives a voxel three columns on), all on worker threads; the copies installed on the main thread (`replaceChunkTiles`). A cell whose last edit is not on the GPU yet holds the next tick back. The spheres read and change every voxel inside the ball, then read each column's top back from the voxels. |
+| [`ui/`](ui/) | The loading line and the HUD (RmlUi): the readout, and the tool bar, whose glyphs `ui/icons/make_icons.py` draws. |
 
 The headless check generates the 64 m world twice (all threads, one thread) and checks the hashes match; plays a
-raise, a lower and a hard-edged pit on two copies and checks they stay alike, that the settle leaves no loose top
-over its angle, and that the heightmap agrees with the voxels. ctest runs it (`terraformer_headless`).
+raise, a lower, a hard-edged pit, a flatten, a mountain, a carve under it and a lower through its roof, a granite
+ball and a carved bowl on two copies, and checks they stay alike, that the settle leaves no loose top over its
+angle, that the heightmap agrees with the voxels, and that the carve's roof still stands. ctest runs it (`terraformer_headless`).
