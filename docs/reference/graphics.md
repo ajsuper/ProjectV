@@ -170,6 +170,17 @@ free-list over a 1-D range, and one per page of the voxel pool: the persistent l
 | `RangeAllocator::reset(capacity)`, `reserve(offset, len)`, `alloc(len)`, `free(offset, len)`, `largestFreeRun()` | `alloc` returns `INVALID` when full; the caller grows the texture |
 | `PagedAllocator::reset(pages, shift)`, `addPages(n)`, `alloc(len)`, `free(at, len)`, `reserve(at, len)`, `freeTexels()`, `largestFreeRun()` | A voxel pool bank's: texel indices over pages of 2^shift, no range crossing a page |
 
+## `graphics/voxel_pool_sizing.h`
+
+[`include/graphics/voxel_pool_sizing.h`](../../include/graphics/voxel_pool_sizing.h): how big the voxel
+pool may be and how far a bank grows. Pure arithmetic; `gpu_interface.cpp` sizes the pool with it.
+
+| Name | What |
+|---|---|
+| `gpuFreeBytes(gpuMemoryMax, gpuMemoryUsed)` | What the GPU can still give, from `bgfx::Stats` (the max is a budget that includes what is used); -1 unreported |
+| `defaultPoolBudget(free, poolBytes, fraction, fallback, floor)` | The budget with none set: a share of free plus what the pool holds |
+| `bankGrowth(old, other, budget, maxBank, free, pageBytes, reserve)` → `BankGrowth{pages, limit}` | A full bank's new size, and what bounded it (`GrowLimit`): doubled, a bank's most, the budget, the copy near the budget, the GPU's free memory |
+
 ## `graphics/type_mapping.h`
 
 [`include/graphics/type_mapping.h`](../../include/graphics/type_mapping.h): JSON strings to bgfx enums.

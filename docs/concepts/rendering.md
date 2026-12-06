@@ -132,10 +132,11 @@ Keeping it current: [Editing → Getting it to the GPU](editing.md#getting-it-to
 
 | | |
 |---|---|
-| Budget | `VoxelMemory::budgetBytes` (`setVoxelMemory`); unset, 85% of the GPU memory bgfx reports free (256 MB until a frame has been drawn); at most 6 GB |
+| Budget | `VoxelMemory::budgetBytes` (`setVoxelMemory`); unset, 85% of what the pool holds plus the GPU memory bgfx reports free (`gpuMemoryMax - gpuMemoryUsed`; 512 MB until a frame has been drawn); at most 6 GB |
 | First build | Each bank 4× what its kind holds (the two at least 256 MB, shared by what they hold), within the budget. Blobs are prepared (coarsened, sealed) on every core |
 | Streamed first build | With `VoxelMemory::uploadBytesPerFrame`: banks sized from the stored tables, nothing uploaded; each flush uploads that many bytes, nearest `setVoxelStreamingFocus` first. A chunk draws once its blob is in |
-| Full | The full bank doubles by GPU copy (`bgfx::blit`): ranges keep their indices, nothing is repacked, and that flush uploads nothing more. At most 3 GB a bank and the budget in all; past that, or without blit, every blob is packed again |
+| Full | The full bank grows by GPU copy (`bgfx::blit`): ranges keep their indices, nothing is repacked, and that flush uploads nothing more. At most 3 GB a bank and the budget in all; past that, or without blit, every blob is packed again |
+| Growing near the limit | The copy holds the old bank and the new one for a frame. A bank doubles while that fits in the budget, grows by less where only less does, and by a quarter past half of it; never past what the GPU reports free, less 512 MB (`graphics/voxel_pool_sizing.h`, `bankGrowth`). With no room on the GPU the bank stays as it is (logged once) and the blobs that do not fit wait, drawing what they had |
 | Testing | `PROJV_VOXEL_UPLOAD_MB=n` streams any program's first build; `PROJV_POOL_TEST_PAGE_TEXELS=n` offers n texels a page, so small scenes grow banks; `PROJV_POOL_SKIP_PAGES=n` leaves each bank's first n pages empty |
 | What it holds | No fixed split: each bank has the pages its kind needs. A solid brick of mixed slots that no ray reaches is uploaded as one slot (`GPUData::sealBuried`; `PROJV_SEAL_BURIED=0` turns it off) |
 

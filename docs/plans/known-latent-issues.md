@@ -481,6 +481,17 @@ documents the copy, but nothing bounds it by what the GPU has. The ultra-res dem
 `budget - other - old` once near the budget, or by the GPU's free memory (`bgfx::Stats::gpuMemoryMax`), and
 grow by less than double there.
 
+**Resolved.** `growBank` sizes a grow with `bankGrowth` (`graphics/voxel_pool_sizing.h`, unit-tested): doubling
+while `other + old + new` fits the budget, down to `budget - other - old` near it, a quarter past half of it, and
+never past the GPU's free memory (`gpuMemoryMax - gpuMemoryUsed`, less 512 MB, less a grow the stats may not
+have seen yet); with no room on the GPU the old bank stays, the blob waits, and it is logged once -- no repack,
+which would hold two banks just the same. Found on the way: `dataTextureBudget` took `gpuMemoryMax` as the free
+bytes and added the pool to it, but Vulkan's memory budget (and D3D12's) already includes what the process holds,
+so the default budget counted the pool twice and grew with it, past the card; it is now 85% of free plus the
+pool. The ultra-res demo's `safeVoxelBudget` (free less 1.5 GB, over 1.5) stays: harmless, and still the safer
+choice for a budget the program sets. Not covered: a repack (`packPool`, when the budget is spent) resizes banks
+the same create-then-destroy way, bounded by the budget only.
+
 ## 33. The ultra-res demo faulted the GPU's copy engine, and later froze the machine
 
 Found 2026-12-04, not reproduced. The kernel logged `NVRM: Xid 31 ... name=ultra_res_demo ... MMU Fault: ENGINE CE0
@@ -491,3 +502,15 @@ rebooted with nothing logged. Suspects: `growBank` (#32) destroying the old bank
 in the same frame, and the async blob prep (`BlobPrepQueue`, `gpu_interface.cpp`) handing a flush more uploads
 than before. Next: run with `PROJV_VALIDATE_GPU_RANGES`, log each grow and the uploads around it, and fly with
 `ULTRA_FLY` to reproduce -- with nothing else on the GPU.
+
+Looked into 2026-12-06, no GPU run: no use-after-destroy found in the engine. `growBank` destroys the old bank
+after recording the blit from it, and bgfx runs a frame as texture updates (cmdPre's creates first), then the
+views (the blit at view 0), then cmdPost's destroys, with Vulkan deferring the release until the GPU is done;
+`uploadDirtyBlobs` stops after a grow and every later upload reads `voxelBanks[bank]` afresh (`uploadPoolSpan`),
+so nothing is queued into a destroyed bank; `BlobPrepQueue` jobs hold CPU data only. A likelier path to a
+copy-engine write at address 0 is #32 itself: the pinned bgfx's `TextureVK::create` ignores a failed
+`vkAllocateMemory` outside debug builds (`VK_CHECK` compiles to the bare call), so a bank created past the GPU's
+memory exists with no memory bound, and the blit or uploads into it write through a null address; upstream's
+`06ce1de92` (2026-12-02, "VK: Don't recycle failed allocations") touches the same path. `bgfx::isValid` on the
+handle cannot see it. With #32's bound in place that allocation should not fail; if the fault comes back, check
+the log for a grow just before it, and try a bgfx upgrade.

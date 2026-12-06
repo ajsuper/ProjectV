@@ -16,8 +16,9 @@ namespace projv {
     // docs/plans/scene-optimization.md D10, D12).
     struct VoxelMemory {
         // The most both banks may hold together, in bytes. 0: 85% of the GPU memory bgfx reports free
-        // (with what the pool already holds), at most GPU_POOL_MAX_PAGES pages. A bank that grows holds
-        // its old copy too for one frame, past the budget.
+        // with what the pool already holds, at most GPU_POOL_MAX_PAGES pages. A bank that grows holds
+        // its old copy too for one frame while it copies: near the budget it grows by less, and never past
+        // what the GPU reports free (graphics/voxel_pool_sizing.h).
         uint64_t budgetBytes = 0;
         // Bytes of voxels (geometry and materials, before padding) a flush uploads at most, nearest the
         // streaming focus first (graphics::setVoxelStreamingFocus); the rest wait for later flushes.
@@ -142,6 +143,12 @@ namespace projv {
         core::vec3 streamFocus{0.0f};
         bool streamFocusSet = false;
         uint32_t pendingBlobs = 0, grows = 0, repacks = 0;
+        // The last bank grow's new bytes, for the flushes bgfx's memory stats may not have caught up with it
+        // (counted down), and whether a grow put off for want of GPU memory has been logged (gpu_interface.cpp
+        // growBank).
+        uint64_t recentGrowBytes = 0;
+        uint32_t recentGrowFlushes = 0;
+        bool growDeferredLogged = false;
         // Large blobs (a full-detail streamed block) are sealed and packed on a thread of their own and uploaded
         // when ready, so the flush that takes them is not the one that pays for them (gpu_interface.cpp).
         std::shared_ptr<graphics::BlobPrepQueue> blobPrep;
