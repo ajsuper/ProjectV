@@ -17,6 +17,11 @@ project(ProjectV VERSION 0.1.0 LANGUAGES C CXX)
 # code path through this file rather than being two separate build systems that drift.
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+
+# A killed build can leave zero-byte objects and dependency files that the next build trusts.
+# Configure runs between builds, so it clears them here (cmake/scrub_truncated_build.cmake).
+include(scrub_truncated_build)
+projv_scrub_truncated_build("${PROJECT_BINARY_DIR}")
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 

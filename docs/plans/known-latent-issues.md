@@ -239,6 +239,11 @@ cmGccStyleDependency ... Assertion '!this->empty()' failed.
 clears it. Do not delete `compiler_depend.make` by hand: configure writes it, and the build fails without
 it until the next `cmake --preset dev`.
 
+**Resolved.** Configure deletes zero-byte `.o`/`.obj`, `.o.d` (with its object) and `link.d` files in its build
+tree (`cmake/scrub_truncated_build.cmake`, also runnable as `cmake -DBUILD_DIR=build -P ...`); a build that is
+not reconfigured still trusts them, so [build.md](../getting-started/build.md#troubleshooting) says to configure
+after a killed build.
+
 ---
 
 ## 13. `50-terrain-generator` keeps its own chunk free list
