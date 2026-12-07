@@ -42,7 +42,8 @@ plays a stroke by itself (a raise round a circle, then a lower) and logs the fra
 (6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
 `TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` caps the voxel bytes a frame uploads
 (no cap of the demo's own: the engine's, 96 MB). `TERRA_AUTOEDIT=sphere|carve|mountain` applies the largest ball,
-hollow or mountain at the view's centre and logs each tick's latency, part by part, then exits; `TERRA_LATENCY=1`
+hollow or mountain at the view's centre and logs each tick's latency, part by part, then exits; `TERRA_PHYSICS=1 TERRA_AUTOEDIT=cap`
+sets a sandstone ball on the ground there, excavates under it, and logs its fall and bake; `TERRA_LATENCY=1`
 logs the same for every brush tick by hand. `TERRA_TICK=20` starts with the 20 Hz tick clock on (T). `TERRA_GPU_PROFILE=1` names the GPU passes in a
 slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (3000; exit 3). A frame over 500 ms logs where its time went.
 

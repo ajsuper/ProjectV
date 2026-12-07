@@ -14,7 +14,7 @@
 //
 // Controls: the orbit camera -- middle drag turns, the wheel zooms, W/A/S/D pan, Q/E turn; F flies (W/A/S/D,
 // R/E up and down, Shift fast, middle drag looks; F again: back to the orbit). Tools (the bar at the bottom, or
-// 1-6): Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove; M Sphere add's material. The left button
+// 1-7): Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove, Excavate; M Sphere add's material. P physics. The left button
 // applies, the right button the inverse; Ctrl+wheel the radius, Shift+wheel the strength, H the falloff's
 // hardness. Arrows: the sun. G: frame generation. C prints the camera as TERRA_LOOK. F1: the dev layer.
 //
@@ -28,6 +28,8 @@
 //   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default: the engine's ceiling)
 //   TERRA_AUTOEDIT=sphere|carve|mountain  one edit at the view's target, timed from its tick to its cells on the GPU; exits
 //                                     (carve-drag, mountain-drag: held 3 s while the cursor crosses the ground at 4 m/s)
+//   TERRA_PHYSICS=1                   start with physics on (P toggles it; D34). TERRA_AUTOEDIT=cap: a sandstone ball
+//                                     set on the ground and excavated under; logs its fall and bake, then exits
 //   TERRA_LATENCY=1                   log every brush tick's latency, part by part (D31), when sculpting by hand
 //   TERRA_TICK=20|free                start with the 20 Hz tick clock on, or off (the default; T toggles it)
 //   TERRA_GPU_PROFILE=1               a slow frame's report names the GPU views that took the time
@@ -1094,6 +1096,7 @@ namespace {
         std::string autoEdit;
         double autoEditAt = 0.0;
         int   readyFrame = 0;
+        float  capGround = 0.0f;          // TERRA_AUTOEDIT=cap: the ground under the target before the ball
         vec3   sphereAt{0.0f};            // where the sphere is stamped: the press, moved only by a drag
         int    slowReports = 0;   // 1: the frame after a slow one reports too
         Hud hud;
@@ -1601,6 +1604,31 @@ namespace {
             const std::string what = drag ? d.autoEdit.substr(0, d.autoEdit.size() - 5) : d.autoEdit;
             const bool mountain = what == "mountain";
             const double hold = mountain || drag ? 3.0 : 0.1;
+            // "cap" (with TERRA_PHYSICS=1): a 3 m sandstone ball set on the ground at the view's target, then excavated
+            // under 1.5 s later; out once every piece is baked back (D34-D36).
+            if (what == "cap") {
+                if (d.physics && d.physicsAtStart && !d.physics->on()) d.autoEditAt = 0.0;   // the collider first
+                if (d.autoEditAt < 1.0) d.capGround = groundAt(d, d.camera.target.x, d.camera.target.z);
+                const bool add = d.autoEditAt > 1.0 && d.autoEditAt < 1.1, dig = d.autoEditAt > 2.5 && d.autoEditAt < 2.6;
+                kind = dig ? terra::BrushKind::Excavate : terra::BrushKind::SphereAdd;
+                applying = add || dig;
+                inverse = false;
+                d.brush = kind;
+                d.materialIndex = 2;   // sandstone
+                d.radius = 3.0f;
+                d.cursorPoint = vec3(d.camera.target.x, d.capGround + (add ? 2.9f : 0.0f), d.camera.target.z);
+                d.cursorHit = true;
+                const size_t live = d.physics ? d.physics->livePieces() + d.physics->liveDebris() : 0;
+                if (d.autoEditAt > 4.0 && live == 0 && d.edits.empty() && !d.sculptor->busy() && (d.sculptor->activeColumns() == 0 || d.autoEditAt > 40.0)) {
+                    const terra::PhysicsNumbers& n = d.physics->numbers();
+                    projv::core::info("terraformer: autoedit done, {:.1f} s after the excavate: {} falls, {} voxels, {} pieces baked ({} voxels); "
+                                      "steps after a change {:.1f} ms mean, {:.0f} worst ({}); bakes {:.0f} ms, cuts {:.0f} ms; turning on: "
+                                      "bounds {:.0f} ms, shapes {:.0f} ms over {} frames, the body's step {:.0f} ms", d.autoEditAt - 2.5, n.falls,
+                                      n.fallenVoxels, n.baked, n.bakedVoxels, n.changedSteps ? n.changedStepMs / n.changedSteps : 0.0,
+                                      n.changedStepWorst, n.changedSteps, n.bakeMs, n.cutMs, n.warmMs, n.shapesMs, n.shapeFrames, n.bodyMs);
+                    app.closeRequested = true;
+                }
+            } else {
             applying = d.autoEditAt > 1.0 && d.autoEditAt < 1.0 + hold;
             inverse = false;
             kind = mountain ? terra::BrushKind::Mountain : (what == "carve" ? terra::BrushKind::SphereRemove : terra::BrushKind::SphereAdd);
@@ -1614,6 +1642,7 @@ namespace {
                 projv::core::info("terraformer: autoedit done, {:.1f} s after its press; the ground {}", d.autoEditAt - 1.0,
                                   d.sculptor->activeColumns() ? "still settling" : "at rest");
                 app.closeRequested = true;
+            }
             }
         } else if (d.autoSeconds > 0.0) {
             d.autoAt += dt;
@@ -1659,7 +1688,7 @@ namespace {
 
         // A finished tick: installed; then physics' part (D34): the collider warming, cuts settled, pieces baked.
         takeTick(d, scene);
-        if (d.physics) d.physics->update(dt, d.sculptor->busy());
+        if (d.physics) d.physics->update(dt, d.sculptor->busy(), applying || d.sculptor->busy() || d.sculptor->activeColumns() > 0);
 
         // The next tick, on the 20 Hz step (T turns it off: the next starts once the last is installed): its amount
         // is the time since the last one (D10), at most a quarter of a second. A cell whose last edit is not on the

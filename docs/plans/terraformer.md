@@ -590,6 +590,27 @@ Measured (`--bench-case physics`, 512 m, seed 7, 32 threads):
 | The step after a 20 m carve (596 cells, 138 M voxels) | 86 ms: the rebuild ~24 (E3) and the support floods from its uphill lip |
 | A 3 m sandstone cap excavated under | the step that cut it loose 313 ms (605k voxels: the cut, the piece's body); 10.8 s to rest and baked, 6.3 ms a frame; ~200 pieces and debris at most; every voxel back (the headless check: exact) |
 
+**D37. While the ground is sculpted, its body is rebuilt once a second.** On the GPU every tick's install rebuilt
+the ground's body in the next step (24 ms in `--bench`, 40-60 on the GPU machine's powersave cores): a dragged
+carve went from 52-64 ms a tick to 153-247, a dragged mountain from 97-131 to 137-235, and frames from 9 to 18-24 ms.
+`runtime::holdVoxelChanges` (engine) holds them while a brush is held or the ground settles, and lets them through
+once a second and when sculpting stops; what physics should look at again (D35) waits with them. *Cost:* a piece
+near a held brush collides with the ground as it was, for up to a second, and what an excavate undercuts falls up
+to a second after it (at once if nothing else is moving).
+
+Measured on the GPU (`TERRA_VIEW=working`, seed 7, 1600 x 900; tick from wanted to submitted, per second of a 3 s
+drag at 4 m/s):
+
+| | Physics off | Physics on |
+|---|---|---|
+| Sphere remove r20 dragged (`TERRA_AUTOEDIT=carve-drag`) | 52-64 ms mean, 79 worst; frames 9.2-9.4 ms | 53-72 ms mean, 126 worst (the rebuild once a second); frames 9.3-12.4 ms; one 274 ms frame at the release (the held changes' rebuild and support floods) |
+| Mountain r50 dragged (`mountain-drag`) | 97-131 ms mean, 164 worst; frames 10-13 ms | 93-135 ms mean, 159 worst; frames 10-13 ms |
+| Turning on (P) | -- | bounds 6 ms, shapes 66 ms over 17 frames (4 ms each), the body's step 41 ms |
+| A 3 m sandstone cap excavated under (`TERRA_PHYSICS=1 TERRA_AUTOEDIT=cap`) | -- | the step that cuts it loose 312 ms (a 379 ms frame); its landing and breaks: one second of 60 ms frames (worst 89), ~190 pieces and debris at most; all 605k voxels baked back 11 s after the excavate |
+
+Open for the user: whether the one-second pace (D37) and the 300 ms frame of a big fall feel right; the fall's
+step is the cut of 605k voxels and the piece's body, in the engine (D14's third cost) -- a cap of 3 m, not 6.
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its
@@ -614,7 +635,7 @@ No new dependency. `ffmpeg` is the user's, named in the README, never linked.
 | **T2c** | The settle ends (D28); spheres finished whole and stamped at the press (D27, revised); a round mountain (D29); a controls panel; a readout that does not reflow | headless: after a deep cut the sum of squared heights falls every tick that slides, the settle reaches rest, 20 idle ticks change nothing; a ball inside at 0.9r on a diagonal and empty in a cube's corners, a carve released after one tick finishing as a bowl; a mountain's crown within 5% |
 | **T2d** | Uploads never stall (D30, #35); a sphere whole in one tick (D27, revised again); edit latency measured | GPU: the first load with no slow frame; `TERRA_AUTOEDIT` sphere, carve and mountain on the GPU within ~150 ms of their tick; headless and unit tests (a ball filled and carved a block at a time equals a voxel grid) |
 | **T2e** | Latency measured part by part; the tick clock optional (T, off by default); back-pressure only on a backlog; whole-block sphere edits; the mountain's ridges kept and its voxels in blocks; 128 MB bgfx staging (D31) | GPU: `TERRA_AUTOEDIT` and `TERRA_AUTOSTROKE` with `TERRA_LATENCY`; headless hashes unchanged; unit: whole-block fills and clears match a voxel grid |
-| **T3** | Physics: the collider, Excavate, collapse, shatter, debris, baking back; E1 (and E2, E3 if measured) | the self-check's excavate breaks a cap; support and compound costs by stage; `ctest --preset dev`, and `soak` and `DEMOS_SELFTEST=1 ./physics` for any engine change |
+| **T3** (built) | Physics: the collider, Excavate, collapse, shatter, debris, baking back; E1 (and E2, E3 if measured) | the self-check's excavate breaks a cap; support and compound costs by stage; `ctest --preset dev`, and `soak` and `DEMOS_SELFTEST=1 ./physics` for any engine change |
 | **T4** | Smooth, Flatten/Plateau, Mountain, Canyon, River; the uplift map; undo and redo | a headless case per brush; undo's exact hash; captures of strata arched in a cut |
 | **T5** | Scripts, `TERRA_RECORD`, `TERRA_SCRIPT_OUT`, the three scripts, the README's video line | a script played twice gives the same hashes; a recorded GIF |
 | **T6** | Look and feel: brush feel, the sun, film's settings for a 512 m view; README, `examples/README.md` row, images | the user's check |

@@ -146,15 +146,21 @@ namespace terra {
         }
 
         // Each frame, before the sculptor may start a tick. `busy`: a tick's job is running (the ground may not be
-        // written: its install would undo it).
-        void update(double dt, bool busy) {
+        // written: its install would undo it). `sculpting`: a brush is held or the ground is settling -- the ground
+        // is rewritten every tick, and its body is rebuilt once a second rather than after every tick (D37).
+        void update(double dt, bool busy, bool sculpting = false) {
             projv::Scene& scene = app_.world.ctx().get<projv::Scene>();
+            pace(dt, sculpting);
             if (state_ == State::Warming && !busy) warm(scene);
             if (busy) return;
             settleCuts(scene);
             if (state_ != State::Off) bake(scene, dt, wantOff_);
             if (wantOff_ && livePieces() == 0 && liveDebris() == 0) {
-                if (app_.world.valid(ground_)) app_.world.remove<projv::StaticCollider>(ground_);
+                if (app_.world.valid(ground_)) {
+                    projv::runtime::holdVoxelChanges(app_.world, ground_, false);
+                    app_.world.remove<projv::StaticCollider>(ground_);
+                }
+                holding_ = false;
                 state_ = State::Off;
                 wantOff_ = false;
                 seeds_.clear();
@@ -197,6 +203,25 @@ namespace terra {
         }
 
     private:
+        // D37: a tick's install rebuilt the ground's body (24-60 ms) every tick -- doubling a held brush's latency.
+        // While the ground is being sculpted its changes are held, and let through once a second and when it ends.
+        void pace(double dt, bool sculpting) {
+            if (state_ != State::On || !app_.world.valid(ground_)) return;
+            const uint64_t step = app_.time().fixedStep;
+            if (holding_) {
+                heldFor_ += dt;
+                if (!sculpting || heldFor_ >= 1.0) {
+                    projv::runtime::holdVoxelChanges(app_.world, ground_, false);
+                    holding_ = false;
+                    releasedAt_ = step;
+                }
+            } else if (sculpting && step > releasedAt_) {
+                projv::runtime::holdVoxelChanges(app_.world, ground_, true);
+                holding_ = true;
+                heldFor_ = 0.0;
+            }
+        }
+
         // ---- Turning on ----
 
         void warm(projv::Scene& scene) {
@@ -419,7 +444,9 @@ namespace terra {
         Sculptor& sculptor_;
         Workers& workers_;
         State state_ = State::Off;
-        bool wantOff_ = false, warmed_ = false, bodyTimed_ = false, touched_ = false;
+        bool wantOff_ = false, warmed_ = false, bodyTimed_ = false, touched_ = false, holding_ = false;
+        double heldFor_ = 0.0;
+        uint64_t releasedAt_ = 0;
         projv::Entity ground_ = projv::NullEntity;
         std::vector<projv::ChunkHandle> chunks_;   // one a blob, for the shapes
         size_t next_ = 0;
