@@ -27,6 +27,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 | Plan | Status | What |
 |---|---|---|
 | [physics-jolt.md](physics-jolt.md) | in progress | Jolt physics from voxels, deterministic and networkable. M0–M6, joints, materials, fracture, debris and support built; fracture policy next |
+| [support-detection.md](support-detection.md) | approved (M0 next) | Fast collapse at the tile table's levels: the ground one grid shape a cell swaps into, support found over regions, blocks and bricks, what falls cut by blocks; collapses no longer capped at a 6 m cube
 | [cheap-debris.md](cheap-debris.md) | built | A break's small pieces are not bodies: drawn, falling and bouncing against the static world |
 | [impact-loads.md](impact-loads.md) | in progress | What decides a break and how big it is: energy, load share, ragged rims. How big a break a big slow body buys is open |
 | [voxel-collision-shape.md](voxel-collision-shape.md) | Phases 1–3 built | Bodies collide as their tile tables, read in place. Phase 4 (the default) not started |

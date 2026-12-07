@@ -1,0 +1,184 @@
+# Fast collapse: support, collider and cut at the tile table's levels
+
+Status: **approved** (2026-12-07). **M0 next.** Asked for after a session on the Terraformer
+([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
+the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
+the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
+adjacent nodes are filled; descend into the filled ones, and an empty one separates (unless a node holds an
+anchor material). Then, on where a carve's step goes: "what about our custom Jolt voxel collider?"
+
+Engine work in `src/runtime/physics.cpp` and `src/runtime/physics/`, on the `demo/terraformer` branch, measured
+in the Terraformer. What is held and what falls does not change: only how fast it is found, how fast the ground
+takes a change, and how big a piece can be.
+
+## The problem
+
+A change to a big static collider (a level's ground) costs three things in the step after it, each
+proportional to the wrong thing:
+
+```text
+ carve installed (replaceChunkTiles)
+   │
+   ├─▶ the body's shape rebuilt     StaticCompoundShape over every cell: ~24 ms whatever changed      (S0)
+   ├─▶ support: localSupport        a flood per seed, voxel by voxel: ~ the volume it reaches        (S1, S2)
+   └─▶ what fell: cutIslands        voxel by voxel: ~0.5 us a voxel (605k: ~300 ms with its body)   (S3)
+```
+
+| Limit | Why | Cost |
+|---|---|---|
+| Edit latency | the ground is one body whose shape is a `StaticCompoundShape` of 56k cell `VoxelShape`s; a static compound cannot change, so any change rebuilds it: parts list ~8 ms, Jolt's tree ~6 ms, the body and the change scan the rest | ~24 ms a step with a change; to hide it the Terraformer holds collider changes and lets them through once a second (D37), so falls come up to 1 s late |
+| Scale | the flood's budget: 2^21 voxels at 5 cm is 262 m^3, a 6.4 m cube. Anything bigger counts as held and never falls | T3 tested a 3 m cap, "not 6" |
+| Speed | a held flood under an overhang fills the overhang before it finds the way round to the ground: up to 2 M voxels, each a heap push and 26 lookups | a 20 m carve's step 86 ms (~24 of it the rebuild) |
+| Cut | an island is cut and made a body voxel by voxel | a 3 m cap cut loose 313 ms; a 20 m cap (~64 M voxels) would be ~30 s |
+| Coverage | seeds are only the voxel over a carved ball (terraformer.md D35): something held at its side only is never asked about | stays hanging |
+
+The per-cell `VoxelShape`s already read the tile table in place and cost nothing to make
+([voxel-collision-shape.md](voxel-collision-shape.md)); the cost is the compound above them, the flood and the
+cut, all of which treat a solid interior as millions of voxels where the tile table stores it as one bit a
+brick, block or region.
+
+## Decisions
+
+### Measure first
+
+**D1. The split is measured before anything is built (M0).** Timers on the step after a change of the ground,
+by stage: the shape's rebuild (parts list, compound, body), `localSupport` (and its voxels visited, its floods,
+held and island), `cutIslands`, the island's body. Run on the plan's two cases (`--bench-case physics`: the
+20 m carve, the 3 m cap) and on the GPU (`TERRA_PHYSICS=1 TERRA_AUTOEDIT=carve-drag`, `cap`). *Why:* the
+estimates below rest on the T3 numbers' attribution ("86 ms: the rebuild ~24 and the support floods"); the
+order of S0-S3 follows whichever is largest.
+
+### The ground's shape: one shape for the grid (S0)
+
+**D2. A grid component's static body is one `VoxelGridShape`, not a compound of its cells.** A custom Jolt
+shape (subtype `User3`, beside `VoxelShape`'s `User1` and `MassCachedShape`'s `User2`) over the grid's cells:
+a dense array over the grid's cell box of the cells' `VoxelShape`s (null for an empty cell). A query takes the
+cells under its bounds by index and hands each to the cell's `VoxelShape` (contacts, casts) or marches cells
+as a level above regions (rays). *Why:* the cells are a lattice, so the compound's tree is not needed to find
+them; addressing by coordinate is what the tile table already does one level down.
+
+**D3. A changed cell swaps one pointer, between steps.** Replacing a cell sets its slot to the new
+`VoxelShape` (shared, as `voxelShape` makes it); the body, its id and the broadphase entry stay. The bounds
+change only when the grid's cell box grows, and then the broadphase is told (`NotifyShapeChanged`). Swaps are
+applied where the rebuild is applied today, in the step's fixed order, never during Jolt's update (its
+queries run on worker threads). Bodies touching a changed cell are woken, as today. *Why:* an edit's
+collision cost becomes microseconds a changed cell; contacts the simulation holds survive, since the body is
+the same.
+
+**D4. Sub-shape ids: cell index, then the cell's own.** The grid takes `ceil(log2(cells))` bits (56k: 16) and
+gives each cell's `VoxelShape` the rest (16: brick indices of a 128^3 cell, 15 bits), as a compound does today
+(`utils::tileCellShift`). Cells are one shape for seams: a cell's internal-edge removal may read its
+neighbours'. *Why:* the existing scheme, one level up; one body keeps V2's reason ("a body per chunk catches
+at every chunk seam") satisfied.
+
+**D5. Saved, restored and recorded like the compound.** `savePhysics` and the recording write the grid's cells
+as they write a compound's parts today (`physics_world.cpp`'s shape serialisation); a restore rebuilds the
+same grid. *Why:* determinism and the golden recordings: a grid must replay bit for bit, its contacts in the
+same order as the compound's or the golden file regenerated deliberately (AGENTS.md).
+
+### Support: the flood over levels (S1, S2)
+
+**D6. The flood runs over nodes at four levels, not voxels.** A node is a 64^3 region, a 16^3 block, a 4^3
+brick or a voxel of a cell's tile table (`utils/tile_table.h`). Its two masks give three states, and the
+flood treats each by what it proves:
+
+| State | Masks | Proves | The flood |
+|---|---|---|---|
+| empty | not occupied | nothing passes through it | skips it (the user's pruning) |
+| full | `full` bit | solid throughout, so connected within itself | takes it as **one node**, never descends |
+| partial | occupied, not full | nothing: it may be one piece or several | descends into its children |
+
+A cell that is one full tile is itself one node. *Why:* empty alone prunes air, which the voxel flood never
+entered anyway; **full** is what removes the volume. The ground under a carve is full regions and blocks, so a
+held flood reaches the base in tens of nodes instead of millions of voxels. Only partial bricks (the surface,
+the cut) are walked voxel by voxel.
+
+**D7. An empty neighbour closes one direction; only an exhausted flood proves an island.** The piece is an
+island when the flood has nowhere left to go and reached no anchor. *Why:* "if they are not filled we know it
+is separated" holds per direction; an island is the conjunction over its whole boundary. The hierarchy makes
+the flood cheap, it does not replace it.
+
+**D8. 26 neighbours at every level.** Voxels join through faces, edges and corners (`aroundVoxel`), so two
+nodes that meet only at an edge or a corner can join. Two **full** neighbours are joined. A full node and a
+partial one are joined when the partial one has a solid voxel in the one-voxel shell against the full one (its
+face, edge or corner, by direction). Two partial neighbours are joined through their children, along the
+shared boundary first. Across cells, a node's neighbours are in the next cell's table (the sorted `partAt`
+lookup today); a cell not loaded is held (`hasUnloadedBlocks`). *Why:* any other rule disagrees with today's
+pass, and the tests (`support: voxels that meet at an edge or a corner hold each other up`) and the golden
+recordings catch it.
+
+**D9. Anchors per node.** `anchorBase` is a coordinate test (`y < baseTop`): free at any level. Anchor
+*material*: a full node's material is one byte, so its anchor bit is a lookup in `anchorSlot`; a partial
+node's is "any anchor slot among its leaves", computed once per blob and cached by `contentStamp` (a bit a
+block and a region). *Why:* the user's "unless that node has any anchor material types", without opening a
+partial node to find out.
+
+**D10. The order: local, then up, lowest first; marks shared across seeds.** From a seed: a voxel flood in
+the seed's brick and block, then every neighbour entered at the coarsest level that is full or empty there,
+partial ones opened. The open set is ordered by the node's lowest y, then (z, x), then level. A node reached
+is marked held, island or reached at the level it was taken; a later seed that touches a held node stops.
+*Why:* a held flood ends at its first anchor, and going down first finds it soonest; held marks are what keep
+many seeds on one carve cheap. Deterministic: the order depends only on coordinates.
+
+**D11. The budget counts nodes.** `FractureLimits::localSupportVoxels` becomes `localSupportNodes` (its
+default measured in S1). Past it a flood counts as held. *Why:* the volume no longer drives the cost, so a
+voxel count is the wrong measure; a cap stays as the guard against a sponge of partial bricks.
+
+**D12. Seeds from every carved surface (S2).** The sculptor names one voxel per carved 16^3 block's surface
+(the solid voxels left beside what went), not just the ceiling over the ball (terraformer.md D35). *Why:*
+closes D35's side-held gap; with the flood cheap and held marks shared, extra seeds cost little.
+
+### The cut: by blocks (S3)
+
+**D13. What falls is moved by node, not by voxel.** An island is its full nodes and its partial voxels. The
+cut clears a full node from the ground's table at its level (a region or block's full bit, `applyTileEdits`'
+whole-block fills and clears) and writes it into the piece's table the same way; only partial voxels are
+copied one by one. The piece's body is its tile table's `VoxelShape` (Tiles collision), so nothing is built per
+voxel. *Why:* at ~0.5 us a voxel a 20 m cap is ~30 s; by node it is the surface's voxels plus a few thousand
+nodes. Without it the bigger budget (D11) only finds pieces it cannot afford to drop.
+
+## Estimates (to be replaced by M0's numbers)
+
+The flood's work goes from the volume reached to its surface (partial bricks) plus a few nodes: roughly `n/12`
+times less for a solid piece `n` voxels across, less a per-node overhead.
+
+| 20 m carve step | Today | After S0 | After S0 + S1 |
+|---|---|---|---|
+| The ground's shape | ~24 ms | ~0 | ~0 |
+| Support floods | ~60 ms | ~60 ms | ~3-10 ms |
+| Step | 86 ms | ~60 ms | **~5-10 ms** |
+
+| Piece | Voxel flood | Level flood |
+|---|---|---|
+| 3 m (n 60) | ~200k voxels | ~40k + hundreds of nodes |
+| 6.4 m (n 128, today's cap) | 2 M, the cap | ~200k |
+| 20 m (n 400) | past the cap: held | ~2 M |
+| 100 m mesa, held | the cap | tens of nodes to the base |
+
+## Out of scope
+
+- **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
+  engineering direction ([direction.md](direction.md)); this plan's node graph is what it would run on.
+- **The whole pass** (`splitIslands` on bodies small enough to look over whole) and moving bodies. Same idea,
+  after this lands and is measured.
+- **Running support on a worker.** Only if S0-S3 leave the step too slow.
+
+## Milestones
+
+| | What | Checks |
+|---|---|---|
+| **M0** | Timers by stage on a ground change's step (D1), behind `PROJV_ENABLE_PERF` | the two bench cases and the two GPU cases, by stage, recorded here; the order of S0-S3 confirmed |
+| **S0** | `VoxelGridShape` for a grid's static body (D2-D5); the compound kept for non-grid bodies | unit: contacts, casts, rays and points against a grid equal the compound's on the same cells; a cell swapped mid-session; save, restore and replay; the golden recordings (regenerated only if the contact order is meant to change, with why). `ctest --preset dev`, `soak`, `DEMOS_SELFTEST=1 ./physics`. Bench: the rebuild's ms |
+| **S1** | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
+| **S2** | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
+| **S3** | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |
+| **S4** | The budget raised to what S1-S3 afford; D37's hold-back retired or shortened | headless: a 20 m cap undercut falls whole, its step measured. GPU: the D37 tables, physics on against off; the user's feel of a big collapse |
+
+## Open questions
+
+1. **The budget's default.** Measured in S1, or none for a static ground (a held flood always reaches the base
+   in a few nodes)?
+2. **Each partial block's own pieces cached by `contentStamp`**, so a partial block is one or a few nodes too.
+   Only if S1 shows the surface's partial bricks dominate.
+3. **Does a collapse of S4's size feel right** (a 20 m cap's landing and breaks: debris, bodies, the bake)?
+   The user, on the GPU.
