@@ -276,7 +276,7 @@ TEST_CASE("a voxel body falls and rests on the floor at its true height") {
     PhysicsWorld physics;
     addFloor(physics);
     CollisionShapeRef shape = physics.voxelShape(blobOf(scene, h), 16);
-    REQUIRE(shape);
+    REQUIRE(static_cast<bool>(shape));
     CHECK(shape->pieces == 1);
     CHECK(shape->volume == doctest::Approx(32.0f));
 
@@ -305,7 +305,7 @@ TEST_CASE("a voxel cup holds a ball: voxel shapes are not convex hulls") {
     ComponentHandle h = voxelChunk(scene, cup);
     PhysicsWorld physics;
     CollisionShapeRef shape = physics.voxelShape(blobOf(scene, h), 16);
-    REQUIRE(shape);
+    REQUIRE(static_cast<bool>(shape));
     CHECK(shape->pieces > 1);
 
     BodyDesc cupBody;
@@ -341,7 +341,7 @@ TEST_CASE("voxel shapes are shared by content and rebuilt after an edit") {
     projv::utils::queueVoxelAdd(scene, h, {{true, ivec3(8, 8, 8), 0x3FFFFFFFu}});
     projv::utils::updateScene(scene);
     CollisionShapeRef edited = physics.voxelShape(blobOf(scene, h), 16);
-    REQUIRE(edited);
+    REQUIRE(static_cast<bool>(edited));
     CHECK((edited != first));
     CHECK(edited->pieces == 2);
 
@@ -349,7 +349,7 @@ TEST_CASE("voxel shapes are shared by content and rebuilt after an edit") {
     projv::utils::CollisionParams params;
     params.pieceBudget = 1;
     CollisionShapeRef budgeted = physics.voxelShape(blobOf(scene, h), 16, params);
-    REQUIRE(budgeted);
+    REQUIRE(static_cast<bool>(budgeted));
     CHECK(budgeted->fallback == projv::utils::CollisionFallback::OverBudget);
     CHECK(physics.cachedShapeCount() == 3);
 }
@@ -377,7 +377,7 @@ TEST_CASE("unused voxel shapes are pruned; shapes a body uses are kept") {
 
     // An empty blob has no shape, and a body cannot be made from none.
     projv::GeometryBlob empty;
-    CHECK_FALSE(physics.voxelShape(empty, 16));
+    CHECK_FALSE(static_cast<bool>(physics.voxelShape(empty, 16)));   // a bool: doctest would print the shared_ptr, which MSVC cannot
     BodyDesc none;
     none.shape = PhysicsShape::fromVoxels(nullptr, 1.0f);
     CHECK_FALSE(physics.createBody(none).valid());

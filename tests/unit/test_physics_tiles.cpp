@@ -163,7 +163,7 @@ TEST_CASE("tiles: a shape given fewer id bits names its contacts by coarser cell
     for (uint32_t bits : {32u, 12u}) {   // 18 bits name every voxel of 64^3; 12 name 4^3 bricks
         CAPTURE(bits);
         CollisionShapeRef shape = physics.shapeFromTiles(shared, nullptr, 1000.0f, bits);
-        REQUIRE(shape);
+        REQUIRE(static_cast<bool>(shape));
         BodyDesc floor;
         floor.shape = PhysicsShape::fromVoxels(shape, 0.25f);
         floor.motion = MotionType::Static;

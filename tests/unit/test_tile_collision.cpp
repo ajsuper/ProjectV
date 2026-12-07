@@ -210,7 +210,7 @@ TEST_CASE("a shared blob table stays as it was when the blob is edited, and an u
     CHECK((&utils::blobTiles(blob) == own));   // nothing else held it: no copy (parenthesized: MSVC cannot print the pointers)
 
     std::shared_ptr<const utils::TileTable> shared = utils::shareBlobTiles(blob);
-    REQUIRE(shared);
+    REQUIRE(static_cast<bool>(shared));
     const std::vector<uint32_t> before = shared->texels;
     const uint64_t voxels = utils::tileTableVoxelCount(*shared);
     utils::applyTileEdits(utils::editBlobTiles(blob, 16), {{{5, 1, 5}, false, 0}, {{6, 1, 5}, false, 0}});
@@ -218,5 +218,5 @@ TEST_CASE("a shared blob table stays as it was when the blob is edited, and an u
     CHECK(utils::tileTableVoxelCount(*shared) == voxels);
     CHECK(utils::tileTableVoxelCount(utils::blobTiles(blob)) == voxels - 2);
     CHECK((&utils::blobTiles(blob) != shared.get()));
-    CHECK_FALSE(utils::shareBlobTiles(projv::GeometryBlob{}));   // empty: nothing to share
+    CHECK_FALSE(static_cast<bool>(utils::shareBlobTiles(projv::GeometryBlob{})));   // empty: nothing to share
 }
