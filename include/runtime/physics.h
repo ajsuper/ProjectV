@@ -542,6 +542,12 @@ namespace projv::runtime {
     // was undercut -- a few voxels apart, not every voxel removed: each costs a flood's first steps.
     // Made at once, like an edit through utils: not a command, and not sent to peers.
     void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels);
+    // While held, changes to `entity`'s voxels wait: its body is not rebuilt and no island pass runs for
+    // them (a strike still does), so it collides as it was. Let go, the next step takes every change since,
+    // with any recheckSupport asked meanwhile. For a program that rewrites a big static collider many times a
+    // second (a brush held on a level's ground), whose every rebuild costs tens of milliseconds: it lets the
+    // rebuilds through at the rate it chooses. Made at once, not a command, and not sent to peers.
+    void holdVoxelChanges(World& world, Entity entity, bool held);
 
     // The voxels of `entity` were changed by someone whose word they are (a server's copy of them):
     // its body is rebuilt at the next step, with no island or support pass.

@@ -148,6 +148,10 @@ namespace projv::runtime {
             // Voxels whose support the program asked to be looked at again (runtime::recheckSupport): kept
             // until the next step's island pass takes them.
             std::map<Entity, std::vector<core::ivec3>> recheck;
+            // Bodies whose voxel changes wait (runtime::holdVoxelChanges), and whether one was let go since the
+            // last step: its changes are looked for even if no blob changed since.
+            std::set<Entity> held;
+            bool             released = false;
             // A static voxel body's parts as they were, while it is rebuilt: what did not change is used
             // again rather than looked up chunk by chunk (a level's ground is tens of thousands of chunks).
             struct Previous {
@@ -2227,7 +2231,8 @@ namespace projv::runtime {
             //     becomes bodies), then a rebuild. Only looked for when some blob's content changed
             //     since the last step, anywhere, or something was struck. In NetId-then-entity order.
             if (scene && (latestBlobContentStamp() != physics.seenStamp || blockResidencyCounter != physics.seenResidency ||
-                          !physics.breaking.empty() || !physics.recheck.empty())) {
+                          !physics.breaking.empty() || !physics.recheck.empty() || physics.released)) {
+                physics.released = false;
                 // Waiting for their blocks: back in line when some have loaded.
                 for (auto it = physics.waitingForBlocks.begin(); it != physics.waitingForBlocks.end();) {
                     Entity e = *it;
@@ -2250,6 +2255,7 @@ namespace projv::runtime {
                     const VoxelComponent* link = world.try_get<VoxelComponent>(entity);
                     if (!link || !utils::isComponentAlive(*scene, link->ref())) continue;
                     const bool struck = physics.breaking.count(entity) != 0;
+                    if (!struck && physics.held.count(entity)) continue;   // collides as it was until let go
                     Sources now = sourcesOf(*scene, link->handle);
                     const bool recheck = physics.recheck.count(entity) != 0;
                     if (!struck && !recheck && now == body.sources) continue;
@@ -2284,7 +2290,9 @@ namespace projv::runtime {
                 }
                 physics.seenStamp = latestBlobContentStamp();
                 physics.seenResidency = blockResidencyCounter;
-                physics.recheck.clear();   // what no pass took: its entity has no body, or is gone
+                // What no pass took: its entity has no body, or is gone -- or is held, and keeps it for its release.
+                for (auto it = physics.recheck.begin(); it != physics.recheck.end();)
+                    it = physics.held.count(it->first) && world.valid(it->first) ? std::next(it) : physics.recheck.erase(it);
                 clearPieces(world, physics);
             }
 
@@ -3041,6 +3049,13 @@ namespace projv::runtime {
 
     void editVoxels(World& world, Entity entity, const std::vector<PendingVoxelOp>& ops) {
         runtimeOf(world).edits.push_back({entity, ops});
+    }
+
+    void holdVoxelChanges(World& world, Entity entity, bool held) {
+        if (!world.ctx().contains<PhysicsRuntime>()) return;
+        PhysicsRuntime& physics = runtimeOf(world);
+        if (held) physics.held.insert(entity);
+        else if (physics.held.erase(entity)) physics.released = true;
     }
 
     void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels) {

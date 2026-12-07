@@ -115,7 +115,7 @@ asked for, not assumed.
 | `holdBody`, `isHeld`, `driveBody`, `setBodyState` | Held still; driven to a pose each step (what a client does to a networked proxy); set outright |
 | `setCharacterInput`, `characterState` | Characters |
 | `connectBodies`, `setJointMotor`, `jointState` | Joints |
-| `editVoxels`, `applyVoxelEdit`, `acceptVoxelChanges`, `recheckSupport`, `voxelsInSphere`, `voxelComponentOf` | Voxel edits on a tick; `recheckSupport` names where support is looked at again after an edit made directly |
+| `editVoxels`, `applyVoxelEdit`, `acceptVoxelChanges`, `recheckSupport`, `holdVoxelChanges`, `voxelsInSphere`, `voxelComponentOf` | Voxel edits on a tick; `recheckSupport` names where support is looked at again after an edit made directly; `holdVoxelChanges` lets a big collider's rebuilds through at the program's pace |
 | `fracture(world, entity, strike)`, `fracture(world, entity, at, energy, push)`, `fractureWithin`, `canBreak` | Break a voxel body. `Strike`: `at`, `energy` or `reach`, `push`, `minimumBreak`, `shardSize`, `cause`, `striker`, `returnUnusedEnergy` |
 | `applyVoxelSplit` | Make a break's pieces from what a server sent (`VoxelSplit`), without a support pass |
 | `impacts(world)` → `BodyImpact` | The last step's collisions: point, normal, closing speed, energy, load share, impulse |

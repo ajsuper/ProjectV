@@ -1578,3 +1578,38 @@ TEST_CASE("a split naming voxels the client does not have skips them and cuts th
     REQUIRE(e != projv::NullEntity);
     CHECK(countOf(f.scene, f.app.world.get<projv::VoxelComponent>(e).handle).voxels == 4);
 }
+
+TEST_CASE("support: changes to a held collider wait for its release (holdVoxelChanges)") {
+    Fixture f;
+    ComponentHandle level = utils::addComponent(f.scene, projv::ComponentKind::Chunk, "level", INVALID_COMPONENT_HANDLE, 16, 0.25f);
+    utils::queueVoxelAdd(f.scene, level, fill({0, 0, 0}, {11, 17, 11}, GREY));
+    utils::queueVoxelAdd(f.scene, level, fill({4, 18, 4}, {7, 33, 7}, GREY));
+    utils::queueVoxelAdd(f.scene, level, fill({5000, 0, 5000}, {5000, 0, 5000}, GREY));
+    utils::updateScene(f.scene);
+    REQUIRE(utils::setMaterialPhysics(f.scene, level, slotOf(f.scene, level, GREY), "stone"));
+    Entity e = runtime::spawnComponent(f.app.world, level);
+    projv::StaticCollider collider;
+    collider.splits = true;
+    collider.anchorBase = true;
+    f.app.world.emplace<projv::StaticCollider>(e, collider);
+    f.frames(2);
+    // A ball resting on the pedestal, over a hole made while the level is held: it keeps standing on what the
+    // body was, and the tower does not fall, until the release.
+    Entity ball = ::ball(f, vec3(0.75f, 4.5f + 0.45f, 0.75f), vec3(0.0f), 10.0f, 1.0f);
+    f.frames(60);
+    const float rested = runtime::bodyPose(f.app.world, ball).position.y;
+    runtime::holdVoxelChanges(f.app.world, e, true);
+    utils::queueVoxelRemove(f.scene, level, slot({0, 0, 0}, {5, 17, 5}));
+    utils::queueVoxelRemove(f.scene, level, slot({4, 18, 4}, {7, 18, 7}));
+    utils::updateScene(f.scene);
+    runtime::recheckSupport(f.app.world, e, {ivec3(5, 18, 5)});
+    f.frames(30);
+    CHECK(f.splits.empty());
+    CHECK(runtime::bodyPose(f.app.world, ball).position.y == doctest::Approx(rested).epsilon(0.01));
+    runtime::holdVoxelChanges(f.app.world, e, false);
+    f.frames(1);
+    REQUIRE(f.splits.size() == 1);
+    CHECK(countOf(f.scene, f.app.world.get<projv::VoxelComponent>(f.splits[0].pieces[0]).handle).voxels == uint64_t(4 * 15 * 4));
+    f.frames(60);
+    CHECK(runtime::bodyPose(f.app.world, ball).position.y < rested - 1.0f);   // into the hole
+}
