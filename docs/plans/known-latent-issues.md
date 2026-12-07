@@ -568,3 +568,10 @@ flush stages at most 24 MB of blobs (`FLUSH_STAGING_BYTES`, counted on the prepa
 ~0.4 s after the world is taken in, with no slow frame. Still possible: the very first frame's
 `createTexturesForScene` uploads plus a full flush pass 32 MB by a few hundred updates (no stall measured).
 Anything that calls `updateTexture2D` many times a frame outside the flush should still mind the 32 MB.
+
+*Later (2026-12-06):* the buffer is now 128 MB a frame in flight when bgfx is built here
+(`PROJV_BGFX_STAGING_MB`, a compile definition on the bgfx target; bgfx's `config.h` takes it under `#ifndef`), and a
+flush stages at most three quarters of it, 96 MB. Three are allocated, in VRAM where resizable BAR exposes it: the
+terraformer's own VRAM was 1,328 MiB at 32, 1,616 at 128, 2,000 at 256; bgfx's init took 226-256 ms at each. The
+ultra-res demo, which asks for 128 MB a frame, loads in the same 17.1-17.4 s at every size (18.0 s under the 24 MB
+cap): its loading is bound by generation. An installed bgfx keeps its 32 MB, and the cap follows it (24 MB).

@@ -906,3 +906,50 @@ TEST_CASE("tile block edits: a ball filled and carved a block at a time matches 
     ball({32, 32, 32}, 200, false, 0);
     CHECK(table.texels.empty());
 }
+
+TEST_CASE("tile block edits: whole-block fills and clears match a voxel grid, and count what they change") {
+    // Blocks wholly inside a brush go as one op: FillEmpty fills only empty voxels (an empty block becomes a solid
+    // tile, a full one is left alone), Clear empties the block. The rest are edited cell by cell.
+    const int resolution = 64;
+    projv::utils::TileTable table;
+    table.resolution = uint32_t(resolution);
+    Reference ref(resolution);
+    std::vector<projv::utils::TileEdit> ground;
+    for (int z = 0; z < resolution; ++z)
+        for (int x = 0; x < resolution; ++x)
+            for (int y = 0; y < 20 + (x + z) % 7; ++y) ground.push_back({{x, y, z}, true, uint8_t(1 + (y / 8) % 2)});
+    edit(table, ref, ground);
+    using Op = projv::utils::TileBlockOp;
+    auto apply = [&](Op::Kind whole, uint8_t slot, ivec3 lo, ivec3 hi) {   // blocks lo..hi whole, the row above by cells
+        std::vector<Op> ops;
+        for (int bz = lo.z; bz <= hi.z; ++bz)
+            for (int bx = lo.x; bx <= hi.x; ++bx) {
+                for (int by = lo.y; by <= hi.y; ++by) ops.push_back({{bx, by, bz}, whole, slot});
+                if (hi.y + 1 < resolution / 16) ops.push_back({{bx, hi.y + 1, bz}, Op::Cells, slot});
+            }
+        uint64_t expected = 0;
+        for (int z = lo.z * 16; z < (hi.z + 1) * 16; ++z)
+            for (int y = lo.y * 16; y < (hi.y + 1) * 16; ++y)
+                for (int x = lo.x * 16; x < (hi.x + 1) * 16; ++x) {
+                    int& v = ref.at({x, y, z});
+                    if (whole == Op::FillEmpty && v < 0) { v = slot; expected++; }
+                    if (whole == Op::Clear && v >= 0) { v = -1; expected++; }
+                }
+        // The cells row: the bottom voxel of each column set to the slot.
+        for (int z = lo.z * 16; z < (hi.z + 1) * 16; ++z)
+            for (int x = lo.x * 16; x < (hi.x + 1) * 16; ++x)
+                if ((hi.y + 1) * 16 < resolution) ref.at({x, (hi.y + 1) * 16, z}) = slot;
+        const uint64_t changed = projv::utils::editTileBlocks(table, ops, [&](ivec3, projv::utils::TileBlockCells& cells) {
+            for (int z = 0; z < 16; ++z)
+                for (int x = 0; x < 16; ++x) cells[size_t(x) + 16 * 16 * size_t(z)] = uint16_t(slot + 1);
+        });
+        CHECK(changed == expected);
+    };
+    apply(Op::FillEmpty, 5, {0, 0, 0}, {1, 1, 1});   // the ground's blocks, part full, and empty ones above it
+    CHECK(differences(table, ref) == 0);
+    apply(Op::FillEmpty, 6, {0, 0, 0}, {1, 1, 1});   // nothing empty left: unchanged
+    CHECK(differences(table, ref) == 0);
+    apply(Op::Clear, 0, {1, 0, 1}, {3, 1, 3});
+    CHECK(differences(table, ref) == 0);
+    CHECK(projv::utils::tileTableWellFormed(table));
+}

@@ -1476,9 +1476,13 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // full-detail 1024^3 block took 300 ms and more, on the thread that draws.
         constexpr uint64_t ASYNC_PREP_BYTES = 2ull << 20;
         constexpr size_t   ASYNC_PREP_THREADS = 4;   // at most this many at once
-        // The most a flush stages for the voxel pool (see uploadDirtyBlobs): bgfx's per-frame staging buffer is
-        // 32 MB (BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE), and the headers and scene tables share it.
-        constexpr uint64_t FLUSH_STAGING_BYTES = 24ull << 20;
+        // The most a flush stages for the voxel pool (see uploadDirtyBlobs): three quarters of bgfx's per-frame
+        // staging buffer (BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE, PROJV_BGFX_STAGING_MB in CMake: 128 MB
+        // when bgfx is built here, bgfx's 32 otherwise); the headers, the scene tables and film share the rest.
+#ifndef PROJV_BGFX_STAGING_MB
+#define PROJV_BGFX_STAGING_MB 32
+#endif
+        constexpr uint64_t FLUSH_STAGING_BYTES = (uint64_t(PROJV_BGFX_STAGING_MB) << 20) / 4 * 3;
 
         // The bank each of a blob's four ranges lives in: geometry, materials, envelope, envelope motion.
         constexpr uint32_t kRangeBank[4] = {GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS, GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS};
@@ -1798,7 +1802,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // off the thread count against it first.
         const uint64_t rate = gpuData.memory.uploadBytesPerFrame;
         // Whatever the rate, a flush stages at most FLUSH_STAGING_BYTES: past bgfx's per-frame staging buffer
-        // (32 MB, shared with the headers and the scene tables) every texture update allocates its own Vulkan
+        // (shared with the headers and the scene tables) every texture update allocates its own Vulkan
         // memory, milliseconds each -- a flush of tens of MB in thousands of updates stalled for seconds
         // (known-latent-issues #35). What does not fit waits for the next flush, drawing what it had.
         const uint64_t budget = rate ? std::min(rate, FLUSH_STAGING_BYTES) : FLUSH_STAGING_BYTES;
@@ -1992,7 +1996,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // Consecutive slots in one row go up as one update, not one each: every texture update past bgfx's
         // per-frame staging buffer allocates its own Vulkan memory (milliseconds each on NVIDIA), so a first
         // build's tens of thousands of single headers stalled for a minute (known-latent-issues #35).
-        HeaderRun run{gpuData.headerTexture};
+        HeaderRun run{gpuData.headerTexture, 0, {}};
 
         for (ChunkHandle h = 0; h < scene.chunks.size(); h++) {
             const Chunk& c = scene.chunks[h];

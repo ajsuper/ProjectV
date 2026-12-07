@@ -649,19 +649,60 @@ namespace projv::utils {
 
     void editTileBlocks(TileTable& t, const std::vector<core::ivec3>& blockList,
                         const std::function<void(core::ivec3 block, TileBlockCells& cells)>& edit) {
+        std::vector<TileBlockOp> ops;
+        ops.reserve(blockList.size());
+        for (const core::ivec3 b : blockList) ops.push_back({b, TileBlockOp::Cells, 0});
+        editTileBlocks(t, ops, edit);
+    }
+
+    uint64_t editTileBlocks(TileTable& t, const std::vector<TileBlockOp>& ops,
+                            const std::function<void(core::ivec3 block, TileBlockCells& cells)>& edit) {
         const uint32_t resolution = t.resolution;
-        if (blockList.empty() || resolution < 4) return;
+        if (ops.empty() || resolution < 4) return 0;
         const int blocksPerAxis = int(std::max(1u, resolution / 16));
         std::map<BlockKey, BlockData> blocks = readBlocks(t);
         TileBlockCells cells;
         bool changed = false;
-        for (const core::ivec3 b : blockList) {
+        uint64_t wholeVoxels = 0;
+        // Voxels in a block, from its masks.
+        auto voxelsIn = [](const BlockData& d) -> uint64_t {
+            if (d.empty) return 0;
+            if (d.solid) return 4096;
+            uint64_t n = uint64_t(std::popcount(d.full[0]) + std::popcount(d.full[1])) * 64;
+            for (size_t k = 0; k < d.leaves.size(); k += 4) n += uint64_t(std::popcount(d.leaves[k]) + std::popcount(d.leaves[k + 1]));
+            return n;
+        };
+        for (const TileBlockOp& op : ops) {
+            const core::ivec3 b = op.block;
             if (b.x < 0 || b.y < 0 || b.z < 0 || b.x >= blocksPerAxis || b.y >= blocksPerAxis || b.z >= blocksPerAxis) continue;
             const BlockKey key = keyOf(b);
             auto it = blocks.find(key);
-            if (it != blocks.end()) expandBlock(it->second, cells);
-            else cells.fill(0);
-            edit(b, cells);
+            if (op.kind == TileBlockOp::Clear) {
+                if (it != blocks.end()) { wholeVoxels += voxelsIn(it->second); blocks.erase(it); changed = true; }
+                continue;
+            }
+            if (op.kind == TileBlockOp::FillEmpty) {
+                if (it == blocks.end()) {   // empty: one solid tile
+                    BlockData d;
+                    d.empty = false;
+                    d.solid = true;
+                    d.solidSlot = op.slot;
+                    d.occupied[0] = d.occupied[1] = d.full[0] = d.full[1] = ~0u;
+                    blocks.emplace(key, std::move(d));
+                    wholeVoxels += 4096;
+                    changed = true;
+                    continue;
+                }
+                const BlockData& d = it->second;
+                if (d.solid || (d.full[0] == ~0u && d.full[1] == ~0u)) continue;   // no empty voxel
+                wholeVoxels += 4096 - voxelsIn(d);
+                expandBlock(d, cells);
+                for (uint16_t& c : cells) if (!c) c = uint16_t(op.slot + 1);
+            } else {
+                if (it != blocks.end()) expandBlock(it->second, cells);
+                else cells.fill(0);
+                edit(b, cells);
+            }
             BlockData d = encodeBlock(cells);
             if (d.empty) {
                 if (it != blocks.end()) { blocks.erase(it); changed = true; }
@@ -671,6 +712,7 @@ namespace projv::utils {
             }
         }
         if (changed) t = emitTable(resolution, blocks);   // edited down to nothing: empty, as an empty tree builds
+        return wholeVoxels;
     }
 
     TileTable downsampleTileTable(const TileTable& t, uint32_t lodSteps) {
