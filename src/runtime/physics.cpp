@@ -14,6 +14,7 @@
 #include <cstring>
 #include <fstream>
 #include <tuple>
+#include <optional>
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -29,6 +30,26 @@
 
 namespace projv::runtime {
     namespace {
+        // Where a step's time goes, by stage, for the perf log (support-detection.md M0). Wall clock, read
+        // only to be logged: nothing in a step reads it back.
+        struct StageTimes {
+            double scan = 0, islands = 0, flood = 0, cut = 0, rebuild = 0, describe = 0, create = 0, jolt = 0;
+            uint64_t floodVoxels = 0, floods = 0, heldFloods = 0, budgetFloods = 0, cutVoxels = 0;
+        };
+        StageTimes stageTimes;
+        double msSince(std::chrono::steady_clock::time_point from) {
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        }
+        // Adds the time it was in scope to one stage. Nested ones count in both.
+        struct StageTimer {
+            explicit StageTimer(double& stage) : into(stage) {}
+            StageTimer(const StageTimer&) = delete;
+            StageTimer& operator=(const StageTimer&) = delete;
+            ~StageTimer() { into += msSince(from); }
+            double& into;
+            std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+        };
+
         // The cube root of a strike's reach (energy over strength): the same on every platform. libm's cbrt is
         // not -- glibc's and the Windows C runtime's differ in the last bit for some inputs -- and the reach sets
         // how a strike's push falls off, so how fast every shard of it starts: a bit's difference there is a
@@ -1114,6 +1135,8 @@ namespace projv::runtime {
                         const VoxelSource& source, const std::vector<FractureVoxel>& voxels, std::vector<Cut> cuts,
                         uint64_t total, const BodyState& state, const PhysicsRuntime::Break* strike, BreakCause cause,
                         const std::vector<size_t>& dustOnly = {}) {
+            StageTimer timer(stageTimes.cut);
+            for (const Cut& cut : cuts) stageTimes.cutVoxels += cut.members.size();
             const RigidBody* rigid = world.try_get<RigidBody>(entity);
             const StaticCollider* fixed = rigid ? nullptr : world.try_get<StaticCollider>(entity);
             const VoxelComponent* link = world.try_get<VoxelComponent>(entity);
@@ -1511,6 +1534,8 @@ namespace projv::runtime {
                 }
             const size_t shardCuts = cuts.size();
             uint32_t islands = 0;
+            std::optional<StageTimer> floodTimer;
+            floodTimer.emplace(stageTimes.flood);
             for (core::ivec3 seed : seeds) {
                 uint8_t slot = 0;
                 uint8_t* mark = at(seed, slot);
@@ -1536,8 +1561,11 @@ namespace projv::runtime {
                         open.push({p.y + f.y, p.z + f.z, p.x + f.x});
                         reached.push_back({m, FractureVoxel{p + f, s}});
                     }
-                    if (reached.size() > budget) held = true;
+                    if (reached.size() > budget) { held = true; stageTimes.budgetFloods++; }
                 }
+                stageTimes.floods++;
+                stageTimes.floodVoxels += reached.size();
+                if (held) stageTimes.heldFloods++;
                 if (held || islands >= physics.fractureLimits.maxIslands) {
                     for (auto& r : reached) *r.first = 2;
                     continue;
@@ -1555,6 +1583,7 @@ namespace projv::runtime {
                 }
                 cuts.push_back(std::move(cut));
             }
+            floodTimer.reset();
             // The islands in voxel order (their members are), as the whole pass has them.
             std::sort(cuts.begin() + std::ptrdiff_t(shardCuts), cuts.end(), [&](const Cut& a, const Cut& b) {
                 const core::ivec3 p = voxels[a.members.front()].position, q = voxels[b.members.front()].position;
@@ -2154,7 +2183,10 @@ namespace projv::runtime {
                 BodyState state = sim.bodyState(body.id);
                 if (body.motion == MotionType::Dynamic && !physics.carried.count(entity))
                     physics.carried[entity] = {state.linearVelocity, state.angularVelocity};
-                splitIslands(world, physics, *scene, entity, state, strike);
+                {
+                    StageTimer timer(stageTimes.islands);
+                    splitIslands(world, physics, *scene, entity, state, strike);
+                }
                 physics.rebuild.push_back(entity);
                 physics.reshaped.insert(entity);
             };
@@ -2230,8 +2262,11 @@ namespace projv::runtime {
             // 2b. Bodies whose voxels changed or that were struck: the island pass (what came away
             //     becomes bodies), then a rebuild. Only looked for when some blob's content changed
             //     since the last step, anywhere, or something was struck. In NetId-then-entity order.
+            const auto stepFrom = std::chrono::steady_clock::now();
+            stageTimes = {};
             if (scene && (latestBlobContentStamp() != physics.seenStamp || blockResidencyCounter != physics.seenResidency ||
                           !physics.breaking.empty() || !physics.recheck.empty() || physics.released)) {
+                StageTimer scanTimer(stageTimes.scan);
                 physics.released = false;
                 // Waiting for their blocks: back in line when some have loaded.
                 for (auto it = physics.waitingForBlocks.begin(); it != physics.waitingForBlocks.end();) {
@@ -2352,6 +2387,8 @@ namespace projv::runtime {
             // 2. Rebuilds: a changed RigidBody, a new or lost link, changed voxels. A moving body keeps
             //    its motion through it: changing its friction must not stop it in mid-air. (Voxel and
             //    material changes noted theirs already, before splitting moved the pieces.)
+            std::optional<StageTimer> rebuildTimer;
+            rebuildTimer.emplace(stageTimes.rebuild);
             for (Entity e : physics.rebuild) {
                 if (!world.valid(e)) continue;
                 if (const PhysicsBody* body = world.try_get<PhysicsBody>(e);
@@ -2375,6 +2412,7 @@ namespace projv::runtime {
                 if (wantsBody(world, e)) physics.pending.push_back(e);
             }
             physics.rebuild.clear();
+            rebuildTimer.reset();
 
             // 3. New bodies: those with NetIds first, by NetId -- the order every peer agrees on -- then
             //    the local-only rest, by entity.
@@ -2389,14 +2427,19 @@ namespace projv::runtime {
             pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
             for (Entity e : pending) {
                 if (!wantsBody(world, e) || world.all_of<PhysicsBody>(e)) continue;
+                const auto describeFrom = std::chrono::steady_clock::now();
                 Description described = describe(world, physics, e);
+                stageTimes.describe += msSince(describeFrom);
                 if (auto carried = physics.carried.find(e); carried != physics.carried.end()) {
                     described.desc.linearVelocity = carried->second.linear;
                     described.desc.angularVelocity = carried->second.angular;
                     physics.carried.erase(carried);
                 }
                 BodyId id;
-                if (!described.refusal) id = sim.createBody(described.desc);
+                if (!described.refusal) {
+                    StageTimer timer(stageTimes.create);
+                    id = sim.createBody(described.desc);
+                }
                 // Edited down to nothing -- under an existing body, or since the entity asked for one
                 // -- is not a mistake to report but an outcome for the game. A component that was
                 // simply never filled is still a refusal.
@@ -2706,8 +2749,18 @@ namespace projv::runtime {
             }
 
             // 6. The step.
-            sim.step(dt);
+            {
+                StageTimer timer(stageTimes.jolt);
+                sim.step(dt);
+            }
             gatherImpacts(world, physics);
+            if (const double total = msSince(stepFrom); total >= 5.0) {
+                const StageTimes& t = stageTimes;
+                core::perf("physics step {:.1f} ms: change scan {:.1f}, island pass {:.1f} (floods {:.1f}: {} floods, {} held, {} at the budget, "
+                           "{} voxels reached; cut {:.1f}: {} voxels), rebuild {:.1f}, describe {:.1f}, bodies made {:.1f}, Jolt's step {:.1f}",
+                           total, t.scan - t.islands, t.islands, t.flood, t.floods, t.heldFloods, t.budgetFloods, t.floodVoxels, t.cut,
+                           t.cutVoxels, t.rebuild, t.describe, t.create, t.jolt);
+            }
 
             // 7. The poses it left.
             for (auto [entity, body] : world.view<PhysicsBody>().each()) {

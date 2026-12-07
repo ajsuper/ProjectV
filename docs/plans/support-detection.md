@@ -1,6 +1,6 @@
 # Fast collapse: support, collider and cut at the tile table's levels
 
-Status: **approved** (2026-12-07). **M0 next.** Asked for after a session on the Terraformer
+Status: **approved** (2026-12-07). **M0 built**: the split measured (below); S0 next. Asked for after a session on the Terraformer
 ([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
 the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
 the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
@@ -155,21 +155,51 @@ times less for a solid piece `n` voxels across, less a per-node overhead.
 | 20 m (n 400) | past the cap: held | ~2 M |
 | 100 m mesa, held | the cap | tens of nodes to the base |
 
+## M0, as measured
+
+`--bench-case physics`, seed 7, 512 m, this machine (16 threads; T3's numbers were taken on a faster one: its
+86 / 313 ms are 233 / 859 here, so compare within a table). Timers in `step` (`StageTimes`, `physics.cpp`),
+logged as one `PRF` line for any step of 5 ms or more.
+
+| Step | Total | Change scan | Floods | Cut | Rest of the island pass | The ground's body: rebuild + describe + made | Jolt |
+|---|---|---|---|---|---|---|---|
+| After the 20 m carve | 233 | 1 | **153** (800 floods, all held; 1.15 M voxels) | 0 | 18 | 5 + 22 + 29 = **56** | 0 |
+| The 3 m cap cut loose | 859 | 3 | **571** (45 floods, 44 held; 752k voxels) | **204** (605k voxels) | 15 | 5 + 28 + 27 = 60 | 0.3 |
+| The cap's piece breaking on landing (two steps) | 255, 227 | 1 | 0 | 13, 17 | **237, 205** | 0 | 1 |
+| Each step a landing or bake changes the ground (~15 of them) | 53-80 | 1-2 | 0 | 0 | 1 | 4-11 + 15-21 + 24-29 = **~48** | 2-24 |
+| Steps with only pieces moving | 13-43 | 0 | 0 | 0 | 0 | 0 | 13-43 |
+
+What it says:
+
+1. **The ground's rebuild is the cost that repeats** (~48 ms here, not 24): it is paid by every step that
+   changes the ground, and while a collapse lands and bakes back that is most steps. S0 first.
+2. **The floods are the biggest one-off**, 153 and 571 ms. The cap's floods cost ~760 ns a voxel against the
+   carve's ~130: they dive through the deep cells, decoding a new 16^3 block from the `std::map` at nearly
+   every step down. The level flood (S1) reaches the base through full nodes and decodes nothing there.
+3. **The cut is the third** (204 ms for 605k voxels, ~0.34 us a voxel): S3.
+4. **New: a falling piece's own island pass** -- the whole pass of a moving body when it breaks on landing
+   (`splitIslands`, Rest::Largest) -- is ~200-240 ms a break for a 605k-voxel piece. It was out of scope; it is
+   the same flood over the same tile table, so S1's flood is built to serve it too (S1b).
+5. Jolt's own step with ~200 pieces and debris is 13-43 ms: not this plan's.
+
+Order unchanged: S0, S1 (with S1b), S2, S3, S4.
+
 ## Out of scope
 
 - **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
   engineering direction ([direction.md](direction.md)); this plan's node graph is what it would run on.
-- **The whole pass** (`splitIslands` on bodies small enough to look over whole) and moving bodies. Same idea,
-  after this lands and is measured.
+- **The whole pass for static colliders** small enough to look over whole. Moving bodies' whole pass is S1b
+  (M0, finding 4).
 - **Running support on a worker.** Only if S0-S3 leave the step too slow.
 
 ## Milestones
 
 | | What | Checks |
 |---|---|---|
-| **M0** | Timers by stage on a ground change's step (D1), behind `PROJV_ENABLE_PERF` | the two bench cases and the two GPU cases, by stage, recorded here; the order of S0-S3 confirmed |
+| **M0** (built) | Timers by stage on a ground change's step (D1), logged through `core::perf` | the two bench cases and the two GPU cases, by stage, recorded here; the order of S0-S3 confirmed |
 | **S0** | `VoxelGridShape` for a grid's static body (D2-D5); the compound kept for non-grid bodies | unit: contacts, casts, rays and points against a grid equal the compound's on the same cells; a cell swapped mid-session; save, restore and replay; the golden recordings (regenerated only if the contact order is meant to change, with why). `ctest --preset dev`, `soak`, `DEMOS_SELFTEST=1 ./physics`. Bench: the rebuild's ms |
 | **S1** | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
+| **S1b** | A moving body's whole island pass (`splitIslands`, Rest::Largest) over the same levels | unit: the `islands:` and `support:` tests; the randomised comparison on a moving body; bench: the cap's landing breaks against 237 / 205 ms |
 | **S2** | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
 | **S3** | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |
 | **S4** | The budget raised to what S1-S3 afford; D37's hold-back retired or shortened | headless: a 20 m cap undercut falls whole, its step measured. GPU: the D37 tables, physics on against off; the user's feel of a big collapse |
