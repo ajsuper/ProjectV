@@ -171,8 +171,9 @@ or not; any other type is a compile error.
 
 ## Limits
 
-- **Nine inputs per pass** (slots 0–8). The scene holds stages 9–15; a tenth input replaces a scene
-  texture (warned once).
+- **Nine inputs per pass that reads the scene** (slots 0–8). The scene holds stages 9–15; a tenth input
+  replaces the scene texture on stage 9, and so on. A pass whose shader never reads the scene (a compositing
+  pass) may take up to sixteen; one that reads a displaced scene texture is an error when the renderer is built.
 - **Uniforms are `vec4`, `mat3x3` or `mat4x4`.**
 - **One `pjvRaySceneIntersect` call site per shader.** A second inlined one made every mode ~2× slower;
   branch inside one call.

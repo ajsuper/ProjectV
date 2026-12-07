@@ -454,7 +454,7 @@ panel's settings (camera still, 3 km up) -- a setting that changes the passes' s
 (`libnvidia-glvkspirv`); the same build started cleanly the next time. Next step: `__GL_SHADER_DISK_CACHE=0`, and find which pipeline is compiled
 that late (a bgfx pipeline made on first use of a new state or framebuffer size).
 
-## 29. Santa Fe passes bind more inputs than fit below the scene's sampler stages
+## 29. Santa Fe passes bind more inputs than fit below the scene's sampler stages — **resolved**
 
 `./santa_fe` warns at start-up that some passes bind more than the 9 input textures that fit below the scene's
 stages (9..15; `src/graphics/perform_renderer.cpp`, `PROJV_MAX_PASS_SAMPLERS`): since S23 `reflect.frag` binds 13,
@@ -464,6 +464,17 @@ the scene's textures first, so a pass's own inputs win the collision and only th
 are lost; none of these passes reads the scene, so nothing is drawn wrong today. It becomes a bug if one of them starts to
 trace the voxels. Fix if so: fewer inputs (split the trace's eight targets, or read what is needed from a smaller
 target).
+
+**Resolved (2026-12-07): the warning is now a check of what the shader reads.** A Windows install (RTX 4070 SUPER) saw
+the warning and asked whether it was a Windows problem: it is not. The budget is the engine's constant (bgfx has
+sixteen stages on every backend), so Linux printed the same lines for passes 13, 14, 21, 22 and 32. An audit of
+every renderer in `examples/` found no overrunning pass that reads a scene sampler (Santa Fe's five, the film
+renderer's `gi_sample`, the advanced renderer's `accumulate` and `display`). `constructRenderPasses`
+(`src/graphics/manage_resources.cpp`) now asks bgfx which samplers an overrunning pass's shader uses and logs an
+error, once, when the renderer is built, for any scene sampler one of its inputs displaced; the per-frame warning in
+`performRenderPasses` is gone. A pass that starts to trace the voxels with too many inputs now says so instead of
+reading garbage.
+
 
 ## 30. The dev layer's Log panel crashed formatting the log
 

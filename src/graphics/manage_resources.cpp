@@ -1,6 +1,8 @@
 #include "graphics/manage_resources.h"
 #include "data_structures/texture.h"
 #include <bgfx/bgfx.h>
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 
 namespace projv::graphics {
@@ -155,6 +157,40 @@ namespace projv::graphics {
         return constructedShaderHandles;
     }
 
+    // The scene's samplers and the stages performRenderPasses binds them on (shaders/include: pjv_scene.sc,
+    // pjv_voxel_pool.sc, pjv_material.sc). Must match the binding in performRenderPasses (perform_renderer.cpp).
+    struct SceneSamplerStage { const char* name; size_t stage; };
+    static constexpr SceneSamplerStage kSceneSamplerStages[] = {
+        {"voxelBank1", 9}, {"materialPalette", 10}, {"looseList", 11}, {"gridInfo", 12},
+        {"cellMap", 13}, {"voxelBank0", 14}, {"headerData", 15},
+    };
+
+    // A pass with more than PROJV_MAX_PASS_SAMPLERS inputs binds the extra ones over the scene's stages
+    // (9..15), and its own input wins. That is only wrong when the pass's shader also reads the scene
+    // texture it displaced: then it reads its input through the scene's sampler. bgfx knows which samplers
+    // a compiled shader uses (shaderc drops the ones it declares and never reads), so the check is exact:
+    // compositing passes that never trace may take up to sixteen inputs, and a pass that collides is an
+    // error, said once, when the renderer is built.
+    static void checkSceneStages(const BGFXDependencyGraph& pass, uint32_t shaderID, bgfx::ShaderHandle fragmentShader) {
+        const size_t inputs = pass.depdendencies.size();
+        if (inputs <= PROJV_MAX_PASS_SAMPLERS || !bgfx::isValid(fragmentShader)) return;
+        bgfx::UniformHandle uniforms[128];
+        const uint16_t count = std::min<uint16_t>(bgfx::getShaderUniforms(fragmentShader, uniforms, 128), 128);
+        for (uint16_t u = 0; u < count; u++) {
+            bgfx::UniformInfo info;
+            bgfx::getUniformInfo(uniforms[u], info);
+            for (const SceneSamplerStage& scene : kSceneSamplerStages) {
+                if (scene.stage < inputs && std::strcmp(info.name, scene.name) == 0) {
+                    core::error("Render pass {} (shader {}) binds {} input textures, so input {} lands on stage {} -- "
+                                "where the scene's {} is bound -- and the shader, which reads {}, reads that "
+                                "input instead. Give the pass at most {} inputs, or split them across passes.",
+                                pass.renderPassID, shaderID, inputs, scene.stage + 1, scene.stage, scene.name,
+                                scene.name, scene.stage);
+                }
+            }
+        }
+    }
+
     std::vector<BGFXDependencyGraph> constructRenderPasses(const BGFXResources& constructedResources, const std::vector<FrameBuffer>& frameBuffers, const std::vector<RenderPass>& renderPasses) {
         std::vector<BGFXDependencyGraph> dependencyGraphs;
         for (size_t i = 0; i < renderPasses.size(); i++) {
@@ -167,8 +203,10 @@ namespace projv::graphics {
             BGFXDependencyGraph dependencyGraph;
             dependencyGraph.depdendencies = getDependenciesList(frameBuffers, constructedResources.textures.textureSamplerHandles, renderPass); // Should be removed. We should only store the ID's.
             dependencyGraph.targetFrameBufferID = renderPass.frameBufferOutputID;
-            dependencyGraph.shaderProgram = createShaderProgram(constructedResources.defaultVertexShader, constructedResources.shaderHandles.at(renderPass.shaderID));
             dependencyGraph.renderPassID = uint32_t(i);
+            // Before the program is made: it takes over the shader's handle.
+            checkSceneStages(dependencyGraph, renderPass.shaderID, constructedResources.shaderHandles.at(renderPass.shaderID));
+            dependencyGraph.shaderProgram = createShaderProgram(constructedResources.defaultVertexShader, constructedResources.shaderHandles.at(renderPass.shaderID));
             dependencyGraph.multiPassPassNumber = renderPass.multiPassPassNumber;
             dependencyGraph.multiPassPassNumberUniform = bgfx::createUniform(("multiPassPassNumber" + std::to_string(i)).c_str(), bgfx::UniformType::Vec4);
 

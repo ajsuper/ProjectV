@@ -2,7 +2,6 @@
 #include "graphics/camera.h"
 #include <algorithm>
 #include <cmath>
-#include <set>
 
 namespace projv::graphics {
     void updateUniforms(const std::unordered_map<std::string, bgfx::UniformHandle>& uniformHandles, const std::unordered_map<std::string, std::vector<uint8_t>>& uniformValues) {
@@ -169,7 +168,8 @@ namespace projv::graphics {
             // loses the SCENE texture it collides with rather than its own input. That is the right
             // way round, because the passes that overrun (accumulate, compose) are compositing passes
             // that never trace a ray, while every pass that does trace one stays well inside nine
-            // inputs. The warning below is what keeps that from being an accident.
+            // inputs. The check in constructRenderPasses is what keeps that from being an accident.
+            // These stages are listed again in kSceneSamplerStages (manage_resources.cpp): change both.
             // The voxel pool's banks: the tables, and the material bytes.
             bgfx::setTexture(14, gpuData->voxelBankSamplers[GPU_POOL_GEOMETRY], gpuData->voxelBanks[GPU_POOL_GEOMETRY]);
             bgfx::setTexture(9, gpuData->voxelBankSamplers[GPU_POOL_MATERIALS], gpuData->voxelBanks[GPU_POOL_MATERIALS]);
@@ -179,19 +179,9 @@ namespace projv::graphics {
             bgfx::setTexture(13, gpuData->cellMapSampler, gpuData->cellMapTexture);
             bgfx::setTexture(11, gpuData->looseListSampler, gpuData->looseListTexture);
 
-            // Nine inputs (stages 0..8) is the budget: the scene needs 9..15 and bgfx has sixteen
-            // stages. Overrunning it is legal but it costs a scene texture, so say so once.
-            if (renderPass.depdendencies.size() > PROJV_MAX_PASS_SAMPLERS) {
-                static std::set<uint16_t> warnedPasses;
-                if (warnedPasses.insert(renderPass.renderPassID).second) {
-                    core::warn("Render pass {} binds {} input textures. Only {} fit below the scene's "
-                               "stages (9..15), so input {} onwards overwrite scene textures and the "
-                               "shader will read them as garbage. Split the pass's inputs across "
-                               "fewer framebuffers.",
-                               renderPass.renderPassID, renderPass.depdendencies.size(),
-                               PROJV_MAX_PASS_SAMPLERS, PROJV_MAX_PASS_SAMPLERS);
-                }
-            }
+            // Nine inputs (stages 0..8) fit below the scene. A pass may take more -- they land on the scene's
+            // stages and win -- as long as its shader does not read the scene textures they displace;
+            // constructRenderPasses (manage_resources.cpp) checks that once, from the shader's own samplers.
 
             // Sizes of this pass's bound inputs, indexed by sampler slot. See
             // BGFXResources::passInputRes. Filled in the binding loop below, where the slot is known,

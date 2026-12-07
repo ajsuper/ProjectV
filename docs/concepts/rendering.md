@@ -73,7 +73,9 @@ stage:  0 1 2 3 4 5 6 7 8 │ 9          10              11         12        13
         pass inputs (≤ 9) │ voxelBank1 materialPalette looseList  gridInfo  cellMap  voxelBank0 headerData
 ```
 
-A tenth input overwrites a scene texture (warned once per pass).
+A tenth input lands on stage 9 and replaces the scene texture there; the pass keeps its own input. That is fine
+for a shader that does not read the scene. When the renderer is built, each pass over nine inputs has its shader's
+samplers checked: a scene sampler it reads on a displaced stage is logged as an error.
 
 ## Engine-owned uniforms
 
