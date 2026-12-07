@@ -27,6 +27,7 @@
 //   TERRA_EMITTERS=0                  film's emissive-voxel lights off (the ring then glows unlit)
 //   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default: the engine's ceiling)
 //   TERRA_AUTOEDIT=sphere|carve|mountain  one edit at the view's target, timed from its tick to its cells on the GPU; exits
+//                                     (carve-drag, mountain-drag: held 3 s while the cursor crosses the ground at 4 m/s)
 //   TERRA_LATENCY=1                   log every brush tick's latency, part by part (D31), when sculpting by hand
 //   TERRA_TICK=20|free                start with the 20 Hz tick clock on, or off (the default; T toggles it)
 //   TERRA_GPU_PROFILE=1               a slow frame's report names the GPU views that took the time
@@ -82,6 +83,7 @@ namespace {
         int      cells = 80;   // 512 m
         unsigned threads = 0;
         bool     headless = false, bench = false;
+        std::string benchCase;   // --bench-case name: only that case of --bench
         float    sunAzimuth = 120.0f, sunElevation = 24.0f;
     };
 
@@ -95,6 +97,7 @@ namespace {
             else if (a == "--threads") o.threads = unsigned(std::max(1, std::atoi(next())));
             else if (a == "--headless-check") o.headless = true;
             else if (a == "--bench") o.bench = true;
+            else if (a == "--bench-case") { o.bench = true; o.benchCase = next(); }
             else if (a == "--sun") {
                 float az = 0.0f, el = 0.0f;
                 if (std::sscanf(next(), "%f,%f", &az, &el) == 2) { o.sunAzimuth = az; o.sunElevation = std::clamp(el, -10.0f, 90.0f); }
@@ -449,6 +452,28 @@ namespace {
                 check(round, std::string(st.name) + ": a ball, not a cube (inside at 0.9r on a diagonal, empty in a cube's corners)");
             }
         }
+        // A mountain dragged: its ridges kept per column for the press (D31, revised) give the voxels computing them
+        // afresh gives.
+        {
+            terra::Stroke drag;
+            drag.kind = terra::BrushKind::Mountain;
+            drag.radius = 8.0f; drag.rate = 3.0f; drag.seed = 4321u;
+            sb.cacheRidges = false;
+            for (int i = 0; i < 12; i++) {
+                drag.x = mid + 6.0f + 0.7f * float(i); drag.z = mid - 20.0f;
+                playStroke(sa, *a.scene, drag, 0.05f, true, 0);
+                playStroke(sb, *b.scene, drag, 0.05f, true, 0);
+            }
+            sb.cacheRidges = true;
+            check(terra::voxelHash(*a.scene, *a.terrain, *a.world) == terra::voxelHash(*b.scene, *b.terrain, *b.world),
+                  "mountain dragged: the ridges kept per column give the voxels computed afresh");
+            for (int i = 0; i < 400 && (sa.activeColumns() || sb.activeColumns()); i++) {
+                terra::TickRequest r;
+                r.settle = true;
+                sa.tick(*a.scene, r);
+                sb.tick(*b.scene, r);
+            }
+        }
         // D28: the settle ends. A deep hard cut, then the settle alone: the sum of squared heights falls with every
         // tick that moves a voxel, the active columns reach none, and an idle world stays still.
         {
@@ -483,6 +508,8 @@ namespace {
             check(startActive > 0 && slid > 0, "settle: the deep cut gave it work");
             check(falls, "settle: every tick that slid lowered the sum of squared heights (D28)");
             check(sa.activeColumns() == 0, "settle: at rest within 1000 ticks (" + std::to_string(ticks) + ")");
+            // D32: what slides runs on down to where it rests, so a deep cut rests in a few ticks (62 a column a pass).
+            check(ticks <= 20, "settle: the deep cut rests in 20 ticks or fewer (" + std::to_string(ticks) + ": slides avalanche)");
             const uint64_t still = terra::voxelHash(*a.scene, *a.terrain, *a.world);
             size_t idleActive = 0;
             for (int i = 0; i < 20; i++) {
@@ -505,6 +532,26 @@ namespace {
 
     // ---- --bench ------------------------------------------------------------------------------------------
 
+    // The grassy column nearest (x, z), metres, searched outward on a 2 m grid: where a carve has soil to slide.
+    vec2 meadow(const Built& w, float x, float z) {
+        const terra::Terrain& t = *w.terrain;
+        for (int ring = 0; ring < 60; ring++)
+            for (int k = -ring; k <= ring; k++)
+                for (int side = 0; side < 4; side++) {
+                    const int i = side < 2 ? k : (side == 2 ? -ring : ring), j = side < 2 ? (side == 0 ? -ring : ring) : k;
+                    const float px = x + 2.0f * float(i), pz = z + 2.0f * float(j);
+                    const int vx = int(px / terra::VOXEL), vz = int(pz / terra::VOXEL);
+                    if (vx < 400 || vz < 400 || vx >= t.nx - 400 || vz >= t.nz - 400) continue;
+                    const int h = t.height[t.column(vx, vz)];
+                    const auto tiles = terra::cellTiles(*w.scene, w.world->groundGrid, w.world->cellIndex(vx / terra::CELL, (h - 1) / terra::CELL, vz / terra::CELL));
+                    uint8_t slot = 0;
+                    if (tiles && projv::utils::tileTableVoxel(*tiles, ivec3(vx % terra::CELL, (h - 1) % terra::CELL, vz % terra::CELL), &slot) &&
+                        w.world->matOf[slot] == terra::Grass && t.brick(vx, vz).water == 0)
+                        return vec2(px, pz);
+                }
+        return vec2(x, z);
+    }
+
     int bench(Options o) {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         if (!o.seeded) o.seed = 7;
@@ -523,6 +570,104 @@ namespace {
         terra::Sculptor s(*a.terrain, *a.world, workers);
         const float mid = 0.5f * float(o.cells) * terra::CELL * terra::VOXEL;
         const float reach = std::min(mid * 0.8f, 75.0f);
+        // A mountain dragged (the user's: 141 ms a tick, the heights 40-49 ms of it -- the ridges' noise recomputed
+        // whenever the centre moved): r50 at 5 m/s, the centre a metre on each tick, 40 ticks; A (the heights) a tick.
+        if (o.benchCase == "mountain-drag") {
+            terra::Stroke st;
+            st.kind = terra::BrushKind::Mountain;
+            st.radius = std::min(50.0f, reach); st.rate = 5.0f; st.seed = 99u;
+            double a0 = 0.0, aWorst = 0.0, job = 0.0;
+            for (int i = 0; i < 40; i++) {
+                st.x = mid - 20.0f + float(i); st.z = mid;
+                terra::TickRequest r;
+                r.brush = true; r.stroke = st; r.settle = true;
+                const terra::TickStats ts = s.tick(*a.scene, r);
+                a0 += ts.ms[0]; aWorst = std::max(aWorst, ts.ms[0]); job += ts.jobMs;
+            }
+            std::printf("TERRABENCH: mountain r50 dragged 1 m a tick, 40 ticks: A (heights) %.1f ms a tick, worst %.1f; job %.1f ms a tick; hash %016llx\n",
+                        a0 / 40, aWorst, job / 40, (unsigned long long)terra::voxelHash(*a.scene, *a.terrain, *a.world));
+            return 0;
+        }
+        // The hand session's carve (the user's: 119 ms a tick, 547 at worst): a 20 m ball carved and dragged across a
+        // meadow -- a new stamp each time the cursor has gone half the radius, the ticks between the settle's alone
+        // (one pass each, the brush held) -- for 60 ticks, then the settle to rest; the job a tick.
+        if (o.benchCase == "drag") {
+            vec2 at = meadow(a, mid, mid);
+            terra::Stroke st;
+            st.kind = terra::BrushKind::SphereRemove;
+            st.radius = terra::SPHERE_MAX;
+            double sum = 0.0, worst = 0.0, settle = 0.0;
+            int n = 0;
+            for (int i = 0; i < 60; i++) {
+                st.x = at.x + 10.0f * float(i / 4); st.z = at.y;
+                if (i % 4 == 0)   // between, the same stamp: the sculptor does nothing new for it
+                    st.y = float(a.terrain->height[a.terrain->column(int(st.x / terra::VOXEL), int(st.z / terra::VOXEL))]) * terra::VOXEL;
+                terra::TickRequest r;
+                r.brush = true; r.stroke = st; r.settle = true;
+                const terra::TickStats ts = s.tick(*a.scene, r);
+                sum += ts.jobMs; worst = std::max(worst, ts.jobMs); settle += ts.ms[2] + ts.ms[3]; n++;
+            }
+            int ticks = 0;
+            double rest = 0.0, restWorst = 0.0;
+            while (s.activeColumns() > 0 && ticks < 4000) {
+                terra::TickRequest q;
+                q.settle = true;
+                const terra::TickStats ts = s.tick(*a.scene, q);
+                rest += ts.jobMs; restWorst = std::max(restWorst, ts.jobMs);
+                ticks++;
+            }
+            std::printf("TERRABENCH: drag-carve r20, 60 ticks: job %.1f ms a tick (settle %.1f), worst %.1f; then %d settle ticks to rest, %.1f ms "
+                        "a tick, worst %.1f\n", sum / n, settle / n, worst, ticks, ticks ? rest / ticks : 0.0, restWorst);
+            return 0;
+        }
+        // A 20 m carve on a meadow, then the settle alone to rest, tick by tick: what the soil sliding into the hole
+        // costs (the user's hand session: settle-only ticks of 55-60 ms after a carve).
+        if (o.benchCase.empty() || o.benchCase == "carve") {
+            vec2 at = meadow(a, mid, mid);
+            terra::Stroke st;
+            st.kind = terra::BrushKind::SphereRemove;
+            st.x = at.x; st.z = at.y; st.radius = terra::SPHERE_MAX;
+            st.y = float(a.terrain->height[a.terrain->column(int(st.x / terra::VOXEL), int(st.z / terra::VOXEL))]) * terra::VOXEL;
+            terra::TickRequest r;
+            r.brush = true; r.stroke = st; r.settle = true;
+            const terra::TickStats first = s.tick(*a.scene, r);
+            std::printf("TERRABENCH: carve r20 at %.0f,%.0f: job %.1f ms (B %.1f, C %.1f, D %.1f: copies %.1f, edits %.1f), %zu cells, %zu active\n",
+                        st.x, st.z, first.jobMs, first.ms[1], first.ms[2], first.ms[3], first.settlePart[0], first.settlePart[1], first.cells,
+                        first.activeLeft);
+            const std::vector<uint16_t> carved = a.terrain->height;
+            int ticks = 0;
+            double total = 0.0, worst = 0.0, c = 0.0, dCopies = 0.0, dEdits = 0.0, dAll = 0.0, install = 0.0;
+            uint64_t slid = 0;
+            size_t cells = 0;
+            int passes = 0;
+            const auto t0 = Clock::now();
+            while (s.activeColumns() > 0 && ticks < 4000) {
+                terra::TickRequest q;
+                q.settle = true;
+                const terra::TickStats ts = s.tick(*a.scene, q);
+                ticks++;
+                total += ts.jobMs; worst = std::max(worst, ts.jobMs);
+                c += ts.ms[2]; dAll += ts.ms[3]; dCopies += ts.settlePart[0]; dEdits += ts.settlePart[1]; install += ts.ms[4];
+                slid += ts.slid; cells += ts.cells; passes += ts.passes;
+                if (std::getenv("TERRA_DEBUG") && (ticks <= 10 || ticks % 25 == 0))
+                    std::printf("TERRADEBUG: settle tick %d: %d passes, %zu columns, %llu slid, %zu cells, %zu active; job %.1f (C %.1f, D %.1f: walks %.1f, copies "
+                                "%.1f, edits %.1f), install %.1f\n", ticks, ts.passes, ts.settleColumns, (unsigned long long)ts.slid, ts.cells,
+                                ts.activeLeft, ts.jobMs, ts.ms[2], ts.ms[3], ts.settlePart[2], ts.settlePart[0], ts.settlePart[1], ts.ms[4]);
+            }
+            {
+                uint64_t moved = 0;
+                size_t columns = 0;
+                for (size_t i = 0; i < carved.size(); i++)
+                    if (carved[i] != a.terrain->height[i]) { moved += uint64_t(std::abs(int(carved[i]) - int(a.terrain->height[i]))); columns++; }
+                std::printf("TERRABENCH: the carve's settle changed %zu columns by %.2f M voxels in all (half of it moved)\n", columns, moved / 1e6);
+            }
+            std::printf("TERRABENCH: the carve's settle: %d ticks to rest (%.1f s at 20 Hz, %.1f s wall), %d passes, %.2f M voxels slid, %.1f cells a "
+                        "tick; job %.1f ms a tick, worst %.1f (C %.1f, D %.1f: copies %.1f, edits %.1f), install %.1f\n", ticks, ticks / 20.0,
+                        msSince(t0) / 1000.0, passes, slid / 1e6, ticks ? double(cells) / ticks : 0.0, ticks ? total / ticks : 0.0, worst,
+                        ticks ? c / ticks : 0.0, ticks ? dAll / ticks : 0.0, ticks ? dCopies / ticks : 0.0, ticks ? dEdits / ticks : 0.0,
+                        ticks ? install / ticks : 0.0);
+            if (o.benchCase == "carve") return 0;
+        }
         for (terra::BrushKind kind : {terra::BrushKind::Raise, terra::BrushKind::Lower})
             for (float radius : {5.0f, 20.0f, 50.0f, 75.0f}) {
                 if (radius > reach) continue;
@@ -781,6 +926,8 @@ namespace {
         std::list<EditTrack> edits;
         EditTrack* collecting = nullptr;   // the brush tick whose job is running: its installs go here
         size_t editCount = 0;
+        int    settleTicks = 0;           // settle ticks of their own this second (no brush), and their jobs
+        double settleMsSum = 0.0, settleWorstMs = 0.0;
         double editMsSum = 0.0, editWorstMs = 0.0;
         int editWorstFrames = 0;
         // TERRA_AUTOEDIT
@@ -942,6 +1089,11 @@ namespace {
             e.pollMs = std::chrono::duration<double, std::milli>(e.installedAt - done.finished).count() - done.ms[4];
             d.collecting = nullptr;
             if (e.chunks.empty()) d.edits.remove_if([&](const Demo::EditTrack& x) { return &x == &e; });   // changed nothing
+        }
+        else {   // a settle tick of its own
+            d.settleTicks++;
+            d.settleMsSum += done.jobMs;
+            d.settleWorstMs = std::max(d.settleWorstMs, done.jobMs);
         }
         d.voxelsThisSecond += done.voxels();
         if (d.autoSeconds > 0.0) d.strokeVoxels += done.voxels();
@@ -1241,18 +1393,27 @@ namespace {
         if (!d.autoEdit.empty() && d.firstLoadDone) {
             // TERRA_AUTOEDIT: a second after everything is on the GPU, one edit at the view's target -- a 20 m ball
             // added or carved (pressed for one tick), or a 50 m mountain held 3 s -- then a second to watch it, and out.
+            // "carve-drag" and "mountain-drag": held 3 s while the cursor crosses the ground at 4 m/s (the hand
+            // session's dragged carve and ridge).
             d.autoEditAt += dt;
-            const bool mountain = d.autoEdit == "mountain";
-            const double hold = mountain ? 3.0 : 0.1;
+            const bool drag = d.autoEdit.size() > 5 && d.autoEdit.compare(d.autoEdit.size() - 5, 5, "-drag") == 0;
+            const std::string what = drag ? d.autoEdit.substr(0, d.autoEdit.size() - 5) : d.autoEdit;
+            const bool mountain = what == "mountain";
+            const double hold = mountain || drag ? 3.0 : 0.1;
             applying = d.autoEditAt > 1.0 && d.autoEditAt < 1.0 + hold;
             inverse = false;
-            kind = mountain ? terra::BrushKind::Mountain : (d.autoEdit == "carve" ? terra::BrushKind::SphereRemove : terra::BrushKind::SphereAdd);
+            kind = mountain ? terra::BrushKind::Mountain : (what == "carve" ? terra::BrushKind::SphereRemove : terra::BrushKind::SphereAdd);
             d.brush = kind;
             d.radius = mountain ? 50.0f : terra::SPHERE_MAX;
             d.cursorPoint = d.camera.target;
+            if (drag) d.cursorPoint.x += 4.0f * float(std::clamp(d.autoEditAt - 1.0, 0.0, hold));
             d.cursorPoint.y = groundAt(d, d.cursorPoint.x, d.cursorPoint.z);
             d.cursorHit = true;
-            if (d.autoEditAt > 2.5 + hold && d.edits.empty() && !d.sculptor->busy()) app.closeRequested = true;
+            if (d.autoEditAt > 2.5 + hold && d.edits.empty() && !d.sculptor->busy() && (d.sculptor->activeColumns() == 0 || d.autoEditAt > 12.0 + hold)) {
+                projv::core::info("terraformer: autoedit done, {:.1f} s after its press; the ground {}", d.autoEditAt - 1.0,
+                                  d.sculptor->activeColumns() ? "still settling" : "at rest");
+                app.closeRequested = true;
+            }
         } else if (d.autoSeconds > 0.0) {
             d.autoAt += dt;
             const double phase = d.autoAt / d.autoSeconds;
@@ -1314,7 +1475,10 @@ namespace {
         d.brushClock += dt;
         const bool settling = d.sculptor->activeColumns() > 0;
         const double step = d.tickClockOn ? 0.05 : 0.0;
-        if (d.sculptor->busy()) d.waitReason = d.collecting ? 0 : 3;
+        if (d.sculptor->busy()) {
+            d.waitReason = d.collecting ? 0 : 3;
+            if (applying && !d.collecting) d.sculptor->yieldSoon();   // a settle tick ends after its pass: the brush goes first
+        }
         // A tick installed this frame is flushed before the next starts: run together, the workers and the flush's
         // threads share the cores and frames went from 11 to 20 ms for no gain in latency (D31).
         else if (d.installedFrame == d.frame) d.waitReason = 2;
@@ -1354,7 +1518,7 @@ namespace {
                 d.waitReason = 2;
             } else {
                 const auto p0 = Clock::now();
-                d.sculptor->start(scene, r);
+                d.sculptor->start(scene, r, !r.brush);
                 if (r.brush) {
                     d.edits.push_back({});
                     Demo::EditTrack& e = d.edits.back();
@@ -1548,6 +1712,11 @@ namespace {
             if (d.editCount)
                 projv::core::info("terraformer: edits: {} ticks on the GPU {:.0f} ms after they started on average, {:.0f} ms ({} frames) at "
                                   "worst", d.editCount, d.editMsSum / double(d.editCount), d.editWorstMs, d.editWorstFrames);
+            if (d.settleTicks)
+                projv::core::info("terraformer: settle ticks: {}, job {:.1f} ms mean, {:.1f} worst; {} columns active", d.settleTicks,
+                                  d.settleMsSum / d.settleTicks, d.settleWorstMs, d.sculptor ? d.sculptor->activeColumns() : 0);
+            d.settleTicks = 0;
+            d.settleMsSum = d.settleWorstMs = 0.0;
             d.editCount = 0;
             d.editMsSum = d.editWorstMs = 0.0;
             d.editWorstFrames = 0;

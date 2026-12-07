@@ -497,6 +497,49 @@ bench's back-to-back ticks (the bench with 50 ms gaps: 80 ms a mountain tick aga
 jobs (as Intel's OpenMP does by default) brought the bench back to 47 ms, but in the demo frames went from 11 to
 18-30 ms: they took the cores the main and render threads need. Not done; a program can not set the governor.
 
+### After the session on b2871bd
+
+The user's hand session (`TERRA_LATENCY=1`): Sphere remove 119 ms a tick on average and 547 at worst, mostly the
+settle's ticks of 55-60 ms while soil slid into a carved hole; a dragged mountain 141 ms a tick, 40-49 of it the
+heights, because the ridges' noise was kept only while the centre stood still.
+
+**D32. What slides runs on down to where it rests, in one move; and the brush goes before a settle tick.** The
+settle moved a voxel one column a pass (D28), so the soil round a 20 m carve took 669 ticks (33 s at 20 Hz, 64 s of
+jobs) to come down a 20 m wall, moving 133 M voxels a column at a time for 1 M that changed place. Now:
+
+- **An avalanche.** A giver's path runs down the steepest way (D19's steps: a cliff to the next column, or the 2-in-3
+  slope to the column three on) while a voxel sitting on the next column would still be over the angle, up to
+  `AVALANCHE_REACH` (120) columns and inside the tick's snapshots. C walks it on the heights as the pass found them
+  (in parallel); D, in giver order, walks each voxel's last steps again on the heights as the pass leaves them and
+  lands it on the last column of the path that gives nothing this pass. It lands two or more under where it left,
+  so D28's proof holds (each voxel lowers the sum of squared heights by 2 at least); no column gives and receives in
+  one pass. A giver outside the snapshots waits, still active, for the next tick.
+- **The brush first.** A settle tick the program starts (not a recording's) ends after the pass it is in when a
+  brush is waiting (`Sculptor::yieldSoon`), so a press never waits for eight passes.
+
+| A 20 m carve on a meadow (`--bench-case carve`, 512 m, seed 7) | Before | Now |
+|---|---|---|
+| Ticks to rest | 669 (33 s at 20 Hz) | 19 (0.9 s) |
+| Voxels moved (net change 1.0 M) | 133.5 M | 2.3 M |
+| Jobs in all | 64 s | 1.9 s |
+| A settle tick, mean / worst | 94 / 916 ms | 96 / 217 ms (8 passes; ~20 ms a pass) |
+| Dragged, 60 ticks, then to rest (`--bench-case drag`) | 33.5 ms a tick, worst 97; 598 ticks to rest | 27.8, worst 71; 12 ticks |
+
+The headless check's cases: the deep cut rests in 5 ticks (was 62), the lower into the cave in 36 (775).
+
+**D33. The mountain's ridges are kept per column for the press.** Three octaves of ridged noise depend only on the
+column, the press's seed and the wavelength: kept in 64^2 tiles for the press (64 MB at most), made on the workers
+only where the disc reaches new ground. Bit-identical to computing them afresh (the headless check drags one both
+ways). `--bench-case mountain-drag` (r50, a metre a tick): the heights 8.9 -> 3.8 ms a tick; on the GPU
+(`TERRA_AUTOEDIT=mountain-drag`) 7-8 ms (34 on the press's first tick, the whole disc new), against 40-49.
+
+Measured on the GPU (`TERRA_VIEW=working`, seed 7, 1600 x 900), a tick from wanted to the frame submitted:
+
+| Edit | The session on b2871bd (by hand) | Now (`TERRA_AUTOEDIT`) |
+|---|---|---|
+| Sphere remove r20, dragged 4 m/s for 3 s | 119 ms mean, 547 worst | 58-64 ms mean, 73 worst; the settle after it: 7 ticks, then at rest 1.5 s after the release |
+| Mountain r50, dragged 4 m/s for 3 s | 141 ms mean (heights 40-49) | 103-127 ms mean, 157 worst (heights 7-8; the rest the flush of ~260 blobs, 15-37 ms, and the job's voxels) |
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its

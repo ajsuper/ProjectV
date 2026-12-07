@@ -15,11 +15,13 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <type_traits>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <future>
 #include <memory>
 #include <shared_mutex>
@@ -78,6 +80,8 @@ namespace terra {
         double   ms[5] = {};               // A, B, C, D, and the main thread's install
         double   jobMs = 0;
         double   part[4] = {};             // the edit's parts (B and the sphere): copies, voxels, tops, water (D31)
+        double   settlePart[3] = {};       // the settle's D: copies, edits applied, the walks
+        int      passes = 0;               // settle passes run
         std::chrono::steady_clock::time_point finished;   // when the job ended (the latency breakdown, D31)
         uint64_t voxels() const { return added + removed + 2 * slid; }
     };
@@ -97,12 +101,62 @@ namespace terra {
         TickStats stats;
     };
 
+    // The settle's heights as a pass changes them (D), over the heightmap: an open-addressed table keyed by column.
+    // `top`: the write that is the column's top now (-1 the column's own, not read yet; -2 read, not grass).
+    class LiveHeights {
+    public:
+        struct Entry { uint32_t column = UINT32_MAX; int h = 0; int32_t top = -1; bool giver = false; };
+        explicit LiveHeights(size_t expected) {
+            size_t n = 64;
+            while (n < expected * 2) n <<= 1;
+            table_.resize(n);
+        }
+        Entry& at(uint32_t column, int base) {
+            size_t i = slotOf(column);
+            for (;; i = (i + 1) & (table_.size() - 1)) {
+                if (table_[i].column == column) return table_[i];
+                if (table_[i].column == UINT32_MAX) {
+                    if (++used_ * 2 > table_.size()) { grow(); return at(column, base); }
+                    table_[i].column = column;
+                    table_[i].h = base;
+                    return table_[i];
+                }
+            }
+        }
+        int height(uint32_t column, int base) const {
+            for (size_t i = slotOf(column);; i = (i + 1) & (table_.size() - 1)) {
+                if (table_[i].column == column) return table_[i].h;
+                if (table_[i].column == UINT32_MAX) return base;
+            }
+        }
+        bool isGiver(uint32_t column) const {
+            for (size_t i = slotOf(column);; i = (i + 1) & (table_.size() - 1)) {
+                if (table_[i].column == column) return table_[i].giver;
+                if (table_[i].column == UINT32_MAX) return false;
+            }
+        }
+        template <typename F> void each(F&& f) const { for (const Entry& e : table_) if (e.column != UINT32_MAX) f(e.column, e.h); }
+    private:
+        size_t slotOf(uint32_t c) const { return size_t((uint64_t(c) * 0x9E3779B97F4A7C15ull) >> 40) & (table_.size() - 1); }
+        void grow() {
+            std::vector<Entry> old;
+            old.swap(table_);
+            table_.assign(old.size() * 2, Entry{});
+            used_ = 0;
+            for (const Entry& e : old)
+                if (e.column != UINT32_MAX) { Entry& n = at(e.column, e.h); n.top = e.top; n.giver = e.giver; }
+        }
+        std::vector<Entry> table_;
+        size_t used_ = 0;
+    };
+
     class Sculptor {
     public:
         static constexpr size_t SETTLE_CAP = 1000000;   // columns a settle tick looks at (D19)
         static constexpr size_t SETTLE_CAP_BRUSHING = 250000;   // ... while a brush is held: the brush goes first (D28)
         static constexpr int    SETTLE_PASSES = 8;     // settle passes a tick at most, with no brush held (D28)
         static constexpr int    MIN_HEIGHT = 20;       // the bedrock, 1 m: Lower stops there
+        static constexpr int    AVALANCHE_REACH = 120; // columns a slide may run down in one move (under a cell's margin)
 
         Sculptor(Terrain& t, WorldScene& ws, Workers& w) : t_(t), ws_(ws), workers_(w) {
             residual_.assign(t.height.size(), 0);
@@ -118,13 +172,19 @@ namespace terra {
         }
 
         // Main thread. Starts the tick's job on a thread of its own; false if one is still running.
-        bool start(const projv::Scene& scene, const TickRequest& r) {
+        // `interruptible`: a settle tick that may stop after any pass once yieldSoon() is called -- the brush goes
+        // first (D28) -- for ticks the program starts by hand, not for a recording's (which must not depend on timing).
+        bool start(const projv::Scene& scene, const TickRequest& r, bool interruptible = false) {
             if (job_.valid()) return false;
             prepare(scene, r);
+            yield_ = false;
+            interruptible_ = interruptible;
             job_ = std::async(std::launch::async, [this, r] { return run(r); });
             return true;
         }
         bool busy() const { return job_.valid(); }
+        // Main thread: a brush is waiting; an interruptible settle tick ends after the pass it is in.
+        void yieldSoon() { yield_ = true; }
         // Main thread. Installs the job's result when it is done; false while it runs (or none).
         bool poll(projv::Scene& scene, TickStats& out) {
             if (!job_.valid() || job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
@@ -193,30 +253,99 @@ namespace terra {
 
         static uint64_t key(int grid, size_t cell) { return uint64_t(cell) * 2u + uint64_t(grid); }
 
+        // The ridge tiles over columns [x0, x1] x [z0, z1] for `seed` and `wave` (metres), made on the workers where
+        // missing (only those the disc of `s` reaches; the rest are null): row-major from tile (tx0, tz0), `tw` a row.
+        std::vector<const float*> ridgeTiles(uint32_t seed, float wave, int x0, int z0, int x1, int z1, const Stroke& s, int& tx0, int& tz0, int& tw) {
+            if (seed != ridgeSeed_ || wave != ridgeWave_ || ridgeTiles_.size() > 4096) {   // a new press, or 64 MB of them
+                ridgeTiles_.clear();
+                ridgeSeed_ = seed;
+                ridgeWave_ = wave;
+            }
+            tx0 = x0 >> 6; tz0 = z0 >> 6;
+            tw = (x1 >> 6) - tx0 + 1;
+            const int th = (z1 >> 6) - tz0 + 1;
+            std::vector<const float*> out(size_t(tw) * size_t(th), nullptr);
+            std::vector<std::pair<uint64_t, std::array<float, 4096>*>> fresh;
+            for (int tz = tz0; tz < tz0 + th; tz++)
+                for (int tx = tx0; tx < tx0 + tw; tx++) {
+                    // Only tiles the disc reaches.
+                    const float lx = float(tx * 64) * VOXEL, hx = float(tx * 64 + 64) * VOXEL, lz = float(tz * 64) * VOXEL, hz = float(tz * 64 + 64) * VOXEL;
+                    const float gx = std::max({lx - s.x, 0.0f, s.x - hx}), gz = std::max({lz - s.z, 0.0f, s.z - hz});
+                    if (gx * gx + gz * gz >= s.radius * s.radius) continue;
+                    const uint64_t k = uint64_t(uint32_t(tx)) | (uint64_t(uint32_t(tz)) << 32);
+                    auto it = ridgeTiles_.find(k);
+                    if (it == ridgeTiles_.end()) {
+                        it = ridgeTiles_.emplace(k, std::make_unique<std::array<float, 4096>>()).first;
+                        fresh.push_back({k, it->second.get()});
+                    }
+                    out[size_t(tx - tx0) + size_t(tw) * size_t(tz - tz0)] = it->second->data();
+                }
+            workers_.forEach(fresh.size(), [&](size_t i) {
+                const int tx = int(uint32_t(fresh[i].first)), tz = int(uint32_t(fresh[i].first >> 32));
+                float* v = fresh[i].second->data();
+                for (int z = 0; z < 64; z++)
+                    for (int x = 0; x < 64; x++) {
+                        const float px = (float(tx * 64 + x) + 0.5f) * VOXEL / wave, pz = (float(tz * 64 + z) + 0.5f) * VOXEL / wave;
+                        v[x + 64 * z] = 0.45f + 0.85f * ridged(px, pz, seed, 3);
+                    }
+            });
+            return out;
+        }
+
+        // The settle's next step down from column (x, z) for a voxel at the top of a stack `stack` high there (the
+        // column's height, or one more for a voxel sitting on it): the steepest of a cliff to the next column (2+
+        // under the stack) or a slope over 2 in 3 to the column three on (3+ under it), first of equals in DX
+        // order; -1 when it rests, or when the step would go past AVALANCHE_REACH columns (`travelled` so far) or
+        // out of the tick's snapshots. `heightOf(column)`.
+        template <typename Height>
+        int downhill(int x, int z, int stack, int travelled, Height&& heightOf) const {
+            static const int DX[4] = {1, -1, 0, 0}, DZ[4] = {0, 0, 1, -1};
+            int best = 0, next = -1, nx = 0, nz = 0;
+            for (int d = 0; d < 4; d++) {
+                const int ax = x + DX[d], az = z + DZ[d];
+                if (ax < 0 || az < 0 || ax >= t_.nx || az >= t_.nz) continue;
+                const int d1 = stack - heightOf(uint32_t(t_.column(ax, az)));
+                if (d1 >= 2) {
+                    if (d1 - 1 > best) { best = d1 - 1; next = int(t_.column(ax, az)); nx = ax; nz = az; }
+                    continue;
+                }
+                const int bx = x + 3 * DX[d], bz = z + 3 * DZ[d];
+                if (bx < 0 || bz < 0 || bx >= t_.nx || bz >= t_.nz) continue;
+                const int d3 = stack - heightOf(uint32_t(t_.column(bx, bz)));
+                if (d3 >= 3 && d3 - 2 > best) { best = d3 - 2; next = int(t_.column(bx, bz)); nx = bx; nz = bz; }
+            }
+            if (next < 0) return -1;
+            if (travelled + std::abs(nx - x) + std::abs(nz - z) > AVALANCHE_REACH || !inSnapshot(nx, nz)) return -1;
+            return next;
+        }
+
+        // Whether column (x, z)'s cells are in this tick's snapshots.
+        bool inSnapshot(int x, int z) const { return snapColumns_[size_t(x / CELL) + size_t(t_.cellsX) * size_t(z / CELL)] != 0; }
+
         // Main thread: shared snapshots of every cell the request may read or touch.
         void prepare(const projv::Scene& scene, const TickRequest& r) {
             snaps_.clear();
+            if (reads_.size() != ws_.kinds.size()) reads_.assign(ws_.kinds.size(), nullptr);
+            for (size_t c : readSet_) reads_[c] = nullptr;
+            readSet_.clear();
+            snapColumns_.assign(size_t(t_.cellsX) * size_t(t_.cellsZ), 0);
             for (size_t col : cellColumns(r)) {
+                snapColumns_[col] = 1;
                 const int cx = int(col % size_t(t_.cellsX)), cz = int(col / size_t(t_.cellsX));
                 for (int cy = 0; cy < CELLS_Y; cy++) {
                     const size_t cell = ws_.cellIndex(cx, cy, cz);
                     snaps_[key(0, cell)] = Snap{cellTiles(scene, ws_.groundGrid, cell)};
+                    reads_[cell] = snaps_[key(0, cell)].tiles.get();
+                    readSet_.push_back(cell);
                     snaps_[key(1, cell)] = Snap{cellTiles(scene, ws_.waterGrid, cell)};
                 }
             }
         }
 
-        const projv::utils::TileTable* readable(int grid, size_t cell, const std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work) const {
-            auto w = work.find(key(grid, cell));
-            if (w != work.end()) return &w->second->tiles;
-            auto s = snaps_.find(key(grid, cell));
-            return s != snaps_.end() && s->second.tiles ? s->second.tiles.get() : nullptr;
-        }
-
         // The ground's palette slot at voxel (x, y, z), from this tick's copy or the snapshot; false if empty.
         bool groundSlot(int x, int y, int z, const std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work, uint8_t& slot) const {
-            const size_t cell = ws_.cellIndex(x / CELL, y / CELL, z / CELL);
-            const projv::utils::TileTable* tiles = readable(0, cell, work);
+            (void)work;   // its copies are in reads_ as they are made
+            const projv::utils::TileTable* tiles = reads_[ws_.cellIndex(x / CELL, y / CELL, z / CELL)];
             return tiles && projv::utils::tileTableVoxel(*tiles, ivec3(x % CELL, y % CELL, z % CELL), &slot);
         }
 
@@ -250,6 +379,7 @@ namespace terra {
                 w->cy = int((cell / size_t(t_.cellsX)) % CELLS_Y);
                 w->cz = int(cell / (size_t(t_.cellsX) * CELLS_Y));
                 w->materialized = w->grid == 0 && ws_.kinds[cell] == CellKind::Deep;
+                if (w->grid == 0) { reads_[cell] = &w->tiles; readSet_.push_back(cell); }   // read from the copy from now on
                 fresh.push_back(w.get());
                 work.emplace(k, std::move(w));
             }
@@ -343,16 +473,14 @@ namespace terra {
                         taper = std::clamp((1.3f - mean) / 0.4f, 0.0f, 1.0f);
                         st.taper = taper;
                     }
-                    // The mountain's ridge factor depends only on the press (its seed), the centre and the radius: kept
-                    // over the disc while those stay, so a peak held still does not redo three octaves of noise per
-                    // column every tick (D31).
+                    // The mountain's ridges: three octaves of noise per column, a function of the column, the press's
+                    // seed and the wavelength only -- so kept per column, in 64^2 tiles, for the press: a peak held still
+                    // or dragged computes the noise only where the disc reaches new ground (D31, revised: a cache keyed by
+                    // the centre missed on every move of a drag, 40-49 ms of a tick).
                     const bool mountain = s.kind == BrushKind::Mountain;
-                    const bool ridgesKept = mountain && ridgeSeed_ == s.seed && ridgeX_ == s.x && ridgeZ_ == s.z && ridgeRadius_ == s.radius &&
-                                            ridges_.size() == before.size();
-                    if (mountain && !ridgesKept) {
-                        ridges_.assign(before.size(), 0.0f);
-                        ridgeSeed_ = s.seed; ridgeX_ = s.x; ridgeZ_ = s.z; ridgeRadius_ = s.radius;
-                    }
+                    std::vector<const float*> ridgeRows;   // the tiles over the disc's rectangle, row by row
+                    int tx0 = 0, tz0 = 0, tw = 0;
+                    if (mountain && cacheRidges) ridgeRows = ridgeTiles(s.seed, wave, x0, z0, x1, z1, s, tx0, tz0, tw);
                     workers_.rows(h, [&](int a, int b) {
                         for (int j = a; j < b; j++)
                             for (int i = 0; i < w; i++) {
@@ -367,12 +495,10 @@ namespace terra {
                                 if (s.kind == BrushKind::Mountain) {
                                     // A round crown, (1 - d^2)^2, flat at the summit; ridges only away from it (D29).
                                     const float bell = (1.0f - d * d) * (1.0f - d * d);
-                                    float& factor = ridges_[o];
-                                    if (!ridgesKept) {
-                                        const float px = (float(x) + 0.5f) * VOXEL / wave, pz = (float(z) + 0.5f) * VOXEL / wave;
-                                        const float ridge = 0.45f + 0.85f * ridged(px, pz, s.seed, 3);
-                                        factor = 1.0f + (ridge - 1.0f) * smoothstep(0.15f, 0.6f, d);
-                                    }
+                                    float ridge;
+                                    if (!ridgeRows.empty()) ridge = ridgeRows[size_t((x >> 6) - tx0) + size_t(tw) * size_t((z >> 6) - tz0)][(x & 63) + 64 * (z & 63)];
+                                    else ridge = 0.45f + 0.85f * ridged((float(x) + 0.5f) * VOXEL / wave, (float(z) + 0.5f) * VOXEL / wave, s.seed, 3);
+                                    const float factor = 1.0f + (ridge - 1.0f) * smoothstep(0.15f, 0.6f, d);
                                     const float fall = taper * bell * factor;
                                     const int total = int(residual_[col]) + int(std::lround(peak * fall));
                                     residual_[col] = uint8_t(total % 256);
@@ -570,12 +696,17 @@ namespace terra {
             auto t3 = t2;
             for (int pass = 0; pass < (repeat ? SETTLE_PASSES : 1); pass++) {
                 if (!r.settle || activeCount_ == 0 || looked >= settleCap(r)) break;
+                if (pass > 0 && interruptible_ && yield_) break;   // a brush is waiting: it goes first
                 const auto lap = Clock::now();
+                st.passes++;
                 std::vector<uint32_t> processed;
-                // A slide: `count` voxels off the top of `from` onto `to`, their slots at `offset` (bottom first).
-                struct Move { uint32_t from, to, offset; uint16_t count; int floor; };   // floor: the giver's top if all of it goes, or -1
+                // A slide: up to `count` voxels off the top of `from` (their slots at `offset`, top first), down its
+                // path (`steps` landing steps at `path`: each the column and the one before it on the path).
+                // floor: the giver's top if all of it goes, or -1.
+                struct Move { uint32_t from, path, steps, offset; uint16_t count; int floor; };
                 std::vector<Move> moves;
                 std::vector<uint8_t> movedSlots;
+                std::vector<uint32_t> paths;
                 {
                     // This tick's givers are the columns of one parity, by turns (D28); the others wait, still active.
                     const uint32_t parity = settleTick_++ & 1u;
@@ -588,9 +719,10 @@ namespace terra {
                     const size_t n = processed.size();
                     st.settleColumns += n;
                     looked += n;
-                    const size_t grain = 4096;
-                    struct Part { std::vector<Move> moves; std::vector<uint8_t> slots; };
+                    const size_t grain = 512;   // givers cluster (round an edit): small parts keep the workers even
+                    struct Part { std::vector<Move> moves; std::vector<uint8_t> slots; std::vector<uint32_t> path; };
                     std::vector<Part> parts((n + grain - 1) / grain);
+                    std::vector<std::vector<uint32_t>> part0Deferred(parts.size());
                     workers_.forEach(parts.size(), [&](size_t p) {
                         for (size_t i = p * grain; i < std::min(n, (p + 1) * grain); i++) {
                             const uint32_t c = processed[i];
@@ -615,6 +747,9 @@ namespace terra {
                                 if (drop3 >= 3 && drop3 - 2 > best) { best = drop3 - 2; bestTo = int(t_.column(x3, z3)); cliff = 0; }
                             }
                             if (bestTo < 0) continue;
+                            // A giver whose cells are not in this tick's snapshots (woken by an earlier pass at the
+                            // snapshots' edge) waits for the next tick, still active.
+                            if (!inSnapshot(x, z) || !inSnapshot(bestTo % t_.nx, bestTo / t_.nx)) { part0Deferred[p].push_back(c); continue; }
                             // Only loose ground slides (looked up only where it could: most columns are at rest).
                             uint8_t slot = 0;
                             if (!groundSlot(x, h - 1, z, work, slot)) continue;
@@ -642,15 +777,34 @@ namespace terra {
                                 const int yb = h - 1 - got;
                                 if (yb >= 0 && !groundSlot(x, yb, z, work, under)) floor = topFrom(x, z, yb, work);
                             }
+                            // An avalanche: what slides runs on down the steepest way, a column (a cliff) or three (the
+                            // 2-in-3 slope) at a time, while a voxel sitting on the next column would still be over the
+                            // angle: it comes to rest in one move, not a column a pass. The path is walked here on the
+                            // heights as the pass found them (D walks its end again on the heights as it leaves them),
+                            // inside the tick's snapshots and AVALANCHE_REACH columns at most (under a cell's margin).
                             Part& part = parts[p];
-                            part.moves.push_back({c, uint32_t(bestTo), uint32_t(part.slots.size()), uint16_t(got), floor});
-                            for (int k = got - 1; k >= 0; k--) part.slots.push_back(taken[k]);
+                            const uint32_t pathAt = uint32_t(part.path.size());
+                            {
+                                int px = bestTo % t_.nx, pz = bestTo / t_.nx, travelled = std::abs(px - x) + std::abs(pz - z);
+                                part.path.push_back(uint32_t(bestTo));
+                                for (;;) {
+                                    const int next = downhill(px, pz, t_.height[t_.column(px, pz)] + 1, travelled,
+                                                              [&](uint32_t col) { return int(t_.height[col]); });
+                                    if (next < 0) break;
+                                    px = next % t_.nx; pz = next / t_.nx;
+                                    part.path.push_back(uint32_t(next));
+                                }
+                            }
+                            part.moves.push_back({c, pathAt, uint32_t(part.path.size() - pathAt), uint32_t(part.slots.size()), uint16_t(got), floor});
+                            for (int k = 0; k < got; k++) part.slots.push_back(taken[k]);   // top first
                         }
                     });
+                    for (const auto& list : part0Deferred) for (uint32_t c : list) setBit(c);
                     for (Part& part : parts) {
-                        const uint32_t base = uint32_t(movedSlots.size());
-                        for (Move mv : part.moves) { mv.offset += base; moves.push_back(mv); }
+                        const uint32_t base = uint32_t(movedSlots.size()), pathBase = uint32_t(paths.size());
+                        for (Move mv : part.moves) { mv.offset += base; mv.path += pathBase; moves.push_back(mv); }
                         movedSlots.insert(movedSlots.end(), part.slots.begin(), part.slots.end());
+                        paths.insert(paths.end(), part.path.begin(), part.path.end());
                     }
                 }
                 t3 = Clock::now();
@@ -658,86 +812,128 @@ namespace terra {
 
                 // ---- D: the slides committed ----
                 if (!moves.empty()) {
-                    // Givers have this tick's parity, receivers the other (a move goes 1 or 3 columns along an axis), so
-                    // no column both gives and receives (D28). Per receiver, its givers in column order; each giver's
-                    // voxels are taken top first and land only while the receiver stays two under the giver: every
-                    // voxel that moves lowers the sum of squared heights by 2 at least, so the settle ends.
-                    std::sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.to != b.to ? a.to < b.to : a.from < b.from; });
-                    std::vector<int> accepted(moves.size(), 0);
-                    for (size_t i = 0; i < moves.size();) {
-                        size_t j = i;
-                        int y = t_.height[moves[i].to];
-                        for (; j < moves.size() && moves[j].to == moves[i].to; j++) {
-                            const int hg = t_.height[moves[j].from];
-                            accepted[j] = hg - y >= 2 ? std::min<int>(moves[j].count, (hg - y - 2) / 2 + 1) : 0;
-                            y += accepted[j];
-                        }
-                        i = j;
-                    }
-                    struct Change { uint32_t column; int oldH, newH; std::vector<std::pair<int, int>> writes; };   // (y, slot or -1)
-                    std::vector<Change> changes;
-                    std::unordered_map<uint32_t, size_t> at;
-                    auto changeOf = [&](uint32_t c) -> size_t {
-                        auto it = at.find(c);
-                        if (it != at.end()) return it->second;
-                        at.emplace(c, changes.size());
-                        changes.push_back({c, t_.height[c], t_.height[c], {}});
-                        return changes.size() - 1;
+                    // Givers in column order, each voxel top first, against the heights as this pass leaves them: a voxel
+                    // runs down its path (C's, its last steps walked again on the heights now, and on while a voxel
+                    // there would still be over the angle) and lands on the last column of it that gives nothing this
+                    // pass -- where it rests. Every voxel that moves lands two or more under where it left, so it lowers
+                    // the sum of squared heights by 2 at least, and the settle ends (D28); no column gives and receives
+                    // in one pass.
+                    std::sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.from < b.from; });
+                    // The heights this pass has changed, over the heightmap (which stays as it was until the commit,
+                    // so the camera's reads never wait on the pass).
+                    LiveHeights live(moves.size() * 4 + 64);
+                    // A bit per column the table holds, so most reads (columns the pass has not touched) go straight to
+                    // the heightmap; cleared again after the pass.
+                    if (liveBits_.size() != (t_.height.size() + 63) / 64) liveBits_.assign((t_.height.size() + 63) / 64, 0);
+                    auto mark = [&](uint32_t col) { liveBits_[col >> 6] |= 1ull << (col & 63u); };
+                    for (const Move& mv : moves) { live.at(mv.from, t_.height[mv.from]).giver = true; mark(mv.from); }
+                    auto liveHeight = [&](uint32_t col) {
+                        return (liveBits_[col >> 6] >> (col & 63u)) & 1u ? live.height(col, t_.height[col]) : int(t_.height[col]);
                     };
-                    for (size_t k = 0; k < moves.size(); k++) {
-                        if (accepted[k] == 0) continue;
-                        Change& g = changes[changeOf(moves[k].from)];
-                        g.newH = accepted[k] == moves[k].count && moves[k].floor >= 0 ? moves[k].floor : g.newH - accepted[k];
-                    }
-                    for (size_t i = 0; i < moves.size();) {
-                        size_t j = i;
-                        int got = 0;
-                        while (j < moves.size() && moves[j].to == moves[i].to) got += accepted[j++];
-                        if (got == 0) { i = j; continue; }
-                        Change& ch = changes[changeOf(moves[i].to)];
-                        // A grass top buried under what lands becomes soil.
-                        {
-                            uint8_t topSlot = 0;
-                            const int x = int(moves[i].to % uint32_t(t_.nx)), z = int(moves[i].to / uint32_t(t_.nx));
-                            if (groundSlot(x, ch.oldH - 1, z, work, topSlot) && topSlot == ws_.slot[Grass]) ch.writes.push_back({ch.oldH - 1, ws_.slot[Soil]});
+                    struct Write { uint32_t column; int y; int slot; };   // slot -1: cleared
+                    std::vector<Write> writes;
+                    const uint8_t grass = ws_.slot[Grass], soil = ws_.slot[Soil];
+                    std::vector<uint32_t> walk;
+                    std::vector<int> walked;   // the columns travelled to each step of the walk
+                    const auto w0 = Clock::now();
+                    for (const Move& mv : moves) {
+                        int gh = liveHeight(mv.from);
+                        const int oldH = gh;
+                        const int gx = int(mv.from % uint32_t(t_.nx)), gz = int(mv.from / uint32_t(t_.nx));
+                        walk.assign(1, mv.from);
+                        walked.assign(1, 0);
+                        for (uint32_t k = 0; k < mv.steps; k++) {
+                            const uint32_t col = paths[mv.path + k], prev = walk.back();
+                            walk.push_back(col);
+                            walked.push_back(walked.back() + std::abs(int(col % uint32_t(t_.nx)) - int(prev % uint32_t(t_.nx))) +
+                                             std::abs(int(col / uint32_t(t_.nx)) - int(prev / uint32_t(t_.nx))));
                         }
-                        int y = ch.newH;
-                        const size_t first = ch.writes.size();
-                        for (size_t k = i; k < j; k++)   // the giver's top `accepted` voxels, bottom first
-                            for (int v = moves[k].count - accepted[k]; v < moves[k].count; v++)
-                                ch.writes.push_back({y++, movedSlots[moves[k].offset + uint32_t(v)]});
-                        for (size_t w = first; w + 1 < ch.writes.size(); w++)
-                            if (ch.writes[w].second == ws_.slot[Grass]) ch.writes[w].second = ws_.slot[Soil];
-                        st.slid += uint64_t(y - ch.newH);
-                        ch.newH = y;
-                        i = j;
+                        size_t restart = walk.size() > 3 ? walk.size() - 3 : 0;
+                        int k = 0;
+                        for (; k < mv.count; k++) {
+                            walk.resize(restart + 1);
+                            walked.resize(restart + 1);
+                            for (;;) {   // on down, from the restart, on the heights now
+                                const uint32_t cur = walk.back();
+                                const int cx = int(cur % uint32_t(t_.nx)), cz = int(cur / uint32_t(t_.nx));
+                                const int next = downhill(cx, cz, cur == mv.from ? gh : liveHeight(cur) + 1, walked.back(), liveHeight);
+                                if (next < 0) break;
+                                walked.push_back(walked.back() + std::abs(next % t_.nx - cx) + std::abs(next / t_.nx - cz));
+                                walk.push_back(uint32_t(next));
+                            }
+                            size_t i = walk.size() - 1;
+                            while (i > 0 && live.isGiver(walk[i])) i--;
+                            if (i == 0) break;
+                            const uint32_t to = walk[i];
+                            LiveHeights::Entry& r = live.at(to, t_.height[to]);
+                            mark(to);
+                            if (r.h + 2 > gh) break;   // (a walk taken up from the middle of its path may not go so low)
+                            // A grass top buried under what lands becomes soil.
+                            if (r.top >= 0) { if (writes[size_t(r.top)].slot == grass) writes[size_t(r.top)].slot = soil; }
+                            else {
+                                uint8_t topSlot = 0;
+                                if (groundSlot(int(to % uint32_t(t_.nx)), r.h - 1, int(to / uint32_t(t_.nx)), work, topSlot) && topSlot == grass)
+                                    writes.push_back({to, r.h - 1, soil});
+                            }
+                            r.top = int32_t(writes.size());
+                            writes.push_back({to, r.h, movedSlots[mv.offset + uint32_t(k)]});
+                            r.h++;
+                            gh--;
+                            restart = i > 3 ? i - 3 : 0;
+                        }
+                        (void)gx; (void)gz;
+                        st.slid += uint64_t(k);
+                        if (k == 0) continue;
+                        if (k == mv.count && mv.floor >= 0) gh = mv.floor;   // a lip gone whole: its column opens (D26)
+                        live.at(mv.from, t_.height[mv.from]).h = gh;
+                        for (int y = gh; y < oldH; y++) writes.push_back({mv.from, y, -1});
                     }
-                    // The vacated tops: cleared down to the new height (anything landed there overwrote the rest).
-                    for (Change& ch : changes)
-                        for (int y = ch.newH; y < ch.oldH; y++) ch.writes.push_back({y, -1});
+                    st.settlePart[2] += ms(w0, Clock::now());
+                    if (std::getenv("TERRA_SETTLE_DEBUG")) {
+                        size_t givers = 0, full = 0, steps = 0, stuck = 0;
+                        (void)walk;
+                        for (const Move& mv : moves) { givers++; steps += mv.steps; }
+                        (void)full; (void)stuck;
+                        size_t landed = 0;
+                        for (const Write& w : writes) landed += w.slot >= 0;
+                        std::printf("SETTLEDEBUG: pass: %zu looked, %zu givers (mean %.1f landing steps), %zu writes, %zu landed\n", processed.size(), givers,
+                                    givers ? double(steps) / double(givers) : 0.0, writes.size(), landed);
+                    }
                     // Committed, in column order.
-                    std::sort(changes.begin(), changes.end(), [](const Change& a, const Change& b) { return a.column < b.column; });
+                    std::vector<std::pair<uint32_t, uint16_t>> committed;
+                    live.each([&](uint32_t c, int h) {
+                        liveBits_[c >> 6] = 0;
+                        if (h != t_.height[c]) committed.push_back({c, uint16_t(h)});
+                    });
+                    std::sort(committed.begin(), committed.end());
                     {
                         std::unique_lock lock(heightLock_);
-                        for (const Change& ch : changes) t_.height[ch.column] = uint16_t(ch.newH);
+                        for (auto [c, h] : committed) t_.height[c] = h;
+                    }
+                    for (auto [c, h] : committed) addActive(c);
+                    // The writes as tile edits, a cell's together (in write order within a cell): bucketed by cell, a
+                    // pass touching tens of cells with a hundred thousand writes.
+                    std::unordered_map<uint64_t, std::vector<projv::utils::TileEdit>> byCell;
+                    for (const Write& wr : writes) {
+                        const int x = int(wr.column % uint32_t(t_.nx)), z = int(wr.column / uint32_t(t_.nx));
+                        byCell[key(0, ws_.cellIndex(x / CELL, wr.y / CELL, z / CELL))].push_back(
+                            {ivec3(x % CELL, wr.y % CELL, z % CELL), wr.slot >= 0, uint8_t(std::max(wr.slot, 0))});
                     }
                     std::vector<uint64_t> cells;
-                    for (const Change& ch : changes) {
-                        const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
-                        for (const auto& [y, s] : ch.writes) cells.push_back(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
-                    }
+                    for (const auto& [k, e] : byCell) cells.push_back(k);
                     std::sort(cells.begin(), cells.end());
-                    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+                    const auto c0 = Clock::now();
                     ensureCopies(cells, work, st);
-                    for (const Change& ch : changes) {
-                        const int x = int(ch.column % uint32_t(t_.nx)), z = int(ch.column / uint32_t(t_.nx));
-                        for (const auto& [y, s] : ch.writes) {
-                            CellWork& g = *work.at(key(0, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
-                            g.edits.push_back({ivec3(x % CELL, y % CELL, z % CELL), s >= 0, uint8_t(std::max(s, 0))});
-                        }
-                        addActive(ch.column);
+                    st.settlePart[0] += ms(c0, Clock::now());
+                    for (uint64_t k : cells) {
+                        std::vector<projv::utils::TileEdit>& to = work.at(k)->edits;
+                        std::vector<projv::utils::TileEdit>& from = byCell[k];
+                        if (to.empty()) to.swap(from);
+                        else to.insert(to.end(), from.begin(), from.end());
                     }
+                    const auto a0 = Clock::now();
                     applyEdits(work);
+                    st.settlePart[1] += ms(a0, Clock::now());
                 }
                 const auto t4p = Clock::now();
                 st.ms[3] += ms(t3, t4p);
@@ -1009,6 +1205,9 @@ namespace terra {
         }
 
     public:
+        // Whether the mountain's ridges are kept per column for a press (the headless check turns it off on one copy:
+        // the voxels must be the same either way).
+        bool cacheRidges = true;
         // Called for each chunk a tick installs (the program puts back its GPU level, D2).
         std::function<void(projv::Scene&, projv::ChunkHandle)> onInstalled;
 
@@ -1022,12 +1221,20 @@ namespace terra {
         size_t cursor_ = 0;
         uint32_t settleTick_ = 0;                  // the givers' parity, by turns (D28)
         std::unordered_map<uint64_t, Snap> snaps_;
-        std::vector<float> ridges_;                // the mountain's ridge factor over its disc, for one press and centre (D31)
+        std::vector<char> snapColumns_;            // per cell column: in this tick's snapshots
+        std::vector<const projv::utils::TileTable*> reads_;   // per ground cell: what the tick reads (its copy, else its snapshot)
+        std::vector<size_t> readSet_;              // the cells reads_ holds
+        std::vector<uint64_t> liveBits_;           // the settle's D: a bit per column its pass has changed (all clear between)
+        // The mountain's ridges (0.45 + 0.85 x ridged noise) per column, in 64^2 tiles keyed by tile, for one press's
+        // seed and wavelength.
+        std::unordered_map<uint64_t, std::unique_ptr<std::array<float, 4096>>> ridgeTiles_;
         uint32_t ridgeSeed_ = 0;
-        float ridgeX_ = -1.0f, ridgeZ_ = -1.0f, ridgeRadius_ = -1.0f;
+        float ridgeWave_ = -1.0f;
         Stroke sphereStamp_;                       // the last ball stamped: the same one again does nothing (D27)
         bool sphereStamped_ = false;
         std::future<TickResult> job_;
+        std::atomic<bool> yield_{false};
+        bool interruptible_ = false;
         std::shared_mutex heightLock_;
     };
 }
