@@ -547,9 +547,9 @@ docs row. Everything else is demo code.
 
 | | Change | Why | When |
 |---|---|---|---|
-| **E1** | `runtime::voxelsRemoved(world, entity, voxels)` (name open): voxels the program removed directly, seeding the support pass at the next step, ordered with `editVoxels` | the support pass's seeds come only from `editVoxels` removes (`physics.removed`); a chunk installed with `replaceChunkTiles` rebuilds its shape but nothing comes away on a collider past `MAX_ISLAND_CELLS` | expected, T3 |
+| **E1** | `runtime::voxelsRemoved(world, entity, voxels)` (name open): voxels the program removed directly, seeding the support pass at the next step, ordered with `editVoxels` | the support pass's seeds come only from `editVoxels` removes (`physics.removed`); a chunk installed with `replaceChunkTiles` rebuilds its shape but nothing comes away on a collider past `MAX_ISLAND_CELLS` | **built** (T3): `runtime::recheckSupport(world, entity, voxels)` -- a solid voxel named starts a flood, an empty one floods from its neighbours |
 | E2 | the support flood crosses full tiles whole; marks per block, not per cell | D14 | only if measured |
-| E3 | a voxel body's compound rebuilt for its changed parts only | D14 | only if measured |
+| E3 | a voxel body's compound rebuilt for its changed parts only | D14 | **measured, half built** (T3): a 20 m carve's step on the 512 m ground was 63 ms -- the shape cache asked per chunk (its key hashes the palette's materials: 22 ms), the change scan and the support pass's maps of every chunk (6 + 5 ms); now 24 ms: unchanged chunks take the old body's shapes, the lists are walked side by side. The rest is Jolt's compound of 56k parts (6 ms), the parts list (8 ms), the body; a mutable compound is left open |
 | E4 | a blob's upload of only its changed blocks' texels; or a prep job that is not restarted by every edit | a dirty blob over 2 MB is prepared on a thread and the job restarts when its content stamp changes, so a chunk edited every tick could starve; D10's back-pressure and 128^3 chunks are the demo-side answer | only if measured |
 
 No new dependency. `ffmpeg` is the user's, named in the README, never linked.

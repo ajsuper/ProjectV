@@ -145,6 +145,19 @@ namespace projv::runtime {
             // The voxels each entity's plain edits removed this step (its component's voxel space): where
             // the island pass of a collider too big to look over whole starts (localSupport).
             std::map<Entity, std::vector<core::ivec3>> removed;
+            // Voxels whose support the program asked to be looked at again (runtime::recheckSupport): kept
+            // until the next step's island pass takes them.
+            std::map<Entity, std::vector<core::ivec3>> recheck;
+            // A static voxel body's parts as they were, while it is rebuilt: what did not change is used
+            // again rather than looked up chunk by chunk (a level's ground is tens of thousands of chunks).
+            struct Previous {
+                std::vector<PhysicsVoxelPart>                 parts;
+                std::vector<std::pair<ChunkHandle, uint64_t>> sources;
+                uint64_t                      materialKey = 0;
+                core::vec3                    position{0.0f};
+                core::quat                    rotation{1.0f, 0.0f, 0.0f, 0.0f};
+            };
+            std::map<Entity, Previous> previous;
             // The physics material library: names in definition order (index = position + 1).
             struct Library {
                 std::vector<std::string>        names;
@@ -414,15 +427,42 @@ namespace projv::runtime {
         // edit to one chunk of it woke every body resting anywhere on it (the steady 2-3 ms a step
         // after each blast on a big converted level). False when no chunk changed (a rebuild for
         // its values or materials), which wakes as before.
+        // The chunks that differ between two lists of sources: a stamp changed, or the chunk came or went;
+        // in chunk order. `edited`: some chunk in both changed its stamp. The lists are usually the same
+        // chunks in the same order (a level's ground: tens of thousands), walked side by side.
+        std::vector<ChunkHandle> changedSources(const Sources& before, const Sources& now, bool* edited = nullptr) {
+            std::vector<ChunkHandle> changed;
+            if (edited) *edited = false;
+            bool aligned = before.size() == now.size();
+            for (size_t i = 0; aligned && i < now.size(); i++) aligned = before[i].first == now[i].first;
+            if (aligned) {
+                for (size_t i = 0; i < now.size(); i++)
+                    if (before[i].second != now[i].second) changed.push_back(now[i].first);
+                if (edited) *edited = !changed.empty();
+                std::sort(changed.begin(), changed.end());
+                return changed;
+            }
+            std::map<ChunkHandle, uint64_t> was(before.begin(), before.end()), is(now.begin(), now.end());
+            std::set<ChunkHandle> out;
+            for (const auto& [chunk, stamp] : was)
+                if (auto it = is.find(chunk); it == is.end() || it->second != stamp) {
+                    out.insert(chunk);
+                    if (it != is.end() && edited) *edited = true;
+                }
+            for (const auto& [chunk, stamp] : is)
+                if (!was.count(chunk)) out.insert(chunk);
+            return {out.begin(), out.end()};
+        }
+
         bool changedChunkBoxes(const Scene& scene, const PhysicsBody& body, const Sources& now,
                                std::vector<WorldBox>& out) {
-            std::map<ChunkHandle, uint64_t> before(body.sources.begin(), body.sources.end()), after(now.begin(), now.end());
-            std::set<ChunkHandle> changed;
-            for (const auto& [chunk, stamp] : before)
-                if (auto it = after.find(chunk); it == after.end() || it->second != stamp) changed.insert(chunk);
-            for (const auto& [chunk, stamp] : after)
-                if (!before.count(chunk)) changed.insert(chunk);
+            const std::vector<ChunkHandle> changed = changedSources(body.sources, now);
             if (changed.empty()) return false;
+            std::vector<uint8_t> present;   // after the change, by chunk
+            for (const auto& [chunk, stamp] : now) {
+                if (chunk >= present.size()) present.resize(size_t(chunk) + 1, 0);
+                present[chunk] = 1;
+            }
             auto add = [&](auto&& corner) {
                 WorldBox box{core::vec3(std::numeric_limits<float>::max()), core::vec3(std::numeric_limits<float>::lowest())};
                 for (int i = 0; i < 8; i++) {
@@ -433,7 +473,7 @@ namespace projv::runtime {
                 out.push_back(box);
             };
             for (ChunkHandle c : changed) {
-                if (after.count(c)) {
+                if (c < present.size() && present[c]) {
                     const ChunkHeader& h = scene.chunks[c].header;
                     add([&](core::vec3 unit) { return h.position + h.rotation * (unit * h.scale); });
                     continue;
@@ -460,9 +500,13 @@ namespace projv::runtime {
         // `otherDensity`. When the representation says Tiles they collide as their tile tables -- a
         // moving body's made for motion (weighed, centred), a static one's not.
         // `boundsOnly`: the bounds and nothing else -- a primitive fitted to the voxels needs no shape of them.
+        // `previous`: a static body's parts before its rebuild. A chunk whose content stamp is what it was,
+        // under the same placement, sub-shape id bits and materials, takes its old shape again: the same one
+        // the shape cache would give, without asking it (which hashes the palette's materials per chunk).
         std::vector<PhysicsShapePart> voxelParts(PhysicsRuntime& runtime, const Scene& scene, ComponentHandle h,
                                                  core::vec3 position, core::quat rotation, float otherDensity, bool fixed,
-                                                 Box3& bounds, std::vector<PhysicsVoxelPart>& voxelOut, bool boundsOnly = false) {
+                                                 Box3& bounds, std::vector<PhysicsVoxelPart>& voxelOut, bool boundsOnly = false,
+                                                 const PhysicsRuntime::Previous* previous = nullptr) {
             PhysicsWorld& physics = *runtime.world;
             const utils::CollisionParams& params = runtime.collision;
             std::vector<ChunkHandle> chunks;
@@ -470,6 +514,24 @@ namespace projv::runtime {
             // The sub-shape id bits each chunk's shape is left under the compound of them all.
             uint32_t idBits = 32;
             for (size_t n = 1; n < chunks.size(); n <<= 1) idBits--;
+            // The old parts by chunk, when they can be used again: index + 1 into previous->parts.
+            std::vector<uint32_t> reuse;
+            std::vector<uint64_t> reuseStamp;
+            if (previous && fixed && !boundsOnly && previous->position == position && previous->rotation == rotation) {
+                uint32_t oldBits = 32;
+                for (size_t n = 1; n < previous->sources.size(); n <<= 1) oldBits--;
+                bool sameBits = true;
+                for (const PhysicsVoxelPart& part : previous->parts)
+                    if (part.shape && part.shape->tiles && oldBits != idBits) sameBits = false;
+                if (sameBits) {
+                    reuse.assign(scene.chunks.size(), 0);
+                    reuseStamp.assign(scene.chunks.size(), 0);
+                    for (const auto& [chunk, stamp] : previous->sources)
+                        if (chunk < reuseStamp.size()) reuseStamp[chunk] = stamp;
+                    for (size_t i = 0; i < previous->parts.size(); i++)
+                        if (previous->parts[i].chunk < reuse.size()) reuse[previous->parts[i].chunk] = uint32_t(i + 1);
+                }
+            }
             const core::quat inverse = glm::conjugate(rotation);
             std::vector<PhysicsShapePart> parts;
             ComponentHandle lastOwner = INVALID_COMPONENT_HANDLE;
@@ -494,6 +556,26 @@ namespace projv::runtime {
                             bounds.add(at + turn * (local * voxelSize));
                         }
                     continue;
+                }
+                if (!reuse.empty() && reuse[c] && reuseStamp[c] == blob.contentStamp) {
+                    const PhysicsVoxelPart& old = previous->parts[reuse[c] - 1];
+                    const float voxelSize = chunk.header.scale / float(chunk.header.resolution);
+                    PhysicsShapePart part;
+                    part.shape = PhysicsShape::fromVoxels(old.shape, voxelSize);
+                    part.position = inverse * (chunk.header.position - position);
+                    part.rotation = glm::normalize(inverse * chunk.header.rotation);
+                    if (part.position == old.position && part.rotation == old.rotation && voxelSize == old.voxelSize) {
+                        core::ivec3 low, high;
+                        if (utils::blobContentBounds(blob, low, high))
+                            for (int corner = 0; corner < 8; corner++) {
+                                core::vec3 local((corner & 1) ? high.x + 1 : low.x, (corner & 2) ? high.y + 1 : low.y,
+                                                 (corner & 4) ? high.z + 1 : low.z);
+                                bounds.add(part.position + part.rotation * (local * voxelSize));
+                            }
+                        voxelOut.push_back(old);
+                        parts.push_back(std::move(part));
+                        continue;
+                    }
                 }
                 ComponentHandle owner = paletteOwner(scene, chunk);
                 if (owner != lastOwner || lastOwner == INVALID_COMPONENT_HANDLE) {
@@ -570,13 +652,16 @@ namespace projv::runtime {
             RigidBody::Shape kind = rigid ? rigid->shape : RigidBody::Shape::Voxels;
             Box3 bounds;
             std::vector<PhysicsShapePart> parts;
-            if (linked) {
-                parts = voxelParts(physics, *scene, link->handle, d.position, d.rotation, d.density,
-                                   motion == MotionType::Static, bounds, out.voxelParts, kind != RigidBody::Shape::Voxels);
-                out.sources = sourcesOf(*scene, link->handle);
-            }
             out.materialKey = materialKeyOf(physics, scene, linked ? link->handle : INVALID_COMPONENT_HANDLE,
                                             linked && kind == RigidBody::Shape::Voxels, own);
+            if (linked) {
+                const PhysicsRuntime::Previous* previous = nullptr;
+                if (auto it = physics.previous.find(entity); it != physics.previous.end() && it->second.materialKey == out.materialKey)
+                    previous = &it->second;
+                parts = voxelParts(physics, *scene, link->handle, d.position, d.rotation, d.density,
+                                   motion == MotionType::Static, bounds, out.voxelParts, kind != RigidBody::Shape::Voxels, previous);
+                out.sources = sourcesOf(*scene, link->handle);
+            }
 
             if (kind == RigidBody::Shape::Voxels) {
                 if (!linked) {
@@ -1301,7 +1386,8 @@ namespace projv::runtime {
         // each flood in (y, z, x) order, and the islands come away in voxel order of their lowest voxel.
         void localSupport(World& world, PhysicsRuntime& physics, Scene& scene, Entity entity, ComponentHandle h,
                           const VoxelSource& source, ComponentHandle owner, bool anchorBase, int baseTop, uint32_t budget,
-                          const BodyState& state, const PhysicsRuntime::Break* strike, std::vector<core::ivec3> removed) {
+                          const BodyState& state, const PhysicsRuntime::Break* strike, std::vector<core::ivec3> removed,
+                          std::vector<core::ivec3> recheck = {}) {
             // The voxels that went: an edit's removals and the strike's shards (cut below, so not solid).
             // Looked up by hash, never iterated: the seeds below are sorted.
             using Key = std::tuple<int, int, int>;
@@ -1318,6 +1404,7 @@ namespace projv::runtime {
             if (strike)
                 for (const auto& shard : strike->shards)
                     for (const FractureVoxel& v : shard) goneList.push_back(v.position);
+            if (goneList.empty() && recheck.empty()) return;   // nothing to start from
             std::unordered_set<Key, Hash> gone;
             gone.reserve(goneList.size());
             for (core::ivec3 p : goneList) gone.insert(key(p));
@@ -1325,12 +1412,19 @@ namespace projv::runtime {
             // The parts by block, decoded on demand, each with a mark per cell: 0 not reached, 1 reached
             // by the flood under way, 2 held, 3 an island's.
             const int res = int(source.parts.front().resolution);
-            std::map<Key, size_t> partAt;
+            std::vector<std::pair<Key, size_t>> partAt;   // sorted by cell: a level's ground has tens of thousands
+            partAt.reserve(source.parts.size());
             for (size_t i = 0; i < source.parts.size(); i++) {
                 const VoxelSource::Part& part = source.parts[i];
-                partAt[key(core::ivec3(utils::floorDiv(part.offset.x, res), utils::floorDiv(part.offset.y, res),
-                                       utils::floorDiv(part.offset.z, res)))] = i;
+                partAt.push_back({key(core::ivec3(utils::floorDiv(part.offset.x, res), utils::floorDiv(part.offset.y, res),
+                                                  utils::floorDiv(part.offset.z, res))), i});
             }
+            std::sort(partAt.begin(), partAt.end());
+            auto partOf = [&](core::ivec3 cell) -> const size_t* {
+                const Key k = key(cell);
+                auto it = std::lower_bound(partAt.begin(), partAt.end(), k, [](const auto& e, const Key& v) { return e.first < v; });
+                return it != partAt.end() && it->first == k ? &it->second : nullptr;
+            };
             // The 16^3 blocks the floods reach, each decoded from its chunk's tile table when first reached:
             // every cell's slot + 1 (0 empty) and its mark.
             struct Block { std::array<uint16_t, 4096> cells{}; std::array<uint8_t, 4096> mark{}; };   // 16 bits: slot 255 + 1
@@ -1351,9 +1445,8 @@ namespace projv::runtime {
                 }
                 Block& block = *last;
                 if (fresh) {
-                    auto it = partAt.find(key(core::ivec3(utils::floorDiv(p.x, res), utils::floorDiv(p.y, res), utils::floorDiv(p.z, res))));
-                    if (it != partAt.end()) {
-                        const VoxelSource::Part& part = source.parts[it->second];
+                    if (const size_t* found = partOf(core::ivec3(utils::floorDiv(p.x, res), utils::floorDiv(p.y, res), utils::floorDiv(p.z, res)))) {
+                        const VoxelSource::Part& part = source.parts[*found];
                         const Chunk& chunk = scene.chunks[part.chunk];
                         if (chunk.geometryPoolIndex >= 0 && size_t(chunk.geometryPoolIndex) < scene.geometryPool.size()) {
                             const core::ivec3 origin = blockCoord * 16 - part.offset;   // the block in its chunk
@@ -1387,6 +1480,14 @@ namespace projv::runtime {
             seeds.reserve(goneList.size() * around.size());
             for (core::ivec3 p : goneList)
                 for (core::ivec3 f : around) seeds.push_back(p + f);
+            // Asked for (recheckSupport): a solid voxel starts a flood itself; an empty one, as a removed
+            // voxel does, from each solid voxel around it.
+            for (core::ivec3 p : recheck) {
+                uint8_t slot = 0;
+                if (at(p, slot)) seeds.push_back(p);
+                else
+                    for (core::ivec3 f : around) seeds.push_back(p + f);
+            }
             std::sort(seeds.begin(), seeds.end(), [](core::ivec3 a, core::ivec3 b) {
                 return std::make_tuple(a.z, a.y, a.x) < std::make_tuple(b.z, b.y, b.x);
             });
@@ -1455,8 +1556,8 @@ namespace projv::runtime {
                 const core::ivec3 p = voxels[a.members.front()].position, q = voxels[b.members.front()].position;
                 return std::make_tuple(p.z, p.y, p.x) < std::make_tuple(q.z, q.y, q.x);
             });
-            core::trace("physics: entity {}: local support pass from {} voxels gone: {} islands, {} 16^3 blocks decoded",
-                        static_cast<uint32_t>(entity), gone.size(), islands, blocks.size());
+            core::trace("physics: entity {}: local support pass from {} voxels gone and {} asked about: {} islands, {} 16^3 blocks decoded",
+                        static_cast<uint32_t>(entity), gone.size(), recheck.size(), islands, blocks.size());
             if (cuts.empty()) return;
             cutIslands(world, physics, scene, entity, h, source, voxels, std::move(cuts), 0, state, strike,
                        strike ? strike->s.cause : BreakCause::Support);
@@ -1525,10 +1626,15 @@ namespace projv::runtime {
                     removed = std::move(it->second);
                     physics.removed.erase(it);
                 }
+                std::vector<core::ivec3> recheck;
+                if (auto it = physics.recheck.find(entity); it != physics.recheck.end()) {
+                    recheck = std::move(it->second);
+                    physics.recheck.erase(it);
+                }
                 // A level's ground is its lowest row of blocks.
                 const int baseTop = low.y + int(source.parts.front().resolution);
                 localSupport(world, physics, scene, entity, h, source, owner, anchorBase, baseTop,
-                             physics.fractureLimits.localSupportVoxels, state, strike, std::move(removed));
+                             physics.fractureLimits.localSupportVoxels, state, strike, std::move(removed), std::move(recheck));
                 return;
             }
             // Struck: from the strike outward (localSupport), unbounded, with the whole pass's base (its
@@ -1540,8 +1646,13 @@ namespace projv::runtime {
                     removed = std::move(it->second);
                     physics.removed.erase(it);
                 }
+                std::vector<core::ivec3> recheck;
+                if (auto it = physics.recheck.find(entity); it != physics.recheck.end()) {
+                    recheck = std::move(it->second);
+                    physics.recheck.erase(it);
+                }
                 localSupport(world, physics, scene, entity, h, source, owner, anchorBase, 1,
-                             uint32_t(std::min<uint64_t>(cells, UINT32_MAX)), state, strike, std::move(removed));
+                             uint32_t(std::min<uint64_t>(cells, UINT32_MAX)), state, strike, std::move(removed), std::move(recheck));
                 return;
             }
             if (whole && cells > MAX_ISLAND_CELLS) {
@@ -2116,7 +2227,7 @@ namespace projv::runtime {
             //     becomes bodies), then a rebuild. Only looked for when some blob's content changed
             //     since the last step, anywhere, or something was struck. In NetId-then-entity order.
             if (scene && (latestBlobContentStamp() != physics.seenStamp || blockResidencyCounter != physics.seenResidency ||
-                          !physics.breaking.empty())) {
+                          !physics.breaking.empty() || !physics.recheck.empty())) {
                 // Waiting for their blocks: back in line when some have loaded.
                 for (auto it = physics.waitingForBlocks.begin(); it != physics.waitingForBlocks.end();) {
                     Entity e = *it;
@@ -2140,13 +2251,12 @@ namespace projv::runtime {
                     if (!link || !utils::isComponentAlive(*scene, link->ref())) continue;
                     const bool struck = physics.breaking.count(entity) != 0;
                     Sources now = sourcesOf(*scene, link->handle);
-                    if (!struck && now == body.sources) continue;
+                    const bool recheck = physics.recheck.count(entity) != 0;
+                    if (!struck && !recheck && now == body.sources) continue;
                     // Chunks only came or went (world loading), none changed: a rebuild, not an edit.
-                    if (!struck) {
-                        std::map<ChunkHandle, uint64_t> before(body.sources.begin(), body.sources.end());
+                    if (!struck && !recheck) {
                         bool edited = false;
-                        for (const auto& [chunk, stamp] : now)
-                            if (auto it = before.find(chunk); it != before.end() && it->second != stamp) edited = true;
+                        changedSources(body.sources, now, &edited);
                         if (!edited) loadedOnly.insert(entity);
                     }
                     const NetId* id = world.try_get<NetId>(entity);
@@ -2174,6 +2284,7 @@ namespace projv::runtime {
                 }
                 physics.seenStamp = latestBlobContentStamp();
                 physics.seenResidency = blockResidencyCounter;
+                physics.recheck.clear();   // what no pass took: its entity has no body, or is gone
                 clearPieces(world, physics);
             }
 
@@ -2247,6 +2358,8 @@ namespace projv::runtime {
                 if (body && body->motion == MotionType::Static && scene && link && utils::isComponentAlive(*scene, link->ref()) &&
                     changedChunkBoxes(*scene, *body, sourcesOf(*scene, link->handle), wake)) {
                     sim.destroyBody(body->id, wake);
+                    PhysicsBody& gone = world.get<PhysicsBody>(e);
+                    physics.previous[e] = {std::move(gone.voxelParts), std::move(gone.sources), gone.materialKey, gone.position, gone.rotation};
                     world.remove<PhysicsBody>(e);
                 } else {
                     dropBody(world, physics, e);
@@ -2313,6 +2426,7 @@ namespace projv::runtime {
 
             physics.reshaped.clear();
             physics.streamed.clear();
+            physics.previous.clear();
 
             // 3b. Characters: gone ones removed, new ones made, in NetId-then-entity order.
             for (CharacterId id : physics.doomedCharacters) sim.destroyCharacter(id);
@@ -2927,6 +3041,12 @@ namespace projv::runtime {
 
     void editVoxels(World& world, Entity entity, const std::vector<PendingVoxelOp>& ops) {
         runtimeOf(world).edits.push_back({entity, ops});
+    }
+
+    void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels) {
+        if (!world.ctx().contains<PhysicsRuntime>() || !world.valid(entity) || voxels.empty()) return;
+        std::vector<core::ivec3>& list = runtimeOf(world).recheck[entity];
+        list.insert(list.end(), voxels.begin(), voxels.end());
     }
 
     void acceptVoxelChanges(World& world, Entity entity) {

@@ -1093,6 +1093,43 @@ TEST_CASE("support: a collider too big to look over whole finds what fell from t
     CHECK(runtime::bodyPose(f.app.world, tower).centerOfMass.y < before - 0.1f);
 }
 
+TEST_CASE("support: voxels removed directly fall only when asked about (recheckSupport)") {
+    // The level above, edited through utils rather than editVoxels -- as a program that installs whole
+    // chunks does: the island pass has nothing to start from until the program names where to look,
+    // either a voxel it removed (its neighbours seed) or one beyond the cut (itself).
+    for (bool solidSeed : {false, true}) {
+        CAPTURE(solidSeed);
+        Fixture f;
+        ComponentHandle level = utils::addComponent(f.scene, projv::ComponentKind::Chunk, "level", INVALID_COMPONENT_HANDLE, 16, 0.25f);
+        utils::queueVoxelAdd(f.scene, level, fill({0, 0, 0}, {11, 17, 11}, GREY));
+        utils::queueVoxelAdd(f.scene, level, fill({4, 18, 4}, {7, 33, 7}, GREY));
+        utils::queueVoxelAdd(f.scene, level, fill({5000, 0, 5000}, {5000, 0, 5000}, GREY));
+        utils::updateScene(f.scene);
+        REQUIRE(utils::setMaterialPhysics(f.scene, level, slotOf(f.scene, level, GREY), "stone"));
+        Entity e = runtime::spawnComponent(f.app.world, level);
+        projv::StaticCollider collider;
+        collider.splits = true;
+        collider.anchorBase = true;
+        f.app.world.emplace<projv::StaticCollider>(e, collider);
+        f.frames(2);
+        utils::queueVoxelRemove(f.scene, level, slot({4, 18, 4}, {7, 18, 7}));
+        utils::updateScene(f.scene);
+        f.frames(2);
+        CHECK(f.splits.empty());   // rebuilt, but nobody said where to look
+        CHECK(runtime::hasBody(f.app.world, e));
+        runtime::recheckSupport(f.app.world, e, {solidSeed ? ivec3(5, 25, 5) : ivec3(5, 18, 5)});
+        f.frames(1);
+        REQUIRE(f.splits.size() == 1);
+        REQUIRE(f.splits[0].pieces.size() == 1);
+        CHECK(f.splits[0].cause == projv::BreakCause::Support);
+        CHECK(countOf(f.scene, f.app.world.get<projv::VoxelComponent>(f.splits[0].pieces[0]).handle).voxels == uint64_t(4 * 15 * 4));
+        // Asked about what stands: nothing more falls.
+        runtime::recheckSupport(f.app.world, e, {ivec3(2, 17, 2)});
+        f.frames(2);
+        CHECK(f.splits.size() == 1);
+    }
+}
+
 TEST_CASE("support: voxels that meet at an edge or a corner hold each other up -- a pylon's braces fall with it") {
     // A pylon on a pedestal: an upright, a diagonal brace from its top touching voxel to voxel only at
     // corners (a shape laid onto the grid at an angle), and a crossbar on the brace's end, met at a corner

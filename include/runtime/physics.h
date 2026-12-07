@@ -533,6 +533,16 @@ namespace projv::runtime {
     // to say (applyVoxelSplit). VoxelsEdited is not sent for it.
     void applyVoxelEdit(World& world, Entity entity, std::vector<PendingVoxelOp> ops);
 
+    // The support of these voxels of `entity` (in its component's voxel space) is looked at again at the
+    // next step: for a static collider that splits and is too big to look over whole, whose voxels the
+    // program changed directly (utils::replaceChunkTiles, a tile edit) rather than through editVoxels --
+    // whose removals seed the pass themselves. A solid voxel starts a flood of its own, an empty one (a
+    // voxel removed) one from each solid voxel around it; what a flood finds standing on nothing falls
+    // (BodyBroken, BreakCause::Support). Name voxels on the far side of a cut -- the underside of what
+    // was undercut -- a few voxels apart, not every voxel removed: each costs a flood's first steps.
+    // Made at once, like an edit through utils: not a command, and not sent to peers.
+    void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels);
+
     // The voxels of `entity` were changed by someone whose word they are (a server's copy of them):
     // its body is rebuilt at the next step, with no island or support pass.
     void acceptVoxelChanges(World& world, Entity entity);

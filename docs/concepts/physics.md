@@ -239,6 +239,11 @@ bodies exist, so a handler can shape them in the step that made them.
   with no limit, and finds what a pass over the whole body would; a level's search stops at
   `FractureLimits::localSupportVoxels` and counts as held. A boulder's hit is dozens of strikes on
   one wall in a step, and a whole pass for each was a stall of most of a second.
+  The flood starts beside what `editVoxels` removed; voxels a program changed directly (a whole chunk
+  installed with `replaceChunkTiles`) start one only where it names them, with `recheckSupport`.
+- **A big static collider rebuilt** after an edit takes the shapes of its unchanged chunks from the
+  body it replaces: a level's ground of tens of thousands of chunks costs its compound, not a lookup
+  per chunk.
 - **No world rollback.** `savePhysics` does not rewind across anything that makes or removes bodies,
   by design.
 - **An edit that removes every voxel**: the body goes, the entity stays, `BodyEmptied` is sent.
