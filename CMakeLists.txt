@@ -634,6 +634,7 @@ if(APPLE)
         "-framework Cocoa" "-framework Metal" "-framework IOKit" "-framework QuartzCore")
 endif()
 
+include(ProjectVRuntimeDlls)
 include(ProjectVShaders)
 include(ProjectVEngineShaders)
 projv_embed_engine_shaders(TARGET projectV SHADER_DIRS shaders/engine shaders/engine/imgui shaders/engine/rmlui INCLUDE_DIR shaders/include)
@@ -669,6 +670,7 @@ if(PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES)
     add_executable(projv_voxel_report tools/voxel_report/main.cpp)
     target_link_libraries(projv_voxel_report PRIVATE projectV)
     target_compile_features(projv_voxel_report PRIVATE cxx_std_20)
+    projv_copy_runtime_dlls(projv_voxel_report)
 endif()
 
 # Documentation: the `docs` target (web site + API reference) and the `docs` link-check test.

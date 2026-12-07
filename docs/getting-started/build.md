@@ -37,6 +37,28 @@ cmake --build --preset dev -j$(nproc)
 count, so a build without `-j` runs on one core. The first build is slow, since it compiles bgfx, bx, bimg
 and shaderc.
 
+### Windows
+
+From a Developer Command Prompt for VS (or after `vcvars64.bat`), with GLFW from vcpkg:
+
+```bat
+git clone https://github.com/ajsuper/ProjectV.git C:\dev\ProjectV
+cd C:\dev\ProjectV
+git submodule update --init --recursive
+vcpkg install glfw3:x64-windows
+
+cmake --preset windows-examples -DCMAKE_PREFIX_PATH=%VCPKG_ROOT%/installed/x64-windows
+cmake --build --preset windows-examples
+```
+
+- **Clone to a short path** (`C:\dev`): the submodules' nested paths pass Windows' 260-character `MAX_PATH`
+  under a deep folder. Or enable long paths (`git config --global core.longpaths true`, and the
+  `LongPathsEnabled` registry setting).
+- The build copies `glfw3.dll` beside every example and `projv_unit_tests.exe`, so they run from their own
+  folders without vcpkg's `bin\` on `PATH` (CMake 3.21+).
+- Git for Windows' default `core.autocrlf=true` is fine: configure applies its patches from LF copies.
+- `windows` builds the library and tests only (`ctest --preset windows`, `windows-net`, `windows-soak`).
+
 ## Presets
 
 | Preset | Build dir | For |
