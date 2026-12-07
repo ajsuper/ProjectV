@@ -29,6 +29,7 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 | **Ctrl+wheel**, **Shift+wheel**, **H** | the brush's radius (2.5-75 m; a sphere's up to 20 m), its strength (metres a second at its middle: 5 by default, 0.25-20; Mountain grows twice as fast), its falloff's hardness |
 | **arrows** | the sun round the sky, up and down (Shift: faster) |
 | **K**, or a click on its title | fold or open the controls panel (top left, open at the start: the current tool's buttons, then the keys) |
+| **T** | the brush's ticks: free running (the default: the next starts as soon as the last is installed) or at most 20 a second; the readout says which |
 | **G** | film's frame generation |
 | **C** | print the camera as `TERRA_LOOK`, with the sun and the seed |
 | **F1** | the dev layer: the GPU pool by level, the camera |
@@ -38,9 +39,10 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 plays a stroke by itself (a raise round a circle, then a lower) and logs the frame time while it lasts.
 `TERRA_SIZE=WxH` holds the window at a size (a capture is 2560x1440); `TERRA_FOG=metres` sets the air's length
 (6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
-`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` the voxel bytes a frame uploads (24,
-the most the engine stages in a flush). `TERRA_AUTOEDIT=sphere|carve|mountain` applies the largest ball, hollow or
-mountain at the view's centre and logs how long each tick takes to reach the GPU, then exits. `TERRA_GPU_PROFILE=1` names the GPU passes in a
+`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` caps the voxel bytes a frame uploads
+(no cap of the demo's own: the engine's, 96 MB). `TERRA_AUTOEDIT=sphere|carve|mountain` applies the largest ball,
+hollow or mountain at the view's centre and logs each tick's latency, part by part, then exits; `TERRA_LATENCY=1`
+logs the same for every brush tick by hand. `TERRA_TICK=20` starts with the 20 Hz tick clock on (T). `TERRA_GPU_PROFILE=1` names the GPU passes in a
 slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (3000; exit 3). A frame over 500 ms logs where its time went.
 
 ## Tools
@@ -63,7 +65,7 @@ energy), and a held brush goes before it in each tick.
 |---|---|
 | [`terrain.h`](terrain.h) | The landscape (a 2D height function, the river, the lake, the strata from the seed) and the one rule every voxel is made by: the skin (grass, soil, sand) by depth under its brick column's top and by slope, else the strata, read at `y - uplift`. Materials are uniform per 4^3 brick, so a buried stratum costs a byte a brick. |
 | [`world.h`](world.h) | The scene: the ground and the water as two grid components of 128^3 cells (6.4 m), made on worker threads through `utils::TileTableBuilder`. A cell buried under the skin everywhere is a shared all-granite placeholder until an edit comes within a cell of it, then made real. The voxel hash and the memory count. |
-| [`sculpt.h`](sculpt.h) | A tick of a brush and of the settle: new heights for the brush's disc, the voxels gained or lost as tile edits on copies of the touched cells, then which loose tops slide where (by turns, the columns of one parity giving and the others receiving, each receiver kept under its giver: a cliff gives up to half its drop, a slope steeper than 2 in 3 gives a voxel three columns on), all on worker threads; the copies installed on the main thread (`replaceChunkTiles`). A cell whose last edit is not on the GPU yet holds the next tick back. The spheres read and change every voxel inside the ball, then read each column's top back from the voxels. |
+| [`sculpt.h`](sculpt.h) | A tick of a brush and of the settle: new heights for the brush's disc, the voxels gained or lost as tile edits on copies of the touched cells, then which loose tops slide where (by turns, the columns of one parity giving and the others receiving, each receiver kept under its giver: a cliff gives up to half its drop, a slope steeper than 2 in 3 gives a voxel three columns on), all on worker threads; the copies installed on the main thread (`replaceChunkTiles`). A cell whose last edit the last flush could not take holds the next tick back. The spheres fill or clear the 16³ blocks wholly inside the ball at once and edit the rest voxel by voxel. The spheres then read each column's top back from the voxels. |
 | [`ui/`](ui/) | The loading line and the HUD (RmlUi): the controls panel, the readout (fixed rows, so nothing moves), and the tool bar, whose glyphs `ui/icons/make_icons.py` draws. |
 
 The headless check generates the 64 m world twice (all threads, one thread) and checks the hashes match; plays a

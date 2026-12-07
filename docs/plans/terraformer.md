@@ -468,6 +468,35 @@ chunk header ([known-latent-issues](known-latent-issues.md) #35, root cause ther
 *Why:* the user asked for the root cause, then no slow paths and no placeholders; 24 MB leaves the frame's other
 updates (headers, the cell map, small tables) room under bgfx's 32 MB.
 
+### After the session on a07b08d
+
+**D31. A tick's latency is measured part by part, and the parts that were waiting or redoing work are gone.** The
+user: "much better, but still somewhat slow", unable to tell the tick rate from each edit's time. Each brush tick
+now logs (`TERRA_LATENCY=1`, and `TERRA_AUTOEDIT`) the time from *wanted* (the press, or the last tick installed
+with the button still down) to the frame that shows it being handed to bgfx, in parts: the tick clock, back-pressure,
+a settle tick running, prepare, the job (the edit -- heights, copies, voxels, tops, water -- and the settle), the
+wait for the poll, install, the flushes, and the submit. What that found, and what changed:
+
+| Part | Found | Now |
+|---|---|---|
+| Tick clock | ~28 ms a tick for a small brush (its 20 ms jobs waited for the 50 ms step) | **T** turns it off, and off is the default: the next tick starts once the last is installed (`TERRA_TICK=20` starts with it on) |
+| Back-pressure | 15-44 ms a tick: a tick's cells are dirty from their install until that frame's flush, so the next tick always waited a frame | It waits only for blobs the *last flush* could not take (`leftDirty`); the next tick starts the frame after its predecessor's flush, which then has the cores to itself (run together, frames went from 11 to 20 ms for no gain) |
+| Poll | up to a frame: a job done mid-frame waited for the next frame's controls | Also polled just before the flush, so it goes up that frame |
+| Sphere edit | 25 ms of 29 (bench) in dense 16³ blocks, most wholly inside the ball | Blocks wholly inside are filled or cleared whole (`utils::editTileBlocks` with `TileBlockOp`): 16 ms add, 6 ms carve |
+| Mountain heights | three octaves of ridged noise per column per tick | The ridge factor is kept over the disc while the press, centre and radius stay (bit-identical): A 9 -> 3 ms (bench) |
+| Mountain voxels | one `TileEdit` a voxel | Ground edits as dense blocks: 20 -> 13 ms (bench) |
+| Serial loops | three loops over every column of the disc on one thread (4 M at r50) | On the workers |
+| The settle | 3-5 ms of a 60-70 ms job | Kept in the tick: a tick of its own measured no faster |
+
+*Why the settle stays:* the coordinator asked whether it could follow the edit instead of sharing its job; measured, it
+is under a tenth of the job, and a settle tick between brush ticks made the held mountain slower (158 ms a tick against 141, and 23 ticks in 3 s against 28).
+
+*Not cut, measured:* the CPU's own clock. The governor here is `powersave` (intel_pstate, `balance_performance`);
+cores idle for the 20-60 ms between ticks drop their clock, and the same job then runs about 2.5x slower than the
+bench's back-to-back ticks (the bench with 50 ms gaps: 80 ms a mountain tick against 40). Workers that poll between
+jobs (as Intel's OpenMP does by default) brought the bench back to 47 ms, but in the demo frames went from 11 to
+18-30 ms: they took the cores the main and render threads need. Not done; a program can not set the governor.
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its
@@ -491,6 +520,7 @@ No new dependency. `ffmpeg` is the user's, named in the README, never linked.
 | **T2b** | The tool bar (D22); Flatten (D23), Mountain (D24), Sphere add and remove (D25); overhangs left to T3 (D26) | the headless check per tool: the same hash on two copies, tile tables well formed, the heightmap still matches; a buried carve leaves its roof; a mountain grows its peak and the same one twice; the user's feel |
 | **T2c** | The settle ends (D28); spheres finished whole and stamped at the press (D27, revised); a round mountain (D29); a controls panel; a readout that does not reflow | headless: after a deep cut the sum of squared heights falls every tick that slides, the settle reaches rest, 20 idle ticks change nothing; a ball inside at 0.9r on a diagonal and empty in a cube's corners, a carve released after one tick finishing as a bowl; a mountain's crown within 5% |
 | **T2d** | Uploads never stall (D30, #35); a sphere whole in one tick (D27, revised again); edit latency measured | GPU: the first load with no slow frame; `TERRA_AUTOEDIT` sphere, carve and mountain on the GPU within ~150 ms of their tick; headless and unit tests (a ball filled and carved a block at a time equals a voxel grid) |
+| **T2e** | Latency measured part by part; the tick clock optional (T, off by default); back-pressure only on a backlog; whole-block sphere edits; the mountain's ridges kept and its voxels in blocks; 128 MB bgfx staging (D31) | GPU: `TERRA_AUTOEDIT` and `TERRA_AUTOSTROKE` with `TERRA_LATENCY`; headless hashes unchanged; unit: whole-block fills and clears match a voxel grid |
 | **T3** | Physics: the collider, Excavate, collapse, shatter, debris, baking back; E1 (and E2, E3 if measured) | the self-check's excavate breaks a cap; support and compound costs by stage; `ctest --preset dev`, and `soak` and `DEMOS_SELFTEST=1 ./physics` for any engine change |
 | **T4** | Smooth, Flatten/Plateau, Mountain, Canyon, River; the uplift map; undo and redo | a headless case per brush; undo's exact hash; captures of strata arched in a cut |
 | **T5** | Scripts, `TERRA_RECORD`, `TERRA_SCRIPT_OUT`, the three scripts, the README's video line | a script played twice gives the same hashes; a recorded GIF |
@@ -693,4 +723,26 @@ edited, re-encoded, the table rebuilt once). Measured at 1600 x 900, `TERRA_VIEW
 `--bench` (512 m, CPU): sphere r20 add 29.5 ms of job (305 dirty blobs, 24.7 MB of tables), remove 20 ms
 (4.6 MB). The rest of a tick's time to the GPU is the job's settle, the install and one flush; a frame stays
 ~11 ms mean while it happens. The headless check is unchanged (r3 hashes equal; r12 add 13 ms of job).
+
+### T2e: latency by parts (2026-12-06)
+
+As D31. Measured at 1600 x 900, `TERRA_VIEW=working`, seed 7; "wanted" to the frame handed to bgfx, mean / worst:
+
+| Edit | Before (a07b08d) | Now |
+|---|---|---|
+| Sphere add r20 | 73 ms (job 46: edit 43, settle 3; flush 18) | 55-77 ms over four runs (job 24-39: copies 9-13, voxels 6-15, settle 3-5; flush 12-28) |
+| Sphere carve r20 | 81 ms | 41-58 ms |
+| Mountain r50 held 3 s, a tick | 140 / 172 ms (back-pressure 28, job 69, flush 26, 9 frames) | 112 / 148 ms (job 40: heights 7, voxels 15; flush 29; 6 frames) |
+| Raise r30 stroke (`TERRA_AUTOSTROKE=6`), a tick | 67 / 103 ms at 20 Hz (28 of it the clock), 107 ticks | 49 / 86 ms free running, 179-241 ticks; frames 9.9-12.5 ms mean |
+
+`--bench` (512 m, CPU, back to back): sphere add r20 29 -> 16 ms, remove 20 -> 6; a mountain r50 tick 55 -> 34 ms
+(A 13 -> 3, B 25 -> 19). The demo's jobs run 1.5-2.5x the bench's (D31, the CPU's clock). The headless check's
+hashes are unchanged throughout.
+
+**bgfx's staging buffer** (`PROJV_BGFX_STAGING_MB`, [known-latent-issues](known-latent-issues.md) #35): 128 MB a frame
+in flight, a flush up to 96 MB. Measured against 32 and 256: the process's VRAM 1,328 / 1,616 / 2,000 MiB (three
+buffers in VRAM through resizable BAR: +288 and +672 MiB), bgfx's init 226-256 ms at every size; the terraformer's
+first load 74 MB in one flush (a 320 ms frame, against four of 50-100 ms at 24 MB), the same ~0.4 s in all; the
+ultra-res demo's capture run 17.1-17.4 s at every size, 18.0 s with the 24 MB cap (its loading is bound by
+generation, not uploads). 256 buys nothing measured; 128 keeps a big flush in one frame for 288 MiB.
 

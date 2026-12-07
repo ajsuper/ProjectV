@@ -25,8 +25,10 @@
 //   TERRA_FOG=metres                  the air's length (default 6x the world's size: clear, a little blue far off)
 //   TERRA_RING_GLOW=n                 the brush ring's emission (default 1.5; 0 a plain ring)
 //   TERRA_EMITTERS=0                  film's emissive-voxel lights off (the ring then glows unlit)
-//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default 24, the engine's ceiling)
+//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default: the engine's ceiling)
 //   TERRA_AUTOEDIT=sphere|carve|mountain  one edit at the view's target, timed from its tick to its cells on the GPU; exits
+//   TERRA_LATENCY=1                   log every brush tick's latency, part by part (D31), when sculpting by hand
+//   TERRA_TICK=20|free                start with the 20 Hz tick clock on, or off (the default; T toggles it)
 //   TERRA_GPU_PROFILE=1               a slow frame's report names the GPU views that took the time
 //   TERRA_GUARD_MS=n                  a frame longer than this ends the run, exit 3 (default 3000)
 //   TERRA_AUTOSTROKE=seconds          a stroke plays itself (a raise round a circle, then a lower) for the frame
@@ -145,6 +147,7 @@ namespace {
             tot.sum.skipped += st.skipped;
             tot.sum.cells += st.cells;
             for (int i = 0; i < 5; i++) tot.sum.ms[i] += st.ms[i];
+            for (int i = 0; i < 4; i++) tot.sum.part[i] += st.part[i];
             tot.jobMs += st.jobMs;
             tot.installMs += st.ms[4];
             tot.ticks++;
@@ -570,9 +573,10 @@ namespace {
                     bytes += t.texels.size() * 4 + t.materials.size();
                     blobs++;
                 }
-            std::printf("TERRABENCH: %-13s r%.0f once: %.1f M voxels, %zu cells; job %.1f ms (B %.1f), install %.1f ms, %.0f ms in all; "
-                        "%zu blobs dirty, %.1f MB of tables\n", terra::brushName(kind), st.radius, (ts.added + ts.removed) / 1e6, ts.cells,
-                        ts.jobMs, ts.ms[1], ts.ms[4], wall, blobs, bytes / 1048576.0);
+            std::printf("TERRABENCH: %-13s r%.0f once: %.1f M voxels, %zu cells; job %.1f ms (B %.1f: copies %.1f, voxels %.1f, tops %.1f, "
+                        "water %.1f), install %.1f ms, %.0f ms in all; %zu blobs dirty, %.1f MB of tables\n", terra::brushName(kind), st.radius,
+                        (ts.added + ts.removed) / 1e6, ts.cells, ts.jobMs, ts.ms[1], ts.part[0], ts.part[1], ts.part[2], ts.part[3], ts.ms[4], wall,
+                        blobs, bytes / 1048576.0);
         }
         // The T2b tools: a mountain held, and the spheres at their largest dragged half a metre a tick (D24, D25).
         for (terra::BrushKind kind : {terra::BrushKind::Mountain, terra::BrushKind::SphereAdd, terra::BrushKind::SphereRemove}) {
@@ -589,9 +593,14 @@ namespace {
                 const StrokeTotals t = playStroke(s, *a.scene, st, 0.05f, true, 0);
                 sum.sum.added += t.sum.added; sum.sum.removed += t.sum.removed; sum.sum.slid += t.sum.slid;
                 sum.jobMs += t.jobMs; sum.installMs += t.installMs;
+                for (int k = 0; k < 5; k++) sum.sum.ms[k] += t.sum.ms[k];
+                for (int k = 0; k < 4; k++) sum.sum.part[k] += t.sum.part[k];
                 worst = std::max(worst, t.jobMs);
                 if (terra::isSphere(kind)) st.x += 0.5f;
             }
+            std::printf("TERRABENCH: %-13s r%-3.0f a tick: A %.1f, B %.1f (copies %.1f, voxels %.1f, tops %.1f, water %.1f), C %.1f, D %.1f ms\n",
+                        terra::brushName(kind), st.radius, sum.sum.ms[0] / 20, sum.sum.ms[1] / 20, sum.sum.part[0] / 20, sum.sum.part[1] / 20,
+                        sum.sum.part[2] / 20, sum.sum.part[3] / 20, sum.sum.ms[2] / 20, sum.sum.ms[3] / 20);
             std::printf("TERRABENCH: %-13s r%-3.0f %d ticks: %.2f M voxels (+%.2f -%.2f, %.2f slid); job %.1f ms a tick, worst %.1f: %.2f M voxels/s\n",
                         terra::brushName(kind), st.radius, 20, (sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / 1e6, sum.sum.added / 1e6,
                         sum.sum.removed / 1e6, sum.sum.slid / 1e6, sum.jobMs / 20.0, worst,
@@ -678,16 +687,16 @@ namespace {
     constexpr terra::Mat SPHERE_MATERIALS[] = {terra::Granite, terra::Limestone, terra::Sandstone2, terra::Soil, terra::Sand};
     constexpr const char* SPHERE_MATERIAL_NAMES[] = {"granite", "limestone", "sandstone", "soil", "sand"};
 
-    // What a flush uploads at most (D2): 24 MB, the engine's ceiling (a flush past bgfx's 32 MB staging buffer
-    // allocated Vulkan memory per texture update, which was known-latent-issues #35's stall). TERRA_UPLOAD_MB overrides.
+    // What a flush uploads at most (D2): no cap of the demo's own -- the engine's (three quarters of bgfx's staging
+    // buffer, known-latent-issues #35) rules. TERRA_UPLOAD_MB sets a lower one.
     projv::VoxelMemory voxelMemory() {
         const char* mb = std::getenv("TERRA_UPLOAD_MB");
-        const uint64_t perFrame = mb ? uint64_t(std::max(1, std::atoi(mb))) : 24ull;
+        const uint64_t perFrame = mb ? uint64_t(std::max(1, std::atoi(mb))) : 1024ull;
         return projv::VoxelMemory{0, perFrame << 20};
     }
 
     struct Hud {
-        std::string brush = "Raise", radius, strength, detailLabel, detail, rate, statusLabel, status, seed;
+        std::string brush = "Raise", radius, strength, detailLabel, detail, rate, statusLabel, status, seed, tick;
         bool controls = true;   // the controls panel, unfolded (K)
         std::string loadingTitle = "Making the land", loadingDetail;
     };
@@ -715,10 +724,19 @@ namespace {
         bool  cursorHit = false;
         vec3  cursorPoint{0.0f};
         double tickClock = 0.0;      // simulated seconds since the last tick was started
+        double brushClock = 0.0;     // ... since the last brush tick (the brush's step, D10)
+        bool   tickClockOn = false;  // T: ticks at most 20 a second; off (the default), the next starts once the last is installed (D31)
+        // What a wanted brush tick waits for (D31): the tick clock, back-pressure, a settle tick running.
+        bool   wanted = false;
+        int    waitReason = 0;       // 1 clock, 2 back-pressure, 3 a settle tick
+        double waitMs[4] = {};
+        Clock::time_point wantedAt;
         double lastTickAt = 0.0;
         uint64_t voxelsThisSecond = 0;
         double ratePerSecond = 0.0;
         double waitedMs = 0.0;       // back-pressure this second
+        int    installedFrame = -1;  // a tick installed this frame: the next waits for its flush (D31)
+        std::vector<char> leftDirty;  // per blob: still dirty after the last flush -- what back-pressure waits for (D31)
         // The brush ring (D16): a loose chunk of its own.
         projv::ComponentHandle ringComponent = projv::INVALID_COMPONENT_HANDLE;
         projv::ChunkHandle ringChunk = projv::INVALID_CHUNK_HANDLE;
@@ -748,10 +766,16 @@ namespace {
         Clock::time_point readyAt;
         // Each brush tick, from its start to its cells on the GPU (the edit's latency, logged each second).
         struct EditTrack {
-            Clock::time_point start;
-            int startFrame = 0, installFrame = 0;
+            Clock::time_point wantedAt, start, installedAt, cleanAt;
+            int startFrame = 0, installFrame = 0, cleanFrame = 0;
             double jobMs = 0.0;
-            bool installed = false;
+            double waitMs[4] = {};        // [1] clock, [2] back-pressure, [3] a settle tick
+            double part[4] = {};          // the edit's: copies, voxels, tops, water
+            double heightsMs = 0.0;       // the brush's new heights (A)
+            uint64_t voxels = 0;
+            double prepareMs = 0.0, editMs = 0.0, settleMs = 0.0, pollMs = 0.0, installMs = 0.0, flushMs = 0.0;
+            int flushes = 0;
+            bool installed = false, clean = false;
             std::vector<projv::ChunkHandle> chunks;
         };
         std::list<EditTrack> edits;
@@ -897,6 +921,32 @@ namespace {
         return glm::length(offset);
     }
 
+    // A finished tick: installed (main thread). Called before a tick may start, and again just before the flush, so
+    // a job that ends mid-frame goes up in this frame's flush rather than the next one's (D31).
+    void takeTick(Demo& d, projv::Scene& scene) {
+        terra::TickStats done;
+        if (!d.sculptor || !d.sculptor->poll(scene, done)) return;
+        d.installedFrame = d.frame;
+        if (d.collecting) {
+            Demo::EditTrack& e = *d.collecting;
+            e.installed = true;
+            e.installFrame = d.frame;
+            e.installedAt = Clock::now();
+            e.jobMs = done.jobMs;
+            e.editMs = done.ms[0] + done.ms[1];
+            e.settleMs = done.ms[2] + done.ms[3];
+            for (int i = 0; i < 4; i++) e.part[i] = done.part[i];
+            e.heightsMs = done.ms[0];
+            e.voxels = done.added + done.removed;
+            e.installMs = done.ms[4];
+            e.pollMs = std::chrono::duration<double, std::milli>(e.installedAt - done.finished).count() - done.ms[4];
+            d.collecting = nullptr;
+            if (e.chunks.empty()) d.edits.remove_if([&](const Demo::EditTrack& x) { return &x == &e; });   // changed nothing
+        }
+        d.voxelsThisSecond += done.voxels();
+        if (d.autoSeconds > 0.0) d.strokeVoxels += done.voxels();
+    }
+
     void applyLevels(Demo& d, projv::Scene& scene) {
         const vec3 eye = d.camera.position();
         for (int32_t gi : {d.world->groundGrid, d.world->waterGrid})
@@ -918,7 +968,7 @@ namespace {
         projv::ui::user::model(app, "hud")
             .bind("brush", &d.hud.brush).bind("radius", &d.hud.radius).bind("strength", &d.hud.strength)
             .bind("detailLabel", &d.hud.detailLabel).bind("detail", &d.hud.detail).bind("rate", &d.hud.rate)
-            .bind("statusLabel", &d.hud.statusLabel).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tool", &d.toolIndex)
+            .bind("statusLabel", &d.hud.statusLabel).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tick", &d.hud.tick).bind("tool", &d.toolIndex)
             .bind("controls", &d.hud.controls);
         projv::ui::user::model(app, "loading").bind("title", &d.hud.loadingTitle).bind("detail", &d.hud.loadingDetail);
         // The tool bar's slots send "tool n" when clicked (D22).
@@ -1061,6 +1111,7 @@ namespace {
         }
         if (const char* s = std::getenv("TERRA_AUTOSTROKE")) d.autoSeconds = std::max(1.0, std::atof(s));
         if (const char* s = std::getenv("TERRA_AUTOEDIT")) d.autoEdit = s;
+        if (const char* s = std::getenv("TERRA_TICK")) d.tickClockOn = std::string(s) == "20";
 
         // The scene changed whole: the GPU's copy is made again; far cells start coarse.
         applyLevels(d, scene);
@@ -1117,6 +1168,7 @@ namespace {
             if (input.pressed(toolKeys[i])) d.brush = terra::BrushKind(i);
         if (input.pressed(projv::Key::M)) d.materialIndex = (d.materialIndex + 1) % int(std::size(SPHERE_MATERIALS));
         if (input.pressed(projv::Key::K)) d.hud.controls = !d.hud.controls;
+        if (input.pressed(projv::Key::T)) d.tickClockOn = !d.tickClockOn;
         if (input.pressed(projv::Key::H)) d.hardness = d.hardness > 0.5f ? 0.0f : (d.hardness > 0.0f ? 0.9f : 0.5f);
         if (input.scroll.y != 0.0f) {
             const float k = std::pow(1.15f, input.scroll.y);
@@ -1243,25 +1295,34 @@ namespace {
         d.wasApplying = applying;
 
         // A finished tick: installed.
-        terra::TickStats done;
-        if (d.sculptor->poll(scene, done)) {
-            if (d.collecting) {
-                d.collecting->installed = true;
-                d.collecting->installFrame = d.frame;
-                d.collecting->jobMs = done.jobMs;
-                d.collecting = nullptr;
-            }
-            d.voxelsThisSecond += done.voxels();
-            if (d.autoSeconds > 0.0) d.strokeVoxels += done.voxels();
-        }
+        takeTick(d, scene);
 
-        // The next tick, on the 20 Hz step: its amount is the time since the last one (D10), at most a quarter of a
-        // second. A cell whose last edit is not on the GPU yet holds it back (back-pressure).
+        // The next tick, on the 20 Hz step (T turns it off: the next starts once the last is installed): its amount
+        // is the time since the last one (D10), at most a quarter of a second. A cell whose last edit is not on the
+        // GPU yet holds it back (back-pressure) -- one the last flush could not take: a cell installed this frame goes
+        // up in this frame's flush, so it holds nothing back (D31).
+        if (d.wanted && d.waitReason) d.waitMs[d.waitReason] += dt * 1000.0;
+        if (applying && !d.collecting && !d.wanted) {
+            d.wanted = true;
+            d.wantedAt = Clock::now();
+            for (double& w : d.waitMs) w = 0.0;
+        }
+        if (!applying) d.wanted = false;
+        d.waitReason = 0;
+        if (!applying) d.brushClock = std::min(d.brushClock, 0.05);
         d.tickClock += dt;
+        d.brushClock += dt;
         const bool settling = d.sculptor->activeColumns() > 0;
-        if (!d.sculptor->busy() && d.tickClock >= 0.05 && (applying || settling)) {
+        const double step = d.tickClockOn ? 0.05 : 0.0;
+        if (d.sculptor->busy()) d.waitReason = d.collecting ? 0 : 3;
+        // A tick installed this frame is flushed before the next starts: run together, the workers and the flush's
+        // threads share the cores and frames went from 11 to 20 ms for no gain in latency (D31).
+        else if (d.installedFrame == d.frame) d.waitReason = 2;
+        else if ((applying || settling) && d.tickClock < step) d.waitReason = 1;
+        else if (applying || settling) {
             terra::TickRequest r;
             r.brush = applying;
+            r.settle = true;
             r.stroke.kind = kind;
             r.stroke.inverse = inverse;
             const vec3 at = terra::isSphere(kind) ? d.sphereAt : d.cursorPoint;
@@ -1274,8 +1335,7 @@ namespace {
             r.stroke.radius = d.radius;
             r.stroke.rate = d.rate;
             r.stroke.hardness = d.hardness;
-            r.seconds = float(std::min(d.tickClock, 0.25));
-            r.settle = true;
+            r.seconds = float(std::min(r.brush ? d.brushClock : d.tickClock, 0.25));
             bool held = false;
             for (size_t col : d.sculptor->cellColumns(r)) {
                 const int cx = int(col % size_t(d.world->cellsX)), cz = int(col / size_t(d.world->cellsX));
@@ -1284,19 +1344,29 @@ namespace {
                         const int32_t h = scene.grids[size_t(gi)].cellToChunk[d.world->cellIndex(cx, cy, cz)];
                         if (h < 0) continue;
                         const int32_t pool = scene.chunks[size_t(h)].geometryPoolIndex;
-                        if (pool >= 0 && pool != d.world->placeholderBlob && scene.geometryPool[size_t(pool)].dirty) { held = true; break; }
+                        if (pool >= 0 && pool != d.world->placeholderBlob && scene.geometryPool[size_t(pool)].dirty &&
+                            size_t(pool) < d.leftDirty.size() && d.leftDirty[size_t(pool)]) { held = true; break; }
                     }
                 if (held) break;
             }
-            if (held) d.waitedMs += dt * 1000.0;
-            else {
+            if (held) {
+                d.waitedMs += dt * 1000.0;
+                d.waitReason = 2;
+            } else {
+                const auto p0 = Clock::now();
+                d.sculptor->start(scene, r);
                 if (r.brush) {
                     d.edits.push_back({});
-                    d.edits.back().start = Clock::now();
-                    d.edits.back().startFrame = d.frame;
-                    d.collecting = &d.edits.back();
+                    Demo::EditTrack& e = d.edits.back();
+                    e.wantedAt = d.wanted ? d.wantedAt : p0;
+                    e.start = p0;
+                    e.startFrame = d.frame;
+                    for (int i = 0; i < 4; i++) e.waitMs[i] = d.waitMs[i];
+                    e.prepareMs = std::chrono::duration<double, std::milli>(Clock::now() - p0).count();
+                    d.collecting = &e;
+                    d.wanted = false;
+                    d.brushClock = 0.0;
                 }
-                d.sculptor->start(scene, r);
                 d.tickClock = 0.0;
             }
         }
@@ -1324,6 +1394,7 @@ namespace {
         d.toolIndex = int(kind);
         std::snprintf(buf, sizeof buf, "%.2f M/s", d.ratePerSecond / 1e6);
         d.hud.rate = buf;
+        d.hud.tick = d.tickClockOn ? "20 a second" : "free running";
         if (d.sculptor->activeColumns() > 0) { d.hud.statusLabel = "settling"; std::snprintf(buf, sizeof buf, "%zu columns", d.sculptor->activeColumns()); }
         else { d.hud.statusLabel = "ground"; std::snprintf(buf, sizeof buf, "at rest"); }
         d.hud.status = buf;
@@ -1342,6 +1413,7 @@ namespace {
         if (d.ready) {
             d.lodAge += seconds;
             if (d.lodAge > 0.25) { applyLevels(d, scene); d.lodAge = 0.0; }
+            takeTick(d, scene);   // a job done since the controls ran: into this frame's flush
         }
         const vec3 position = d.camera.position(), direction = d.camera.forward();
         projv::graphics::setVoxelStreamingFocus(gpu, d.cursorHit ? d.cursorPoint : position);
@@ -1356,26 +1428,48 @@ namespace {
             projv::core::info("terraformer: everything on the GPU at frame {}, {:.0f} ms after the world was taken in", d.frame,
                               std::chrono::duration<double, std::milli>(Clock::now() - d.readyAt).count());
         }
-        projv::graphics::flushSceneUpdates(scene, gpu);
-        // Each brush tick's cells: on the GPU when none of their blobs is dirty any more -- the frame the edit is seen.
+        // A brush tick whose cells went clean in the last flush: that frame has been handed to bgfx now -- its
+        // latency, logged (D31): from the tick wanted (the press, or the last tick installed) to the frame submitted.
         for (auto it = d.edits.begin(); it != d.edits.end();) {
-            if (!it->installed) { ++it; continue; }
-            bool clean = true;
-            for (projv::ChunkHandle h : it->chunks) {
-                const int32_t pool = h < scene.chunks.size() ? scene.chunks[h].geometryPoolIndex : -1;
-                if (pool >= 0 && size_t(pool) < scene.geometryPool.size() && scene.geometryPool[size_t(pool)].dirty) { clean = false; break; }
-            }
-            if (!clean) { ++it; continue; }
-            const double total = std::chrono::duration<double, std::milli>(Clock::now() - it->start).count();
+            if (!it->clean) { ++it; continue; }
+            auto msBetween = [](Clock::time_point x, Clock::time_point y) { return std::chrono::duration<double, std::milli>(y - x).count(); };
+            const Clock::time_point shown = Clock::now();
+            const double total = msBetween(it->wantedAt, shown);
             d.editCount++;
             d.editMsSum += total;
             d.editWorstMs = std::max(d.editWorstMs, total);
             d.editWorstFrames = std::max(d.editWorstFrames, d.frame - it->startFrame);
-            if (d.autoEdit.size())
-                projv::core::info("terraformer: autoedit: tick {} ({}) on the GPU {:.0f} ms after it started ({} frames): job {:.1f} ms, "
-                                  "installed after {} frames, {} chunks", d.editCount, d.autoEdit, total, d.frame - it->startFrame, it->jobMs,
-                                  it->installFrame - it->startFrame, it->chunks.size());
+            if (d.autoEdit.size() || std::getenv("TERRA_LATENCY"))
+                projv::core::info("terraformer: edit {} ({}): {:.0f} ms from wanted to submitted ({} frames): waits {:.0f} (clock {:.0f}, "
+                                  "back-pressure {:.0f}, a settle tick {:.0f}), prepare {:.1f}, job {:.1f} (edit {:.1f}: heights {:.1f}, copies {:.1f}, voxels {:.1f}, "
+                                  "tops {:.1f}, water {:.1f}, the rest {:.1f}; settle {:.1f}), "
+                                  "to the poll {:.1f}, install {:.1f}, then {} flushes {:.1f} ms over {:.0f} ms, submitted {:.0f} ms after; "
+                                  "{} chunks, {:.1f} M voxels", d.editCount, d.autoEdit.size() ? d.autoEdit : terra::brushName(d.brush), total,
+                                  d.frame - it->startFrame, msBetween(it->wantedAt, it->start), it->waitMs[1], it->waitMs[2], it->waitMs[3],
+                                  it->prepareMs, it->jobMs, it->editMs, it->heightsMs, it->part[0], it->part[1], it->part[2], it->part[3],
+                                  it->editMs - it->heightsMs - it->part[0] - it->part[1] - it->part[2] - it->part[3], it->settleMs, it->pollMs, it->installMs, it->flushes, it->flushMs,
+                                  msBetween(it->installedAt, it->cleanAt), msBetween(it->cleanAt, shown), it->chunks.size(), it->voxels / 1e6);
             it = d.edits.erase(it);
+        }
+        const auto flushStart = Clock::now();
+        projv::graphics::flushSceneUpdates(scene, gpu);
+        d.leftDirty.assign(scene.geometryPool.size(), 0);
+        for (size_t b = 0; b < scene.geometryPool.size(); b++) d.leftDirty[b] = scene.geometryPool[b].dirty ? 1 : 0;
+        const double thisFlushMs = std::chrono::duration<double, std::milli>(Clock::now() - flushStart).count();
+        // Each brush tick's cells: on the GPU when none of their blobs is dirty any more.
+        for (Demo::EditTrack& e : d.edits) {
+            if (!e.installed || e.clean) continue;
+            e.flushes++;
+            e.flushMs += thisFlushMs;
+            bool clean = true;
+            for (projv::ChunkHandle h : e.chunks) {
+                const int32_t pool = h < scene.chunks.size() ? scene.chunks[h].geometryPoolIndex : -1;
+                if (pool >= 0 && size_t(pool) < scene.geometryPool.size() && scene.geometryPool[size_t(pool)].dirty) { clean = false; break; }
+            }
+            if (!clean) continue;
+            e.clean = true;
+            e.cleanAt = Clock::now();
+            e.cleanFrame = d.frame;
         }
         {
             auto spanUpdates = [](uint32_t index, uint32_t count) {

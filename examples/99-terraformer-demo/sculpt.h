@@ -77,6 +77,8 @@ namespace terra {
         float    taper = 1.0f;             // the mountain's growth factor from its flanks' slope (D29)
         double   ms[5] = {};               // A, B, C, D, and the main thread's install
         double   jobMs = 0;
+        double   part[4] = {};             // the edit's parts (B and the sphere): copies, voxels, tops, water (D31)
+        std::chrono::steady_clock::time_point finished;   // when the job ended (the latency breakdown, D31)
         uint64_t voxels() const { return added + removed + 2 * slid; }
     };
 
@@ -341,6 +343,16 @@ namespace terra {
                         taper = std::clamp((1.3f - mean) / 0.4f, 0.0f, 1.0f);
                         st.taper = taper;
                     }
+                    // The mountain's ridge factor depends only on the press (its seed), the centre and the radius: kept
+                    // over the disc while those stay, so a peak held still does not redo three octaves of noise per
+                    // column every tick (D31).
+                    const bool mountain = s.kind == BrushKind::Mountain;
+                    const bool ridgesKept = mountain && ridgeSeed_ == s.seed && ridgeX_ == s.x && ridgeZ_ == s.z && ridgeRadius_ == s.radius &&
+                                            ridges_.size() == before.size();
+                    if (mountain && !ridgesKept) {
+                        ridges_.assign(before.size(), 0.0f);
+                        ridgeSeed_ = s.seed; ridgeX_ = s.x; ridgeZ_ = s.z; ridgeRadius_ = s.radius;
+                    }
                     workers_.rows(h, [&](int a, int b) {
                         for (int j = a; j < b; j++)
                             for (int i = 0; i < w; i++) {
@@ -354,10 +366,14 @@ namespace terra {
                                 if (d >= 1.0f) continue;
                                 if (s.kind == BrushKind::Mountain) {
                                     // A round crown, (1 - d^2)^2, flat at the summit; ridges only away from it (D29).
-                                    const float px = (float(x) + 0.5f) * VOXEL / wave, pz = (float(z) + 0.5f) * VOXEL / wave;
                                     const float bell = (1.0f - d * d) * (1.0f - d * d);
-                                    const float ridge = 0.45f + 0.85f * ridged(px, pz, s.seed, 3);
-                                    const float fall = taper * bell * (1.0f + (ridge - 1.0f) * smoothstep(0.15f, 0.6f, d));
+                                    float& factor = ridges_[o];
+                                    if (!ridgesKept) {
+                                        const float px = (float(x) + 0.5f) * VOXEL / wave, pz = (float(z) + 0.5f) * VOXEL / wave;
+                                        const float ridge = 0.45f + 0.85f * ridged(px, pz, s.seed, 3);
+                                        factor = 1.0f + (ridge - 1.0f) * smoothstep(0.15f, 0.6f, d);
+                                    }
+                                    const float fall = taper * bell * factor;
                                     const int total = int(residual_[col]) + int(std::lround(peak * fall));
                                     residual_[col] = uint8_t(total % 256);
                                     after[o] = uint16_t(std::min(int(old) + total / 256, HEIGHT - 1));
@@ -377,15 +393,22 @@ namespace terra {
                                 after[o] = uint16_t(nh);
                             }
                     }, 32);
+                    // Committed on the workers (rows apart): a 75 m disc is 9 M columns, too many for one thread.
                     std::unique_lock lock(heightLock_);
-                    for (int j = 0; j < h; j++)
-                        for (int i = 0; i < w; i++) {
-                            const size_t o = size_t(i) + size_t(w) * size_t(j);
-                            if (after[o] != before[o]) {
-                                t_.height[t_.column(x0 + i, z0 + j)] = after[o];
-                                st.brushColumns++;
+                    std::atomic<size_t> moved{0};
+                    workers_.rows(h, [&](int a, int b) {
+                        size_t n = 0;
+                        for (int j = a; j < b; j++)
+                            for (int i = 0; i < w; i++) {
+                                const size_t o = size_t(i) + size_t(w) * size_t(j);
+                                if (after[o] != before[o]) {
+                                    t_.height[t_.column(x0 + i, z0 + j)] = after[o];
+                                    n++;
+                                }
                             }
-                        }
+                        moved += n;
+                    }, 32);
+                    st.brushColumns += moved;
                 }
             }
             const auto t1 = Clock::now();
@@ -398,15 +421,20 @@ namespace terra {
                 std::vector<uint64_t> cells;
                 {
                     std::vector<std::pair<int, int>> range(size_t(t_.cellsX) * size_t(t_.cellsZ), {HEIGHT, -1});
-                    for (int z = z0; z <= z1; z++)
-                        for (int x = x0; x <= x1; x++) {
-                            const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
-                            if (before[o] == after[o]) continue;
-                            auto& rg = range[size_t(x / CELL) + size_t(t_.cellsX) * size_t(z / CELL)];
-                            const int lo = std::min(before[o], after[o]), hi = std::max(before[o], after[o]) - 1;
-                            rg.first = std::min(rg.first, lo);
-                            rg.second = std::max(rg.second, hi);
-                        }
+                    // A row of cells to a worker: each writes only its own cells' ranges.
+                    const int cz0 = z0 / CELL, cz1 = z1 / CELL;
+                    workers_.forEach(size_t(cz1 - cz0 + 1), [&](size_t ci) {
+                        const int cz = cz0 + int(ci);
+                        for (int z = std::max(z0, cz * CELL); z <= std::min(z1, cz * CELL + CELL - 1); z++)
+                            for (int x = x0; x <= x1; x++) {
+                                const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
+                                if (before[o] == after[o]) continue;
+                                auto& rg = range[size_t(x / CELL) + size_t(t_.cellsX) * size_t(cz)];
+                                const int lo = std::min(before[o], after[o]), hi = std::max(before[o], after[o]) - 1;
+                                rg.first = std::min(rg.first, lo);
+                                rg.second = std::max(rg.second, hi);
+                            }
+                    });
                     for (size_t c = 0; c < range.size(); c++) {
                         if (range[c].second < 0) continue;
                         const int cx = int(c % size_t(t_.cellsX)), cz = int(c / size_t(t_.cellsX));
@@ -416,7 +444,10 @@ namespace terra {
                         }
                     }
                 }
+                auto pt = std::chrono::steady_clock::now();
+                auto lapPart = [&](int i) { const auto n = std::chrono::steady_clock::now(); st.part[i] += std::chrono::duration<double, std::milli>(n - pt).count(); pt = n; };
                 ensureCopies(cells, work, st);
+                lapPart(0);
                 // Each touched ground cell's edits from its columns, on the workers.
                 std::vector<CellWork*> grounds;
                 for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
@@ -427,39 +458,69 @@ namespace terra {
                     const int ya = g.cy * CELL, yb = ya + CELL;
                     const int cx0 = std::max(x0, g.cx * CELL), cx1 = std::min(x1, g.cx * CELL + CELL - 1);
                     const int cz0 = std::max(z0, g.cz * CELL), cz1 = std::min(z1, g.cz * CELL + CELL - 1);
-                    std::unordered_map<uint32_t, Skin> skins;
                     uint64_t add = 0, rem = 0;
+                    // The ground's voxels a block at a time, as dense grids (D31: one TileEdit a voxel cost a mountain
+                    // tick 20 ms); the water's, fewer, as edits. Per 16x16 block column, the y range that moved.
+                    constexpr int BPC = CELL / 16;
+                    int lowY[BPC * BPC], highY[BPC * BPC];
+                    std::fill(std::begin(lowY), std::end(lowY), CELL);
+                    std::fill(std::begin(highY), std::end(highY), -1);
                     for (int z = cz0; z <= cz1; z++)
                         for (int x = cx0; x <= cx1; x++) {
                             const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
                             const int hb = before[o], ha = after[o];
                             if (hb == ha) continue;
-                            const int level = t_.brick(x, z).water;
+                            const int lo = std::max(std::min(hb, ha), ya) - ya, hi = std::min(std::max(hb, ha), yb) - 1 - ya;
+                            if (lo > hi) continue;
+                            const int bc = ((x - g.cx * CELL) >> 4) + BPC * ((z - g.cz * CELL) >> 4);
+                            lowY[bc] = std::min(lowY[bc], lo);
+                            highY[bc] = std::max(highY[bc], hi);
+                            const int level = t_.brick(x, z).water;   // the water's side: cleared under what rose, filled over what fell
                             const ivec3 local(x - g.cx * CELL, 0, z - g.cz * CELL);
-                            if (ha > hb) {   // gained: the skin and strata by the rule, under the new heights
-                                const uint32_t bk = uint32_t(x >> 2) + uint32_t(t_.bx()) * uint32_t(z >> 2);
-                                auto it = skins.find(bk);
-                                if (it == skins.end()) it = skins.emplace(bk, skinAt(t_, x >> 2, z >> 2)).first;
-                                for (int y = std::max(hb, ya); y < std::min(ha, yb); y++) {
-                                    const Mat m = brickMaterial(t_, it->second, x >> 2, y >> 2, z >> 2);
-                                    g.edits.push_back({ivec3(local.x, y - ya, local.z), true, ws_.slot[m]});
-                                    add++;
-                                    if (y < level) { wet.edits.push_back({ivec3(local.x, y - ya, local.z), false, 0}); rem++; }
-                                }
-                            } else {         // lost; water over it fills the deepened bed to its level
-                                for (int y = std::max(ha, ya); y < std::min(hb, yb); y++) {
-                                    g.edits.push_back({ivec3(local.x, y - ya, local.z), false, 0});
-                                    rem++;
-                                    if (y < level) { wet.edits.push_back({ivec3(local.x, y - ya, local.z), true, ws_.waterSlot}); add++; }
-                                }
+                            for (int y = lo + ya; y <= hi + ya && y < level; y++) {
+                                if (ha > hb) { wet.edits.push_back({ivec3(local.x, y - ya, local.z), false, 0}); rem++; }
+                                else { wet.edits.push_back({ivec3(local.x, y - ya, local.z), true, ws_.waterSlot}); add++; }
                             }
                         }
+                    std::vector<ivec3> blocks;
+                    for (int bz = 0; bz < BPC; bz++)
+                        for (int bx = 0; bx < BPC; bx++) {
+                            const int bc = bx + BPC * bz;
+                            for (int by = lowY[bc] >= 0 && highY[bc] >= lowY[bc] ? lowY[bc] / 16 : 1; by <= highY[bc] / 16 && highY[bc] >= 0; by++)
+                                blocks.push_back(ivec3(bx, by, bz));
+                        }
+                    projv::utils::editTileBlocks(g.tiles, blocks, [&](ivec3 b, projv::utils::TileBlockCells& c) {
+                        const int wx = g.cx * CELL + b.x * 16, wy = ya + b.y * 16, wz = g.cz * CELL + b.z * 16;
+                        Skin skins[16];
+                        bool have[16] = {};
+                        for (int z = 0; z < 16; z++)
+                            for (int x = 0; x < 16; x++) {
+                                const int X = wx + x, Z = wz + z;
+                                if (X < x0 || X > x1 || Z < z0 || Z > z1) continue;
+                                const size_t o = size_t(X - x0) + size_t(w) * size_t(Z - z0);
+                                const int hb = before[o], ha = after[o];
+                                if (hb == ha) continue;
+                                const int y0 = std::max(std::min(hb, ha), wy), y1 = std::min(std::max(hb, ha), wy + 16);
+                                if (y0 >= y1) continue;
+                                uint16_t* column = &c[size_t(x) + 16 * 16 * size_t(z)];
+                                if (ha > hb) {   // gained: the skin and strata by the rule, under the new heights
+                                    const int k = (x >> 2) + 4 * (z >> 2);
+                                    if (!have[k]) { skins[k] = skinAt(t_, X >> 2, Z >> 2); have[k] = true; }
+                                    for (int y = y0; y < y1; y++) column[16 * (y - wy)] = uint16_t(ws_.slot[brickMaterial(t_, skins[k], X >> 2, y >> 2, Z >> 2)] + 1);
+                                    add += uint64_t(y1 - y0);
+                                } else {         // lost
+                                    for (int y = y0; y < y1; y++) column[16 * (y - wy)] = 0;
+                                    rem += uint64_t(y1 - y0);
+                                }
+                            }
+                    });
                     added += add;
                     removed += rem;
                 });
                 st.added = added;
                 st.removed = removed;
                 applyEdits(work);
+                lapPart(1);
                 // A column lowered over a cave or a carve: its top is the next solid voxel down (D26).
                 std::vector<int> fixed(before.size(), -1);
                 workers_.rows(z1 - z0 + 1, [&](int a, int b) {
@@ -472,11 +533,14 @@ namespace terra {
                         }
                 }, 32);
                 std::unique_lock lock(heightLock_);
-                for (size_t o = 0; o < fixed.size(); o++)
-                    if (fixed[o] >= 0) {
-                        after[o] = uint16_t(fixed[o]);
-                        t_.height[t_.column(x0 + int(o % size_t(w)), z0 + int(o / size_t(w)))] = after[o];
-                    }
+                workers_.rows(z1 - z0 + 1, [&](int a, int b) {
+                    for (size_t o = size_t(a) * size_t(w); o < size_t(b) * size_t(w); o++)
+                        if (fixed[o] >= 0) {
+                            after[o] = uint16_t(fixed[o]);
+                            t_.height[t_.column(x0 + int(o % size_t(w)), z0 + int(o / size_t(w)))] = after[o];
+                        }
+                }, 32);
+                lapPart(2);
             }
 
             // ---- B': a sphere (D25): every voxel inside it, read and changed; the heights read back ----
@@ -681,6 +745,7 @@ namespace terra {
             st.activeLeft = activeCount_;
             const auto t4 = Clock::now();
             st.jobMs = ms(t0, t4);
+            st.finished = t4;
 
             // The changed copies, in key order (the install order, so the scene's chunk rows are the same each run).
             std::vector<uint64_t> keys;
@@ -755,18 +820,38 @@ namespace terra {
                         cells.push_back(key(0, ws_.cellIndex(bx, by, bz)));
                         cells.push_back(key(1, ws_.cellIndex(bx, by, bz)));
                     }
+            auto pt = std::chrono::steady_clock::now();
+            auto lapPart = [&](int i) { const auto n = std::chrono::steady_clock::now(); st.part[i] += std::chrono::duration<double, std::milli>(n - pt).count(); pt = n; };
             ensureCopies(cells, work, st);
+            lapPart(0);
             std::vector<CellWork*> grounds;
             for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
-            // A cell's blocks the ball reaches, and a block edit that runs `f(cell, x, z, lo, hi)` over each column's
-            // voxels inside it (cell coordinates).
-            auto editBall = [&](CellWork& g, auto&& f) {
-                std::vector<ivec3> blocks;
+            // A 16^3 block wholly inside: every voxel centre at least half a voxel inside the sphere (the ball is
+            // convex, so its eight corner voxels decide), and inside the chords' height limits.
+            const int floorY = adding ? 0 : MIN_HEIGHT;
+            auto blockInside = [&](int bx, int by, int bz) {
+                if (by * 16 < floorY || by * 16 + 15 > yhi || by * 16 < ylo) return false;
+                const float limit = (rv - 0.5f) * (rv - 0.5f);
+                for (int c = 0; c < 8; c++) {
+                    const float px = float(bx * 16 + ((c & 1) ? 15 : 0)) + 0.5f - cx, py = float(by * 16 + ((c & 2) ? 15 : 0)) + 0.5f - cy,
+                                pz = float(bz * 16 + ((c & 4) ? 15 : 0)) + 0.5f - cz;
+                    if (px * px + py * py + pz * pz > limit) return false;
+                }
+                return true;
+            };
+            // A cell's blocks the ball reaches -- those wholly inside as one op (`whole`, or edited cell by cell when
+            // `whole` is Cells), the rest by a block edit that runs `f(cell, x, z, lo, hi)` over each column's voxels
+            // inside it (cell coordinates). Returns the voxels the whole-block ops changed.
+            auto editBall = [&](CellWork& g, projv::utils::TileBlockOp::Kind whole, uint8_t slot, auto&& f) {
+                std::vector<projv::utils::TileBlockOp> blocks;
                 for (int k = 0; k < CELL / 16; k++)
                     for (int j = 0; j < CELL / 16; j++)
-                        for (int i = 0; i < CELL / 16; i++)
-                            if (blockMeets(g.cx * 8 + i, g.cy * 8 + j, g.cz * 8 + k)) blocks.push_back(ivec3(i, j, k));
-                projv::utils::editTileBlocks(g.tiles, blocks, [&](ivec3 b, projv::utils::TileBlockCells& c) {
+                        for (int i = 0; i < CELL / 16; i++) {
+                            const int bx = g.cx * 8 + i, by = g.cy * 8 + j, bz = g.cz * 8 + k;
+                            if (!blockMeets(bx, by, bz)) continue;
+                            blocks.push_back({ivec3(i, j, k), blockInside(bx, by, bz) ? whole : projv::utils::TileBlockOp::Cells, slot});
+                        }
+                return projv::utils::editTileBlocks(g.tiles, blocks, [&](ivec3 b, projv::utils::TileBlockCells& c) {
                     const int wx = g.cx * CELL + b.x * 16, wy = g.cy * CELL + b.y * 16, wz = g.cz * CELL + b.z * 16;
                     for (int z = 0; z < 16; z++)
                         for (int x = 0; x < 16; x++) {
@@ -783,16 +868,20 @@ namespace terra {
             const uint16_t fill = uint16_t(ws_.slot[s.material] + 1);
             workers_.forEach(grounds.size(), [&](size_t gi) {
                 uint64_t add = 0, rem = 0;
-                editBall(*grounds[gi], [&](projv::utils::TileBlockCells& c, int x, int z, int lo, int hi, int, int, int) {
+                using Op = projv::utils::TileBlockOp;
+                const uint64_t whole = editBall(*grounds[gi], adding ? Op::FillEmpty : Op::Clear, uint8_t(fill - 1),
+                                                [&](projv::utils::TileBlockCells& c, int x, int z, int lo, int hi, int, int, int) {
                     for (int y = lo; y <= hi; y++) {
                         uint16_t& v = c[size_t(x) + 16 * (size_t(y) + 16 * size_t(z))];
                         if (adding && !v) { v = fill; add++; }
                         else if (!adding && v) { v = 0; rem++; }
                     }
                 });
+                (adding ? add : rem) += whole;
                 added += add;
                 removed += rem;
             });
+            lapPart(1);
             // The new tops: over what was added (the chord is all solid now), or read down through what was carved.
             workers_.rows(h, [&](int a, int b) {
                 for (int j = a; j < b; j++)
@@ -804,6 +893,7 @@ namespace terra {
                         else if (before[o] > 0 && before[o] - 1 >= lo && before[o] - 1 <= hi) after[o] = uint16_t(topFrom(x0 + i, z0 + j, lo - 1, work));
                     }
             }, 32);
+            lapPart(2);
             // The water: a ball added clears what it fills; a carve under the water's level, open to the sky, fills
             // to the level (as Lower), inside the ball's cells.
             int topLevel = 0;   // the highest water level over the disc: a carve fills no cell above it
@@ -817,7 +907,9 @@ namespace terra {
                 }
             workers_.forEach(wets.size(), [&](size_t wi) {
                 uint64_t add = 0, rem = 0;
-                editBall(*wets[wi], [&](projv::utils::TileBlockCells& c, int x, int z, int lo, int hi, int wx, int wz, int wy) {
+                using Op = projv::utils::TileBlockOp;
+                // A ball added clears the water inside it, whole blocks at once; a carve's fill reads each column.
+                const uint64_t whole = editBall(*wets[wi], adding ? Op::Clear : Op::Cells, 0, [&](projv::utils::TileBlockCells& c, int x, int z, int lo, int hi, int wx, int wz, int wy) {
                     const size_t o = size_t(wx - x0) + size_t(w) * size_t(wz - z0);
                     const int level = t_.brick(wx, wz).water;
                     for (int y = lo; y <= hi; y++) {
@@ -827,9 +919,11 @@ namespace terra {
                         if (!v && wyv >= after[o] && wyv < level && wyv < before[o]) { v = uint16_t(ws_.waterSlot + 1); add++; }
                     }
                 });
+                rem += whole;
                 added += add;
                 removed += rem;
             });
+            lapPart(3);
             std::unique_lock lock(heightLock_);
             for (int j = 0; j < h; j++)
                 for (int i = 0; i < w; i++) {
@@ -928,6 +1022,9 @@ namespace terra {
         size_t cursor_ = 0;
         uint32_t settleTick_ = 0;                  // the givers' parity, by turns (D28)
         std::unordered_map<uint64_t, Snap> snaps_;
+        std::vector<float> ridges_;                // the mountain's ridge factor over its disc, for one press and centre (D31)
+        uint32_t ridgeSeed_ = 0;
+        float ridgeX_ = -1.0f, ridgeZ_ = -1.0f, ridgeRadius_ = -1.0f;
         Stroke sphereStamp_;                       // the last ball stamped: the same one again does nothing (D27)
         bool sphereStamped_ = false;
         std::future<TickResult> job_;
