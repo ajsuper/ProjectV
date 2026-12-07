@@ -109,6 +109,7 @@ components, never interpreted by the engine.
 | `TileTableBuilder(res)`, `add(block, cells)`, `addSolid(block, slot)`, `absorb(other)`, `finish()`; `TileBlockCells` | A table a 16³ block at a time, from cells of slot + 1 (0 empty): what a generator builds without a whole grid in memory. `absorb` merges a builder filled on another thread (its blocks win) |
 | `tileTableVoxel(table, v, &slot)` | One voxel, looked up as the shader does |
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
+| `editTileBlocks(table, blocks, edit)` | Edit whole 16³ blocks as dense grids (`TileBlockCells`, slot + 1, 0 empty), the table rebuilt once: for volume brushes that touch most voxels of many blocks |
 | `downsampleTileTable(table, steps)` | Storage LOD, 4× per axis a step |
 | `sealBuriedBricks(table, sealable, out)` | The table the GPU is given: solid bricks of mixed slots that no ray reaches become one-slot tiles ([scene-optimization](../plans/scene-optimization.md) D15) |
 | `tileTableWellFormed`, `tileTableRecount` | Check an untrusted table; recompute its counts |

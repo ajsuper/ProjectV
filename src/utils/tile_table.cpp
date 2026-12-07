@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <functional>
 #include <map>
 #include <tuple>
 
@@ -644,6 +645,32 @@ namespace projv::utils {
             else blocks[key] = std::move(d);
         }
         t = emitTable(resolution, blocks);   // edited down to nothing: empty, as an empty tree builds
+    }
+
+    void editTileBlocks(TileTable& t, const std::vector<core::ivec3>& blockList,
+                        const std::function<void(core::ivec3 block, TileBlockCells& cells)>& edit) {
+        const uint32_t resolution = t.resolution;
+        if (blockList.empty() || resolution < 4) return;
+        const int blocksPerAxis = int(std::max(1u, resolution / 16));
+        std::map<BlockKey, BlockData> blocks = readBlocks(t);
+        TileBlockCells cells;
+        bool changed = false;
+        for (const core::ivec3 b : blockList) {
+            if (b.x < 0 || b.y < 0 || b.z < 0 || b.x >= blocksPerAxis || b.y >= blocksPerAxis || b.z >= blocksPerAxis) continue;
+            const BlockKey key = keyOf(b);
+            auto it = blocks.find(key);
+            if (it != blocks.end()) expandBlock(it->second, cells);
+            else cells.fill(0);
+            edit(b, cells);
+            BlockData d = encodeBlock(cells);
+            if (d.empty) {
+                if (it != blocks.end()) { blocks.erase(it); changed = true; }
+            } else {
+                blocks[key] = std::move(d);
+                changed = true;
+            }
+        }
+        if (changed) t = emitTable(resolution, blocks);   // edited down to nothing: empty, as an empty tree builds
     }
 
     TileTable downsampleTileTable(const TileTable& t, uint32_t lodSteps) {
