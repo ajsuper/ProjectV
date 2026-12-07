@@ -44,7 +44,6 @@ namespace terra {
     // 2.5D brush moves (its step is cut to fit), and voxels a sphere reads (its cells are done nearest first, over
     // as many ticks as they take; a held press finishes the ball).
     constexpr double BRUSH_TICK_VOXELS = 16e6;
-    constexpr double SPHERE_TICK_VOXELS = 16e6;
 
     // A brush where it is now (D6): its centre in the scene's metres (x, z; y for the spheres), radius, rate
     // (metres a second at the centre) and falloff hardness (0: smoothstep from the centre; 0.9: flat to 90% of the
@@ -74,7 +73,6 @@ namespace terra {
         uint64_t slid = 0;                 // voxels the settle moved
         size_t   brushColumns = 0, settleColumns = 0, activeLeft = 0;
         size_t   cells = 0, materialized = 0, skipped = 0;   // skipped: should stay 0
-        size_t   sphereCellsLeft = 0;      // a big sphere's cells still to do at this stamp (D27)
         float    seconds = 0.0f;           // the brush time this tick did (cut to BRUSH_TICK_VOXELS)
         float    taper = 1.0f;             // the mountain's growth factor from its flanks' slope (D29)
         double   ms[5] = {};               // A, B, C, D, and the main thread's install
@@ -148,9 +146,9 @@ namespace terra {
                 for (int b = b0; b <= b1; b++)
                     for (int a = a0; a <= a1; a++) mark[size_t(a) + size_t(t_.cellsX) * size_t(b)] = 1;
             };
-            if (spherePending() || r.brush) {
+            if (r.brush) {
                 int x0, z0, x1, z1;
-                discRect(spherePending() ? sphereStamp_ : r.stroke, x0, z0, x1, z1);
+                discRect(r.stroke, x0, z0, x1, z1);
                 if (x0 <= x1 && z0 <= z1) markColumns(x0, z0, x1, z1);
             }
             if (r.settle)
@@ -164,9 +162,6 @@ namespace terra {
         }
 
         size_t activeColumns() const { return activeCount_.load(std::memory_order_relaxed); }
-        // A sphere's stamp with cells still to do: the next ticks finish it, held or not, before any other brush
-        // (D27). Main thread, between jobs.
-        bool spherePending() const { return sphereLeft_ > 0; }
         // The heightmap's lock: the job holds it exclusively while it commits heights; readers on other threads
         // (the camera, the brush ring) take it shared.
         std::shared_mutex& heightLock() { return heightLock_; }
@@ -296,8 +291,7 @@ namespace terra {
             // ---- A: the brush's new heights (D7) ----
             int x0 = 0, z0 = 0, x1 = -1, z1 = -1;
             std::vector<uint16_t> before, after;   // over the disc's rectangle
-            const bool pending = spherePending();
-            const bool heights = r.brush && !isSphere(r.stroke.kind) && !pending;
+            const bool heights = r.brush && !isSphere(r.stroke.kind);
             if (heights) {
                 discRect(r.stroke, x0, z0, x1, z1);
                 if (x0 <= x1 && z0 <= z1) {
@@ -486,8 +480,7 @@ namespace terra {
             }
 
             // ---- B': a sphere (D25): every voxel inside it, read and changed; the heights read back ----
-            if (pending) sphere(sphereStamp_, work, st, x0, z0, x1, z1, before, after);
-            else if (r.brush && isSphere(r.stroke.kind)) sphere(r.stroke, work, st, x0, z0, x1, z1, before, after);
+            if (r.brush && isSphere(r.stroke.kind)) sphere(r.stroke, work, st, x0, z0, x1, z1, before, after);
             const auto t2 = Clock::now();
             st.ms[1] = ms(t1, t2);
 
@@ -512,9 +505,7 @@ namespace terra {
             size_t looked = 0;
             auto t3 = t2;
             for (int pass = 0; pass < (repeat ? SETTLE_PASSES : 1); pass++) {
-                // Not while a sphere is part done: what slid into its unfinished cells would be left hanging when
-                // they are done (D27).
-                if (!r.settle || activeCount_ == 0 || spherePending() || looked >= settleCap(r)) break;
+                if (!r.settle || activeCount_ == 0 || looked >= settleCap(r)) break;
                 const auto lap = Clock::now();
                 std::vector<uint32_t> processed;
                 // A slide: `count` voxels off the top of `from` onto `to`, their slots at `offset` (bottom first).
@@ -700,150 +691,145 @@ namespace terra {
             return result;
         }
 
-        // A sphere stamped (D25): `x0..z1` and `before`/`after` are set to its columns and their heights, so the
-        // settle wakes where the tops moved.
+        // A sphere stamped (D25, D27): the whole ball in one tick, a cell to a worker, each cell's 16^3 blocks the ball
+        // reaches edited as dense grids (utils::editTileBlocks) -- never one TileEdit a voxel, so a 20 m ball is
+        // tens of milliseconds, not seconds. `x0..z1` and `before`/`after` are set to its columns and their
+        // heights, so the settle wakes where the tops moved. The same ball as the last one does nothing.
         void sphere(const Stroke& s, std::unordered_map<uint64_t, std::unique_ptr<CellWork>>& work, TickStats& st, int& x0, int& z0,
                     int& x1, int& z1, std::vector<uint16_t>& before, std::vector<uint16_t>& after) {
+            const bool sameStamp = sphereStamped_ && sphereStamp_.kind == s.kind && sphereStamp_.inverse == s.inverse &&
+                                   sphereStamp_.x == s.x && sphereStamp_.y == s.y && sphereStamp_.z == s.z &&
+                                   sphereStamp_.reach() == s.reach() && sphereStamp_.material == s.material;
+            if (sameStamp) { x0 = z0 = 0; x1 = z1 = -1; return; }
+            sphereStamp_ = s;
+            sphereStamped_ = true;
             discRect(s, x0, z0, x1, z1);
             if (x0 > x1 || z0 > z1) return;
             const bool adding = (s.kind == BrushKind::SphereAdd) != s.inverse;
             const float rv = s.reach() / VOXEL;
             const float cx = s.x / VOXEL, cy = s.y / VOXEL, cz = s.z / VOXEL;
             const int ylo = std::max(adding ? 0 : MIN_HEIGHT, int(std::floor(cy - rv))), yhi = std::min(HEIGHT - 1, int(std::ceil(cy + rv)));
-            if (ylo > yhi) return;
+            if (ylo > yhi) { x1 = x0 - 1; return; }
             const int w = x1 - x0 + 1, h = z1 - z0 + 1;
             before.resize(size_t(w) * size_t(h));
             for (int j = 0; j < h; j++)
                 for (int i = 0; i < w; i++) before[size_t(i) + size_t(w) * size_t(j)] = t_.height[t_.column(x0 + i, z0 + j)];
             after = before;
             // A column's chord through the ball: the voxels whose centres are inside it. False if it misses.
+            std::vector<int16_t> chordLo(before.size(), 1), chordHi(before.size(), 0);
+            workers_.rows(h, [&](int a, int b) {
+                for (int j = a; j < b; j++)
+                    for (int i = 0; i < w; i++) {
+                        const float dx = float(x0 + i) + 0.5f - cx, dz = float(z0 + j) + 0.5f - cz;
+                        const float rr = rv * rv - dx * dx - dz * dz;
+                        if (rr < 0.0f) continue;
+                        const float half = std::sqrt(rr);
+                        const size_t o = size_t(i) + size_t(w) * size_t(j);
+                        chordLo[o] = int16_t(std::max(ylo, int(std::ceil(cy - half - 0.5f))));
+                        chordHi[o] = int16_t(std::min(yhi, int(std::floor(cy + half - 0.5f))));
+                    }
+            }, 32);
             auto chord = [&](int x, int z, int& lo, int& hi) {
-                const float dx = float(x) + 0.5f - cx, dz = float(z) + 0.5f - cz;
-                const float rr = rv * rv - dx * dx - dz * dz;
-                if (rr < 0.0f) return false;
-                const float half = std::sqrt(rr);
-                lo = std::max(ylo, int(std::ceil(cy - half - 0.5f)));
-                hi = std::min(yhi, int(std::floor(cy + half - 0.5f)));
+                if (x < x0 || x > x1 || z < z0 || z > z1) return false;
+                const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
+                lo = chordLo[o];
+                hi = chordHi[o];
                 return lo <= hi;
             };
-            // The ball's cells, with the voxels each would read, nearest its centre first; a stamp already part done
-            // (the same ball as last tick) skips the cells it did. As many as SPHERE_TICK_VOXELS allow (one at
-            // least) are done this tick (D27).
-            const bool sameStamp = sphereStamp_.kind == s.kind && sphereStamp_.inverse == s.inverse && sphereStamp_.x == s.x &&
-                                   sphereStamp_.y == s.y && sphereStamp_.z == s.z && sphereStamp_.reach() == s.reach() &&
-                                   sphereStamp_.material == s.material;
-            if (!sameStamp) { sphereDone_.clear(); sphereStamp_ = s; }
-            struct Candidate { double distance; uint64_t cellKey; double voxels; };
-            std::vector<Candidate> candidates;
-            for (int bz = z0 / CELL; bz <= z1 / CELL; bz++)
-                for (int bx = x0 / CELL; bx <= x1 / CELL; bx++) {
-                    std::vector<double> perY(size_t(CELLS_Y), 0.0);
-                    for (int z = std::max(z0, bz * CELL); z <= std::min(z1, bz * CELL + CELL - 1); z++)
-                        for (int x = std::max(x0, bx * CELL); x <= std::min(x1, bx * CELL + CELL - 1); x++) {
-                            int lo, hi;
-                            if (!chord(x, z, lo, hi)) continue;
-                            for (int by = lo / CELL; by <= hi / CELL; by++)
-                                perY[size_t(by)] += double(std::min(hi, by * CELL + CELL - 1) - std::max(lo, by * CELL) + 1);
-                        }
-                    for (int by = ylo / CELL; by <= yhi / CELL; by++) {
-                        if (perY[size_t(by)] <= 0.0) continue;
-                        const uint64_t k = key(0, ws_.cellIndex(bx, by, bz));
-                        if (sphereDone_.count(k)) continue;
-                        const double dx = (bx + 0.5) * CELL - cx, dy = (by + 0.5) * CELL - cy, dz = (bz + 0.5) * CELL - cz;
-                        candidates.push_back({dx * dx + dy * dy + dz * dz, k, perY[size_t(by)]});
-                    }
-                }
-            std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-                return a.distance != b.distance ? a.distance < b.distance : a.cellKey < b.cellKey;
-            });
+            // A 16^3 block (world block coordinates) reaches into the ball.
+            auto blockMeets = [&](int bx, int by, int bz) {
+                auto gap = [](float c, int b) { const float lo = float(b * 16), hi = float(b * 16 + 16); return c < lo ? lo - c : (c > hi ? c - hi : 0.0f); };
+                const float gx = gap(cx, bx), gy = gap(cy, by), gz = gap(cz, bz);
+                return gx * gx + gy * gy + gz * gz < (rv + 1.0f) * (rv + 1.0f);
+            };
+            // The cells it reaches, ground and water.
             std::vector<uint64_t> cells;
-            double budget = 0.0;
-            size_t taken = 0;
-            for (; taken < candidates.size(); taken++) {
-                if (taken > 0 && budget + candidates[taken].voxels > SPHERE_TICK_VOXELS) break;
-                budget += candidates[taken].voxels;
-                cells.push_back(candidates[taken].cellKey);
-                cells.push_back(candidates[taken].cellKey + 1u);   // its water
-                sphereDone_.insert(candidates[taken].cellKey);
-            }
-            st.sphereCellsLeft = sphereLeft_ = candidates.size() - taken;
+            for (int bz = z0 / CELL; bz <= z1 / CELL; bz++)
+                for (int bx = x0 / CELL; bx <= x1 / CELL; bx++)
+                    for (int by = ylo / CELL; by <= yhi / CELL; by++) {
+                        bool meets = false;
+                        for (int k = 0; k < CELL / 16 && !meets; k++)
+                            for (int j = 0; j < CELL / 16 && !meets; j++)
+                                for (int i = 0; i < CELL / 16 && !meets; i++) meets = blockMeets(bx * 8 + i, by * 8 + j, bz * 8 + k);
+                        if (!meets) continue;
+                        cells.push_back(key(0, ws_.cellIndex(bx, by, bz)));
+                        cells.push_back(key(1, ws_.cellIndex(bx, by, bz)));
+                    }
             ensureCopies(cells, work, st);
             std::vector<CellWork*> grounds;
             for (uint64_t k : cells) if ((k & 1u) == 0) grounds.push_back(work.at(k).get());
-            std::vector<std::atomic<int>> topAdded(before.size());
-            for (auto& a : topAdded) a.store(-1, std::memory_order_relaxed);
+            // A cell's blocks the ball reaches, and a block edit that runs `f(cell, x, z, lo, hi)` over each column's
+            // voxels inside it (cell coordinates).
+            auto editBall = [&](CellWork& g, auto&& f) {
+                std::vector<ivec3> blocks;
+                for (int k = 0; k < CELL / 16; k++)
+                    for (int j = 0; j < CELL / 16; j++)
+                        for (int i = 0; i < CELL / 16; i++)
+                            if (blockMeets(g.cx * 8 + i, g.cy * 8 + j, g.cz * 8 + k)) blocks.push_back(ivec3(i, j, k));
+                projv::utils::editTileBlocks(g.tiles, blocks, [&](ivec3 b, projv::utils::TileBlockCells& c) {
+                    const int wx = g.cx * CELL + b.x * 16, wy = g.cy * CELL + b.y * 16, wz = g.cz * CELL + b.z * 16;
+                    for (int z = 0; z < 16; z++)
+                        for (int x = 0; x < 16; x++) {
+                            int lo, hi;
+                            if (!chord(wx + x, wz + z, lo, hi)) continue;
+                            lo = std::max(lo, wy);
+                            hi = std::min(hi, wy + 15);
+                            if (lo > hi) continue;
+                            f(c, x, z, lo - wy, hi - wy, wx + x, wz + z, wy);
+                        }
+                });
+            };
             std::atomic<uint64_t> added{0}, removed{0};
-            const uint8_t slot = ws_.slot[s.material];
+            const uint16_t fill = uint16_t(ws_.slot[s.material] + 1);
             workers_.forEach(grounds.size(), [&](size_t gi) {
-                CellWork& g = *grounds[gi];
-                CellWork& wet = *work.at(key(1, ws_.cellIndex(g.cx, g.cy, g.cz)));
-                const int ya = g.cy * CELL, yb = ya + CELL - 1;
-                const int ax = std::max(x0, g.cx * CELL), bx = std::min(x1, g.cx * CELL + CELL - 1);
-                const int az = std::max(z0, g.cz * CELL), bz = std::min(z1, g.cz * CELL + CELL - 1);
                 uint64_t add = 0, rem = 0;
-                for (int z = az; z <= bz; z++)
-                    for (int x = ax; x <= bx; x++) {
-                        int lo, hi;
-                        if (!chord(x, z, lo, hi)) continue;
-                        lo = std::max(lo, ya);
-                        hi = std::min(hi, yb);
-                        if (lo > hi) continue;
-                        const size_t o = size_t(x - x0) + size_t(w) * size_t(z - z0);
-                        const int level = t_.brick(x, z).water, oldTop = before[o];
-                        int top = -1;
-                        for (int y = lo; y <= hi; y++) {
-                            const ivec3 local(x - g.cx * CELL, y - ya, z - g.cz * CELL);
-                            const bool solid = projv::utils::tileTableVoxel(g.tiles, local);
-                            if (adding && !solid) {
-                                g.edits.push_back({local, true, slot});
-                                add++;
-                                top = y;
-                                if (y >= oldTop && y < level) { wet.edits.push_back({local, false, 0}); rem++; }
-                            } else if (!adding && solid) {
-                                g.edits.push_back({local, false, 0});
-                                rem++;
-                            }
-                        }
-                        if (top >= 0) {
-                            int seen = topAdded[o].load(std::memory_order_relaxed);
-                            while (top > seen && !topAdded[o].compare_exchange_weak(seen, top, std::memory_order_relaxed)) {}
-                        }
+                editBall(*grounds[gi], [&](projv::utils::TileBlockCells& c, int x, int z, int lo, int hi, int, int, int) {
+                    for (int y = lo; y <= hi; y++) {
+                        uint16_t& v = c[size_t(x) + 16 * (size_t(y) + 16 * size_t(z))];
+                        if (adding && !v) { v = fill; add++; }
+                        else if (!adding && v) { v = 0; rem++; }
                     }
+                });
                 added += add;
                 removed += rem;
             });
-            applyEdits(work);
-            // The new tops: over what was added, or read down through what was carved.
+            // The new tops: over what was added (the chord is all solid now), or read down through what was carved.
             workers_.rows(h, [&](int a, int b) {
                 for (int j = a; j < b; j++)
                     for (int i = 0; i < w; i++) {
                         const size_t o = size_t(i) + size_t(w) * size_t(j);
-                        if (adding) {
-                            after[o] = uint16_t(std::max<int>(before[o], topAdded[o].load(std::memory_order_relaxed) + 1));
-                            continue;
-                        }
                         int lo, hi;
-                        if (before[o] == 0 || !chord(x0 + i, z0 + j, lo, hi) || before[o] - 1 < lo || before[o] - 1 > hi) continue;
-                        // Read down from the old top: the chord's cells may not all be done this tick.
-                        after[o] = uint16_t(topFrom(x0 + i, z0 + j, before[o] - 1, work));
+                        if (!chord(x0 + i, z0 + j, lo, hi)) continue;
+                        if (adding) after[o] = uint16_t(std::max<int>(before[o], hi + 1));
+                        else if (before[o] > 0 && before[o] - 1 >= lo && before[o] - 1 <= hi) after[o] = uint16_t(topFrom(x0 + i, z0 + j, lo - 1, work));
                     }
             }, 32);
-            // A carve under the water's level, open to the sky, fills to the level (as Lower).
-            if (!adding) {
-                for (int j = 0; j < h; j++)
-                    for (int i = 0; i < w; i++) {
-                        const size_t o = size_t(i) + size_t(w) * size_t(j);
-                        if (after[o] >= before[o]) continue;
-                        const int x = x0 + i, z = z0 + j, level = t_.brick(x, z).water;
-                        for (int y = std::max<int>(after[o], ylo); y < std::min<int>(level, before[o]); y++) {
-                            auto it = work.find(key(1, ws_.cellIndex(x / CELL, y / CELL, z / CELL)));
-                            if (it == work.end()) continue;
-                            it->second->edits.push_back({ivec3(x % CELL, y % CELL, z % CELL), true, ws_.waterSlot});
-                            added++;
-                        }
+            // The water: a ball added clears what it fills; a carve under the water's level, open to the sky, fills
+            // to the level (as Lower), inside the ball's cells.
+            int topLevel = 0;   // the highest water level over the disc: a carve fills no cell above it
+            for (int z = z0; z <= z1; z += 4)
+                for (int x = x0; x <= x1; x += 4) topLevel = std::max<int>(topLevel, t_.brick(x, z).water);
+            std::vector<CellWork*> wets;
+            for (uint64_t k : cells)
+                if ((k & 1u) == 1) {
+                    CellWork& wet = *work.at(k);
+                    if (adding ? !wet.tiles.texels.empty() : wet.cy * CELL < topLevel) wets.push_back(&wet);
+                }
+            workers_.forEach(wets.size(), [&](size_t wi) {
+                uint64_t add = 0, rem = 0;
+                editBall(*wets[wi], [&](projv::utils::TileBlockCells& c, int x, int z, int lo, int hi, int wx, int wz, int wy) {
+                    const size_t o = size_t(wx - x0) + size_t(w) * size_t(wz - z0);
+                    const int level = t_.brick(wx, wz).water;
+                    for (int y = lo; y <= hi; y++) {
+                        uint16_t& v = c[size_t(x) + 16 * (size_t(y) + 16 * size_t(z))];
+                        if (adding) { if (v) { v = 0; rem++; } continue; }
+                        const int wyv = wy + y;
+                        if (!v && wyv >= after[o] && wyv < level && wyv < before[o]) { v = uint16_t(ws_.waterSlot + 1); add++; }
                     }
-                applyEdits(work);
-            }
+                });
+                added += add;
+                removed += rem;
+            });
             std::unique_lock lock(heightLock_);
             for (int j = 0; j < h; j++)
                 for (int i = 0; i < w; i++) {
@@ -942,9 +928,8 @@ namespace terra {
         size_t cursor_ = 0;
         uint32_t settleTick_ = 0;                  // the givers' parity, by turns (D28)
         std::unordered_map<uint64_t, Snap> snaps_;
-        Stroke sphereStamp_;                       // the ball the done cells belong to (D27)
-        std::unordered_set<uint64_t> sphereDone_;
-        size_t sphereLeft_ = 0;                    // its cells still to do
+        Stroke sphereStamp_;                       // the last ball stamped: the same one again does nothing (D27)
+        bool sphereStamped_ = false;
         std::future<TickResult> job_;
         std::shared_mutex heightLock_;
     };

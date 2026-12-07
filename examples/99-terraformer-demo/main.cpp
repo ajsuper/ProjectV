@@ -25,8 +25,8 @@
 //   TERRA_FOG=metres                  the air's length (default 6x the world's size: clear, a little blue far off)
 //   TERRA_RING_GLOW=n                 the brush ring's emission (default 1.5; 0 a plain ring)
 //   TERRA_EMITTERS=0                  film's emissive-voxel lights off (the ring then glows unlit)
-//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default 16)
-//   TERRA_FIRST_UPLOAD_MB=n           ...until everything is on the GPU once (default 2)
+//   TERRA_UPLOAD_MB=n                 voxel bytes a frame uploads at most (default 24, the engine's ceiling)
+//   TERRA_AUTOEDIT=sphere|carve|mountain  one edit at the view's target, timed from its tick to its cells on the GPU; exits
 //   TERRA_GPU_PROFILE=1               a slow frame's report names the GPU views that took the time
 //   TERRA_GUARD_MS=n                  a frame longer than this ends the run, exit 3 (default 3000)
 //   TERRA_AUTOSTROKE=seconds          a stroke plays itself (a raise round a circle, then a lower) for the frame
@@ -41,6 +41,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iterator>
+#include <list>
 #include <map>
 #include <memory>
 #include <string>
@@ -158,9 +159,9 @@ namespace {
             add(s.tick(scene, r));
         }
         static const bool debug = std::getenv("TERRA_DEBUG") != nullptr;
-        for (int i = 0; i < settleTicks && ((settle && s.activeColumns() > 0) || s.spherePending()); i++) {
-            terra::TickRequest r;   // a sphere still to finish goes on without the brush (D27)
-            r.settle = settle;
+        for (int i = 0; i < settleTicks && settle && s.activeColumns() > 0; i++) {
+            terra::TickRequest r;
+            r.settle = true;
             const terra::TickStats st = s.tick(scene, r);
             add(st);
             if (debug && i % 50 == 0)
@@ -309,13 +310,13 @@ namespace {
             bowl.kind = terra::BrushKind::SphereRemove;
             bowl.x = mid + 20.0f; bowl.z = mid + 20.0f;
             steps.push_back({"sphere remove r3 at the surface", bowl, 0.25f, 1});
-            terra::Stroke big = ball;   // bigger than a tick's budget: done over ticks while held (D27)
+            terra::Stroke big = ball;   // a big one: the whole ball in one tick (D27)
             big.x = mid - 4.0f; big.z = mid; big.radius = 12.0f; big.material = terra::Limestone;
-            steps.push_back({"sphere add r12 over ticks", big, 1.5f, 1});
-            terra::Stroke pit = big;   // let go after one tick: the ball still finishes (D27)
+            steps.push_back({"sphere add r12", big, 1.5f, 1});
+            terra::Stroke pit = big;   // carved in one tick (D27)
             pit.kind = terra::BrushKind::SphereRemove;
             pit.x = mid + 16.0f; pit.z = mid - 4.0f;
-            steps.push_back({"sphere remove r12, let go after a tick", pit, 0.05f, 1});
+            steps.push_back({"sphere remove r12", pit, 0.05f, 1});
         }
         auto heightAt = [&](const Built& w, float x, float z) {
             return int(w.terrain->height[w.terrain->column(int(x / terra::VOXEL), int(z / terra::VOXEL))]);
@@ -548,24 +549,30 @@ namespace {
             std::printf("TERRABENCH: Raise r%.0f %.0f m/s, 20 ticks: %.2f M voxels, job %.1f ms a tick: %.2f M voxels/s\n", st.radius, rate,
                         t.sum.voxels() / 1e6, t.jobMs / t.ticks, double(t.sum.voxels()) / ((t.jobMs + t.installMs) / 1000.0) / 1e6);
         }
-        // A sphere at its largest held still: the ticks it takes to finish (D27).
+        // A sphere at its largest, stamped once: the whole ball in one tick (D27), the job and the install timed, and
+        // the bytes its cells' tables hold (what the GPU then uploads).
         for (terra::BrushKind kind : {terra::BrushKind::SphereAdd, terra::BrushKind::SphereRemove}) {
             terra::Stroke st;
             st.kind = kind;
             st.x = mid - 0.3f * reach; st.z = mid + 0.3f * reach; st.radius = terra::SPHERE_MAX;
             st.y = float(a.terrain->height[a.terrain->column(int(st.x / terra::VOXEL), int(st.z / terra::VOXEL))]) * terra::VOXEL;
-            int ticks = 0;
-            double jobs = 0.0, worst = 0.0;
-            uint64_t voxels = 0;
-            for (; ticks < 200; ticks++) {
-                terra::TickRequest r;
-                r.brush = true; r.stroke = st; r.settle = false;
-                const terra::TickStats ts = s.tick(*a.scene, r);
-                jobs += ts.jobMs; worst = std::max(worst, ts.jobMs); voxels += ts.added + ts.removed;
-                if (ts.sphereCellsLeft == 0) { ticks++; break; }
-            }
-            std::printf("TERRABENCH: %-13s r%.0f held: %d ticks to finish, %.1f M voxels; job %.1f ms a tick, worst %.1f\n", terra::brushName(kind),
-                        st.radius, ticks, voxels / 1e6, jobs / ticks, worst);
+            for (projv::GeometryBlob& blob : a.scene->geometryPool) blob.dirty = false;
+            terra::TickRequest r;
+            r.brush = true; r.stroke = st; r.settle = false;
+            const auto t0 = Clock::now();
+            const terra::TickStats ts = s.tick(*a.scene, r);
+            const double wall = msSince(t0);
+            uint64_t bytes = 0;
+            size_t blobs = 0;
+            for (const projv::GeometryBlob& blob : a.scene->geometryPool)
+                if (blob.refCount > 0 && blob.dirty) {
+                    const projv::utils::TileTable& t = projv::utils::blobTiles(blob);
+                    bytes += t.texels.size() * 4 + t.materials.size();
+                    blobs++;
+                }
+            std::printf("TERRABENCH: %-13s r%.0f once: %.1f M voxels, %zu cells; job %.1f ms (B %.1f), install %.1f ms, %.0f ms in all; "
+                        "%zu blobs dirty, %.1f MB of tables\n", terra::brushName(kind), st.radius, (ts.added + ts.removed) / 1e6, ts.cells,
+                        ts.jobMs, ts.ms[1], ts.ms[4], wall, blobs, bytes / 1048576.0);
         }
         // The T2b tools: a mountain held, and the spheres at their largest dragged half a metre a tick (D24, D25).
         for (terra::BrushKind kind : {terra::BrushKind::Mountain, terra::BrushKind::SphereAdd, terra::BrushKind::SphereRemove}) {
@@ -585,19 +592,9 @@ namespace {
                 worst = std::max(worst, t.jobMs);
                 if (terra::isSphere(kind)) st.x += 0.5f;
             }
-            int finish = 0;   // a sphere's last stamp finished after the drag (D27)
-            for (; s.spherePending() && finish < 200; finish++) {
-                terra::TickRequest r;
-                r.settle = false;
-                const terra::TickStats ts = s.tick(*a.scene, r);
-                sum.sum.added += ts.added; sum.sum.removed += ts.removed;
-                sum.jobMs += ts.jobMs; sum.installMs += ts.ms[4];
-                worst = std::max(worst, ts.jobMs);
-            }
-            if (finish) std::printf("TERRABENCH: %-13s its last ball finished %d ticks after the drag\n", terra::brushName(kind), finish);
             std::printf("TERRABENCH: %-13s r%-3.0f %d ticks: %.2f M voxels (+%.2f -%.2f, %.2f slid); job %.1f ms a tick, worst %.1f: %.2f M voxels/s\n",
-                        terra::brushName(kind), st.radius, 20 + finish, (sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / 1e6, sum.sum.added / 1e6,
-                        sum.sum.removed / 1e6, sum.sum.slid / 1e6, sum.jobMs / double(20 + finish), worst,
+                        terra::brushName(kind), st.radius, 20, (sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / 1e6, sum.sum.added / 1e6,
+                        sum.sum.removed / 1e6, sum.sum.slid / 1e6, sum.jobMs / 20.0, worst,
                         double(sum.sum.added + sum.sum.removed + 2 * sum.sum.slid) / ((sum.jobMs + sum.installMs) / 1000.0) / 1e6);
         }
         // What the settle does to a raised disc left to itself (D19's cap: columns a tick).
@@ -681,12 +678,11 @@ namespace {
     constexpr terra::Mat SPHERE_MATERIALS[] = {terra::Granite, terra::Limestone, terra::Sandstone2, terra::Soil, terra::Sand};
     constexpr const char* SPHERE_MATERIAL_NAMES[] = {"granite", "limestone", "sandstone", "soil", "sand"};
 
-    // What a flush uploads at most (D2). The frame after a big upload waits on the GPU for about 0.85 s a MB
-    // (known-latent-issues #35): 46 MB in one flush took 41 s, 16 MB 13 s. 16 MB a frame once the world is on the
-    // GPU, as the island; the first load streams at TERRA_FIRST_UPLOAD_MB (2). TERRA_UPLOAD_MB overrides.
+    // What a flush uploads at most (D2): 24 MB, the engine's ceiling (a flush past bgfx's 32 MB staging buffer
+    // allocated Vulkan memory per texture update, which was known-latent-issues #35's stall). TERRA_UPLOAD_MB overrides.
     projv::VoxelMemory voxelMemory() {
         const char* mb = std::getenv("TERRA_UPLOAD_MB");
-        const uint64_t perFrame = mb ? uint64_t(std::max(1, std::atoi(mb))) : 16ull;
+        const uint64_t perFrame = mb ? uint64_t(std::max(1, std::atoi(mb))) : 24ull;
         return projv::VoxelMemory{0, perFrame << 20};
     }
 
@@ -749,8 +745,24 @@ namespace {
         uint32_t flushBlobs = 0, flushUpdates = 0;
         uint64_t flushBytes = 0;
         bool  firstLoadDone = false, gpuProfile = false, guardTripped = false;
+        Clock::time_point readyAt;
+        // Each brush tick, from its start to its cells on the GPU (the edit's latency, logged each second).
+        struct EditTrack {
+            Clock::time_point start;
+            int startFrame = 0, installFrame = 0;
+            double jobMs = 0.0;
+            bool installed = false;
+            std::vector<projv::ChunkHandle> chunks;
+        };
+        std::list<EditTrack> edits;
+        EditTrack* collecting = nullptr;   // the brush tick whose job is running: its installs go here
+        size_t editCount = 0;
+        double editMsSum = 0.0, editWorstMs = 0.0;
+        int editWorstFrames = 0;
+        // TERRA_AUTOEDIT
+        std::string autoEdit;
+        double autoEditAt = 0.0;
         int   readyFrame = 0;
-        size_t sphereLeft = 0;            // a big sphere's cells still to do (D27)
         vec3   sphereAt{0.0f};            // where the sphere is stamped: the press, moved only by a drag
         int    slowReports = 0;   // 1: the frame after a slow one reports too
         Hud hud;
@@ -924,7 +936,7 @@ namespace {
         auto& renderInstance = app.world.ctx().emplace<projv::graphics::RenderInstance>();
         // An unattended run's window keeps its size (a tiling window manager would give it whatever shape the
         // screen has room for): 1600 x 900, a capture 2560 x 1440, or TERRA_SIZE=WxH.
-        const bool unattended = std::getenv("TERRA_CAPTURE") || std::getenv("TERRA_AUTOSTROKE");
+        const bool unattended = std::getenv("TERRA_CAPTURE") || std::getenv("TERRA_AUTOSTROKE") || std::getenv("TERRA_AUTOEDIT");
         int width = 1600, height = 900;
         if (std::getenv("TERRA_CAPTURE")) width = 2560, height = 1440;
         if (const char* v = std::getenv("TERRA_SIZE")) std::sscanf(v, "%dx%d", &width, &height);
@@ -969,6 +981,7 @@ namespace {
         d.sculptor->onInstalled = [&d](projv::Scene& s, projv::ChunkHandle h) {
             const uint32_t level = levelFor(cellDistance(d, s.chunks[h], d.camera.position()), 0);
             if (level) projv::requestChunkLOD(s, h, terra::CELL >> (2 * level));
+            if (d.collecting) d.collecting->chunks.push_back(h);
         };
         const terra::GenStats& g = d.pending.gen;
         const terra::MemoryStats m = terra::memoryStats(scene, *d.terrain, *d.world);
@@ -1047,16 +1060,15 @@ namespace {
             }
         }
         if (const char* s = std::getenv("TERRA_AUTOSTROKE")) d.autoSeconds = std::max(1.0, std::atof(s));
+        if (const char* s = std::getenv("TERRA_AUTOEDIT")) d.autoEdit = s;
 
         // The scene changed whole: the GPU's copy is made again; far cells start coarse.
         applyLevels(d, scene);
         auto& gpu = app.world.ctx().get<projv::GPUData>();
         projv::graphics::destroyGPUData(gpu);
-        projv::VoxelMemory first = voxelMemory();
-        const char* firstMb = std::getenv("TERRA_FIRST_UPLOAD_MB");
-        first.uploadBytesPerFrame = uint64_t(firstMb ? std::max(1, std::atoi(firstMb)) : 2) << 20;
-        app.world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(scene, first));
+        app.world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(scene, voxelMemory()));
         d.readyFrame = d.frame;
+        d.readyAt = Clock::now();
         projv::ui::user::hide(app, "loading");
         projv::ui::user::open(app, "hud", (projv::core::executableDirectory() / "ui/hud.rml").string());
         d.ready = true;
@@ -1174,7 +1186,22 @@ namespace {
         bool inverse = input.down(projv::MouseButton::Right) && !input.down(projv::MouseButton::Left);
         terra::BrushKind kind = d.brush;
         // TERRA_AUTOSTROKE: a raise round a circle for the first half, a lower for the second.
-        if (d.autoSeconds > 0.0) {
+        if (!d.autoEdit.empty() && d.firstLoadDone) {
+            // TERRA_AUTOEDIT: a second after everything is on the GPU, one edit at the view's target -- a 20 m ball
+            // added or carved (pressed for one tick), or a 50 m mountain held 3 s -- then a second to watch it, and out.
+            d.autoEditAt += dt;
+            const bool mountain = d.autoEdit == "mountain";
+            const double hold = mountain ? 3.0 : 0.1;
+            applying = d.autoEditAt > 1.0 && d.autoEditAt < 1.0 + hold;
+            inverse = false;
+            kind = mountain ? terra::BrushKind::Mountain : (d.autoEdit == "carve" ? terra::BrushKind::SphereRemove : terra::BrushKind::SphereAdd);
+            d.brush = kind;
+            d.radius = mountain ? 50.0f : terra::SPHERE_MAX;
+            d.cursorPoint = d.camera.target;
+            d.cursorPoint.y = groundAt(d, d.cursorPoint.x, d.cursorPoint.z);
+            d.cursorHit = true;
+            if (d.autoEditAt > 2.5 + hold && d.edits.empty() && !d.sculptor->busy()) app.closeRequested = true;
+        } else if (d.autoSeconds > 0.0) {
             d.autoAt += dt;
             const double phase = d.autoAt / d.autoSeconds;
             applying = phase > 0.1 && phase < 1.1;
@@ -1218,15 +1245,20 @@ namespace {
         // A finished tick: installed.
         terra::TickStats done;
         if (d.sculptor->poll(scene, done)) {
+            if (d.collecting) {
+                d.collecting->installed = true;
+                d.collecting->installFrame = d.frame;
+                d.collecting->jobMs = done.jobMs;
+                d.collecting = nullptr;
+            }
             d.voxelsThisSecond += done.voxels();
-            d.sphereLeft = done.sphereCellsLeft;
             if (d.autoSeconds > 0.0) d.strokeVoxels += done.voxels();
         }
 
         // The next tick, on the 20 Hz step: its amount is the time since the last one (D10), at most a quarter of a
         // second. A cell whose last edit is not on the GPU yet holds it back (back-pressure).
         d.tickClock += dt;
-        const bool settling = d.sculptor->activeColumns() > 0 || d.sphereLeft > 0;   // a sphere finishes, held or not
+        const bool settling = d.sculptor->activeColumns() > 0;
         if (!d.sculptor->busy() && d.tickClock >= 0.05 && (applying || settling)) {
             terra::TickRequest r;
             r.brush = applying;
@@ -1258,6 +1290,12 @@ namespace {
             }
             if (held) d.waitedMs += dt * 1000.0;
             else {
+                if (r.brush) {
+                    d.edits.push_back({});
+                    d.edits.back().start = Clock::now();
+                    d.edits.back().startFrame = d.frame;
+                    d.collecting = &d.edits.back();
+                }
                 d.sculptor->start(scene, r);
                 d.tickClock = 0.0;
             }
@@ -1286,8 +1324,7 @@ namespace {
         d.toolIndex = int(kind);
         std::snprintf(buf, sizeof buf, "%.2f M/s", d.ratePerSecond / 1e6);
         d.hud.rate = buf;
-        if (d.sphereLeft > 0) { d.hud.statusLabel = "sphere"; std::snprintf(buf, sizeof buf, "%zu cells to go", d.sphereLeft); }
-        else if (d.sculptor->activeColumns() > 0) { d.hud.statusLabel = "settling"; std::snprintf(buf, sizeof buf, "%zu columns", d.sculptor->activeColumns()); }
+        if (d.sculptor->activeColumns() > 0) { d.hud.statusLabel = "settling"; std::snprintf(buf, sizeof buf, "%zu columns", d.sculptor->activeColumns()); }
         else { d.hud.statusLabel = "ground"; std::snprintf(buf, sizeof buf, "at rest"); }
         d.hud.status = buf;
     }
@@ -1314,14 +1351,32 @@ namespace {
         d.dirtyBefore.clear();
         for (size_t b = 0; b < scene.geometryPool.size(); b++)
             if (scene.geometryPool[b].dirty) d.dirtyBefore.push_back(uint32_t(b));
-        // A close start fills in at TERRA_FIRST_UPLOAD_MB a frame (2) until everything is on the GPU once.
         if (d.ready && !d.firstLoadDone && gpu.pendingBlobs == 0 && d.frame > d.readyFrame + 2) {
             d.firstLoadDone = true;
-            gpu.memory.uploadBytesPerFrame = voxelMemory().uploadBytesPerFrame;
-            projv::core::info("terraformer: everything on the GPU at frame {}; uploads now {} MB a frame", d.frame,
-                              gpu.memory.uploadBytesPerFrame >> 20);
+            projv::core::info("terraformer: everything on the GPU at frame {}, {:.0f} ms after the world was taken in", d.frame,
+                              std::chrono::duration<double, std::milli>(Clock::now() - d.readyAt).count());
         }
         projv::graphics::flushSceneUpdates(scene, gpu);
+        // Each brush tick's cells: on the GPU when none of their blobs is dirty any more -- the frame the edit is seen.
+        for (auto it = d.edits.begin(); it != d.edits.end();) {
+            if (!it->installed) { ++it; continue; }
+            bool clean = true;
+            for (projv::ChunkHandle h : it->chunks) {
+                const int32_t pool = h < scene.chunks.size() ? scene.chunks[h].geometryPoolIndex : -1;
+                if (pool >= 0 && size_t(pool) < scene.geometryPool.size() && scene.geometryPool[size_t(pool)].dirty) { clean = false; break; }
+            }
+            if (!clean) { ++it; continue; }
+            const double total = std::chrono::duration<double, std::milli>(Clock::now() - it->start).count();
+            d.editCount++;
+            d.editMsSum += total;
+            d.editWorstMs = std::max(d.editWorstMs, total);
+            d.editWorstFrames = std::max(d.editWorstFrames, d.frame - it->startFrame);
+            if (d.autoEdit.size())
+                projv::core::info("terraformer: autoedit: tick {} ({}) on the GPU {:.0f} ms after it started ({} frames): job {:.1f} ms, "
+                                  "installed after {} frames, {} chunks", d.editCount, d.autoEdit, total, d.frame - it->startFrame, it->jobMs,
+                                  it->installFrame - it->startFrame, it->chunks.size());
+            it = d.edits.erase(it);
+        }
         {
             auto spanUpdates = [](uint32_t index, uint32_t count) {
                 if (count == 0) return 0u;
@@ -1396,6 +1451,12 @@ namespace {
                               "held back; pool {:.0f} MB in use, {} blobs, {} waiting", 1000.0 * d.logAge / std::max(d.logFrames, 1), d.worstMs,
                               d.flushMs / std::max(d.logFrames, 1), d.flushWorst, d.ratePerSecond / 1e6, d.waitedMs,
                               double(p.allocatedBytes[0] + p.allocatedBytes[1]) / 1048576.0, p.blobs, p.pendingBlobs);
+            if (d.editCount)
+                projv::core::info("terraformer: edits: {} ticks on the GPU {:.0f} ms after they started on average, {:.0f} ms ({} frames) at "
+                                  "worst", d.editCount, d.editMsSum / double(d.editCount), d.editWorstMs, d.editWorstFrames);
+            d.editCount = 0;
+            d.editMsSum = d.editWorstMs = 0.0;
+            d.editWorstFrames = 0;
             d.logAge = 0.0;
             d.logFrames = 0;
             d.worstMs = d.flushMs = d.flushWorst = d.waitedMs = 0.0;

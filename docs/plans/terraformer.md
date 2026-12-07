@@ -387,6 +387,13 @@ thread: Raise r75 at 5 or 20 m/s 90-104 ms a tick (~10 M voxels, 95-109 M voxels
 ticks to finish (66-67 ms a tick, worst 96), dragged 77-85 ms (worst 132); autostroke at the old 1 m/s ran
 7 ms frames with nothing held back, so the main thread has the room and the GPU's uploads are the open cost
 ([known-latent-issues](known-latent-issues.md) #35).
+*Revised again after 30ff1f3* (the user: big balls "appear as cubes first, then slowly turn into spheres";
+the demo is meant to impress at editing, so no slow paths and no placeholders): **a sphere is one tick's job,
+whole.** No per-tick voxel budget, no pending stamp, no cells left over: `sphere()` lists the 16³ blocks the
+ball meets in every cell it reaches and edits them as dense grids (`utils::editTileBlocks`), a cell per worker,
+the heights and water after. A 20 m ball (138 M voxels in its cells' bounds, 552 cells) is 20-30 ms of job in
+`--bench`; on the GPU it is drawn at its final shape ~90 ms after its tick started (D30). The 2.5D brushes keep
+their 16 M-voxel step: that bounds a tick's job, it never shows a part-done shape.
 
 ### After the session on 363b576
 
@@ -414,7 +421,6 @@ terrain's energy as easily as it lowers it. The rule now:
 - **A loose lip sliding off whole opens its column** (D26, revised): the column's top is read down through
   the hollow under it. Otherwise a one-voxel sheet of soil was left hanging over a cave, a top over its angle
   the settle could never move.
-- **Not while a sphere is part done** (D27): the settle waits a tick or two.
 
 *Why:* the user's request (move only past the threshold, re-queue only changed columns' neighbours, dedupe, an
 order that cannot ping-pong, the brush first); parity plus the receiver rule is the smallest change to D19 with
@@ -440,6 +446,28 @@ wake neighbours -- but the energy is, and the headless check asserts it tick by 
 *Why:* zero slope at the summit is what reads as a massif rather than a needle, and a peak that cannot grow
 past its flanks' angle cannot become a spike. Checked headless: the summit's drop within 0.1r is 5% at most.
 
+### After the session on 30ff1f3
+
+**D30. An edit is on the GPU in its final shape a few frames after its tick: uploads stage at most 24 MB a
+flush, headers in runs.** The user saw uploads trickle in (a flush every ~17 frames, 2-4.5 MB each, held back
+by the demo's caps) and a ball refine over seconds. The caps hid an engine cost: past bgfx's 32 MB per-frame
+staging buffer every texture update allocates a Vulkan buffer of its own, and the engine sent one update per
+chunk header ([known-latent-issues](known-latent-issues.md) #35, root cause there). Now:
+
+- The engine coalesces a row's consecutive header slots into one update and stages at most 24 MB of blobs a
+  flush, so a flush never leaves the scratch buffer.
+- The demo's caps that only hid the cost are gone: no 2 MB-a-frame first load (`TERRA_FIRST_UPLOAD_MB`), and
+  `TERRA_UPLOAD_MB` defaults to 24 (was 16). Back-pressure stays: the sculptor does not run ahead of the GPU by
+  more than its queue (it is what keeps a held brush from piling up work, not a throttle on what is shown).
+- A sphere is whole in one tick (D27, revised again); its cells install together, so the frame that shows any of
+  it shows all of it.
+- The demo measures it: each brush tick is timed from its start to the frame after the flush that leaves none of
+  its chunks' blobs dirty ("edits: ... on the GPU X ms after they started" in the per-second line);
+  `TERRA_AUTOEDIT=sphere|carve|mountain` applies the largest of each at the view's centre and logs every tick.
+
+*Why:* the user asked for the root cause, then no slow paths and no placeholders; 24 MB leaves the frame's other
+updates (headers, the cell map, small tables) room under bgfx's 32 MB.
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its
@@ -462,6 +490,7 @@ No new dependency. `ffmpeg` is the user's, named in the README, never linked.
 | **T2** | Raise and Lower through D10's pipeline, with back-pressure, the brush ring and HUD; `editVoxels` as the baseline, then the worker install; the settle pass (D19) | a headless stroke's hash; a settle case (a vertical soil cut comes to rest, the same hash twice); `--bench` voxels a second and frame time while stroking; the user's feel of a stroke |
 | **T2b** | The tool bar (D22); Flatten (D23), Mountain (D24), Sphere add and remove (D25); overhangs left to T3 (D26) | the headless check per tool: the same hash on two copies, tile tables well formed, the heightmap still matches; a buried carve leaves its roof; a mountain grows its peak and the same one twice; the user's feel |
 | **T2c** | The settle ends (D28); spheres finished whole and stamped at the press (D27, revised); a round mountain (D29); a controls panel; a readout that does not reflow | headless: after a deep cut the sum of squared heights falls every tick that slides, the settle reaches rest, 20 idle ticks change nothing; a ball inside at 0.9r on a diagonal and empty in a cube's corners, a carve released after one tick finishing as a bowl; a mountain's crown within 5% |
+| **T2d** | Uploads never stall (D30, #35); a sphere whole in one tick (D27, revised again); edit latency measured | GPU: the first load with no slow frame; `TERRA_AUTOEDIT` sphere, carve and mountain on the GPU within ~150 ms of their tick; headless and unit tests (a ball filled and carved a block at a time equals a voxel grid) |
 | **T3** | Physics: the collider, Excavate, collapse, shatter, debris, baking back; E1 (and E2, E3 if measured) | the self-check's excavate breaks a cap; support and compound costs by stage; `ctest --preset dev`, and `soak` and `DEMOS_SELFTEST=1 ./physics` for any engine change |
 | **T4** | Smooth, Flatten/Plateau, Mountain, Canyon, River; the uplift map; undo and redo | a headless case per brush; undo's exact hash; captures of strata arched in a cut |
 | **T5** | Scripts, `TERRA_RECORD`, `TERRA_SCRIPT_OUT`, the three scripts, the README's video line | a script played twice gives the same hashes; a recorded GIF |
@@ -645,4 +674,23 @@ whole ball every ~18 ticks (the centre waits for it) instead of a slice a tick.
   skin flow in until it rests, 39 s at 20 Hz. It ends (D28); it is not fast. The skin over a round crown is all
   soil (2 m), where the old cusp showed rock.
 - **Not yet seen**: the panel, the readout and the feel of all of it wait for a GPU run.
+
+### T2d: uploads without stalls, a sphere in one tick (2026-12-06)
+
+As D30 and D27's second revision. Engine: `HeaderRun` and `FLUSH_STAGING_BYTES` in `gpu_interface.cpp`;
+`utils::editTileBlocks(table, blocks, edit)` in `tile_table.h` (each listed block expanded to a dense 16³ grid,
+edited, re-encoded, the table rebuilt once). Measured at 1600 x 900, `TERRA_VIEW=working`, seed 7:
+
+| | Before (30ff1f3) | Now |
+|---|---|---|
+| First load, starting close (46-74 MB) | frames of 2.8, 16.4, 59.5, 5.8 s (58 k staging allocations) | 4 flushes of up to 24 MB, 50-100 ms CPU each; on the GPU ~0.4 s after take-in; no slow frame |
+| Upload rate | ~1.2 MB/s (0.85 s per MB) | ~240 MB/s (24 MB in ~100 ms of flush) |
+| Flush while sculpting | 2-4.5 MB every ~17 frames | every frame, mean 4.4-6.0 ms, worst 29-46 ms |
+| Sphere add r20, click to final shape | a cube, then refining over 18 ticks (seconds) | 91 ms (7 frames): job 68.8 ms with the settle, 372 chunks |
+| Sphere carve r20 | as above | 81 ms (7 frames): job 60.2 ms, 278 chunks |
+| Mountain r50 held 3 s, each tick to the GPU | throttled | 101-125 ms mean, 154 ms (13 frames) worst; job 56-102 ms, ~270-300 chunks |
+
+`--bench` (512 m, CPU): sphere r20 add 29.5 ms of job (305 dirty blobs, 24.7 MB of tables), remove 20 ms
+(4.6 MB). The rest of a tick's time to the GPU is the job's settle, the install and one flush; a frame stays
+~11 ms mean while it happens. The headless check is unchanged (r3 hashes equal; r12 add 13 ms of job).
 

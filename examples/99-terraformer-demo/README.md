@@ -38,8 +38,9 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 plays a stroke by itself (a raise round a circle, then a lower) and logs the frame time while it lasts.
 `TERRA_SIZE=WxH` holds the window at a size (a capture is 2560x1440); `TERRA_FOG=metres` sets the air's length
 (6x the world's size by default); `TERRA_RING_GLOW=n` the ring's emission (1.5; 0 a plain ring);
-`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` the voxel bytes a frame uploads (16),
-`TERRA_FIRST_UPLOAD_MB=n` until everything is on the GPU once (2). `TERRA_GPU_PROFILE=1` names the GPU passes in a
+`TERRA_EMITTERS=0` turns film's emissive-voxel lights off; `TERRA_UPLOAD_MB=n` the voxel bytes a frame uploads (24,
+the most the engine stages in a flush). `TERRA_AUTOEDIT=sphere|carve|mountain` applies the largest ball, hollow or
+mountain at the view's centre and logs how long each tick takes to reach the GPU, then exits. `TERRA_GPU_PROFILE=1` names the GPU passes in a
 slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (3000; exit 3). A frame over 500 ms logs where its time went.
 
 ## Tools
@@ -49,7 +50,7 @@ slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (300
 | **Raise**, **Lower** | lift or wear away the ground under the disc, most at its middle (the right button: the other one) |
 | **Flatten** | pulls the ground under the disc toward the height where the press began: pads, terraces, roads |
 | **Mountain** | hold to grow a peak (a round crown, ridged flanks; rock shows on its steep faces; it slows and stops as its flanks reach about 50 deg, near 0.9 of the radius high: a wider brush makes a taller mountain); drag to pull a ridge |
-| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the button went down (a radius up to 20 m; a big one fills in over a second or so, nearest its middle first, and finishes even if the button comes up). A drag lays another whole ball each time the cursor has moved half the radius. On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
+| **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the button went down (a radius up to 20 m; the whole ball at once, drawn a few frames after the click). A drag lays another whole ball each time the cursor has moved half the radius. On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
 
 Overhangs and floating pieces stay as they are carved: the slump only moves loose tops that rest on
 something, except a soil lip sliding off whole, which opens into the hollow under it. Physics drops what is
@@ -67,7 +68,7 @@ energy), and a held brush goes before it in each tick.
 
 The headless check generates the 64 m world twice (all threads, one thread) and checks the hashes match; plays a
 raise, a lower, a hard-edged pit, a flatten, a mountain, a carve under it and a lower through its roof, a granite
-ball and a carved bowl, a 12 m ball held and a 12 m carve let go after one tick, on two copies, and checks they
+ball and a carved bowl, a 12 m ball and a 12 m carve (each whole in one tick), on two copies, and checks they
 stay alike, that the settle leaves no loose top over its angle, that the heightmap agrees with the voxels, that
 the carve's roof still stands, that the balls are balls (inside at 0.9r on a diagonal, nothing in a cube's
 corners) and the mountain's crown round (5% at most within 0.1r of the summit); then a deep cut left to the
