@@ -309,6 +309,10 @@ namespace {
               std::to_string(n.dustVoxels) + " voxels of dust from breaks where they landed)");
         check(n.bakedVoxels == n.fallenVoxels, "physics: every voxel that fell is back in the ground");
         check(heightMismatches(*w.terrain, scene, *w.world, 2) == 0, "physics: the heightmap matches the voxels after the fall and the bake");
+        gp.setEnabled(false);
+        for (int i = 0; i < 3; i++) frame();
+        check(gp.state() == terra::GroundPhysics::State::Off && !projv::runtime::hasBody(app.world, gp.ground()),
+              "physics: off again, the ground has no body");
         std::printf("TERRATEST: physics: warm %.0f ms (bounds) + %.0f ms (shapes, %d frames), the body's step %.1f ms; steps after a change "
                     "%.1f ms mean, %.1f worst (%d); bake %.1f ms, cuts %.1f ms\n", n.warmMs, n.shapesMs, n.shapeFrames, n.bodyMs,
                     n.changedSteps ? n.changedStepMs / n.changedSteps : 0.0, n.changedStepWorst, n.changedSteps, n.bakeMs, n.cutMs);
