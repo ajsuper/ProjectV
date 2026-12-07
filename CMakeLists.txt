@@ -22,6 +22,20 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # Configure runs between builds, so it clears them here (cmake/scrub_truncated_build.cmake).
 include(scrub_truncated_build)
 projv_scrub_truncated_build("${PROJECT_BINARY_DIR}")
+# The submodule patches (cmake/patches/) are applied with `git apply`, which takes a patch's line endings
+# literally. .gitattributes keeps them LF in a checkout, but a clone made before it, or a patch copied through
+# an editor, can carry CRLF, and then every hunk fails to match. So configure applies an LF copy written to the
+# build folder, whatever the checkout holds. (`--ignore-whitespace` would match the context but write the CRs into
+# the patched sources.)
+function(projv_lf_patch patch outVar)
+    file(READ "${patch}" text)
+    string(REPLACE "\r\n" "\n" text "${text}")
+    get_filename_component(leaf "${patch}" NAME)
+    set(lf "${PROJECT_BINARY_DIR}/patches/${leaf}")
+    file(WRITE "${lf}" "${text}")
+    set(${outVar} "${lf}" PARENT_SCOPE)
+endfunction()
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -141,7 +155,7 @@ else()
     # that timer now and then (docs/plans/known-latent-issues.md #25), and nothing reads GPU times
     # without turning the profiler on. Applied here when it is not already, as Jolt's patch is; a
     # bgfx found elsewhere lacks it and times every frame.
-    set(PROJV_BGFX_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch")
+    projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch" PROJV_BGFX_PATCH)
     find_package(Git QUIET)
     if(GIT_FOUND)
         execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_BGFX_PATCH}"
@@ -269,7 +283,7 @@ if(NOT TARGET Jolt::Jolt)
     # contact, which breaking under load needs (runtime/physics/physics_world.h: contactLoads). Applied
     # here when it is not already; a Jolt found elsewhere lacks it, and the engine then breaks on
     # impact energy alone (PROJV_JOLT_APPLIED_IMPULSES undefined).
-    set(PROJV_JOLT_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/jolt-applied-impulses.patch")
+    projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/jolt-applied-impulses.patch" PROJV_JOLT_PATCH)
     find_package(Git QUIET)
     if(GIT_FOUND)
         execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_JOLT_PATCH}"

@@ -144,6 +144,10 @@ the `*_GPU` switches, `SANTA_FE_BENCH`, `ISLAND_BENCH`, `SANTA_FE_FRAMES`, the g
 happen while one of them runs. A program of your own: `bgfx::setDebug(BGFX_DEBUG_PROFILER)`, then read
 `bgfx::getStats()` a few frames later.
 
+Configure applies an LF copy of each patch (written to `<build>/patches/`), so a patch checked out with CRLF line
+endings -- Git for Windows' default, `core.autocrlf=true` -- still applies. `.gitattributes` keeps `*.patch`
+byte for byte in new checkouts.
+
 Both patches show as changes in their submodule (`git status`); that is expected. To take one off,
 `git checkout .` in the submodule and delete the patch from `CMakeLists.txt`.
 
@@ -155,6 +159,7 @@ Both patches show as changes in their submodule (`git status`); that is expected
 | Configure skips `20-mesh-voxelizer` or `60-scene-editor` | They need their own submodules (Assimp; ImGui and Lua). Same command. |
 | CMake error naming `external/bimg/3rdparty` or `l-smash` | `bgfx.cmake` has drifted from the `bgfx`/`bx`/`bimg` pins. The four move together: `git submodule update --init --recursive`. |
 | `Could not apply cmake/patches/...patch` | The submodule is not at its pinned commit: `git submodule update --init --recursive`. |
+| Windows: `patch failed: src/renderer_vk.cpp:8624` and configure stops at `CMakeLists.txt`, on a commit before 2026-12-07 | The patches were checked out with CRLF line endings (`core.autocrlf=true`). Update: configure now applies an LF copy. Or, in an old checkout, `git config core.autocrlf false` and check `cmake/patches/` out again. |
 | An example renders nothing | Check the `Loaded N chunk(s)` line. Some bundled scenes are `.data` version 1, which the loader rejects. See [known latent issues](../plans/known-latent-issues.md). |
 | MSVC: `'auto': no variable declared before '='`, `no members defined using this type`, `syntax error: '.'` | A variable or member named `near` or `far`: `<windows.h>` (pulled in through the dependencies) defines both as empty macros, so `auto far = ...` compiles as `auto = ...`. Rename it (`farField`, `nearRing`). Likewise `small`, `interface`, `ERROR`, `OPAQUE`, `TRANSPARENT`, `ABSOLUTE`, `RELATIVE`, `IN`, `OUT`. GCC and Clang on Linux accept the code, so only the Windows CI catches it. |
 | After a killed build (Ctrl-C, OOM, a crash): `undefined reference` to a function plainly defined, or `cmGccStyleDependency ... Assertion '!this->empty()' failed` | The kill left zero-byte objects or dependency files, which make trusts. Configure deletes them (`cmake --preset dev`, then build), or without configuring: `cmake -DBUILD_DIR=build -P cmake/scrub_truncated_build.cmake`. Run either between builds, not during one. |

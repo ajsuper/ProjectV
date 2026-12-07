@@ -97,8 +97,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
-      - name: No line-ending conversion
-        run: git config --global core.autocrlf false
+      # A checkout as a fresh Git for Windows install makes it: text as CRLF. The examples do not read the binary
+      # test data the unit-test job protects, and this is the job that would catch configure's patches, the
+      # shaders or the selftest scripts breaking on CRLF (.gitattributes pins the files that must not convert).
+      - name: Line endings as Git for Windows' default
+        run: git config --global core.autocrlf true
 
       - uses: actions/checkout@v4
 
