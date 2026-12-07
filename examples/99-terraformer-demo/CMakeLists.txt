@@ -3,6 +3,7 @@
 projv_add_example(terraformer_demo
     SOURCES      main.cpp
     INCLUDE_DIRS ../shared   # film.h
+    ASSET_FILES  physics_materials.json
     ASSET_DIRS   ui          # the HUD and the loading line
     SHARED_UI                # their style and font
 )

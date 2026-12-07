@@ -540,6 +540,56 @@ Measured on the GPU (`TERRA_VIEW=working`, seed 7, 1600 x 900), a tick from want
 | Sphere remove r20, dragged 4 m/s for 3 s | 119 ms mean, 547 worst | 58-64 ms mean, 73 worst; the settle after it: 7 ticks, then at rest 1.5 s after the release |
 | Mountain r50, dragged 4 m/s for 3 s | 141 ms mean (heights 40-49) | 103-127 ms mean, 157 worst (heights 7-8; the rest the flush of ~260 blobs, 15-37 ms, and the job's voxels) |
 
+### T3: physics
+
+**D34. Physics is a key (P), off by default; off costs nothing.** The physics world and its systems are installed
+at startup, empty: no collider, no body, so a step is nothing and a change of the ground looks at no body. P (or
+`TERRA_PHYSICS=1`) turns it on without a freeze: the ground blobs' content bounds are worked out on the workers
+(6 ms at 512 m), then every blob's tile shape is made through `PhysicsWorld::voxelShape` with the key the body's
+build will ask for, 4 ms a frame (65 ms over 17 frames), the readout counting ("building the collider n%"); then
+the collider is added and the next step makes the body (41 ms, one frame) -- against 210 ms in one frame cold.
+Off again: every piece is baked where it lies, then the collider goes.
+
+**D35. Where support is looked at again: the ceiling of a carve.** The sculptor installs whole cells
+(`replaceChunkTiles`), so the island pass hears of nothing removed (E1). Seeding it with what went is out of the
+question (a 20 m carve is 130 M voxels; each seed's flood dives to the anchor). A carving ball (Sphere remove,
+Excavate, Sphere add's right button) names, every other column, the voxel just over the ball where the ground stood
+higher before the carve -- the underside of whatever was over the hole -- to `runtime::recheckSupport` after its
+install. A bowl from the open surface names none; a carve into a slope names its uphill lip, which it did undercut.
+*Limit:* something held only at its side, with none of it over the cut, is not asked about and stays.
+
+**D36. Excavate is Sphere remove where the cursor meets a voxel face.** A ray marched through the voxels (half-voxel
+steps under the heightmap, longer over it) rather than the heightmap, so it reaches a cliff's face under its cap.
+Tool 7.
+
+**D13, as built.** Changed from the decision above, each for a measured reason:
+
+- **The lowest row of cells holds it up (`anchorBase`), not bedrock.** The bottom metre's bedrock is in the Deep
+  placeholder cells, which are granite: no anchor voxel exists, and every flood spread along the bottom to its 2 M
+  budget (600 ms a step).
+- **The ground does not break where things land on it; what falls does.** With `breaksOnImpact` on the ground, a
+  cap's landing struck the ground into 200k-voxel support passes (400 ms steps). The ground's pieces get
+  `breaksOnImpact` in the `BodyBroken` handler.
+- **Debris up to 32^3 voxels (1.6 m), not 512.** The island's 512 are 8 m^3 at 25 cm, a fist at 5 cm: a cap's
+  landing made 228 bodies whose solver steps took 60 ms each, for seconds. Now 1 body and ~180 debris; debris lives
+  600 s (it is baked long before).
+- **Baked when still, not asleep.** A pile's pieces keep each other awake at a few cm/s, and every bake changes the
+  ground under them, which wakes what it touches: asleep alone, a pile never baked. A body under 5 cm/s and
+  0.2 rad/s for 3 s is baked; debris when it rests, or 10 s after it was made (still rolling down a long slope).
+- **What physics cut from a cell a tick then installs is cut again.** A tick's job reads the cells as they were
+  when it started and installs them whole; a piece cut while it ran would come back. The cut voxels are kept and
+  removed again after each install, and the heightmap's tops lowered to the voxels (D9); the settle looks at the
+  columns round them.
+
+Measured (`--bench-case physics`, 512 m, seed 7, 32 threads):
+
+| | |
+|---|---|
+| Turning on | bounds 6 ms (workers), shapes 65 ms over 17 frames, the body's step 41 ms; 56,166 parts |
+| An idle step | 0.0 ms |
+| The step after a 20 m carve (596 cells, 138 M voxels) | 86 ms: the rebuild ~24 (E3) and the support floods from its uphill lip |
+| A 3 m sandstone cap excavated under | the step that cut it loose 313 ms (605k voxels: the cut, the piece's body); 10.8 s to rest and baked, 6.3 ms a frame; ~200 pieces and debris at most; every voxel back (the headless check: exact) |
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its

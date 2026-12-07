@@ -66,6 +66,7 @@
 #include "utils/editing.h"
 
 #include "film.h"
+#include "ground_physics.h"
 #include "sculpt.h"
 
 using projv::core::vec2;
@@ -231,6 +232,84 @@ namespace {
                 if (!solid(h - 1) || solid(h)) bad++;
             }
         return bad;
+    }
+
+    vec2 meadow(const Built& w, float x, float z);
+
+    // Physics (D34-D36): a sandstone cap standing on the ground by a neck, excavated under; it falls, and once at
+    // rest it is baked back into the ground, the heightmap matching the voxels.
+    void physicsCheck(const Options& o, terra::Workers& workers) {
+        Built w = build(o.seed, 10, workers, true);
+        const float size = 10.0f * terra::CELL * terra::VOXEL;
+        const vec2 at = meadow(w, 0.5f * size, 0.5f * size);
+        projv::Application app;
+        double now = 0.0;
+        app.clock = [&now] { return now; };
+        projv::Scene& scene = app.world.ctx().emplace<projv::Scene>(std::move(*w.scene));
+        terra::GroundPhysics::install(app, size, (projv::core::executableDirectory() / "physics_materials.json").string());
+        app.runStartup();
+        terra::Sculptor s(*w.terrain, *w.world, workers);
+        terra::GroundPhysics gp(app, *w.terrain, *w.world, s, workers);
+        auto frame = [&] {
+            now += 1.0 / 60.0;
+            const auto t0 = Clock::now();
+            app.runFrame();
+            gp.stepped(msSince(t0));
+            gp.update(1.0 / 60.0, false);
+        };
+        auto tickOf = [&](terra::Stroke st) {
+            terra::TickRequest r;
+            r.brush = true; r.stroke = st; r.settle = false;
+            const bool carving = st.kind != terra::BrushKind::SphereAdd;
+            if (carving) gp.carving(st.x, st.y, st.z, st.radius);
+            s.tick(scene, r);
+            gp.installed();
+        };
+        const float ground = float(w.terrain->height[w.terrain->column(int(at.x / terra::VOXEL), int(at.y / terra::VOXEL))]) * terra::VOXEL;
+        std::printf("TERRATEST: physics: the cap's meadow at %.1f, %.1f, %.1f m\n", at.x, ground, at.y);
+        // The cap: a sandstone ball whose foot sinks 0.1 m into the meadow.
+        terra::Stroke cap;
+        cap.kind = terra::BrushKind::SphereAdd;
+        cap.x = at.x; cap.z = at.y; cap.y = ground + 2.9f; cap.radius = 3.0f; cap.material = terra::Sandstone2;
+        tickOf(cap);
+        gp.setEnabled(true);
+        int frames = 0;
+        while (!projv::runtime::hasBody(app.world, gp.ground()) && frames < 600) { frame(); frames++; }
+        check(projv::runtime::hasBody(app.world, gp.ground()), "physics: the ground's collider is made, warmed over " +
+              std::to_string(gp.numbers().shapeFrames) + " frames");
+        for (int i = 0; i < 10; i++) frame();
+        check(gp.numbers().falls == 0, "physics: a cap on its neck stands");
+        // A bowl carved from the open meadow, away from the cap: nothing over it, nothing asked about, nothing falls.
+        terra::Stroke bowl;
+        bowl.kind = terra::BrushKind::SphereRemove;
+        bowl.x = at.x + 10.0f; bowl.z = at.y; bowl.radius = 2.0f;
+        bowl.y = float(w.terrain->height[w.terrain->column(int(bowl.x / terra::VOXEL), int(bowl.z / terra::VOXEL))]) * terra::VOXEL;
+        if (bowl.x < size - 3.0f) {
+            tickOf(bowl);
+            for (int i = 0; i < 10; i++) frame();
+            check(gp.numbers().falls == 0, "physics: a bowl carved in the open cuts nothing loose");
+        }
+        // Excavated under: the neck goes, and the cap with it.
+        terra::Stroke dig;
+        dig.kind = terra::BrushKind::Excavate;
+        dig.x = at.x; dig.z = at.y; dig.y = ground; dig.radius = 3.0f;
+        tickOf(dig);
+        for (int i = 0; i < 5; i++) frame();
+        const terra::PhysicsNumbers& n = gp.numbers();
+        check(n.falls >= 1 && n.fallenVoxels > 500000, "physics: the excavate cut the cap loose (" + std::to_string(n.falls) + " falls, " +
+              std::to_string(n.fallenVoxels) + " voxels)");
+        check(gp.livePieces() + gp.liveDebris() > 0, "physics: the cap is a body");
+        // It falls, lands, sleeps 3 s, and is baked back.
+        int waited = 0;
+        while ((gp.livePieces() + gp.liveDebris()) > 0 && waited < 60 * 60) { frame(); waited++; }
+        check(gp.livePieces() + gp.liveDebris() == 0, "physics: the cap is baked back once at rest (" + std::to_string(waited / 60) + " s, " +
+              std::to_string(n.baked) + " pieces, " + std::to_string(n.bakedVoxels) + " voxels; " +
+              std::to_string(n.dustVoxels) + " voxels of dust from breaks where they landed)");
+        check(n.bakedVoxels == n.fallenVoxels, "physics: every voxel that fell is back in the ground");
+        check(heightMismatches(*w.terrain, scene, *w.world, 2) == 0, "physics: the heightmap matches the voxels after the fall and the bake");
+        std::printf("TERRATEST: physics: warm %.0f ms (bounds) + %.0f ms (shapes, %d frames), the body's step %.1f ms; steps after a change "
+                    "%.1f ms mean, %.1f worst (%d); bake %.1f ms, cuts %.1f ms\n", n.warmMs, n.shapesMs, n.shapeFrames, n.bodyMs,
+                    n.changedSteps ? n.changedStepMs / n.changedSteps : 0.0, n.changedStepWorst, n.changedSteps, n.bakeMs, n.cutMs);
     }
 
     int headlessCheck(Options o) {
@@ -526,6 +605,7 @@ namespace {
             if (ch.alive && ch.geometryPoolIndex >= 0 && !projv::utils::tileTableWellFormed(projv::utils::blobTiles(a.scene->geometryPool[size_t(ch.geometryPoolIndex)])))
                 formed = false;
         check(formed, "every tile table is well formed after the strokes");
+        physicsCheck(o, workers);
         std::printf("TERRATEST: %s\n", fails ? "FAIL" : "PASS");
         return fails ? 1 : 0;
     }
@@ -622,6 +702,81 @@ namespace {
         }
         // A 20 m carve on a meadow, then the settle alone to rest, tick by tick: what the soil sliding into the hole
         // costs (the user's hand session: settle-only ticks of 55-60 ms after a carve).
+        // Physics on the ground (D14, D34): turning it on (bounds, shapes, the body's step), a 20 m carve's step, and a
+        // sandstone cap excavated under -- its fall, its pieces, the bake -- each timed, at 512 m.
+        if (o.benchCase == "physics") {
+            const vec2 at = meadow(a, mid, mid);
+            projv::Application app;
+            double now = 0.0;
+            app.clock = [&now] { return now; };
+            projv::Scene& scene = app.world.ctx().emplace<projv::Scene>(std::move(*a.scene));
+            terra::GroundPhysics::install(app, 2.0f * mid, (projv::core::executableDirectory() / "physics_materials.json").string());
+            app.runStartup();
+            terra::GroundPhysics gp(app, *a.terrain, *a.world, s, workers);
+            double worst = 0.0;
+            auto frame = [&] {
+                now += 1.0 / 60.0;
+                const auto t0 = Clock::now();
+                app.runFrame();
+                const double ms = msSince(t0);
+                worst = std::max(worst, ms);
+                gp.stepped(ms);
+                gp.update(1.0 / 60.0, false);
+                return ms;
+            };
+            auto tickOf = [&](terra::Stroke st) {
+                terra::TickRequest r;
+                r.brush = true; r.stroke = st; r.settle = false;
+                if (st.kind != terra::BrushKind::SphereAdd) gp.carving(st.x, st.y, st.z, st.radius);
+                const terra::TickStats ts = s.tick(scene, r);
+                gp.installed();
+                return ts;
+            };
+            gp.setEnabled(true);
+            int frames = 0;
+            while (!projv::runtime::hasBody(app.world, gp.ground()) && frames < 2000) { frame(); frames++; }
+            frame();
+            const terra::PhysicsNumbers& n = gp.numbers();
+            std::printf("TERRABENCH: physics on: bounds %.0f ms on the workers, shapes %.0f ms over %d frames (worst frame %.1f ms), the "
+                        "body's step %.0f ms; %zu parts\n", n.warmMs, n.shapesMs, n.shapeFrames, worst, n.bodyMs,
+                        app.world.get<projv::PhysicsBody>(gp.ground()).voxelParts.size());
+            double idle = 0.0;
+            for (int i = 0; i < 20; i++) idle += frame();
+            std::printf("TERRABENCH: physics: an idle step %.2f ms\n", idle / 20.0);
+            const float ground = float(a.terrain->height[a.terrain->column(int(at.x / terra::VOXEL), int(at.y / terra::VOXEL))]) * terra::VOXEL;
+            terra::Stroke carve;
+            carve.kind = terra::BrushKind::SphereRemove;
+            carve.x = at.x + 40.0f; carve.z = at.y; carve.radius = terra::SPHERE_MAX;
+            carve.y = float(a.terrain->height[a.terrain->column(int(carve.x / terra::VOXEL), int(carve.z / terra::VOXEL))]) * terra::VOXEL;
+            const terra::TickStats ts = tickOf(carve);
+            const double carveMs = frame();
+            std::printf("TERRABENCH: physics: a 20 m carve (%zu cells, %.1f M voxels): the step after it %.0f ms, %zu falls\n", ts.cells,
+                        (ts.added + ts.removed) / 1e6, carveMs, n.falls);
+            terra::Stroke cap;
+            cap.kind = terra::BrushKind::SphereAdd;
+            cap.x = at.x; cap.z = at.y; cap.y = ground + 2.9f; cap.radius = 3.0f; cap.material = terra::Sandstone2;
+            tickOf(cap);
+            const double capMs = frame();
+            terra::Stroke dig;
+            dig.kind = terra::BrushKind::Excavate;
+            dig.x = at.x; dig.z = at.y; dig.y = ground; dig.radius = 3.0f;
+            tickOf(dig);
+            worst = 0.0;
+            const double fallMs = frame();
+            double sum = 0.0;
+            int count = 0;
+            size_t most = 0;
+            while (gp.livePieces() + gp.liveDebris() > 0 && count < 60 * 60) {
+                sum += frame();
+                count++;
+                most = std::max(most, gp.livePieces() + gp.liveDebris());
+            }
+            std::printf("TERRABENCH: physics: a 3 m sandstone cap added (step %.0f ms) and excavated under: the step that cut it loose %.0f ms "
+                        "(%zu voxels); then %d frames (%.1f s) to rest and baked, %.1f ms a frame, worst %.0f; %zu pieces and debris at most, "
+                        "%zu baked; bakes %.0f ms, cuts %.0f ms in all\n", capMs, fallMs, n.fallenVoxels, count, count / 60.0,
+                        count ? sum / count : 0.0, worst, most, n.baked, n.bakeMs, n.cutMs);
+            return 0;
+        }
         if (o.benchCase.empty() || o.benchCase == "carve") {
             vec2 at = meadow(a, mid, mid);
             terra::Stroke st;
@@ -841,13 +996,14 @@ namespace {
     }
 
     struct Hud {
-        std::string brush = "Raise", radius, strength, detailLabel, detail, rate, statusLabel, status, seed, tick;
+        std::string brush = "Raise", radius, strength, detailLabel, detail, rate, statusLabel, status, seed, tick, physics = "off";
         bool controls = true;   // the controls panel, unfolded (K)
         std::string loadingTitle = "Making the land", loadingDetail;
     };
 
     struct Demo {
         Options options;
+        projv::Application* app = nullptr;
         // The world: made on a thread at startup, taken in when done.
         std::thread loader;
         std::atomic<bool> loaded{false};
@@ -856,6 +1012,10 @@ namespace {
         std::unique_ptr<terra::WorldScene> world;
         std::unique_ptr<terra::Workers> workers;
         std::unique_ptr<terra::Sculptor> sculptor;
+        std::unique_ptr<terra::GroundPhysics> physics;   // P (D34); off by default
+        bool physicsAtStart = false;                      // TERRA_PHYSICS=1
+        Clock::time_point stepsFrom;                      // the fixed steps' clock (beforeSteps)
+        uint64_t stepsBefore = 0;
         bool ready = false;
         Clock::time_point began = Clock::now();
         // The brush.
@@ -990,6 +1150,34 @@ namespace {
         return false;
     }
 
+    // Where a ray first meets a solid voxel (Excavate, D36: a cliff's face under its overhang, which the heightmap
+    // cannot see): marched in half-voxel steps where it is under the heightmap, in longer ones over it.
+    bool pickVoxel(Demo& d, vec3 origin, vec3 dir, vec3& hit) {
+        if (!d.terrain) return false;
+        const auto& scene = d.app->world.ctx().get<projv::Scene>();
+        const float size = worldSize(d);
+        std::shared_lock lock(d.sculptor->heightLock());
+        float t = 0.0f;
+        for (int i = 0; i < 400000 && t < 3000.0f; i++) {
+            const vec3 p = origin + dir * t;
+            if (p.y < -1.0f) return false;
+            const int vx = int(std::floor(p.x / terra::VOXEL)), vy = int(std::floor(p.y / terra::VOXEL)), vz = int(std::floor(p.z / terra::VOXEL));
+            if (p.x < 0.0f || p.z < 0.0f || p.x >= size || p.z >= size) { t += 0.5f; continue; }
+            const float over = p.y - float(d.terrain->height[d.terrain->column(vx, vz)]) * terra::VOXEL;
+            if (over > 0.0f) { t += std::clamp(over * 0.5f, 0.5f * terra::VOXEL, 1.0f); continue; }
+            if (vy >= 0 && vy < terra::HEIGHT) {
+                const auto tiles = terra::cellTiles(scene, d.world->groundGrid,
+                                                    d.world->cellIndex(vx / terra::CELL, vy / terra::CELL, vz / terra::CELL));
+                if (tiles && projv::utils::tileTableVoxel(*tiles, ivec3(vx % terra::CELL, vy % terra::CELL, vz % terra::CELL))) {
+                    hit = p;
+                    return true;
+                }
+            }
+            t += 0.5f * terra::VOXEL;
+        }
+        return false;
+    }
+
     // The ring's voxels where the brush meets the ground: a circle of `radius` round `at`, its line `thick` metres
     // wide, gold or red (the inverse).
     void updateRing(Demo& d, projv::Scene& scene, bool show, bool inverse, float radius) {
@@ -1073,6 +1261,7 @@ namespace {
     void takeTick(Demo& d, projv::Scene& scene) {
         terra::TickStats done;
         if (!d.sculptor || !d.sculptor->poll(scene, done)) return;
+        if (d.physics) d.physics->installed();
         d.installedFrame = d.frame;
         if (d.collecting) {
             Demo::EditTrack& e = *d.collecting;
@@ -1120,7 +1309,7 @@ namespace {
         projv::ui::user::model(app, "hud")
             .bind("brush", &d.hud.brush).bind("radius", &d.hud.radius).bind("strength", &d.hud.strength)
             .bind("detailLabel", &d.hud.detailLabel).bind("detail", &d.hud.detail).bind("rate", &d.hud.rate)
-            .bind("statusLabel", &d.hud.statusLabel).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tick", &d.hud.tick).bind("tool", &d.toolIndex)
+            .bind("statusLabel", &d.hud.statusLabel).bind("status", &d.hud.status).bind("seed", &d.hud.seed).bind("tick", &d.hud.tick).bind("physics", &d.hud.physics).bind("tool", &d.toolIndex)
             .bind("controls", &d.hud.controls);
         projv::ui::user::model(app, "loading").bind("title", &d.hud.loadingTitle).bind("detail", &d.hud.loadingDetail);
         // The tool bar's slots send "tool n" when clicked (D22).
@@ -1165,6 +1354,7 @@ namespace {
         projv::core::info("terraformer: seed {} (--seed {} repeats it), {} x {} cells, {} threads", d.options.seed, d.options.seed,
                           d.options.cells, d.options.cells, d.options.threads);
         d.workers = std::make_unique<terra::Workers>(d.options.threads);
+        if (const char* p = std::getenv("TERRA_PHYSICS")) d.physicsAtStart = std::atoi(p) != 0;
         d.began = Clock::now();
         d.loader = std::thread([&d] {
             d.pending = build(d.options.seed, d.options.cells, *d.workers);
@@ -1180,6 +1370,8 @@ namespace {
         d.terrain = std::move(d.pending.terrain);
         d.world = std::move(d.pending.world);
         d.sculptor = std::make_unique<terra::Sculptor>(*d.terrain, *d.world, *d.workers);
+        d.physics = std::make_unique<terra::GroundPhysics>(app, *d.terrain, *d.world, *d.sculptor, *d.workers);
+        if (d.physicsAtStart) d.physics->setEnabled(true);
         d.sculptor->onInstalled = [&d](projv::Scene& s, projv::ChunkHandle h) {
             const uint32_t level = levelFor(cellDistance(d, s.chunks[h], d.camera.position()), 0);
             if (level) projv::requestChunkLOD(s, h, terra::CELL >> (2 * level));
@@ -1285,11 +1477,19 @@ namespace {
         if (d.loaded) takeWorld(app, d);
     }
 
+    // The last PreUpdate system: the fixed steps (physics) run between it and the controls, which time them.
+    void beforeSteps(projv::Application& app) {
+        Demo& d = app.world.ctx().get<Demo>();
+        d.stepsFrom = Clock::now();
+        d.stepsBefore = app.time().fixedStep;
+    }
+
     // ---- Controls ----
 
     void controls(projv::Application& app) {
         Demo& d = app.world.ctx().get<Demo>();
         if (!d.ready) return;
+        if (d.physics && app.time().fixedStep != d.stepsBefore) d.physics->stepped(msSince(d.stepsFrom));
         const auto& input = app.world.ctx().get<projv::Input>();
         const float dt = app.time().unscaledDelta;
         Camera& cam = d.camera;
@@ -1315,12 +1515,13 @@ namespace {
         const bool shift = input.down(projv::Key::LeftShift) || input.down(projv::Key::RightShift);
         // The brush.
         static const projv::Key toolKeys[terra::BRUSH_COUNT] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3,
-                                                               projv::Key::Num4, projv::Key::Num5, projv::Key::Num6};
+                                                               projv::Key::Num4, projv::Key::Num5, projv::Key::Num6, projv::Key::Num7};
         for (int i = 0; i < terra::BRUSH_COUNT; i++)
             if (input.pressed(toolKeys[i])) d.brush = terra::BrushKind(i);
         if (input.pressed(projv::Key::M)) d.materialIndex = (d.materialIndex + 1) % int(std::size(SPHERE_MATERIALS));
         if (input.pressed(projv::Key::K)) d.hud.controls = !d.hud.controls;
         if (input.pressed(projv::Key::T)) d.tickClockOn = !d.tickClockOn;
+        if (input.pressed(projv::Key::P) && d.physics) d.physics->setEnabled(d.physics->state() == terra::GroundPhysics::State::Off);
         if (input.pressed(projv::Key::H)) d.hardness = d.hardness > 0.5f ? 0.0f : (d.hardness > 0.0f ? 0.9f : 0.5f);
         if (input.scroll.y != 0.0f) {
             const float k = std::pow(1.15f, input.scroll.y);
@@ -1440,7 +1641,8 @@ namespace {
             const float tanHalf = std::tan(glm::radians(30.0f));
             const float nx = 2.0f * cursor.x / std::max(window.x, 1.0f) - 1.0f, ny = 1.0f - 2.0f * cursor.y / std::max(window.y, 1.0f);
             const vec3 ray = glm::normalize(fwd + right * (nx * tanHalf * window.x / std::max(window.y, 1.0f)) + up * (ny * tanHalf));
-            d.cursorHit = pickGround(d, cam.position(), ray, d.cursorPoint);
+            d.cursorHit = kind == terra::BrushKind::Excavate ? pickVoxel(d, cam.position(), ray, d.cursorPoint)
+                                                             : pickGround(d, cam.position(), ray, d.cursorPoint);
         }
         if (!d.cursorHit) applying = false;
         // A press: Flatten takes the height under it, Mountain a fresh seed for its ridges.
@@ -1455,8 +1657,9 @@ namespace {
         if (applying && glm::length(vec2(d.cursorPoint.x - d.sphereAt.x, d.cursorPoint.z - d.sphereAt.z)) > 0.5f * reach) d.sphereAt = d.cursorPoint;
         d.wasApplying = applying;
 
-        // A finished tick: installed.
+        // A finished tick: installed; then physics' part (D34): the collider warming, cuts settled, pieces baked.
         takeTick(d, scene);
+        if (d.physics) d.physics->update(dt, d.sculptor->busy());
 
         // The next tick, on the 20 Hz step (T turns it off: the next starts once the last is installed): its amount
         // is the time since the last one (D10), at most a quarter of a second. A cell whose last edit is not on the
@@ -1518,6 +1721,8 @@ namespace {
                 d.waitReason = 2;
             } else {
                 const auto p0 = Clock::now();
+                const bool carving = r.brush && terra::isSphere(kind) && ((kind != terra::BrushKind::SphereAdd) != inverse);
+                if (carving && d.physics) d.physics->carving(r.stroke.x, r.stroke.y, r.stroke.z, reach);
                 d.sculptor->start(scene, r, !r.brush);
                 if (r.brush) {
                     d.edits.push_back({});
@@ -1536,7 +1741,7 @@ namespace {
         }
         if (!applying && !settling && !d.sculptor->busy()) d.tickClock = std::min(d.tickClock, 0.05);
 
-        const bool removing = kind == terra::BrushKind::Lower || kind == terra::BrushKind::SphereRemove;
+        const bool removing = kind == terra::BrushKind::Lower || kind == terra::BrushKind::SphereRemove || kind == terra::BrushKind::Excavate;
         const bool twoWay = kind == terra::BrushKind::Raise || kind == terra::BrushKind::Lower || terra::isSphere(kind);
         updateRing(d, scene, d.cursorHit, twoWay && inverse != removing, reach);
 
@@ -1551,6 +1756,7 @@ namespace {
         d.hud.strength = buf;
         if (kind == terra::BrushKind::SphereAdd) { d.hud.detailLabel = "material"; std::snprintf(buf, sizeof buf, "%s", SPHERE_MATERIAL_NAMES[d.materialIndex]); }
         else if (kind == terra::BrushKind::SphereRemove) { d.hud.detailLabel = "right button"; std::snprintf(buf, sizeof buf, "adds"); }
+        else if (kind == terra::BrushKind::Excavate) { d.hud.detailLabel = "where"; std::snprintf(buf, sizeof buf, d.cursorHit ? "the face under the cursor" : "no face"); }
         else if (kind == terra::BrushKind::Mountain) { d.hud.detailLabel = "drag"; std::snprintf(buf, sizeof buf, "a ridge"); }
         else if (kind == terra::BrushKind::Flatten) { d.hud.detailLabel = "to"; std::snprintf(buf, sizeof buf, "%.1f m, hardness %.1f", d.flattenTarget, d.hardness); }
         else { d.hud.detailLabel = "hardness"; std::snprintf(buf, sizeof buf, "%.1f", d.hardness); }
@@ -1559,6 +1765,14 @@ namespace {
         std::snprintf(buf, sizeof buf, "%.2f M/s", d.ratePerSecond / 1e6);
         d.hud.rate = buf;
         d.hud.tick = d.tickClockOn ? "20 a second" : "free running";
+        if (!d.physics || d.physics->state() == terra::GroundPhysics::State::Off) d.hud.physics = "off";
+        else if (d.physics->state() == terra::GroundPhysics::State::Warming) {
+            std::snprintf(buf, sizeof buf, "building the collider %d%%", int(100.0f * d.physics->progress()));
+            d.hud.physics = buf;
+        } else {
+            std::snprintf(buf, sizeof buf, "on, %zu pieces, %zu debris", d.physics->livePieces(), d.physics->liveDebris());
+            d.hud.physics = buf;
+        }
         if (d.sculptor->activeColumns() > 0) { d.hud.statusLabel = "settling"; std::snprintf(buf, sizeof buf, "%zu columns", d.sculptor->activeColumns()); }
         else { d.hud.statusLabel = "ground"; std::snprintf(buf, sizeof buf, "at rest"); }
         d.hud.status = buf;
@@ -1791,6 +2005,7 @@ namespace {
         if (d.sculptor) d.sculptor->wait(app.world.ctx().get<projv::Scene>());
         // In a known order, while the scene and the threads' owners are all still here: the sculptor (its job
         // done), then the pool's threads, then what they read.
+        d.physics.reset();
         d.sculptor.reset();
         d.workers.reset();
         d.world.reset();
@@ -1809,8 +2024,13 @@ int main(int argc, char** argv) {
     projv::Application app;
     Demo& demo = app.world.ctx().emplace<Demo>();
     demo.options = options;
+    demo.app = &app;
+    // The physics world (D34), its systems added before the first frame; nothing in it until P.
+    terra::GroundPhysics::install(app, float(options.cells) * terra::CELL * terra::VOXEL,
+                                  (projv::core::executableDirectory() / "physics_materials.json").string());
     app.addSystem(projv::Stage::Startup,   "startup",  startup);
     app.addSystem(projv::Stage::PreUpdate, "loading",  loading);
+    app.addSystem(projv::Stage::PreUpdate, "before steps", beforeSteps);
     app.addSystem(projv::Stage::Update,    "controls", controls);
     app.addSystem(projv::Stage::Update,    "sculpt",   sculpting);
     app.addSystem(projv::Stage::Render,    "render",   render);

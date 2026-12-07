@@ -33,13 +33,14 @@
 
 namespace terra {
     // The tools (D6, D22-D25): 2.5D ones change each column's height; the spheres are 3D.
-    enum class BrushKind : uint8_t { Raise, Lower, Flatten, Mountain, SphereAdd, SphereRemove };
-    constexpr int BRUSH_COUNT = 6;
+    enum class BrushKind : uint8_t { Raise, Lower, Flatten, Mountain, SphereAdd, SphereRemove, Excavate };
+    constexpr int BRUSH_COUNT = 7;
     inline const char* brushName(BrushKind k) {
-        static const char* names[BRUSH_COUNT] = {"Raise", "Lower", "Flatten", "Mountain", "Sphere add", "Sphere remove"};
+        static const char* names[BRUSH_COUNT] = {"Raise", "Lower", "Flatten", "Mountain", "Sphere add", "Sphere remove", "Excavate"};
         return names[int(k)];
     }
-    inline bool isSphere(BrushKind k) { return k == BrushKind::SphereAdd || k == BrushKind::SphereRemove; }
+    // Excavate is Sphere remove stamped where the cursor meets a voxel face, not the heightmap (D36).
+    inline bool isSphere(BrushKind k) { return k == BrushKind::SphereAdd || k == BrushKind::SphereRemove || k == BrushKind::Excavate; }
     constexpr float SPHERE_MAX = 20.0f;  // the spheres' largest radius, metres (D27: a big one spreads over ticks)
     constexpr float MOUNTAIN_RATE = 2.0f;  // Mountain grows at this times the brush's rate at its peak (D27)
     // The most a tick does (D27), so a big brush spreads its work over ticks rather than stalling one: voxels a
@@ -224,6 +225,9 @@ namespace terra {
         }
 
         size_t activeColumns() const { return activeCount_.load(std::memory_order_relaxed); }
+        // Main thread, no job running: column `c` and its neighbours are looked at by the settle (something else
+        // changed the ground there -- a piece fell away, or one was baked back).
+        void activate(uint32_t c) { addActive(c); }
         // The heightmap's lock: the job holds it exclusively while it commits heights; readers on other threads
         // (the camera, the brush ring) take it shared.
         std::shared_mutex& heightLock() { return heightLock_; }

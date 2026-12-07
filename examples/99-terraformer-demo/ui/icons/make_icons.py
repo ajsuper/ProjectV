@@ -39,6 +39,9 @@ shapes = {
                              or tri(x, y, (16, 30), (24, 14), (31, 30)),
     'sphere-add': lambda x, y: abs(math.hypot(x - 16, y - 16) - 12) <= 1.8 or line(1.6)([(16, 10, 16, 22), (10, 16, 22, 16)])(x, y),
     'sphere-remove': lambda x, y: abs(math.hypot(x - 16, y - 16) - 12) <= 1.8 or line(1.6)([(10, 16, 22, 16)])(x, y),
+    # Excavate: a cliff with a ball bitten from its foot, its cap overhanging the hole.
+    'excavate': lambda x, y: (2 <= x <= 30 and 6 <= y <= 30 and math.hypot(x - 24, y - 24) > 8.5 and not (x > 24 and y > 24))
+                             or (abs(math.hypot(x - 24, y - 24) - 8.5) <= 0.9 and x <= 24 and y >= 15 and x >= 15),
 }
 
 for name, f in shapes.items():

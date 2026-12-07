@@ -23,12 +23,13 @@ cd build/examples/terraformer_demo && ./terraformer_demo
 | **wheel** | zoom (15-750 m) |
 | **W/A/S/D**, **Q/E** | pan the target over the ground, turn |
 | **F** | fly (W/A/S/D, R/E up and down, Shift fast, Ctrl slow); F again: back to the orbit round what the flight looks at |
-| **1**-**6**, or a click on the tool bar | Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove (below) |
+| **1**-**7**, or a click on the tool bar | Raise, Lower, Flatten, Mountain, Sphere add, Sphere remove, Excavate (below) |
 | **left button**, **right button** | apply the tool, its inverse (a gold ring where it meets the ground; red for a removing one) |
 | **M** | Sphere add's material: granite, limestone, sandstone, soil, sand |
 | **Ctrl+wheel**, **Shift+wheel**, **H** | the brush's radius (2.5-75 m; a sphere's up to 20 m), its strength (metres a second at its middle: 5 by default, 0.25-20; Mountain grows twice as fast), its falloff's hardness |
 | **arrows** | the sun round the sky, up and down (Shift: faster) |
 | **K**, or a click on its title | fold or open the controls panel (top left, open at the start: the current tool's buttons, then the keys) |
+| **P** | physics on or off (off by default; `TERRA_PHYSICS=1` starts with it on): on, what an edit undercuts falls, breaks where it lands, and is baked back into the ground once it has lain still 3 s. Turning it on builds the ground's collider over a fraction of a second, the readout counting |
 | **T** | the brush's ticks: free running (the default: the next starts as soon as the last is installed) or at most 20 a second; the readout says which |
 | **G** | film's frame generation |
 | **C** | print the camera as `TERRA_LOOK`, with the sun and the seed |
@@ -52,11 +53,14 @@ slow frame's report; `TERRA_GUARD_MS=n` ends a run whose frame takes longer (300
 | **Raise**, **Lower** | lift or wear away the ground under the disc, most at its middle (the right button: the other one) |
 | **Flatten** | pulls the ground under the disc toward the height where the press began: pads, terraces, roads |
 | **Mountain** | hold to grow a peak (a round crown, ridged flanks; rock shows on its steep faces; it slows and stops as its flanks reach about 50 deg, near 0.9 of the radius high: a wider brush makes a taller mountain); drag to pull a ridge |
+| **Excavate** | Sphere remove stamped where the cursor meets a voxel face -- under an overhang, in a cliff -- rather than the heightmap's top: the undercutting tool. With physics on, what it leaves standing on nothing falls |
 | **Sphere add**, **Sphere remove** | a solid ball of the chosen material, or a hollow, where the button went down (a radius up to 20 m; the whole ball at once, drawn a few frames after the click). A drag lays another whole ball each time the cursor has moved half the radius. On a cliff the cursor meets the face partway up, so a carve leaves the rock over it hanging: real voxels, not a heightmap. The right button: the other one |
 
-Overhangs and floating pieces stay as they are carved: the slump only moves loose tops that rest on
-something, except a soil lip sliding off whole, which opens into the hollow under it. Physics drops what is
-unsupported in a later milestone. The slump always comes to rest (each voxel it moves lowers the ground's
+With physics off, overhangs and floating pieces stay as they are carved: the slump only moves loose tops that
+rest on something, except a soil lip sliding off whole, which opens into the hollow under it. With physics on
+(**P**), a carve that goes under something (a ball's or an excavate's top, below ground that stood higher) asks
+physics whether what is over it still stands; what does not falls as bodies and debris (up to 6.4 m across: a
+bigger block counts as held). The slump always comes to rest (each voxel it moves lowers the ground's
 energy), and a held brush goes before it in each tick.
 
 ## How it is made
