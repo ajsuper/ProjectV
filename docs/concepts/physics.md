@@ -237,7 +237,9 @@ bodies exist, so a handler can shape them in the step that made them.
 - **A struck collider, and one too big to look over whole** (a level's world), are searched from the
   change outward: a flood from beside what went, which stops at an anchor. A struck one is searched
   with no limit, and finds what a pass over the whole body would; a level's search stops at
-  `FractureLimits::localSupportVoxels` and counts as held. A boulder's hit is dozens of strikes on
+  `FractureLimits::localSupportNodes` and counts as held. The search walks the tile table's levels
+  (`supportByLevels`): a 64^3 region of solid blocks, a solid block or a solid brick is one step, and
+  only partly filled bricks go voxel by voxel; off, it goes voxel by voxel to `localSupportVoxels`. A boulder's hit is dozens of strikes on
   one wall in a step, and a whole pass for each was a stall of most of a second.
   The flood starts beside what `editVoxels` removed; voxels a program changed directly (a whole chunk
   installed with `replaceChunkTiles`) start one only where it names them, with `recheckSupport`.

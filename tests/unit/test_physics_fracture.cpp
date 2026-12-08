@@ -6,6 +6,7 @@
 
 #include "doctest/doctest.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -1612,4 +1613,93 @@ TEST_CASE("support: changes to a held collider wait for its release (holdVoxelCh
     CHECK(countOf(f.scene, f.app.world.get<projv::VoxelComponent>(f.splits[0].pieces[0]).handle).voxels == uint64_t(4 * 15 * 4));
     f.frames(60);
     CHECK(runtime::bodyPose(f.app.world, ball).position.y < rested - 1.0f);   // into the hole
+}
+
+TEST_CASE("support by levels finds what the voxel flood does: the same pieces, of the same voxels, in the same order") {
+    // A level too big to look over whole (one voxel far off), with whole solid 64^3 regions (a pillar
+    // and the cube it carries), solid 16^3 blocks and bricks and voxels of random boxes, two materials
+    // (one an anchor), cut at random. Searched by levels and voxel by voxel, every split must match.
+    struct Piece {
+        uint64_t voxels;
+        vec3 centre;
+    };
+    for (int resolution : {16, 64}) {
+    CAPTURE(resolution);
+    auto run = [&](bool byLevels) {
+        runtime::PhysicsConfig::FractureLimits limits;
+        limits.supportByLevels = byLevels;
+        limits.localSupportVoxels = 1u << 24;
+        limits.localSupportNodes = 1u << 26;
+        Fixture f(-1, 3000, std::nullopt, limits);
+        runtime::PhysicsMaterial bedrock{2700.0f, 0.8f, 0.0f};
+        bedrock.anchor = true;
+        runtime::definePhysicsMaterial(f.app.world, "bedrock", bedrock);
+        ComponentHandle level =
+            utils::addComponent(f.scene, projv::ComponentKind::Chunk, "level", INVALID_COMPONENT_HANDLE, uint32_t(resolution), 0.25f);
+        uint32_t seed = 12345;
+        auto next = [&](int n) {
+            seed = seed * 1664525u + 1013904223u;
+            return int((seed >> 8) % uint32_t(n));
+        };
+        // The ground over the base (anchorBase: the lowest row of chunks), a pillar on it carrying whole regions.
+        utils::queueVoxelAdd(f.scene, level, fill({0, 0, 0}, {127, 65, 63}, GREY));
+        utils::queueVoxelAdd(f.scene, level, fill({0, 66, 0}, {63, 191, 63}, GREY));
+        utils::queueVoxelAdd(f.scene, level, fill({70, 66, 20}, {70, 66, 20}, RED));
+        for (int i = 0; i < 60; i++) {
+            const ivec3 low(64 + next(56), 66 + next(60), next(56));
+            const ivec3 size(1 + next(10), 1 + next(10), 1 + next(10));
+            utils::queueVoxelAdd(f.scene, level, fill(low, low + size - ivec3(1), next(8) == 0 ? RED : GREY));
+        }
+        utils::queueVoxelAdd(f.scene, level, fill({5000, 0, 5000}, {5000, 0, 5000}, GREY));
+        utils::updateScene(f.scene);
+        REQUIRE(utils::setMaterialPhysics(f.scene, level, slotOf(f.scene, level, GREY), "stone"));
+        REQUIRE(utils::setMaterialPhysics(f.scene, level, slotOf(f.scene, level, RED), "bedrock"));
+        Entity e = runtime::spawnComponent(f.app.world, level);
+        projv::StaticCollider collider;
+        collider.splits = true;
+        collider.anchorBase = true;
+        f.app.world.emplace<projv::StaticCollider>(e, collider);
+        runtime::assignNetId(f.app.world, e);
+        f.frames(2);
+        std::vector<std::vector<Piece>> out;
+        auto cut = [&](std::vector<projv::PendingVoxelOp> ops) {
+            runtime::editVoxels(f.app.world, e, std::move(ops));
+            f.frames(1);
+            for (const projv::BodyBroken& b : f.splits) {
+                std::vector<Piece> pieces;
+                for (Entity p : b.pieces)
+                    pieces.push_back({countOf(f.scene, f.app.world.get<projv::VoxelComponent>(p).handle).voxels,
+                                      runtime::bodyPose(f.app.world, p).centerOfMass});
+                out.push_back(std::move(pieces));
+            }
+            f.splits.clear();
+        };
+        // The pillar cut through but for one column, then that column: the regions above come away whole.
+        std::vector<projv::PendingVoxelOp> slab = slot({0, 100, 0}, {63, 101, 63});
+        slab.erase(std::remove_if(slab.begin(), slab.end(), [](const projv::PendingVoxelOp& o) { return o.position.x == 30 && o.position.z == 30; }),
+                   slab.end());
+        cut(slab);
+        cut(slot({30, 100, 30}, {30, 101, 30}));
+        for (int i = 0; i < 40; i++) {
+            const ivec3 low(64 + next(60), 66 + next(64), next(60));
+            const ivec3 size = i % 3 == 0 ? ivec3(1 + next(3), 1, 1 + next(3)) : ivec3(1 + next(6), 1 + next(6), 1 + next(6));
+            cut(slot(low, low + size - ivec3(1)));
+        }
+        out.push_back({{countOf(f.scene, level).voxels, vec3(0)}});
+        return out;
+    };
+    const auto voxels = run(false), levels = run(true);
+    REQUIRE(voxels.size() == levels.size());
+    size_t pieces = 0;
+    for (size_t i = 0; i < voxels.size(); i++) {
+        REQUIRE(voxels[i].size() == levels[i].size());
+        for (size_t j = 0; j < voxels[i].size(); j++) {
+            CHECK(voxels[i][j].voxels == levels[i][j].voxels);
+            CHECK(voxels[i][j].centre == levels[i][j].centre);
+        }
+        pieces += voxels[i].size();
+    }
+    MESSAGE((voxels.size() - 1) << " splits, " << (pieces - 1) << " pieces");
+    CHECK(voxels.size() > 5);
+    }
 }

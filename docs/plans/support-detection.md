@@ -1,6 +1,6 @@
 # Fast collapse: support, collider and cut at the tile table's levels
 
-Status: **approved** (2026-12-07). **M0 and S0 built** (below); S1 next. Asked for after a session on the Terraformer
+Status: **approved** (2026-12-07). **M0, S0 and S1 built** (below); S1b next. Asked for after a session on the Terraformer
 ([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
 the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
 the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
@@ -225,6 +225,54 @@ Left open: a cell that had no voxels getting some (a mountain raised into air) s
 follow-up when sculpting upward needs it. Clang's golden check was not run (no Clang on this machine); Windows
 CI replays them on MSVC.
 
+## S1, as built
+
+`LevelFlood` (`src/runtime/physics.cpp`), used by `localSupport` when `FractureLimits::supportByLevels` (on;
+`PROJV_SUPPORT_LEVELS=0` turns it off). A body's solid voxels are taken as **atoms**: a 64^3 region all of whose
+64 blocks are full tiles, a full 16^3 block, a 4^3 brick all solid, or a voxel. Two atoms join when any of
+their voxels do (26 neighbours, D8): an atom's neighbours are the atoms touching its one-voxel shell, found
+coarsest first (region, block, brick, voxel). Seeds, marks (reached, held, island), `maxIslands` and the order
+of the islands are the voxel flood's; an island is laid out voxel by voxel and sorted, so `cutIslands` gets
+the same list. Used when every part is on the 16^3 grid; regions only when every part is on the 64^3 grid.
+
+Against the plan:
+- **D9's per-blob anchor bits were not needed.** A full region or block's anchor is its slot(s); a partial
+  block is read voxel by voxel when the flood first reaches it, and its bricks' anchor bits are worked out
+  then. Nothing is cached across steps.
+- **D10's "local first" is plain lowest-first** over atoms, by (y, z, x, level) of the low corner. It reaches
+  the base as fast here, and is the voxel flood's order at voxel level.
+- A voxel that went (an edit's removals, a strike's shards) makes its block and region partial for that pass.
+- **D11:** the budget is `localSupportNodes` (atoms, default 2^20, 1024 .. 64M), **and** `localSupportVoxels`
+  still (the voxels the atoms hold); a struck collider's search is still unbounded. With the atom limit alone,
+  the first run on the GPU let an 11.3M-voxel island fall (871k atoms): a 1.7 s flood, a 4 s cut, a 9 s frame,
+  and hand edits of ~900 ms (a flood a tick to the 1M-atom limit). The voxel limit stays until the cut is by
+  nodes (S3) and S4 raises it.
+- An island's voxels are sorted as packed 64-bit keys, by radix (18 bits an axis; a tuple sort past that):
+  97 -> 54 ms for the cap's 605k voxels, for either flood.
+
+Checked: `support by levels finds what the voxel flood does` (chunks of 16 and 64: ground, a pillar carrying
+whole regions, random boxes of two materials, one an anchor; 40 random cuts) gives the same pieces, voxel
+counts and centres both ways; breaking the shell (no -y side) fails it. `ctest --preset dev` by levels, with
+`PROJV_SUPPORT_LEVELS=0`, and with `PROJV_COLLISION=tiles`; `soak`; `DEMOS_SELFTEST=1 ./physics`. The golden
+recordings are unchanged.
+
+Measured, `--bench-case physics` (voxels | levels):
+
+| | Voxel flood | Level flood |
+|---|---|---|
+| 20 m carve: the floods (798, all held) | 133 ms, 1.15M voxels | 45 ms, 44k atoms (26 ms of it reading 1,336 partial blocks) |
+| 3 m cap: the floods (44, one island of 605k voxels) | 564 ms, 752k voxels | ~120 ms: ~70 the search over 104k atoms, 54 laying out the island |
+| 3 m cap: the step | 795 ms | ~380 ms (the cut: 207 ms, S3) |
+
+Both cut the same 605,008 voxels. The surface is what is left: the cap is mostly partial bricks and voxels
+(open question 2), and reading a partial block (~20 us) is the carve's largest part. The cut is now the
+largest stage (S3).
+
+Left open, from a session by hand on the GPU (both limits): a big brush tick's island pass was 0.3-2.9 s, its
+floods only 0.1-0.9 s of it (up to 357k floods, all held). The rest is the seeds: 26 a removed voxel, put in a
+hash set and sorted -- tens of millions on a tick that removes a million voxels. Seeding by block (one seed a
+solid atom beside a carved block, D12's sculptor-named seeds) is S2's first job.
+
 ## Out of scope
 
 - **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
@@ -239,7 +287,7 @@ CI replays them on MSVC.
 |---|---|---|
 | **M0** (built) | Timers by stage on a ground change's step (D1), logged through `core::perf` | the two bench cases and the two GPU cases, by stage, recorded here; the order of S0-S3 confirmed |
 | **S0** (built) | `VoxelGridShape` for a grid's static body (D2-D5); the compound kept for non-grid bodies | unit: contacts, casts, rays and points against a grid equal the compound's on the same cells; a cell swapped mid-session; save, restore and replay; the golden recordings (regenerated only if the contact order is meant to change, with why). `ctest --preset dev`, `soak`, `DEMOS_SELFTEST=1 ./physics`. Bench: the rebuild's ms |
-| **S1** | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
+| **S1** (built) | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
 | **S1b** | A moving body's whole island pass (`splitIslands`, Rest::Largest) over the same levels | unit: the `islands:` and `support:` tests; the randomised comparison on a moving body; bench: the cap's landing breaks against 237 / 205 ms |
 | **S2** | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
 | **S3** | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |

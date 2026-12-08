@@ -575,3 +575,13 @@ flush stages at most three quarters of it, 96 MB. Three are allocated, in VRAM w
 terraformer's own VRAM was 1,328 MiB at 32, 1,616 at 128, 2,000 at 256; bgfx's init took 226-256 ms at each. The
 ultra-res demo, which asks for 128 MB a frame, loads in the same 17.1-17.4 s at every size (18.0 s under the 24 MB
 cap): its loading is bound by generation. An installed bgfx keeps its 32 MB, and the cap follows it (24 MB).
+
+---
+
+## 36. The physics demo's composite-wall check sits at the edge of what a windowed run gives
+
+`examples/17-physics` demo 11 asks F's blow to break more than 2,000 voxels out of the composite wall. Headless,
+or with only that demo (`DEMOS_ONLY=11`), it breaks 2,353 every time. A full windowed `DEMOS_SELFTEST=1` steps
+physics by the wall clock after ten other demos, and has given 1,957, 2,143 and 2,166 (2026-12-08, both support
+floods): one run in three fails. Not caused by a change in what breaks. Fix when it next bites: a lower bound with
+room (1,500), or the check run on a step count rather than the clock.

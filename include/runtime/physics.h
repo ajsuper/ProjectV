@@ -450,6 +450,14 @@ namespace projv::runtime {
             // The most a falling piece of it can be. (A struck collider of any size is searched from
             // the strike outward too, with no limit.)
             uint32_t localSupportVoxels = 1u << 21;
+            // How that search walks the voxels (support-detection.md S1). On: over the tile table's
+            // levels -- a 64^3 region all of solid blocks, a solid 16^3 block or a solid 4^3 brick is
+            // one step, and only partly filled bricks are walked voxel by voxel -- and the limit is
+            // localSupportNodes such steps, and localSupportVoxels voxels still (the most a piece
+            // may be). Off (or PROJV_SUPPORT_LEVELS=0): voxel by voxel, to localSupportVoxels. Either
+            // finds the same pieces within its limits.
+            bool     supportByLevels = true;
+            uint32_t localSupportNodes = 1u << 20;   // 1024 .. 64M
         } fracture;
     };
 
