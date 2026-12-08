@@ -46,6 +46,14 @@ its own sun and sky (`SANTA_FE_SKY`).
 | [![Snowfields in afternoon light](images/showcase/09-santa-fe-snowfields.jpg)](images/showcase/09-santa-fe-snowfields.jpg) | |
 | Snowfields and the far ranges in late light | |
 
+## The logo
+
+[![The ProjectV logo, lit by its own letters](images/logo/projectv-logo-loop.gif)](images/logo/projectv-logo-loop.mp4)
+
+**The logo, rendered by the engine.** Each voxel letter is a glowing back layer that pools its colour on
+a plaster wall and a face in front that reads; film's emitters light the wall. `logo_demo`.
+[MP4](images/logo/projectv-logo-loop.mp4) · [still, 3840x1600](images/logo/projectv-logo.png)
+
 ## The ultra-res diorama
 
 A 1 mm voxel diorama, all of it at full detail (`ultra_res_demo --renderer film`): photogrammetry

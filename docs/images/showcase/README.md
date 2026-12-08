@@ -39,6 +39,12 @@ The island's C key prints the current pose as an `ISLAND_LOOK`.
 | `08-santa-fe-overlook` | `11414.4,5202.5,0.7,4.0375,-0.0825` | `240.6,77.9` | `-0.12,4300,9800,0.06,0.5,0,1,2.5e-05,450,0,2300,800,0.2,1,1,1,2.044` |
 | `09-santa-fe-snowfields` | `11411.3,5204.3,1.0,4.3392,-0.1191` | `300.3,13.1` | `-0.143,4350.69,12000,0.06,1,0,1,2.5e-05,450,0,2300,800,0.2,1,1,1,2.044` |
 
+## The logo
+
+In `docs/images/logo/`, from `logo_demo` ([its README](../../../examples/96-logo-demo/README.md) has the commands):
+`projectv-logo.png` is `LOGO_CAPTURE=out LOGO_SIZE=3840x1600 LOGO_SETTLE=600`; the loop is `LOGO_CAPTURE=loop LOGO_LOOP=8`
+at 2560x1080, as an MP4 (H.264, CRF 20) and a GIF (640 px, 10 fps).
+
 ## The ultra-res diorama
 
 `ULTRA_RECORD=30 ULTRA_GLIDE=0.04 ULTRA_RECORD_SECONDS=3.5 ULTRA_LOOK=<look> ULTRA_CAPTURE=out/f ./ultra_res_demo --renderer film --sun <sun>`:

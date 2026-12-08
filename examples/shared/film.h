@@ -203,6 +203,7 @@ namespace film {
         int   count = 0;
         vec2  window{1.0f};
         float seconds = 0.0f;
+        float fovDegrees = 60.0f; // vertical
     };
 
     // Loads it as renderer `slot` and makes it the active one; false (logged) when it is not staged beside
@@ -370,6 +371,7 @@ namespace film {
         projv::CameraView camera;
         camera.position = frame.position;
         camera.forward = frame.direction;
+        camera.verticalFovDegrees = frame.fovDegrees;
         projv::graphics::setCamera(*renderer, camera);
         vec4 sunDir{frame.sunDirection, overcast};
         static vec3 lastSun = frame.sunDirection;

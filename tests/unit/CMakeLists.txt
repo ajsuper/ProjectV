@@ -117,6 +117,13 @@ if(NOT WIN32 AND TARGET playground_demo_server AND TARGET playground_demo)
     set_tests_properties(playground_selftest PROPERTIES LABELS net TIMEOUT 180)
 endif()
 
+# The logo demo's scene, built without a window and checked (examples/96-logo-demo: --headless-check). CPU only.
+if(TARGET logo_demo)
+    add_test(NAME logo_demo_check COMMAND logo_demo --headless-check
+             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/examples/logo_demo)
+    set_tests_properties(logo_demo_check PROPERTIES TIMEOUT 60)
+endif()
+
 # Not a compile: a scan of the voxel layer's includes. See check_layering.cmake.
 add_test(NAME layering
          COMMAND ${CMAKE_COMMAND} -DPROJV_ROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_layering.cmake)

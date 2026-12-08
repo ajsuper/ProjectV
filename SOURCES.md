@@ -23,6 +23,9 @@ Below are the sources used in this project:
 - [Poly Haven](https://polyhaven.com) models boulder_01 and namaqualand_boulder_02, CC0 1.0 (public domain) - Accessed on 5/12/2026 — Note: their glTF, mesh and colour texture (1K) are in `examples/98-ultra-res-demo/assets/models/`; the demo makes a distance field of each at startup (`models.h`).
 - [cgltf](https://github.com/jkuhlmann/cgltf) v1.15 by Johannes Kuhlmann, MIT — Note: reads the models' glTF; the demo's own submodule (`examples/98-ultra-res-demo/external/cgltf`).
 
+### Font (the logo demo)
+- [Inter](https://github.com/rsms/inter) by Rasmus Andersson and the Inter Project Authors, SIL Open Font License 1.1 - Accessed on 7/12/2026 — Note: the logo demo's letters are Inter Display Black, rasterized once by `examples/96-logo-demo/tools/make_glyphs.py` into `assets/glyphs.png`; the font itself is not in the repository, its licence is `examples/96-logo-demo/assets/OFL.txt`.
+
 ### More
 
 For more information on this project, visit our [README.md](/README.md)

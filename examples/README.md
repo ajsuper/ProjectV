@@ -1,6 +1,6 @@
 # ProjectV Examples
 
-Nineteen programs of two kinds. Each one is a complete application, not a snippet, and each has its own
+Twenty-two programs of two kinds. Each one is a complete application, not a snippet, and each has its own
 README explaining how to run it, why it exists and what it does differently from its neighbours.
 
 - **Feature examples** (`00`–`72`) each teach one part of the engine, and reading them in order teaches
@@ -16,7 +16,8 @@ README explaining how to run it, why it exists and what it does differently from
   draw with the full renderers: [`shared/voxelRenderer`](shared/voxelRenderer/) (probe-grid GI, AO,
   voxel reconstruction, TAA), and the explosion's own night-capable fork of it. Voxel Mayhem draws with
   the gallery's restir-pt (`MAYHEM_RENDERER=voxel` for the voxel renderer); the island demo with the
-  gallery's film, frame generation on (restir-pt from its Graphics menu, or `--renderer restir-pt`).
+  gallery's film, frame generation on (restir-pt from its Graphics menu, or `--renderer restir-pt`); the logo demo
+  with film, whose emitters light its wall.
 
 Everything builds from the repository root:
 
@@ -61,6 +62,7 @@ cd build/examples/hello_voxel && ./hello_voxel
 | **85** | [explosion-demo](85-explosion-demo/) | A big explosion, three ways -- a city, a house on a suburban street, a pine forest flattened like Tunguska -- by day or on a dark night. Fracture at scale (one strike takes a whole building apart, by a fracture pattern of its own), collapse, thousands of trees knocked flat and bent over by voxel edits, and a mushroom cloud of glowing voxel embers traced in the G-buffer. `--graphics 1\|2\|3` trades lighting for frame rate; `EXPLOSION_RECORD` renders a real-time video in slow motion. | — |
 | **90** | [party-demo](90-party-demo/) | A whole little game on the engine, for three or four friends: five party games in turn over a sea of lava -- bomb tag, a race with bridges to build, a tower-building climb, tiles that drop, and copying a shape in cubes -- scored over a match, bots in the empty seats, first or third person. Host it, join it, or run a dedicated server; `selftest.sh` plays it headless. | — |
 | **95** | [playground-demo](95-playground-demo/) | A physics sandbox for up to four friends over the network: a castle, chimneys, a house, a greenhouse and a bridge to break with a cannon, blasts, TNT, digging and pushing; crates and balls to throw, stone to build with, the Moon's gravity, and a reset. `selftest.sh` checks it headless. | — |
+| **96** | [logo-demo](96-logo-demo/) | The project's logo, rendered by the engine: "ProjectV" in voxel letters off a grey plaster wall, each letter its own pastel and its own light -- a glowing back layer that pools its colour on the wall, a face in front that reads -- drawn with film, its emitters lighting the wall. A slow drift; `LOGO_CAPTURE` saves a still and a seamless loop. `--headless-check` checks the scene (ctest). | — |
 | **97** | [island-demo](97-island-demo/) | A generated island to break, gather and build with, alone: hills, rock, trees and caves from a seed, grass and life; a pickaxe and a chisel, rubble collected into a hotbar, blocks placed back by dragging a box (Scrap Mechanic's); worlds saved and loaded from a start screen, behind a loading screen. Pixel-art menus and HUD on wooden boards; drawn with film and frame generation, or restir-pt with a quality and a clean performance preset, every setting in its Graphics menu. `ISLAND_SELFTEST=1` checks it. | — |
 | **98** | [ultra-res-demo](98-ultra-res-demo/) | A diorama at a millimetre a voxel, every block at full detail: a warped floating island of blobs, holes and overhangs, grass blade by blade, flowers, mushrooms, crystals, vines, bushes and trees leaf by leaf -- about 250 blocks of 1024^3 voxels, made at startup with nothing on disk, within a VRAM budget (`--vram-gb`). `--headless-check` checks it. | — |
 
