@@ -18,7 +18,9 @@ namespace projv {
         // The most both banks may hold together, in bytes. 0: 85% of the GPU memory bgfx reports free
         // with what the pool already holds, at most GPU_POOL_MAX_PAGES pages. A bank that grows holds
         // its old copy too for one frame while it copies: near the budget it grows by less, and never past
-        // what the GPU reports free (graphics/voxel_pool_sizing.h).
+        // what the GPU reports free (graphics/voxel_pool_sizing.h). Set, each bank's first grow goes to its
+        // share of it at once (graphics::budgetShare), so the pool can reach it: the pool then holds the
+        // budget's pages whether or not the scene fills them.
         uint64_t budgetBytes = 0;
         // Bytes of voxels (geometry and materials, before padding) a flush uploads at most, nearest the
         // streaming focus first (graphics::setVoxelStreamingFocus); the rest wait for later flushes.
@@ -149,6 +151,9 @@ namespace projv {
         uint64_t recentGrowBytes = 0;
         uint32_t recentGrowFlushes = 0;
         bool growDeferredLogged = false;
+        // With a program budget, whether each bank has had its share of it (graphics::budgetShare): its first
+        // grow goes there at once. A repack or a new budget clears them.
+        bool bankSized[GPU_POOL_BANKS] = {false, false};
         // Large blobs (a full-detail streamed block) are sealed and packed on a thread of their own and uploaded
         // when ready, so the flush that takes them is not the one that pays for them (gpu_interface.cpp).
         std::shared_ptr<graphics::BlobPrepQueue> blobPrep;

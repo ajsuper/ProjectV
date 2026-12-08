@@ -156,6 +156,7 @@ mirror, and setting uniforms and textures.
 | `setVoxelMemory(gpu, VoxelMemory)` | The pool's budget and upload rate |
 | `setVoxelStreamingFocus(gpu, position)` | Where streamed uploads start |
 | `voxelMemoryStats(gpu)` → `VoxelMemoryStats` | Pages, allocated/free bytes and fragmentation per bank, bytes per level, pending blobs, grows, repacks |
+| `blobPoolBytes(gpu, poolIndex)` | What the pool holds for one blob, padding included; 0 while it is not uploaded. A `SceneLoader`'s budget counts it through `LoaderConfig::poolBytes` |
 | `rebuildSceneTextures(scene, gpu)` | Full repack, samplers kept |
 | `updateChunkHeader(scene, gpu, chunk)` | One header row |
 | `updatePaletteEntry(scene, gpu, component, slot)` | One palette texel |
@@ -184,6 +185,7 @@ pool may be and how far a bank grows. Pure arithmetic; `gpu_interface.cpp` sizes
 | `gpuFreeBytes(gpuMemoryMax, gpuMemoryUsed)` | What the GPU can still give, from `bgfx::Stats` (the max is a budget that includes what is used); -1 unreported |
 | `defaultPoolBudget(free, poolBytes, fraction, fallback, floor)` | The budget with none set: a share of free plus what the pool holds |
 | `bankGrowth(old, other, budget, maxBank, free, pageBytes, reserve)` → `BankGrowth{pages, limit}` | A full bank's new size, and what bounded it (`GrowLimit`): doubled, a bank's most, the budget, the copy near the budget, the GPU's free memory |
+| `budgetShare(bankBytes, otherBytes, otherPages, otherSized, budgetPages, maxBank)` | With a program budget, the pages a bank's first grow goes to at once (`GrowLimit::Share`): its share by the measured split, or what the other bank left. Growing a step at a time by copy stops at about two thirds of free memory |
 
 ## `graphics/type_mapping.h`
 

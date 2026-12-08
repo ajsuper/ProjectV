@@ -376,15 +376,21 @@ namespace projv::utils {
         return uint8_t(clampRenderLOD(std::max(sources_[id].resolution, 1u), lod));
     }
 
+    int32_t SceneBlocks::residentPool(const Scene& scene, BlockId id, uint8_t lod) const {
+        if (id >= blocks_.size()) return -1;
+        lod = clampLod(id, lod);
+        const Block& b = blocks_[id];
+        const ChunkHandle resident = lod == 0 ? b.chunk : (b.coarse != INVALID_CHUNK_HANDLE && b.coarseLod == lod ? b.coarse : INVALID_CHUNK_HANDLE);
+        if (resident == INVALID_CHUNK_HANDLE || resident >= scene.chunks.size()) return -1;
+        const int32_t pool = scene.chunks[resident].geometryPoolIndex;
+        return pool >= 0 && size_t(pool) < scene.geometryPool.size() ? pool : -1;
+    }
+
     size_t SceneBlocks::voxelBytesAt(const Scene& scene, BlockId id, uint8_t lod) const {
         if (id >= blocks_.size()) return 0;
         lod = clampLod(id, lod);
         const Block& b = blocks_[id];
-        const ChunkHandle resident = lod == 0 ? b.chunk : (b.coarse != INVALID_CHUNK_HANDLE && b.coarseLod == lod ? b.coarse : INVALID_CHUNK_HANDLE);
-        if (resident != INVALID_CHUNK_HANDLE && resident < scene.chunks.size()) {
-            const int32_t pool = scene.chunks[resident].geometryPoolIndex;
-            if (pool >= 0 && size_t(pool) < scene.geometryPool.size()) return blobBytes(scene.geometryPool[size_t(pool)]);
-        }
+        if (const int32_t pool = residentPool(scene, id, lod); pool >= 0) return blobBytes(scene.geometryPool[size_t(pool)]);
         const BlockEntry& e = sources_[id].entry;
         const size_t full = size_t(e.geometryLength) * 4 + e.materialLength + size_t(e.envelopeLength) * 4 + e.envelopeMotionLength;
         if (full > 0) {
@@ -1038,15 +1044,39 @@ namespace projv::utils {
         const size_t n = blocks_.size();
         std::vector<BlockId> kept;
         uint64_t planned = 0;
+        // What a block costs at a level: voxelBytesAt, or with LoaderConfig::poolBytes what the GPU holds for
+        // it -- measured when it is resident and uploaded there, else scaled by the level's GPU bytes per byte
+        // (any level's when this one has none yet). The resident ones give the next pass its ratios.
+        double gpuSum[8] = {}, cpuSum[8] = {};
+        double anyRatio = 0.0;
+        {
+            double g = 0.0, c = 0.0;
+            for (int l = 0; l < 8; l++) if (gpuPerByte_[l] > 0.0) { g += gpuPerByte_[l]; c += 1.0; }
+            anyRatio = c > 0.0 ? g / c : 1.0;
+        }
+        auto cost = [&](BlockId id, uint8_t lod, bool learn) -> uint64_t {
+            const size_t cpu = blocks_.voxelBytesAt(scene, id, lod);
+            if (!config_.poolBytes) return cpu;
+            const uint8_t l = std::min<uint8_t>(blocks_.clampLod(id, lod), 7);
+            if (const int32_t pool = blocks_.residentPool(scene, id, lod); pool >= 0)
+                if (const uint64_t gpu = config_.poolBytes(pool); gpu > 0) {
+                    if (learn && cpu > 0) { gpuSum[l] += double(gpu); cpuSum[l] += double(cpu); }
+                    return gpu;
+                }
+            const double ratio = gpuPerByte_[l] > 0.0 ? gpuPerByte_[l] : anyRatio;
+            return uint64_t(double(cpu) * ratio);
+        };
         for (BlockId id = 0; id < n; id++) {
             if (want_[id] == Presence::Absent) { targetLod_[id] = 0; continue; }
             if (want_[id] == Presence::Active || config_.detailBudgetBytes == 0) targetLod_[id] = wantLod_[id];
             // A block the budget made coarser stays so until a refine pass gives it back; never finer
             // than the rule asks.
             else targetLod_[id] = std::max(targetLod_[id], wantLod_[id]);
-            planned += blocks_.voxelBytesAt(scene, id, targetLod_[id]);
+            planned += cost(id, targetLod_[id], true);
             if (want_[id] == Presence::Kept) kept.push_back(id);
         }
+        for (int l = 0; l < 8; l++)
+            if (cpuSum[l] > 0.0) gpuPerByte_[l] = gpuSum[l] / cpuSum[l];
         plannedBytes_ = planned;
         if (config_.detailBudgetBytes == 0 || kept.empty()) return;
 
@@ -1077,7 +1107,7 @@ namespace projv::utils {
                     if (planned <= low) break;
                     const uint8_t from = targetLod_[id], to = blocks_.clampLod(id, uint8_t(from + 1));
                     if (to == from) continue;
-                    const uint64_t a = blocks_.voxelBytesAt(scene, id, from), b = blocks_.voxelBytesAt(scene, id, to);
+                    const uint64_t a = cost(id, from, false), b = cost(id, to, false);
                     planned = planned - a + b;
                     targetLod_[id] = to;
                     progress = true;
@@ -1093,7 +1123,7 @@ namespace projv::utils {
                 for (auto [d, id] : order) {
                     const uint8_t from = targetLod_[id];
                     if (from <= wantLod_[id]) continue;
-                    const uint64_t a = blocks_.voxelBytesAt(scene, id, from), b = blocks_.voxelBytesAt(scene, id, uint8_t(from - 1));
+                    const uint64_t a = cost(id, from, false), b = cost(id, uint8_t(from - 1), false);
                     if (planned - a + b > low) continue;
                     planned = planned - a + b;
                     targetLod_[id] = uint8_t(from - 1);

@@ -103,3 +103,17 @@ TEST_CASE("pool sizing: the GPU's free memory bounds a grow the budget allows") 
     CHECK_FALSE(none.grows(5));
     CHECK(none.limit == GrowLimit::GpuMemory);
 }
+
+TEST_CASE("pool sizing: with a program budget a bank's first grow goes to its share, by the measured split") {
+    // 18 pages of budget, the banks holding 300 and 200 MB: 60% and 40%.
+    CHECK(budgetShare(300 * (1ull << 20), 200 * (1ull << 20), 1, false, 18, 12) == 11);   // 10.8, rounded
+    CHECK(budgetShare(200 * (1ull << 20), 300 * (1ull << 20), 1, false, 18, 12) == 7);    // 7.2
+    // The other bank has its share: this one takes what it left.
+    CHECK(budgetShare(200 * (1ull << 20), 300 * (1ull << 20), 11, true, 18, 12) == 7);
+    // Never into the other bank's pages, never past a bank's most, never under a page.
+    CHECK(budgetShare(900, 100, 4, false, 10, 12) == 6);
+    CHECK(budgetShare(1, 0, 1, false, 40, 12) == 12);
+    CHECK(budgetShare(0, 1, 18, true, 18, 12) == 1);
+    // Nothing measured yet: half each.
+    CHECK(budgetShare(0, 0, 1, false, 18, 12) == 9);
+}

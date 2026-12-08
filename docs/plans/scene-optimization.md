@@ -5,7 +5,7 @@ coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a p
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
 192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU
 copy, a first build that streams; the island enters with no GPU time on the main thread (was 1.8 s).
-**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. **S5 done** (2026-12-04): a detail budget coarsens far blocks first. **S6 done** (2026-12-04): the ultra-res demo, a 1 mm diorama. S7 only if measured.
+**S3 done** (2026-12-04): the rule picks a level; coarse blocks are drawn only. **S4 done** (2026-12-04): `.data` v5 stores each block's levels. **S5 done** (2026-12-04): a detail budget coarsens far blocks first. **S6 done** (2026-12-04): the ultra-res demo, a 1 mm diorama. **D10 revised** (2026-12-08): a program's budget is reached, not two thirds of it. S7 only if measured.
 
 Asked for: stream blocks with the load rule and let the rule also pick a level of detail; size and
 allocate the voxel textures properly, including the split between geometry and materials; make the
@@ -150,6 +150,17 @@ repack goes, and growth is capped so the old and new arrays together stay within
 engine supplies the mechanism and the program sets the number (mechanism, not policy). Growing by copy
 removes the multi-second repack.
 
+*Revised (2026-12-08):* with a budget set, each bank's **first grow goes straight to its share** of it
+(`graphics::budgetShare`): the split measured from what the two banks hold by then (the nearest blocks,
+streamed first), the second bank taking what the first left. *Why:* growing a step at a time holds the old
+bank beside its copy, so near the top a grow needs its old and new size free at once; on an 8 GB card the
+pool stopped at 3.5 GB of a 4.7 GB budget, about two thirds of free memory, whatever the budget said.
+One grow while the bank is small copies only that. Just after a grow, while the GPU's stats may not show
+it, a share that looks as if it will not fit waits a few flushes rather than growing a step. The cost: the
+pool holds the budget's pages whether or not the scene fills them (the ultra-res demo at 1 mm holds 5.5 GB
+for 1.1 GB of voxels). The fix at the root is a pool that maps memory per page in place (sparse
+residency), which bgfx cannot do: [vulkan-backend](vulkan-backend.md).
+
 **D11. The loader rebalances under memory pressure.** The loader reads the pool's fill. Past a high
 mark (90%), it coarsens the farthest blocks one level at a time until the fill is below a low mark
 (80%). It never coarsens a block the rule made Active. Below the low mark, it lets blocks go back to
@@ -260,6 +271,25 @@ runtime and were not measured.
 
 What is left of the island's entry is the world's load, on the loader thread (9.8 s for the self-test's
 new world); the main thread spends 0.22 s of it.
+
+**S2 revised** (2026-12-08): the budget is reached. Measured on the ultra-res demo (RTX 3070, 8 GB),
+which before this gave the loader 0.72 of a pool budget of (free - 1.5 GB) / 1.5, and whose loader
+counted its tables before the GPU packs them (about 1.5x too much):
+
+| | |
+|---|---|
+| Loader | `LoaderConfig::poolBytes` (`graphics::blobPoolBytes`): the budget counts what the pool holds for a block, padded; blocks not on the GPU are scaled by the GPU bytes per byte measured at their level |
+| Pool | `budgetShare`, `GrowLimit::Share`, `GPUData::bankSized`; a bank-full line once per wait, not per blob (2.5 million lines in one run before) |
+| Demo | the pool's budget is the GPU's free memory less 1 GB; the loader's is the pool's |
+
+| `--voxel-mm` | Voxels on the GPU, before / after | Blocks coarsened by the budget, before / after | Coarsest level drawn | Load |
+|---|---|---|---|---|
+| 1 | 0.9 / 1.1 GB | 16 / 0 | L1 (4 mm) | 17 / 19 s |
+| 0.5 | ~1.2 / 2.0 GB | 4979 / 0 | L1 (2 mm) | 33 / 28 s |
+| 0.25 | 1.2 / 4.7 GB | 38539 of 38808 / 19876 | L4 (64 mm) / L2 (4 mm) | 128 / 61 s |
+| 0.18 | ~1.2 / 5.0 GB | 106549 of 107648 / 86161 | L4 (46 mm) / L2 (2.9 mm) | 358 / 149 s |
+
+Left: at 0.18 mm the frame is 40 ms (fast, 2560x1440), from the detail now drawn; 107648 blocks.
 
 ## Milestones
 

@@ -34,6 +34,7 @@ namespace projv::graphics {
         Budget,      // the budget, with the other bank's pages counted
         Copy,        // near the budget: the grow holds the old bank too while it copies, so it grows less
         GpuMemory,   // what the GPU has free now
+        Share,       // straight to its share of the program's budget (budgetShare)
     };
 
     struct BankGrowth {
@@ -82,6 +83,25 @@ namespace projv::graphics {
             }
         }
         return g;
+    }
+
+    // With a budget the program set (VoxelMemory::budgetBytes), how many pages a bank's first grow goes to at
+    // once: its share of the budget, by what the two banks hold now (`bankBytes`, `otherBytes`: their kinds'
+    // split, measured), or, when the other bank already has its share (`otherSized`), all the budget it left.
+    // Growing by copy holds the old bank and the new one together, so growing a step at a time stops short of
+    // the budget (at about two thirds of the GPU's free memory on an 8 GB card); one grow while the bank is
+    // still small copies only that. Never less than one page, never past `maxBankPages`, and never into the
+    // other bank's pages. A bank that later fills past its share grows by bankGrowth.
+    inline uint32_t budgetShare(uint64_t bankBytes, uint64_t otherBytes, uint32_t otherPages, bool otherSized,
+                                uint32_t budgetPages, uint32_t maxBankPages) {
+        const uint32_t left = budgetPages > otherPages ? budgetPages - otherPages : 0u;
+        uint32_t share = left;
+        if (!otherSized) {
+            const uint64_t both = bankBytes + otherBytes;
+            share = both ? uint32_t((double(budgetPages) * double(bankBytes)) / double(both) + 0.5) : budgetPages / 2u;
+            share = std::min(share, left);
+        }
+        return std::clamp(share, 1u, std::max(1u, maxBankPages));
     }
 }
 

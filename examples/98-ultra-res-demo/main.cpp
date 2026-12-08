@@ -8,7 +8,7 @@
 // voxel pool streams them to the GPU nearest first (VoxelMemory). Drawn with the gallery's fast (or film).
 //
 //   ./ultra_res_demo                 fly
-//   ./ultra_res_demo --vram-gb 3     the voxels' budget (default: what the GPU has room for, at most 4.5)
+//   ./ultra_res_demo --vram-gb 3     the voxels' budget (default: what the GPU has free, less 1 GB for the renderer)
 //   ./ultra_res_demo --voxel-mm 2    the finest voxel (default 1)
 //   ./ultra_res_demo --seed 11
 //   ./ultra_res_demo --renderer film     the gallery's film (default: its fast -- the sun and SSAO)
@@ -51,6 +51,7 @@
 #include "graphics/input.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
+#include "graphics/voxel_pool_sizing.h"
 #include "ui/dev.h"
 #include "ui/ui.h"
 #include "utils/blob_voxels.h"
@@ -243,23 +244,21 @@ namespace {
         return c;
     }
 
-    // The GPU pool pads each range by a quarter (gpu_interface.cpp's paddedAlloc), and the loader keeps
-    // its planned bytes under 90% of its budget: so the loader's budget is the pool's / 1.25, less a margin.
-    uint64_t loaderBudget(uint64_t vram) { return uint64_t(double(vram) * 0.72); }
-
-    // The voxels' budget the GPU has room for. A pool bank grows by copy and holds its old copy for a frame
-    // (VoxelMemory): a bank doubling to the whole budget needs half as much again. 5.5 GB on an 8 GB card froze
-    // it -- that and the desktop and film's targets were past its memory. So: what is free now, less 1.5 GB
-    // for film and the rest, over 1.5 for the copy; at most 4.5 GB. Unknown free memory: 3 GB.
+    // The voxels' budget the GPU has room for: what it has free now, less what the renderer's targets, bgfx's
+    // staging and a resized window may still take. The pool may then fill it: a bank grows by copy, holding
+    // the old one meanwhile, but only as far as the GPU's free memory allows at the time (graphics::bankGrowth),
+    // so the copy needs no room of its own here. Unknown free memory: 3 GB.
+    constexpr uint64_t RENDER_RESERVE = 1ull << 30;
     uint64_t safeVoxelBudget() {
         constexpr uint64_t GB = 1ull << 30;
         const bgfx::Stats* stats = bgfx::getStats();
-        if (!stats || stats->gpuMemoryMax <= 0) return 3 * GB;
-        const int64_t room = stats->gpuMemoryMax - std::max<int64_t>(stats->gpuMemoryUsed, 0) - int64_t(3 * GB / 2);
-        const uint64_t safe = room > 0 ? uint64_t(double(room) / 1.5) : GB;
-        projv::core::info("ultra: GPU memory {:.1f} GB, {:.1f} GB in use: voxel budget {:.1f} GB", double(stats->gpuMemoryMax) / double(GB),
-                          double(stats->gpuMemoryUsed) / double(GB), double(std::clamp<uint64_t>(safe, GB, 9 * GB / 2)) / double(GB));
-        return std::clamp<uint64_t>(safe, GB, 9 * GB / 2);
+        const int64_t freeNow = stats ? projv::graphics::gpuFreeBytes(stats->gpuMemoryMax, stats->gpuMemoryUsed) : -1;
+        if (freeNow < 0) return 3 * GB;
+        const uint64_t safe = std::max<uint64_t>(uint64_t(freeNow) > RENDER_RESERVE ? uint64_t(freeNow) - RENDER_RESERVE : 0, GB);
+        projv::core::info("ultra: GPU memory {:.1f} GB free of {:.1f} GB, less {:.1f} GB for the renderer: voxel budget {:.1f} GB",
+                          double(freeNow) / double(GB), double(stats->gpuMemoryMax) / double(GB), double(RENDER_RESERVE) / double(GB),
+                          double(safe) / double(GB));
+        return safe;
     }
 
     // ---- The program ------------------------------------------------------------------------------
@@ -359,7 +358,13 @@ namespace {
         demo.options.vramGB = double(demo.vram) / double(1ull << 30);
         // A block changing level keeps drawing what it had until the new level's voxels are on the GPU (the
         // window's flush uploads them; the headless check has none, so it does not hold).
-        utils::LoaderConfig config = loaderConfig(loaderBudget(demo.vram));
+        // The loader's budget is the pool's, counted as the pool counts it (graphics::blobPoolBytes): its
+        // high mark (90%) leaves the pool room for fragmentation and for a block's two levels while it changes.
+        utils::LoaderConfig config = loaderConfig(demo.vram);
+        config.poolBytes = [&app](int32_t pool) -> uint64_t {
+            const projv::GPUData* gpu = app.world.ctx().find<projv::GPUData>();
+            return gpu ? projv::graphics::blobPoolBytes(*gpu, pool) : 0;
+        };
         config.holdUntilUploaded = true;
         demo.loader = std::make_unique<utils::SceneLoader>(config);
         demo.component = demo.loader->openGenerated(scene, generatedGrid(demo.setup, demo.ledger));
@@ -630,6 +635,14 @@ namespace {
             projv::core::info("ultra: frame {} mean {:.1f} ms worst {:.1f} ms; {} blocks drawn ({} coarse, {} coarser than asked: the budget), {} making, "
                               "{} to upload, {:.0f} MB planned, {} wanted of {}", demo.frame, 1000.0 * demo.logAge / std::max(demo.logFrames, 1), demo.worstMs, s.loaded + s.coarse, s.coarse, s.budgetCoarsened,
                               s.pendingReads, gpu.pendingBlobs, s.plannedBytes / 1048576.0, s.wanted, s.blocks);
+            if (std::getenv("ULTRA_LEVELS")) {
+                const auto& p = demo.pool;
+                std::string row;
+                for (int l = 0; l < 5; l++)
+                    row += fmt::format(" L{}: {} blocks {:.0f} MB {:.0f} Mvox;", l, demo.levels[l].blocks, demo.levels[l].bytes / 1048576.0, demo.levels[l].voxels / 1e6);
+                projv::core::info("ultra levels:{} pool reserved {:.0f}+{:.0f} MB allocated {:.0f}+{:.0f} MB", row, p.reservedBytes[0] / 1048576.0,
+                                  p.reservedBytes[1] / 1048576.0, p.allocatedBytes[0] / 1048576.0, p.allocatedBytes[1] / 1048576.0);
+            }
             if (!demo.passMs.empty()) {
                 std::vector<std::pair<double, std::string>> byCost;
                 for (const auto& [name, total] : demo.passMs) byCost.emplace_back(total / std::max(demo.logFrames, 1), name);
@@ -707,7 +720,7 @@ namespace {
                     100.0 * p.fragmentation[0], 100.0 * p.fragmentation[1]);
         const auto& s = demo.loaded;
         ImGui::Text("loader: %.0f of %.0f MB planned, %zu blocks coarser than asked, %zu making", s.plannedBytes * mb,
-                    double(demo.loader ? loaderBudget(demo.vram) : 0) * mb, s.budgetCoarsened, s.pendingReads);
+                    double(demo.loader ? demo.vram : 0) * mb, s.budgetCoarsened, s.pendingReads);
         uint64_t voxels = 0;
         if (ImGui::BeginTable("levels", 6, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
             for (const char* h : {"level", "voxel", "blocks", "MB", "voxels (M)", "ms to make"}) ImGui::TableSetupColumn(h);

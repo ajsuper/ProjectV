@@ -9,7 +9,7 @@ worker threads with nothing on disk. Plan: [scene-optimization](../../docs/plans
 ```bash
 cd build/examples/ultra_res_demo && ./ultra_res_demo
 ./ultra_res_demo --voxel-mm 2        # the finest voxel (default 1)
-./ultra_res_demo --vram-gb 3         # the voxels' budget (default 5); past it the farthest blocks go coarser
+./ultra_res_demo --vram-gb 3         # the voxels' budget (default: the GPU's free memory less 1 GB); past it the farthest blocks go coarser
 ./ultra_res_demo --seed 11           # another diorama
 ./ultra_res_demo --renderer film     # the gallery's film (default: its fast)
 ./ultra_res_demo --headless-check    # or ULTRA_SELFTEST=1: the generator and the loader at 4 mm, no window
@@ -52,7 +52,8 @@ ffmpeg -framerate 30 -i rec/f_%05d.tga -c:v libx264 -crf 18 -pix_fmt yuv420p gli
 
 With film the indirect light comes from a grid of probes over the island, 20 cm apart
 ([probe-lighting](../../docs/plans/probe-lighting.md)). `ULTRA_PROBES=0` turns it off; `ULTRA_PROBE_SPACING`,
-`ULTRA_PROBE_RAYS` and `ULTRA_PROBE_REACH` change it; `ULTRA_PASS_MS=1` logs the GPU time of each pass.
+`ULTRA_PROBE_RAYS` and `ULTRA_PROBE_REACH` change it; `ULTRA_PASS_MS=1` logs the GPU time of each pass;
+`ULTRA_LEVELS=1` logs the blocks, bytes and voxels at each level and the pool's pages beside the frame line.
 
 The generator works out its noise eight points at a time with AVX2 where the CPU has it, and one at a time
 elsewhere; both make the same voxels, bit for bit (`ULTRA_SIMD=0` forces the second; `--bench-gen` compares them).

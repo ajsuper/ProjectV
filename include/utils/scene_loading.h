@@ -128,6 +128,9 @@ namespace projv::utils {
         // else its block table's (a v5 level's size; before v5, full detail / 16 a level), else what it
         // held when last made at that level, else the mean of the blocks made at that level, else 0.
         size_t voxelBytesAt(const Scene& scene, BlockId id, uint8_t lod) const;
+        // The geometry pool index the block draws from at `lod` (clamped) when it is resident at that
+        // level, else -1.
+        int32_t residentPool(const Scene& scene, BlockId id, uint8_t lod) const;
         // Frees the coarse copies of blocks whose component was deleted.
         void dropDeadCoarse(Scene& scene);
         // The block read (or generated) `lod` levels coarse, for installCoarse, or at full detail for
@@ -296,6 +299,12 @@ namespace projv::utils {
         // coarsened blocks go back toward the rule's level while it stays under. Active blocks never
         // coarsen, so Active ones alone can pass it.
         uint64_t detailBudgetBytes = 0;
+        // What the GPU holds for a blob (a scene.geometryPool index), 0 while it holds nothing:
+        // graphics::blobPoolBytes. Given, the budget is in those bytes -- a resident block counts what its
+        // blob takes of the voxel pool, padding included and packed as the GPU holds it, and any other its
+        // voxelBytesAt scaled by what the GPU held per byte at that level so far -- so a program can give
+        // the pool's budget as it is. Not given, voxelBytesAt: the table's bytes before the GPU packs it.
+        std::function<uint64_t(int32_t)> poolBytes;
         float    budgetHigh = 0.9f;
         float    budgetLow = 0.8f;
         size_t   keptMemoryBytes = size_t(256) << 20;
@@ -383,6 +392,9 @@ namespace projv::utils {
         std::vector<uint8_t>    wantLod_;
         std::vector<uint8_t>    targetLod_;   // wantLod_ made coarser by the budget
         uint64_t                plannedBytes_ = 0;
+        // LoaderConfig::poolBytes: GPU bytes per voxelBytesAt byte at each level, from the last rebalance's
+        // resident blocks (0: none seen at that level).
+        double                  gpuPerByte_[8] = {};
         std::vector<uint8_t>    readingLod_;  // the level the queued read is for
         std::vector<WorldBox>   bounds_;
         std::vector<uint8_t>    reading_;     // a read is queued or done and not installed

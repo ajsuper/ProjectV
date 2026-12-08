@@ -1261,6 +1261,14 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // updates: an update to the new array this frame in an old layer would be overwritten. So once a
         // bank has grown, nothing more is uploaded this frame (uploadDirtyBlobs stops; the rest are still
         // dirty). Updates already sent to the old array this frame are copied with it.
+        // Bytes in a bank's ranges, padding included: its pages less their free runs.
+        uint64_t bankUsedBytes(const PagedAllocator& alloc) {
+            uint64_t freeTexels = 0;
+            for (const RangeAllocator& page : alloc.pages)
+                for (const RangeAllocator::FreeRange& fr : page.freeList) freeTexels += fr.length;
+            return uint64_t(alloc.pageCount()) * GPU_POOL_PAGE_BYTES - freeTexels * 16u;
+        }
+
         Grow growBank(GPUData& g, uint32_t bank) {
             const bgfx::Caps* caps = bgfx::getCaps();
             if (!caps || !(caps->supported & BGFX_CAPS_TEXTURE_BLIT) || !bgfx::isValid(g.voxelBanks[bank])) return Grow::NoRoom;
@@ -1270,8 +1278,28 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             int64_t freeNow = gpuFreeNow();
             if (freeNow >= 0 && g.recentGrowFlushes > 0)
                 freeNow = std::max<int64_t>(0, freeNow - int64_t(g.recentGrowBytes));
-            const BankGrowth growth = bankGrowth(old, other, budgetPages, GPU_POOL_MAX_BANK_PAGES, freeNow,
-                                                 GPU_POOL_PAGE_BYTES, kGrowReserveBytes);
+            BankGrowth growth = bankGrowth(old, other, budgetPages, GPU_POOL_MAX_BANK_PAGES, freeNow,
+                                           GPU_POOL_PAGE_BYTES, kGrowReserveBytes);
+            // A budget the program set: the bank's first grow goes to its share of it at once, while the copy is
+            // of a small bank, if the GPU has room for it now (else it grows as above and tries again next time).
+            if (g.memory.budgetBytes && !g.bankSized[bank]) {
+                const uint64_t used[2] = {bankUsedBytes(g.bankAlloc[bank]), bankUsedBytes(g.bankAlloc[bank ^ 1u])};
+                const uint32_t share = budgetShare(used[0], used[1], other, g.bankSized[bank ^ 1u], budgetPages,
+                                                   GPU_POOL_MAX_BANK_PAGES);
+                const bool fits = freeNow < 0 || uint64_t(share) * GPU_POOL_PAGE_BYTES + kGrowReserveBytes <= uint64_t(freeNow);
+                if (share > std::max(old, growth.pages) && fits) {
+                    growth.pages = share;
+                    growth.limit = GrowLimit::Share;
+                } else if (share > std::max(old, growth.pages) && g.recentGrowFlushes > 0) {
+                    // Just after a grow the GPU's stats may not show it yet, so it is counted against them for a few
+                    // flushes, and the share can look as if it will not fit when it will. Wait them out rather than
+                    // grow a step: every step after this one holds a bigger old bank beside its copy. (Quiet: the
+                    // blobs that wait meanwhile do not each say so.)
+                    g.growDeferredLogged = true;
+                    return Grow::Deferred;
+                }
+                if (std::max(old, growth.pages) >= share) g.bankSized[bank] = true;
+            }
             const char* kind = bank == GPU_POOL_GEOMETRY ? "geometry" : "material";
             if (!growth.grows(old)) {
                 if (growth.limit == GrowLimit::GpuMemory) {
@@ -1300,7 +1328,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             g.recentGrowFlushes = kGrowStatsLagFlushes;
             g.growDeferredLogged = false;
             static const char* const kLimits[] = {"doubled", "a bank's most", "the budget", "near the budget: the copy",
-                                                  "the GPU's free memory"};
+                                                  "the GPU's free memory", "its share of the budget"};
             core::info("voxel pool: {} bank grown by copy, {} -> {} pages ({}; {:.2f} GB in all)", kind, old, pages,
                        kLimits[size_t(growth.limit)], double(g.poolBytes()) / double(1ull << 30));
             return Grow::Grown;
@@ -1513,6 +1541,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     static void packPool(projv::Scene& scene, GPUData& gpuData, bool firstBuild) {
         auto t0 = std::chrono::high_resolution_clock::now();
         gpuData.blobRanges.assign(scene.geometryPool.size(), GPUBlobRange{});
+        gpuData.bankSized[0] = gpuData.bankSized[1] = false;
         refreshSealable(scene, gpuData);
         const std::vector<std::bitset<256>> sealable = blobSealable(scene, gpuData);
 
@@ -1856,8 +1885,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 const GPUBlobRange old = r;
                 const int full = allocBlobRanges(gpuData.bankAlloc, p, r);
                 if (full >= 0) {
-                    core::perf("uploadDirtyBlobs: bank {} full at blob {} (geom={} mat={} env={} envMot={})",
-                               full, b, p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels());
+                    // Once per wait: while a grow is put off, every blob that does not fit meets the same full bank.
+                    if (!gpuData.growDeferredLogged)
+                        core::perf("uploadDirtyBlobs: bank {} full at blob {} (geom={} mat={} env={} envMot={})",
+                                   full, b, p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels());
                     // Grown by copy: nothing more this frame (see growBank); the rest stay dirty. Deferred (no
                     // GPU memory for the copy): this blob waits and keeps drawing what it had; the next may fit.
                     const Grow grow = growBank(gpuData, uint32_t(full));
@@ -2135,12 +2166,20 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     }
 
     void setVoxelMemory(GPUData& gpuData, const VoxelMemory& memory) {
+        if (memory.budgetBytes != gpuData.memory.budgetBytes) gpuData.bankSized[0] = gpuData.bankSized[1] = false;
         gpuData.memory = memory;
     }
 
     void setVoxelStreamingFocus(GPUData& gpuData, const core::vec3& position) {
         gpuData.streamFocus = position;
         gpuData.streamFocusSet = true;
+    }
+
+    uint64_t blobPoolBytes(const GPUData& gpuData, int32_t geometryPoolIndex) {
+        if (geometryPoolIndex < 0 || size_t(geometryPoolIndex) >= gpuData.blobRanges.size()) return 0;
+        const GPUBlobRange& r = gpuData.blobRanges[size_t(geometryPoolIndex)];
+        if (!r.uploaded) return 0;
+        return (uint64_t(r.geomTexelAllocated) + r.matTexelAllocated + r.envTexelAllocated + r.envMotionTexelAllocated) * 16u;
     }
 
     VoxelMemoryStats voxelMemoryStats(const GPUData& gpuData) {

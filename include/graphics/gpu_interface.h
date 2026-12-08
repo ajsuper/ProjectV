@@ -116,6 +116,11 @@ namespace projv::graphics {
     /** What the voxel pool holds now: pages, bytes, fragmentation, bytes per level, what is pending. */
     VoxelMemoryStats voxelMemoryStats(const GPUData& gpuData);
 
+    /** Bytes the voxel pool holds for a blob (`scene.geometryPool` index): its ranges as allocated, padding
+     *  included, so what it takes of the pool's budget. 0 while it is not uploaded. A SceneLoader's budget
+     *  counts these when given them (`LoaderConfig::poolBytes`). */
+    uint64_t blobPoolBytes(const GPUData& gpuData, int32_t geometryPoolIndex);
+
     /**
      * Rebuild data/header textures and scene tables from current CPU state, reusing an existing
      * GPUData's samplers and layout state. Destroys old data textures and creates new ones via
