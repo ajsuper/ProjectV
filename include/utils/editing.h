@@ -59,6 +59,27 @@ namespace projv::utils {
                           const std::vector<PendingVoxelOp>& voxels);
 
     /**
+     * Removes `voxels` (the component's voxel space) now, not through its queue: what a break cuts away,
+     * where every voxel of what fell is named. A 16^3 block all of whose 4096 voxels are named is cleared
+     * whole, without being decoded; the rest are cleared cell by cell, a block at a time
+     * (editTileBlocks). Shared blobs are forked as an edit forks them. Voxels outside the component's
+     * loaded chunks are ignored, as queued removals there are. Queued in the hundreds of thousands, the
+     * same removals were ~0.2 us a voxel.
+     * @return the voxels named that were in a loaded chunk.
+     */
+    uint64_t removeVoxelsNow(Scene& scene, ComponentHandle component, const std::vector<core::ivec3>& voxels);
+
+    /**
+     * Places `voxels` (the component's voxel space), each its palette slot in `slots`, now: what a break makes
+     * of a piece. The cells they need are made through the queue, one voxel each (the grid grown, a chunk made a
+     * grid, as queued adds make them); then every voxel is written a 16^3 block at a time (editTileBlocks), a
+     * block all of whose 4096 are named and one slot as a whole tile. A voxel already there is overwritten.
+     * @return the voxels placed.
+     */
+    uint64_t placeVoxelsNow(Scene& scene, ComponentHandle component, const std::vector<core::ivec3>& voxels,
+                            const std::vector<uint8_t>& slots);
+
+    /**
      * Drain every component's editQueue, applying COW forks and rebuilding the touched chunks'
      * pool blobs. CPU-only -- the GPU textures still reference the old blob ranges; the caller
      * must invoke rebuildSceneTextures (Phase 4) afterwards to see the edits on screen. Clears

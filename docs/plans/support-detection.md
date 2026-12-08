@@ -1,6 +1,6 @@
 # Fast collapse: support, collider and cut at the tile table's levels
 
-Status: **approved** (2026-12-07). **M0, S0, S1 and S2 built** (below); S3 next, then S1b. Asked for after a session on the Terraformer
+Status: **approved** (2026-12-07). **M0 and S0-S3 built** (below); S1b next. Asked for after a session on the Terraformer
 ([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
 the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
 the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
@@ -310,6 +310,26 @@ Left open: the cost is per partly filled block in the box, ~12k for the 20 m car
 surface the ball's box takes in. The sculptor knows the 16^3 blocks it rewrote; naming those (the engine seeding
 them and the blocks beside them) would leave out that third. Stopped there on the user's word (2026-12-08).
 
+## S3, as built
+
+Narrower than D13: the voxel list stays (the islands, `BodyBroken::pieceVoxels` and the wire carry it), and what
+was per voxel *after* it is by block. Measured first, the 3 m cap's cut (605k voxels, 163-193 ms): the ground's
+removal through the edit queue 130 ms, the piece 11 ms queued plus its adds applied in the same `updateScene`.
+
+- `utils::removeVoxelsNow(scene, component, voxels)`: the voxels keyed by chunk, 16^3 block and cell (a radix
+  sort), each chunk forked as an edit forks it and edited once (`editTileBlocks`), a block named whole cleared
+  without being decoded. The cut uses it.
+- `utils::placeVoxelsNow(scene, component, voxels, slots)`: the cells made through the queue, one voxel each (so a
+  piece's grid is laid out as queued adds lay it out), then every voxel written a block at a time, a block named
+  whole and one slot as a tile. `pieceOf` uses it.
+- Both leave what the queue leaves, voxel for voxel and table for table (a unit test, chunks of 16 and 64; a
+  whole-block rule at 2048 voxels fails it); the golden recordings are unchanged.
+
+The cap's step, `--bench-case physics`: 795 ms before S1, ~380 after S1, **253 ms** now (the cut 104 ms: building
+the piece 69, the removal 40). Left open: a big piece is a grid of 16^3 cells (343 chunks for the cap), made one by
+one; bigger cells for big pieces would make it cheaper, but change how they collide and bake back. The landing's
+breaks (~220 ms a step, the falling piece's whole island pass) are S1b's.
+
 ## Out of scope
 
 - **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
@@ -327,7 +347,7 @@ them and the blocks beside them) would leave out that third. Stopped there on th
 | **S1** (built) | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
 | **S1b** | A moving body's whole island pass (`splitIslands`, Rest::Largest) over the same levels | unit: the `islands:` and `support:` tests; the randomised comparison on a moving body; bench: the cap's landing breaks against 237 / 205 ms |
 | **S2** (built) | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
-| **S3** | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |
+| **S3** (built) | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |
 | **S4** | The budget raised to what S1-S3 afford; D37's hold-back retired or shortened | headless: a 20 m cap undercut falls whole, its step measured. GPU: the D37 tables, physics on against off; the user's feel of a big collapse |
 
 ## Open questions

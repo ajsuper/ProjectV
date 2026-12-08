@@ -921,14 +921,16 @@ namespace projv::runtime {
             scene.components[piece].paletteVersion++;
             core::vec3 corner = core::vec3(toWorld * core::vec4(core::vec3(lo) * voxel, 1.0f));
             utils::setComponentTransform(scene, piece, corner, rotation, scale);
-            std::vector<PendingVoxelOp> adds;
-            adds.reserve(members.size());
+            // Placed now, a block at a time (support-detection.md S3): queued, a big piece was ~0.15 us a voxel.
+            std::vector<core::ivec3> at;
+            std::vector<uint8_t> slots;
+            at.reserve(members.size());
+            slots.reserve(members.size());
             for (size_t i : members) {
-                const FractureVoxel& v = voxels[i];
-                uint32_t colour = v.slot < palette.size() ? palette[v.slot].packedColor : 0u;
-                adds.push_back({true, v.position - lo, colour, v.slot});
+                at.push_back(voxels[i].position - lo);
+                slots.push_back(voxels[i].slot);
             }
-            utils::queueVoxelAdd(scene, piece, adds);
+            utils::placeVoxelsNow(scene, piece, at, slots);
             centre = core::vec3(toWorld * core::vec4(sum / float(members.size()) * voxel, 1.0f));
             return piece;
         }
@@ -1175,11 +1177,11 @@ namespace projv::runtime {
             const std::string name = scene.components[h].name;
             struct Made { ComponentHandle component; core::vec3 centre; size_t voxels; bool shard; const Cut* cut; };
             std::vector<Made> made;
-            std::vector<PendingVoxelOp> cut;
+            std::vector<core::ivec3> cut;
             uint64_t gone = 0, broken = 0, dust = 0;
             std::vector<core::ivec3> dustVoxels;
             for (const Cut& island : cuts) {
-                for (size_t i : island.members) cut.push_back({false, voxels[i].position, 0});
+                for (size_t i : island.members) cut.push_back(voxels[i].position);
                 gone += island.members.size();
                 if (island.shard) broken += island.members.size();
                 // Dust: what the island pass judged too small to be a body. Pieces sent by a server
@@ -1197,11 +1199,12 @@ namespace projv::runtime {
                 made.push_back({piece, centre, island.members.size(), island.shard, &island});
             }
             for (size_t i : dustOnly) {
-                cut.push_back({false, voxels[i].position, 0});
+                cut.push_back(voxels[i].position);
                 dustVoxels.push_back(voxels[i].position);
                 gone++;
             }
-            utils::queueVoxelRemove(scene, h, cut);
+            // By block where a block goes whole (support-detection.md S3).
+            utils::removeVoxelsNow(scene, h, cut);
             utils::updateScene(scene);
 
             BodyBroken event;

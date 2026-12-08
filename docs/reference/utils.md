@@ -55,6 +55,7 @@ folders and `.data` files.
 | Name | What |
 |---|---|
 | `queueVoxelAdd(scene, comp, ops)`, `queueVoxelRemove(scene, comp, ops)` | Queue edits in component voxel space |
+| `removeVoxelsNow(scene, comp, voxels)`, `placeVoxelsNow(scene, comp, voxels, slots)` | The same at once, a 16^3 block at a time (a block named whole cleared or made a tile without decoding): for hundreds of thousands of voxels, what a break cuts and makes |
 | `updateScene(scene)` | Apply every queue on the CPU; then `graphics::flushSceneUpdates` |
 | `convertChunkToGrid(scene, comp)` | A chunk component → a one-cell grid (done for you on overflow) |
 | `expandGridToInclude(grid, cell, scene, gridIndex)` | Grow a grid, either direction |
