@@ -72,15 +72,14 @@ Voxels have unique properties that make them ideal for advanced rendering while 
 | Platform | Status | Verified on |
 |---|---|---|
 | **Linux** | Supported, verified | Fedora 42, NVIDIA RTX 3070, GCC: every example and demo, the unit, net and soak tests. The main development platform |
-| **Windows** | Supported, verified | Windows 11, NVIDIA RTX 4070 SUPER (driver 32.0.16.1088), MSVC 14.44, GLFW from vcpkg: every example and demo draws; the unit, net and soak tests and Voxel Mayhem's self-test pass. CI builds and tests every push to `main` with MSVC |
+| **Windows** | Supported, verified | Windows 11, NVIDIA RTX 4070 SUPER (driver 32.0.16.1088), MSVC 14.44, GLFW from vcpkg: every example and demo draws; the unit, net and soak tests, Voxel Mayhem's self-test and the scene editor's self-tests pass. CI builds and tests every push to `main` with MSVC |
 | **macOS** | Builds for Metal; not verified recently | -- |
 | **VR** | Supported through OpenXR, on Vulkan; verified on Linux | Meta Quest 3 through [WiVRn](https://github.com/WiVRn/WiVRn) on Fedora 42 and an RTX 3070: the [VR sculptor](/examples/73-vr/README.md). Any OpenXR runtime with `XR_KHR_vulkan_enable2` (Monado, SteamVR) should work; Windows has a `windows-xr` preset, not yet tried with a headset |
 
 Linux and Windows draw with Vulkan, macOS with Metal. Physics is deterministic across them: the same
 session replays bit for bit on GCC and MSVC (`tests/unit/data/physics_golden.rec`). VR is the
 optional `xr` module (`cmake --preset xr`): each eye drawn by the engine's renderers, the left eye
-mirrored in the window. Open on Windows: two scene editor self-tests (`EDITOR_SCULPTTEST` on
-StonehillCastle, `BRUSHTEST`'s boulders brush) fail there, not yet known to be Windows-only.
+mirrored in the window.
 
 ### Installation
 
