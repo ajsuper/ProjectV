@@ -31,6 +31,8 @@ validation:
 
 theme:
   name: material
+  logo: images/logo/projectv-icon.png       # the V of the logo (examples/96-logo-demo)
+  favicon: images/logo/favicon.png
   features:
     - navigation.sections
     - navigation.indexes

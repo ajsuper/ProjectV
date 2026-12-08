@@ -1,4 +1,8 @@
 <p align="center">
+  <a href="examples/96-logo-demo/README.md"><img src="docs/images/logo/projectv-logo-1280.png" width="100%" alt="ProjectV: each letter a pastel light on a plaster wall, rendered by the engine" /></a>
+</p>
+
+<p align="center">
   <a href="docs/images/showcase/01-city-blast.mp4"><img src="docs/images/showcase/01-city-blast.gif" width="96%" alt="A city block blown apart, every brick a rigid body" /></a>
 </p>
 <p align="center">

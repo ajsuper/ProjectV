@@ -1,5 +1,7 @@
 # ProjectV documentation
 
+![ProjectV, rendered by the engine (examples/96-logo-demo)](images/logo/projectv-logo-1280.png)
+
 ProjectV is a C++20 voxel game engine: tree64 voxel storage, ray-marched rendering through bgfx,
 an EnTT runtime, and Jolt physics built from the voxels themselves.
 
