@@ -621,3 +621,11 @@ A vcpkg build has neither (every dependency is a package). With `PROJV_BUILD_UI=
 module's included, holds. Fix: install ENet as the other vendored dependencies are (a target in an export set and
 an `unofficial-enetConfig.cmake` for it), and the same, or a `find_dependency`, for RmlUi; then a ctest that
 installs to a temporary prefix and builds a consumer, so it stays fixed.
+
+## 41. The VR window stretches the left eye to the window's shape
+
+Found 2026-12-07 filming `examples/73-vr` on a Quest 3: the window mirrors the left eye's whole image
+(`src/xr/xr.cpp`, the last eye's `setFrameOutput` into the window), and the eye is nearly square (1858x1946 at the
+default 0.6 scale) while the window is 16:9, so the mirror is about 1.86x too wide -- a sphere reads as an ellipse.
+The showcase clip was scaled back by hand. Fix: draw the mirror at the eye's aspect, letterboxed or pillarboxed
+(or cropped to the window's aspect from the eye's centre, an option for recording), and keep it so on resize.

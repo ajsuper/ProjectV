@@ -8,8 +8,11 @@
   <a href="docs/images/showcase/02-mayhem-wall-blowout.mp4"><img src="docs/images/showcase/02-mayhem-wall-blowout.gif" width="48%" alt="A brick and timber wall blown out" /></a>
 </p>
 <p align="center">
-  Destruction from voxels, mountains to a 130 km horizon, a playable island, a 1 mm diorama.
-  <a href="docs/showcase.md">More in the showcase</a>.
+  <a href="docs/images/showcase/17-vr-sculptor.mp4"><img src="docs/images/showcase/17-vr-sculptor.gif" width="40%" alt="Sculpting voxels in VR: writing in the air, finishing a cat, carving a crater" /></a>
+</p>
+<p align="center">
+  Destruction from voxels, mountains to a 130 km horizon, a playable island, a 1 mm diorama, and sculpting in VR
+  through OpenXR. <a href="docs/showcase.md">More in the showcase</a>.
 </p>
 
 # ATTENTION!
@@ -23,6 +26,7 @@ ProjectV is under very early development, data structures and functionalities wi
 
 - [Documentation](#documentation)
 - [Goals of ProjectV](#goals-of-projectv)
+- [Compatibility](#compatibility)
 - [Installation](#installation)
 - [Uninstallation](#uninstallation)
     - [Entire library](#entire-library-completely-deletes-the-library)
@@ -60,6 +64,23 @@ Voxels have unique properties that make them ideal for advanced rendering while 
 - Allow experienced programmers to leverage the provided functionalities to achieve performant and graphically impressive scenes. 
 - Simplify the process of rendering 3D scenes.
 - Create an open source voxel engine to allow for people to test their ideas.
+
+### Compatibility
+
+---
+
+| Platform | Status | Verified on |
+|---|---|---|
+| **Linux** | Supported, verified | Fedora 42, NVIDIA RTX 3070, GCC: every example and demo, the unit, net and soak tests. The main development platform |
+| **Windows** | Supported, verified | Windows 11, NVIDIA RTX 4070 SUPER (driver 32.0.16.1088), MSVC 14.44, GLFW from vcpkg: every example and demo draws; the unit, net and soak tests and Voxel Mayhem's self-test pass. CI builds and tests every push to `main` with MSVC |
+| **macOS** | Builds for Metal; not verified recently | -- |
+| **VR** | Supported through OpenXR, on Vulkan; verified on Linux | Meta Quest 3 through [WiVRn](https://github.com/WiVRn/WiVRn) on Fedora 42 and an RTX 3070: the [VR sculptor](/examples/73-vr/README.md). Any OpenXR runtime with `XR_KHR_vulkan_enable2` (Monado, SteamVR) should work; Windows has a `windows-xr` preset, not yet tried with a headset |
+
+Linux and Windows draw with Vulkan, macOS with Metal. Physics is deterministic across them: the same
+session replays bit for bit on GCC and MSVC (`tests/unit/data/physics_golden.rec`). VR is the
+optional `xr` module (`cmake --preset xr`): each eye drawn by the engine's renderers, the left eye
+mirrored in the window. Open on Windows: two scene editor self-tests (`EDITOR_SCULPTTEST` on
+StonehillCastle, `BRUSHTEST`'s boulders brush) fail there, not yet known to be Windows-only.
 
 ### Installation
 
@@ -143,7 +164,7 @@ make clean
 
 Vendored as submodules and built automatically — nothing to install:
 
-- [bgfx / bx / bimg](https://github.com/bkaradzic/bgfx) — GPU abstraction (Vulkan on Linux, Metal on macOS), built through [bgfx.cmake](https://github.com/bkaradzic/bgfx.cmake), which also builds the `shaderc` used to compile shaders
+- [bgfx / bx / bimg](https://github.com/bkaradzic/bgfx) — GPU abstraction (Vulkan on Linux and Windows, Metal on macOS), built through [bgfx.cmake](https://github.com/bkaradzic/bgfx.cmake), which also builds the `shaderc` used to compile shaders
 - [glm](https://github.com/g-truc/glm) — maths
 - [spdlog](https://github.com/gabime/spdlog) — logging
 - [nlohmann/json](https://github.com/nlohmann/json) — renderer and scene descriptions
@@ -154,7 +175,8 @@ From the system:
 
 - A C++20 compiler, CMake ≥ 3.20, git
 - **GLFW** — the one hard system dependency (`glfw-devel` on Fedora), plus `wayland-devel` on Linux
-- Up-to-date graphics drivers with a Vulkan (Linux) or Metal (macOS) capable GPU
+- Up-to-date graphics drivers with a Vulkan (Linux, Windows) or Metal (macOS) capable GPU
+- For VR: an OpenXR runtime (WiVRn, Monado or SteamVR) and a headset
 
 Two examples carry submodules of their own and are skipped, with a message, when they are not
 checked out: `20-mesh-voxelizer` needs Assimp, and `60-scene-editor` needs ImGui and Lua. `git submodule
@@ -162,7 +184,7 @@ update --init --recursive` gets everything.
 
 ### Modules
 
-ProjectV is organised into five groups of headers under `include/`, all built into a single
+ProjectV is organised into groups of headers under `include/`, all built into a single
 library. There is one target to link, `ProjectV::projectV` — the per-module archives and their
 hand-ordered link lists are gone.
 
@@ -172,6 +194,7 @@ hand-ordered link lists are gone.
 | **Utils** | `#include "utils/voxel_math.h"` | Voxel data: scene composition and I/O, materials, editing, picking, animation, scene queries. See [docs/reference/utils.md](/docs/reference/utils.md) |
 | **Graphics** | `#include "graphics/render_instance.h"` | Window and bgfx setup, renderer specifications, GPU upload, the render loop. See [docs/reference/graphics.md](/docs/reference/graphics.md) |
 | **Data structures** | `#include "data_structures/scene.h"` | The plain types the three above operate on — `Scene`, `Chunk`, `GPUData`, `RendererSpecification` |
+| **XR** (optional, `PROJV_XR`) | `#include "xr/xr.h"` | VR through OpenXR on Vulkan: the headset's pose, hands and controllers, each eye drawn by a renderer and handed to the runtime. See [docs/reference/xr.md](/docs/reference/xr.md) |
 | **Runtime** | `#include "runtime/scene_bridge.h"`, `runtime/entities.h` | Entities linked to voxel components (`Transform`, `VoxelComponent`), and authored entities: ECS components saved as themselves in an `entities.json` beside each `compose.json`, and prefabs. The one layer that sees both EnTT and the Scene |
 
 Everything lives under the `projv` namespace, with `projv::core`, `projv::utils`,

@@ -63,6 +63,17 @@ surroundings. Each is a 3.5 s glide; select one to play it.
 | [![A macro shot past a crystal and a butterfly](images/showcase/16-ultra-butterfly-macro.jpg)](images/showcase/16-ultra-butterfly-macro.mp4) | |
 | Macro: a pink crystal, grass stalks, a butterfly | |
 
+## VR
+
+The [VR sculptor](../examples/73-vr/README.md), on a Meta Quest 3 through [WiVRn](https://github.com/WiVRn/WiVRn), an
+OpenXR runtime, on Linux. VR is the optional `xr` module ([reference](reference/xr.md)): OpenXR on Vulkan, each eye
+drawn by film. Recorded from the window, which mirrors the left eye, on 2026-12-07.
+
+[![Sculpting in VR: writing in the air, finishing a cat, carving a crater](images/showcase/17-vr-sculptor.gif)](images/showcase/17-vr-sculptor.mp4)
+
+Writing "ProjectV" in the air, finishing a cat and its speech bubble, then carving a crater beside the pond with the
+eraser. 1 cm voxels, painted and erased live with the controllers.
+
 ## How it works, in figures
 
 Six diagrams drawn from the code and these docs ([sources and how to regenerate them](images/showcase/figures/README.md)).

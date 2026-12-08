@@ -57,3 +57,11 @@ a 3.5 s glide forward at 4 cm/s. The still is the first frame.
 ## Figures
 
 [figures/](figures/README.md): six SVG diagrams with 2x PNGs, and the script that draws them.
+
+## 17, the VR sculptor
+
+`17-vr-sculptor.mp4` / `.gif` / `.jpg`: three 6 s moments from a 2.5 minute session of `examples/73-vr` (`./vr`,
+default arguments: film-fast, 0.6 of the headset's resolution, foveation 1) on a Meta Quest 3 through WiVRn 26.11,
+recorded from the window with OBS (PipeWire screen capture) on 2026-12-07. The window shows the left eye's whole image
+(1858x1946) stretched to the screen, so the clips are scaled back to the eye's shape (1032x1080). From the recording:
+0:40-0:46 (writing in the air), 1:43.5-1:49.5 (the cat's speech bubble), 2:05-2:11 (the crater).
