@@ -1307,7 +1307,11 @@ void startup(projv::Application& app) {
     });
     app.events().on<projv::SimulationSlow>([](const projv::SimulationSlow& e) {
         static bool said = false;
-        if (!said) projv::core::warn("explosion: the simulation is running slower than real time ({} steps dropped)", e.droppedSteps);
+        // Steps are dropped when a frame owes more than Time::maxFixedStepsPerFrame of them: a one-off hitch (the
+        // first frames' pipeline builds and uploads) does it as surely as a slow simulation, so say which to look at.
+        if (!said) projv::core::warn("explosion: a frame fell behind the physics clock and {} steps were dropped; once at start-up "
+                                     "that is a loading hitch, repeatedly the simulation is slower than real time",
+                                     e.droppedSteps);
         said = true;
     });
 

@@ -61,6 +61,8 @@ function(projv_add_example name)
 
     add_executable(${name} ${ARG_SOURCES})
     target_link_libraries(${name} PRIVATE ProjectV::projectV ${ARG_LIBRARIES})
+    # On Windows, GLFW's DLL beside the program, so it runs from its folder (cmake/ProjectVRuntimeDlls.cmake).
+    projv_copy_runtime_dlls(${name})
 
     # Examples do real work on the CPU -- procedural generation, voxelization, tree64 builds -- so
     # they get the same optimisation level as the engine. See the note in the top-level

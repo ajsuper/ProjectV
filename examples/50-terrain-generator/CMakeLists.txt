@@ -34,6 +34,7 @@ if(EXISTS "${TREE_EDITOR_DIR}/external/lua/lua.h")
     add_executable(terrain_asset_baker tools/bake_assets.cpp "${TREE_EDITOR_DIR}/brush.cpp")
     target_include_directories(terrain_asset_baker PRIVATE "${TREE_EDITOR_DIR}")
     target_link_libraries(terrain_asset_baker PRIVATE ProjectV::projectV terrain_asset_baker_lua)
+    projv_copy_runtime_dlls(terrain_asset_baker)
     target_compile_definitions(terrain_asset_baker PRIVATE
         ASSET_BRUSHES_DIR="${TREE_EDITOR_DIR}/brushes"
         ASSET_BIOMES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/biomes")

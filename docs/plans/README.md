@@ -124,7 +124,7 @@ The twelve shader experiments:
 
 | Plan | Status | What |
 |---|---|---|
-| [windows.md](windows.md) | in progress (W0–W3 done; W4 by hand next) | Building, testing (on CI) and drawing on Windows: MSVC, Vulkan, a hand check on a real GPU |
+| [windows.md](windows.md) | done (W0–W5; drawn on an RTX 4070 SUPER, 2026-12-07) | Building, testing (on CI) and drawing on Windows: MSVC, Vulkan, a hand check on a real GPU |
 
 ## Content
 

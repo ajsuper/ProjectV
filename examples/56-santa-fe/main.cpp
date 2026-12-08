@@ -25,6 +25,8 @@
 //   MOUNTAINS_CAPTURE=<file>       save a screenshot once everything has generated, then exit (MOUNTAINS_CAPTURE_FRAMES=n:
 //                                  the n frames after it too; MOUNTAINS_FLY=<m/s>, MOUNTAINS_FLY_SECONDS: in motion)
 //   SANTA_FE_WEATHER=<preset>      clear, scattered, overcast or storm (the panel's weather presets)
+//   SANTA_FE_SKY=<17 numbers>      the sky as the panel left it: clouds, rain, haze, fog and exposure, as "print camera"
+//                                  prints it (after SANTA_FE_WEATHER)
 //   SANTA_FE_RAW=1                 the display shows the scene's linear light x exposure, sRGB-encoded, nothing else
 //                                  (no bloom, grade, vignette or tone curve): a meter, with MOUNTAINS_EXPOSURE low
 //   SANTA_FE_FRAMES=1              every frame's wall and GPU time from 5 s in: percentiles and hitches at exit
@@ -1342,6 +1344,27 @@ void applyWeather(State::Look& L, Weather w) {
     }
 }
 
+// SANTA_FE_SKY: the sky as the panel left it (the weather presets' sixteen values and the exposure), printed by
+// "print camera" and read back at start-up after SANTA_FE_WEATHER, so a hand-set sky can be captured again.
+std::string skySpec(const State::Look& L) {
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g,%g", L.cloudCoverage, L.cloudBase,
+                  L.cloudTop, L.cloudExtinction, L.cloudType, L.precipitation, L.cloudBright, L.hazeDensity, L.hazeHeight,
+                  L.fog2Density, L.fog2Base, L.fog2Height, L.fogSun, L.fogTint[0], L.fogTint[1], L.fogTint[2], L.exposure);
+    return buf;
+}
+bool readSkySpec(State::Look& L, const char* spec) {
+    float v[17];
+    if (std::sscanf(spec, "%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
+                    &v[7], &v[8], &v[9], &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16]) != 17)
+        return false;
+    L.cloudCoverage = v[0]; L.cloudBase = v[1]; L.cloudTop = v[2]; L.cloudExtinction = v[3]; L.cloudType = v[4];
+    L.precipitation = v[5]; L.cloudBright = v[6]; L.hazeDensity = v[7]; L.hazeHeight = v[8]; L.fog2Density = v[9];
+    L.fog2Base = v[10]; L.fog2Height = v[11]; L.fogSun = v[12]; L.fogTint[0] = v[13]; L.fogTint[1] = v[14];
+    L.fogTint[2] = v[15]; L.exposure = v[16];
+    return true;
+}
+
 // The presets: everything at full quality (reference), the first fast one (optimized, S4-S26), and one for 60 fps
 // at 1080p on an RTX 3070 (realtime, S28): the optimized preset with the cuts that measured cheapest for their look.
 enum class Mode { Reference, Optimized, Realtime };
@@ -1720,9 +1743,10 @@ void lookPanel(projv::Application& app) {
                 st.frames ? st.frameMs / st.frames : 0.0, pending);
     ImGui::Text("camera %.0f, %.0f, %.0f  yaw %.3f pitch %.3f", st.camera.x, st.camera.y, st.camera.z, st.camera.yaw, st.camera.pitch);
     if (ImGui::Button("print camera")) {
-        projv::core::info("[SANTA FE] MOUNTAINS_CAMERA={:.1f},{:.1f},{:.1f},{:.4f},{:.4f}  MOUNTAINS_SUN={:.1f},{:.1f}", st.camera.x,
+        projv::core::info("[SANTA FE] MOUNTAINS_CAMERA={:.1f},{:.1f},{:.1f},{:.4f},{:.4f}  MOUNTAINS_SUN={:.1f},{:.1f}  "
+                          "SANTA_FE_MOON={:.1f},{:.1f}  SANTA_FE_SKY={}", st.camera.x,
                           st.camera.z, st.camera.y - st.land->height(st.camera.x, st.camera.z, 0.25), st.camera.yaw,
-                          st.camera.pitch, L.sunAzimuth, L.sunElevation);
+                          st.camera.pitch, L.sunAzimuth, L.sunElevation, L.moonAzimuth, L.moonElevation, skySpec(L));
     }
     ImGui::SameLine();
     if (ImGui::Button("save capture")) {
@@ -1979,6 +2003,12 @@ void startup(projv::Application& app) {
     int winW = 1600, winH = 900;   // SANTA_FE_WINDOW=WxH (the realtime target is 1920x1080, S28)
     if (const char* w = std::getenv("SANTA_FE_WINDOW")) std::sscanf(w, "%dx%d", &winW, &winH);
     ri.initialize(winW, winH, "ProjectV Santa Fe (reference)");
+    // The world takes seconds to set up before the first frame -- the landform, the trees (grown by the brush on a
+    // first run), the props -- and the rings take more to fill in. Meanwhile the window shows a sky colour, not an
+    // unpainted one (white on Windows). The passes set their own clear and rect on view 0 every frame after this.
+    bgfx::setViewRect(0, 0, 0, bgfx::BackbufferRatio::Equal);
+    bgfx::setViewClear(0, BGFX_CLEAR_COLOR, 0x8fa9c4ff);
+    for (int i = 0; i < 2; i++) { bgfx::touch(0); bgfx::frame(); }
     projv::graphics::installPlatform(app, ri);
     auto& scene = app.world.ctx().emplace<projv::Scene>();
     auto& st = app.world.ctx().emplace<State>();
@@ -2022,6 +2052,8 @@ void startup(projv::Application& app) {
     if (const char* f = std::getenv("SANTA_FE_OFF")) st.look.flags &= ~uint32_t(std::strtoul(f, nullptr, 0));
     if (const char* f = std::getenv("SANTA_FE_OFF2")) st.look.flags2 &= ~uint32_t(std::strtoul(f, nullptr, 0));
     st.look.exposure = kExposure;
+    if (const char* sky = std::getenv("SANTA_FE_SKY"); sky && !readSkySpec(st.look, sky))   // after the weather and exposure
+        projv::core::warn("[SANTA FE] SANTA_FE_SKY needs 17 numbers (as \"print camera\" prints them); ignored");
     st.captureSamples = std::max(1, envInt("SANTA_FE_SAMPLES", 256));
     if (const char* benchMode = std::getenv("SANTA_FE_BENCH")) {
         // SANTA_FE_BENCH=optimized: the optimized preset's cases only; =preset: that one case and its passes (for

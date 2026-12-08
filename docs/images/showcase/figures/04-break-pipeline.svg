@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<defs>
+<marker id="ah-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a3acba"/></marker>
+<marker id="ah-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f39237"/></marker>
+<marker id="ah-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4ea8ff"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ff5f56"/></marker>
+<marker id="ah-text" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#eceff4"/></marker>
+<marker id="ah-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7484"/></marker>
+<pattern id="hatch-blue" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="#10213a"/><line x1="0" y1="0" x2="0" y2="10" stroke="#2f6fb0" stroke-width="3"/></pattern>
+</defs>
+<rect width="1600" height="900" fill="#0f1115"/>
+<text x="64" y="62" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#f39237" text-anchor="start" letter-spacing="2.5">PHYSICS</text>
+<text x="64" y="104" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="44" font-weight="700" fill="#eceff4" text-anchor="start">How something breaks</text>
+<text x="64" y="144" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="400" fill="#a3acba" text-anchor="start">From a strike to pieces, deterministic: the same commands give bit-identical pieces</text>
+<rect x="64" y="196" width="268" height="236" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<circle cx="104" cy="240" r="20" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="104" y="248" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#0f1115" text-anchor="middle">1</text>
+<text x="138" y="249" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">Strike</text>
+<text x="88" y="308" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="17" font-weight="400" fill="#eceff4" text-anchor="start">fracture(at, energy)</text>
+<text x="88" y="340" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">or an impact: its</text>
+<text x="88" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">energy × load share</text>
+<path d="M 336 314.0 L 360 314.0" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="365" y="196" width="268" height="236" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<circle cx="405" cy="240" r="20" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="405" y="248" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#0f1115" text-anchor="middle">2</text>
+<text x="439" y="249" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">Reach</text>
+<text x="389" y="308" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">energy ÷ the struck</text>
+<text x="389" y="340" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">material's strength</text>
+<text x="389" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">→ a sphere, ≤ 64 voxels</text>
+<path d="M 637 314.0 L 661 314.0" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="666" y="196" width="268" height="236" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<circle cx="706" cy="240" r="20" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="706" y="248" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#0f1115" text-anchor="middle">3</text>
+<text x="740" y="249" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">Pattern</text>
+<text x="690" y="308" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">shatter, splinter,</text>
+<text x="690" y="340" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">crumble, seams:</text>
+<text x="690" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">a shard per voxel</text>
+<path d="M 938 314.0 L 962 314.0" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="967" y="196" width="268" height="236" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<circle cx="1007" cy="240" r="20" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="1007" y="248" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#0f1115" text-anchor="middle">4</text>
+<text x="1041" y="249" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">Islands</text>
+<text x="991" y="308" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">face-connected parts;</text>
+<text x="991" y="340" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">static: support joins</text>
+<text x="991" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">through edges, corners</text>
+<path d="M 1239 314.0 L 1263 314.0" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="1268" y="196" width="268" height="236" rx="14" fill="#10213a" stroke="#4ea8ff" stroke-width="2.5"/>
+<circle cx="1308" cy="240" r="20" fill="#f39237" stroke="none" stroke-width="0"/>
+<text x="1308" y="248" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="800" fill="#0f1115" text-anchor="middle">5</text>
+<text x="1342" y="249" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="26" font-weight="700" fill="#4ea8ff" text-anchor="start">BodyBroken</text>
+<text x="1292" y="308" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">sent in the step,</text>
+<text x="1292" y="340" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">before the pieces'</text>
+<text x="1292" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#a3acba" text-anchor="start">bodies exist</text>
+<path d="M 1402.0 436 L 1402.0 480" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M 1402.0 480 L 1075.0 480 L 1075.0 514" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<path d="M 1402.0 480 L 1391.0 480 L 1391.0 514" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="930" y="520" width="290" height="188" rx="14" fill="#10213a" stroke="#4ea8ff" stroke-width="2"/>
+<text x="952" y="560" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#4ea8ff" text-anchor="start">A Jolt body</text>
+<text x="952" y="600" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#eceff4" text-anchor="start">a big piece, or any piece</text>
+<text x="952" y="630" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">of a networked body;</text>
+<text x="952" y="660" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">in the solver, collides, stacks</text>
+<rect x="1246" y="520" width="290" height="188" rx="14" fill="#2b1d10" stroke="#f39237" stroke-width="2"/>
+<text x="1268" y="560" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#f39237" text-anchor="start">Cheap debris</text>
+<text x="1268" y="600" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#eceff4" text-anchor="start">≤ maxVoxels (Mayhem: 64);</text>
+<text x="1268" y="630" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">falls and bounces off static,</text>
+<text x="1268" y="660" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">not in solver or queries</text>
+<path d="M 1496 542 L 1503.794 546.5 L 1496 551.0 L 1488.206 546.5 Z" fill="#f39237"/>
+<path d="M 1488.206 546.5 L 1496 551.0 L 1496 560.0 L 1488.206 555.5 Z" fill="#b86a24"/>
+<path d="M 1503.794 546.5 L 1496 551.0 L 1496 560.0 L 1503.794 555.5 Z" fill="#7a4416"/>
+<path d="M 1470 551 L 1479.526 556.5 L 1470 562.0 L 1460.474 556.5 Z" fill="#f39237"/>
+<path d="M 1460.474 556.5 L 1470 562.0 L 1470 573.0 L 1460.474 567.5 Z" fill="#b86a24"/>
+<path d="M 1479.526 556.5 L 1470 562.0 L 1470 573.0 L 1479.526 567.5 Z" fill="#7a4416"/>
+<path d="M 1496 546 L 1503.794 550.5 L 1496 555.0 L 1488.206 550.5 Z" fill="#f39237"/>
+<path d="M 1488.206 550.5 L 1496 555.0 L 1496 564.0 L 1488.206 559.5 Z" fill="#b86a24"/>
+<path d="M 1503.794 550.5 L 1496 555.0 L 1496 564.0 L 1503.794 559.5 Z" fill="#7a4416"/>
+<path d="M 1470 555 L 1479.526 560.5 L 1470 566.0 L 1460.474 560.5 Z" fill="#f39237"/>
+<path d="M 1460.474 560.5 L 1470 566.0 L 1470 577.0 L 1460.474 571.5 Z" fill="#b86a24"/>
+<path d="M 1479.526 560.5 L 1470 566.0 L 1470 577.0 L 1479.526 571.5 Z" fill="#7a4416"/>
+<text x="930" y="748" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">Marina barrage: 753 of 935 live pieces were ≤ 64 voxels.</text>
+<text x="930" y="774" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" text-anchor="start" xml:space="preserve"><tspan fill="#a3acba" font-weight="400">Physics step </tspan><tspan fill="#eceff4" font-weight="700">9.0–9.5 → 5.9–6.2 ms</tspan><tspan fill="#a3acba" font-weight="400"> with cheap debris.</tspan></text>
+<rect x="64" y="498" width="832" height="262" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="88" y="540" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="700" fill="#eceff4" text-anchor="start">One fixed step, in a fixed order</text>
+<rect x="88" y="566" width="176" height="76" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="2"/>
+<text x="176.0" y="598" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="700" fill="#eceff4" text-anchor="middle">new bodies</text>
+<text x="176.0" y="624" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#a3acba" text-anchor="middle">NetId order</text>
+<path d="M 267 604 L 283 604" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="286" y="566" width="176" height="76" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="2"/>
+<text x="374.0" y="598" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="700" fill="#eceff4" text-anchor="middle">commands</text>
+<text x="374.0" y="624" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="400" fill="#a3acba" text-anchor="middle">(tick, issuer, seq)</text>
+<path d="M 465 604 L 481 604" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="484" y="566" width="176" height="76" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="2"/>
+<text x="572.0" y="598" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="700" fill="#eceff4" text-anchor="middle">Jolt step</text>
+<text x="572.0" y="624" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#a3acba" text-anchor="middle">fixedDelta</text>
+<path d="M 663 604 L 679 604" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="682" y="566" width="176" height="76" rx="10" fill="#1d222c" stroke="#f39237" stroke-width="2"/>
+<text x="770.0" y="598" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="700" fill="#eceff4" text-anchor="middle">breaks</text>
+<text x="770.0" y="624" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#a3acba" text-anchor="middle">splits, events</text>
+<circle cx="104" cy="684" r="13" fill="#0f1115" stroke="#4ea8ff" stroke-width="2.5"/>
+<path d="M 98.15 684.26 L 102.7 688.94 L 110.5 679.45" stroke="#4ea8ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="128" y="691" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#eceff4" text-anchor="start">No clocks, thread counts, libm or unordered iteration feed a step</text>
+<circle cx="104" cy="724" r="13" fill="#0f1115" stroke="#4ea8ff" stroke-width="2.5"/>
+<path d="M 98.15 724.26 L 102.7 728.94 L 110.5 719.45" stroke="#4ea8ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="128" y="731" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" text-anchor="start" xml:space="preserve"><tspan fill="#eceff4" font-weight="400">The golden recording replays bit for bit, </tspan><tspan fill="#a3acba" font-weight="400" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">physics_golden.rec</tspan></text>
+<text x="64" y="866" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#6b7484" text-anchor="start">docs/concepts/physics.md  ·  runtime/physics.h  ·  docs/plans/cheap-debris.md</text>
+<text x="1536" y="866" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#eceff4" text-anchor="end">ProjectV</text>
+<path d="M 1414 844 L 1424.392 850.0 L 1414 856.0 L 1403.608 850.0 Z" fill="#f39237"/>
+<path d="M 1403.608 850.0 L 1414 856.0 L 1414 868.0 L 1403.608 862.0 Z" fill="#b86a24"/>
+<path d="M 1424.392 850.0 L 1414 856.0 L 1414 868.0 L 1424.392 862.0 Z" fill="#7a4416"/>
+</svg>

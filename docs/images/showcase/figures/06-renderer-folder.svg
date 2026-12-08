@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<defs>
+<marker id="ah-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a3acba"/></marker>
+<marker id="ah-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f39237"/></marker>
+<marker id="ah-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4ea8ff"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ff5f56"/></marker>
+<marker id="ah-text" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#eceff4"/></marker>
+<marker id="ah-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7484"/></marker>
+<pattern id="hatch-blue" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="#10213a"/><line x1="0" y1="0" x2="0" y2="10" stroke="#2f6fb0" stroke-width="3"/></pattern>
+</defs>
+<rect width="1600" height="900" fill="#0f1115"/>
+<text x="64" y="62" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#f39237" text-anchor="start" letter-spacing="2.5">RENDERING</text>
+<text x="64" y="104" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="44" font-weight="700" fill="#eceff4" text-anchor="start">A renderer is a folder</text>
+<text x="64" y="144" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="400" fill="#a3acba" text-anchor="start">resources.json declares, render.json orders, the shaders include the engine's library. This is the gallery's fast renderer.</text>
+<rect x="64" y="196" width="372" height="596" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="88" y="240" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="22" font-weight="700" fill="#f39237" text-anchor="start">renderers/fast/</text>
+<path d="M 98 256 L 98 290 L 116 290" stroke="#6b7484" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="126" y="296" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">resources.json</text>
+<text x="126" y="324" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">uniforms, shaders,</text>
+<text x="126" y="348" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">textures, framebuffers</text>
+<path d="M 98 368 L 98 402 L 116 402" stroke="#6b7484" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="126" y="408" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">render.json</text>
+<text x="126" y="436" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">the passes, in order</text>
+<path d="M 98 480 L 98 514 L 116 514" stroke="#6b7484" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="126" y="520" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">shaders/*.frag</text>
+<text x="126" y="548" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">→ .bin, compiled by</text>
+<text x="126" y="572" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#a3acba" text-anchor="start">projv_compile_shaders()</text>
+<line x1="88" y1="628" x2="412" y2="628" stroke="#2c3340" stroke-width="1.5" stroke-linecap="round"/>
+<text x="88" y="666" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">Sampler slots</text>
+<text x="88" y="700" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" text-anchor="start" xml:space="preserve"><tspan fill="#f39237" font-weight="700" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">0–8 </tspan><tspan fill="#a3acba" font-weight="400">the pass's inputs</tspan></text>
+<text x="88" y="732" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" text-anchor="start" xml:space="preserve"><tspan fill="#4ea8ff" font-weight="700" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">9–15 </tspan><tspan fill="#a3acba" font-weight="400">the scene and the pool</tspan></text>
+<text x="88" y="764" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="15" font-weight="400" fill="#6b7484" text-anchor="start">Paths resolve from the working dir.</text>
+<rect x="476" y="196" width="330" height="72" rx="12" fill="#161a22" stroke="#f39237" stroke-width="2"/>
+<text x="494" y="226" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">1  gbuffer_shade</text>
+<rect x="494" y="236" width="60" height="24" rx="12.0" fill="#1d222c" stroke="#f39237" stroke-width="1.5"/>
+<text x="524.0" y="253.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#f39237" text-anchor="middle">scene</text>
+<rect x="562" y="236" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="596.5" y="253.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#4ea8ff" text-anchor="middle">camera</text>
+<path d="M 810 232.0 L 840 232.0" stroke="#6b7484" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-dim)"/>
+<rect x="846" y="208" width="250" height="48" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="860" y="239.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">fbo 1 · G-buffer, 7 targets, ½</text>
+<path d="M 516 269 L 516 282" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="476" y="284" width="330" height="72" rx="12" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="494" y="314" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">2  ssao</text>
+<rect x="494" y="324" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="528.5" y="341.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#4ea8ff" text-anchor="middle">camera</text>
+<path d="M 810 320.0 L 840 320.0" stroke="#6b7484" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-dim)"/>
+<rect x="846" y="296" width="250" height="48" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="860" y="327.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">fbo 2 · aoRaw, ½</text>
+<path d="M 516 357 L 516 370" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="476" y="372" width="330" height="72" rx="12" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="494" y="402" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">3  combine_blur</text>
+<rect x="494" y="412" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#a3acba" stroke-width="1.5"/>
+<text x="528.5" y="429.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#a3acba" text-anchor="middle">engine</text>
+<path d="M 810 408.0 L 840 408.0" stroke="#6b7484" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-dim)"/>
+<rect x="846" y="384" width="250" height="48" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="860" y="415.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">fbo 3 · shaded, ½</text>
+<path d="M 516 445 L 516 458" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="476" y="460" width="330" height="72" rx="12" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="494" y="490" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">4  reconstruct</text>
+<rect x="494" y="500" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="528.5" y="517.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#4ea8ff" text-anchor="middle">camera</text>
+<rect x="571" y="500" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#a3acba" stroke-width="1.5"/>
+<text x="605.5" y="517.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#a3acba" text-anchor="middle">filter</text>
+<rect x="648" y="500" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#a3acba" stroke-width="1.5"/>
+<text x="682.5" y="517.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#a3acba" text-anchor="middle">engine</text>
+<path d="M 810 496.0 L 840 496.0" stroke="#6b7484" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-dim)"/>
+<rect x="846" y="472" width="250" height="48" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="860" y="503.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">fbo 4 · full resolution</text>
+<path d="M 516 533 L 516 546" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="476" y="548" width="330" height="72" rx="12" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="494" y="578" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">5  resolve</text>
+<rect x="494" y="588" width="69" height="24" rx="12.0" fill="#1d222c" stroke="#a3acba" stroke-width="1.5"/>
+<text x="528.5" y="605.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#a3acba" text-anchor="middle">engine</text>
+<path d="M 810 584.0 L 840 584.0" stroke="#6b7484" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-dim)"/>
+<rect x="846" y="560" width="250" height="48" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="860" y="591.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">fbo 5 · resolved</text>
+<path d="M 516 621 L 516 634" stroke="#a3acba" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<rect x="476" y="636" width="330" height="72" rx="12" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="494" y="666" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">6  display</text>
+<rect x="494" y="676" width="60" height="24" rx="12.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="524.0" y="693.04" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="14" font-weight="500" fill="#4ea8ff" text-anchor="middle">color</text>
+<path d="M 810 672.0 L 840 672.0" stroke="#6b7484" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-dim)"/>
+<rect x="846" y="648" width="250" height="48" rx="10" fill="#1d222c" stroke="#2c3340" stroke-width="1.5"/>
+<text x="860" y="679.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#eceff4" text-anchor="start">−1 · the window</text>
+<path d="M 1098 584.0 L 1118 584.0 Q 1130 584.0 1130 572.0 L 1130 546 Q 1130 540 1122 540 L 778 540 L 778 547" stroke="#f39237" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#ah-orange)"/>
+<text x="476" y="742" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#f39237" text-anchor="start">fbo 5 is read and written by pass 5: double-buffered at load, it reads last</text>
+<text x="476" y="764" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#f39237" text-anchor="start">frame's copy (ping-pong). Nothing to declare.</text>
+<rect x="1186" y="196" width="350" height="596" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="1210" y="240" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="21" font-weight="700" fill="#4ea8ff" text-anchor="start">shaders/include/</text>
+<text x="1210" y="288" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#f39237" text-anchor="start">pjv_scene.sc</text>
+<text x="1210" y="314" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">the voxel march</text>
+<path d="M 1218 326 L 1218 352 L 1236 352" stroke="#6b7484" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1244" y="358" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#eceff4" text-anchor="start">pjv_material.sc</text>
+<text x="1244" y="384" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">palette, materials</text>
+<path d="M 1218 396 L 1218 422 L 1236 422" stroke="#6b7484" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="1244" y="428" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#eceff4" text-anchor="start">pjv_voxel_pool.sc</text>
+<text x="1244" y="454" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">the pool's two banks</text>
+<text x="1210" y="498" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#4ea8ff" text-anchor="start">pjv_camera.sc</text>
+<text x="1210" y="524" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">the engine camera</text>
+<text x="1210" y="568" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#a3acba" text-anchor="start">pjv_engine.sc</text>
+<text x="1210" y="594" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">engine-owned uniforms</text>
+<text x="1210" y="638" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#a3acba" text-anchor="start">pjv_filter.sc</text>
+<text x="1210" y="664" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">taps and tents</text>
+<text x="1210" y="708" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="700" fill="#4ea8ff" text-anchor="start">pjv_color.sc</text>
+<text x="1210" y="734" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="400" fill="#a3acba" text-anchor="start">display transform</text>
+<text x="64" y="866" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#6b7484" text-anchor="start">docs/reference/formats/renderer-folder.md  ·  docs/reference/shader-library.md  ·  examples/30-renderers/renderers/fast/</text>
+<text x="1536" y="866" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#eceff4" text-anchor="end">ProjectV</text>
+<path d="M 1414 844 L 1424.392 850.0 L 1414 856.0 L 1403.608 850.0 Z" fill="#f39237"/>
+<path d="M 1403.608 850.0 L 1414 856.0 L 1414 868.0 L 1403.608 862.0 Z" fill="#b86a24"/>
+<path d="M 1424.392 850.0 L 1414 856.0 L 1414 868.0 L 1424.392 862.0 Z" fill="#7a4416"/>
+</svg>

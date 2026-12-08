@@ -114,3 +114,19 @@ knocks pins over, the domino plate starts the spiral, the gate plate opens the g
 the Ferris wheel turns at its motor's speed, the balloons are aloft, the jump pads launch things, the TNT
 stack goes up in a chain, the breaks make pieces, nothing falls through the floor, and every body is
 finite. `MAYHEM_CAPTURE=<prefix>` saves a screenshot of each part of the park as it goes.
+
+## Stills and recordings
+
+`MAYHEM_LOOK=x,y,z,tx,ty,tz` stands the camera there and saves one still (`MAYHEM_CAPTURE=<file>`) at
+`MAYHEM_LOOK_AT` seconds (4). `MAYHEM_FIRE=x,y,z,tx,ty,tz` fires a cannonball from there at 1 s
+(`MAYHEM_FIRE_TOOL=blast`: the blast tool, where that aim meets something; `MAYHEM_FIRE_ENERGY`: its energy in joules, 150 kJ by default). `MAYHEM_RECORD=fps` makes every
+frame exactly 1/fps s of the game at 1920x1080 and saves each from `MAYHEM_RECORD_FROM` (0.9 s) to
+`MAYHEM_RECORD_TO` (3 s) as `<MAYHEM_CAPTURE>_00000.tga`, .... `MAYHEM_FIRE` takes several aims, `;`-separated,
+all fired at once (or `MAYHEM_FIRE_EVERY` seconds apart: one body takes one strike a step); `MAYHEM_FIREBALL_SCALE` sizes the fireball (0 hides it). Under `MAYHEM_LOOK` the camera does not shake:
+
+```bash
+mkdir -p rec
+MAYHEM_RECORD=30 MAYHEM_LOOK=28,2.5,72,28,4,60 MAYHEM_FIRE=28,4,50,28,4,60 MAYHEM_FIRE_TOOL=blast \
+  MAYHEM_CAPTURE=rec/f ./voxel_mayhem_demo
+ffmpeg -framerate 30 -i rec/f_%05d.tga -c:v libx264 -crf 18 -pix_fmt yuv420p blast.mp4
+```

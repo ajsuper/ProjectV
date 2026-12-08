@@ -170,6 +170,11 @@ namespace projv::runtime {
         bool finite(core::quat q) {
             return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
         }
+        // A quaternion's length, summed in one order on every compiler. glm::length(vec4) is not: its dot sums
+        // ((xx + yy) + zz) + ww under MSVC and (xx + yy) + (zz + ww) elsewhere (glm/detail/func_geometric.inl),
+        // which differ in the last bit for some inputs -- and a rotation is divided by its length before Jolt
+        // gets it, so a pose 1 ulp off becomes a kinematic body's spin, 3e-6 off (the golden session, on MSVC).
+        float quatLength(core::quat q) { return std::sqrt((q.x * q.x + q.y * q.y) + (q.z * q.z + q.w * q.w)); }
 
         // The shape a description asks for, or null with the reason logged.
         JPH::ShapeRefC makeShape(const PhysicsShape& shape, float density = 1000.0f);
@@ -923,7 +928,7 @@ namespace projv::runtime {
             !finite(desc.angularVelocity))
             return refuse("a non-finite position, rotation or velocity");
         if (desc.layer >= PhysicsLayer::Count) return refuse("an unknown layer");
-        float qlen = glm::length(glm::vec4(desc.rotation.x, desc.rotation.y, desc.rotation.z, desc.rotation.w));
+        float qlen = quatLength(desc.rotation);
         if (qlen < 0.5f) return refuse("a rotation that is not a rotation (near-zero quaternion)");
         if (!(desc.density > 0.0f) || !std::isfinite(desc.density) || !std::isfinite(desc.mass) || desc.mass < 0.0f)
             return refuse("a density that is not positive, or a negative mass");
@@ -1797,7 +1802,7 @@ namespace projv::runtime {
         const JPH::Vec3 low = toJolt(impl->settings.worldMin), high = toJolt(impl->settings.worldMax);
         std::vector<JPH::BodyID> broken, resting;
         const float restRadius = impl->settings.restRadius;
-        const float restCos = std::cos(0.5f * impl->settings.restAngle);   // |dot| of quaternions within the angle
+        const float restCos = JPH::Cos(0.5f * impl->settings.restAngle);   // |dot| of quaternions within the angle; Jolt's cos, not libm's
         {
             const JPH::BodyLockInterfaceLocking& locks = impl->system.GetBodyLockInterface();
             for (const JPH::BodyID& id : active) {
@@ -1900,7 +1905,7 @@ namespace projv::runtime {
     void PhysicsWorld::setPose(BodyId id, core::vec3 position, core::quat rotation) {
         if (impl->recording) { impl->op(Op::SetPose); put(impl->log, id.value); put(impl->log, position); put(impl->log, rotation); }
         if (!finite(position) || !finite(rotation) || !isAlive(id)) return;
-        float length = glm::length(glm::vec4(rotation.x, rotation.y, rotation.z, rotation.w));
+        float length = quatLength(rotation);
         if (length < 0.5f) return;
         impl->system.GetBodyInterface().SetPositionAndRotation(JPH::BodyID(id.value), toJoltR(position),
                                                                toJolt(rotation / length), JPH::EActivation::Activate);
@@ -1914,7 +1919,7 @@ namespace projv::runtime {
             put(impl->log, uint8_t(asleep));
         }
         if (!finite(position) || !finite(rotation) || !finite(linear) || !finite(angular) || !isAlive(id)) return;
-        float length = glm::length(glm::vec4(rotation.x, rotation.y, rotation.z, rotation.w));
+        float length = quatLength(rotation);
         if (length < 0.5f) return;
         JPH::BodyInterface& bodies = impl->system.GetBodyInterface();
         const JPH::BodyID jid(id.value);
@@ -1938,7 +1943,7 @@ namespace projv::runtime {
     core::vec3 PhysicsWorld::moveKinematic(BodyId id, core::vec3 position, core::quat rotation, float dt) {
         if (impl->recording) { impl->op(Op::MoveKinematic); put(impl->log, id.value); put(impl->log, position); put(impl->log, rotation); put(impl->log, dt); }
         if (!finite(position) || !finite(rotation) || !(dt > 0.0f) || !canMove(impl->system, id)) return bodyState(id).position;
-        float length = glm::length(glm::vec4(rotation.x, rotation.y, rotation.z, rotation.w));
+        float length = quatLength(rotation);
         if (length < 0.5f) return bodyState(id).position;
         const auto blocking = KinematicBlocking(impl->blocking[JPH::BodyID(id.value).GetIndex()]);
         if (blocking != KinematicBlocking::None) position = sweepAgainstStatic(id, position, blocking == KinematicBlocking::Slide);

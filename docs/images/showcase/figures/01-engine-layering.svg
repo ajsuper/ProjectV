@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<defs>
+<marker id="ah-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#a3acba"/></marker>
+<marker id="ah-orange" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#f39237"/></marker>
+<marker id="ah-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#4ea8ff"/></marker>
+<marker id="ah-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#ff5f56"/></marker>
+<marker id="ah-text" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#eceff4"/></marker>
+<marker id="ah-dim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#6b7484"/></marker>
+<pattern id="hatch-blue" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="10" height="10" fill="#10213a"/><line x1="0" y1="0" x2="0" y2="10" stroke="#2f6fb0" stroke-width="3"/></pattern>
+</defs>
+<rect width="1600" height="900" fill="#0f1115"/>
+<text x="64" y="62" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#f39237" text-anchor="start" letter-spacing="2.5">ARCHITECTURE</text>
+<text x="64" y="104" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="44" font-weight="700" fill="#eceff4" text-anchor="start">Engine layering</text>
+<text x="64" y="144" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="400" fill="#a3acba" text-anchor="start">What each module may include, checked by the layering ctest: EnTT is linked PUBLIC, so the compiler cannot</text>
+<rect x="64" y="176" width="1472" height="66" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="90" y="219" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">ui/</text>
+<text x="174" y="218" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" text-anchor="start" xml:space="preserve"><tspan fill="#eceff4" font-weight="600">ImGui </tspan><tspan fill="#a3acba" font-weight="400" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">only in src/ui/dev/</tspan><tspan fill="#eceff4" font-weight="600">     RmlUi </tspan><tspan fill="#a3acba" font-weight="400" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">only in src/ui/user/</tspan></text>
+<text x="1510" y="218" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#6b7484" text-anchor="end" font-style="italic">nothing beneath includes ui/</text>
+<rect x="64" y="266" width="1472" height="134" rx="14" fill="#10213a" stroke="#4ea8ff" stroke-width="2.5"/>
+<text x="90" y="312" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="28" font-weight="700" fill="#4ea8ff" text-anchor="start">runtime/</text>
+<text x="264" y="311" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="400" fill="#eceff4" text-anchor="start">the one layer that sees both the voxel Scene and the EnTT World</text>
+<rect x="90" y="342" width="142" height="34" rx="17.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="161.0" y="365.12" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="500" fill="#4ea8ff" text-anchor="middle">Scene bridge</text>
+<rect x="244" y="342" width="151" height="34" rx="17.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="319.5" y="365.12" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="500" fill="#4ea8ff" text-anchor="middle">entities.json</text>
+<rect x="407" y="342" width="75" height="34" rx="17.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="444.5" y="365.12" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="500" fill="#4ea8ff" text-anchor="middle">NetId</text>
+<rect x="494" y="342" width="151" height="34" rx="17.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="569.5" y="365.12" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="500" fill="#4ea8ff" text-anchor="middle">world loading</text>
+<rect x="657" y="342" width="132" height="34" rx="17.0" fill="#1d222c" stroke="#4ea8ff" stroke-width="1.5"/>
+<text x="723.0" y="365.12" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="500" fill="#4ea8ff" text-anchor="middle">replication</text>
+<rect x="1086" y="282" width="430" height="102" rx="12" fill="#2b1d10" stroke="#f39237" stroke-width="2"/>
+<text x="1108" y="318" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="22" font-weight="700" fill="#f39237" text-anchor="start">src/runtime/physics/</text>
+<text x="1108" y="348" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#eceff4" text-anchor="start">the only place that includes Jolt</text>
+<text x="1108" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">no public header names a Jolt type</text>
+<rect x="64" y="446" width="600" height="82" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="90" y="483" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="24" font-weight="700" fill="#eceff4" text-anchor="start">graphics/</text>
+<text x="90" y="512" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">window, bgfx, renderers, the voxel pool</text>
+<text x="642" y="483" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#6b7484" text-anchor="end" font-style="italic">never runtime/</text>
+<rect x="64" y="570" width="680" height="146" rx="14" fill="#2b1d10" stroke="#f39237" stroke-width="2.5"/>
+<text x="90" y="614" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="26" font-weight="700" fill="#f39237" text-anchor="start">utils/ + data_structures/</text>
+<text x="90" y="650" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="400" fill="#eceff4" text-anchor="start">the voxel layer: Scene, tile tables, editing, loading</text>
+<text x="90" y="682" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">tools with no game loop load, edit and save scenes</text>
+<path d="M 674 592 L 687.856 600.0 L 674 608.0 L 660.144 600.0 Z" fill="#f39237"/>
+<path d="M 660.144 600.0 L 674 608.0 L 674 624.0 L 660.144 616.0 Z" fill="#b86a24"/>
+<path d="M 687.856 600.0 L 674 608.0 L 674 624.0 L 687.856 616.0 Z" fill="#7a4416"/>
+<path d="M 696 598 L 709.856 606.0 L 696 614.0 L 682.144 606.0 Z" fill="#f39237"/>
+<path d="M 682.144 606.0 L 696 614.0 L 696 630.0 L 682.144 622.0 Z" fill="#b86a24"/>
+<path d="M 709.856 606.0 L 696 614.0 L 696 630.0 L 709.856 622.0 Z" fill="#7a4416"/>
+<path d="M 718 592 L 731.856 600.0 L 718 608.0 L 704.144 600.0 Z" fill="#f39237"/>
+<path d="M 704.144 600.0 L 718 608.0 L 718 624.0 L 704.144 616.0 Z" fill="#b86a24"/>
+<path d="M 731.856 600.0 L 718 608.0 L 718 624.0 L 731.856 616.0 Z" fill="#7a4416"/>
+<rect x="846" y="570" width="360" height="146" rx="14" fill="#2a1414" stroke="#ff5f56" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="868" y="610" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="21" font-weight="700" fill="#eceff4" text-anchor="start">core/world.h</text>
+<text x="868" y="640" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">application.h  events.h</text>
+<text x="868" y="666" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">ecs.h</text>
+<text x="868" y="698" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="600" fill="#ff5f56" text-anchor="start">the EnTT side</text>
+<rect x="1290" y="570" width="246" height="146" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="1312" y="614" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="26" font-weight="700" fill="#eceff4" text-anchor="start">net/</text>
+<text x="1312" y="648" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#eceff4" text-anchor="start">transport, wire format</text>
+<text x="1312" y="674" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">ENet only in</text>
+<text x="1312" y="698" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">transport_enet.cpp</text>
+<path d="M 750 643.0 L 838 643.0" stroke="#ff5f56" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#ah-red)"/>
+<circle cx="795.0" cy="643.0" r="15" fill="#0f1115" stroke="#ff5f56" stroke-width="2.5"/>
+<line x1="788.25" y1="636.25" x2="801.75" y2="649.75" stroke="#ff5f56" stroke-width="3" stroke-linecap="round"/>
+<line x1="788.25" y1="649.75" x2="801.75" y2="636.25" stroke="#ff5f56" stroke-width="3" stroke-linecap="round"/>
+<text x="795.0" y="617.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="600" fill="#ff5f56" text-anchor="middle">never</text>
+<path d="M 1284 643.0 L 1214 643.0" stroke="#ff5f56" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#ah-red)"/>
+<circle cx="1248.0" cy="643.0" r="15" fill="#0f1115" stroke="#ff5f56" stroke-width="2.5"/>
+<line x1="1241.25" y1="636.25" x2="1254.75" y2="649.75" stroke="#ff5f56" stroke-width="3" stroke-linecap="round"/>
+<line x1="1241.25" y1="649.75" x2="1254.75" y2="636.25" stroke="#ff5f56" stroke-width="3" stroke-linecap="round"/>
+<text x="1248.0" y="617.0" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="600" fill="#ff5f56" text-anchor="middle">never</text>
+<path d="M 364.0 530 L 364.0 564" stroke="#a3acba" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-muted)"/>
+<path d="M 724 402 L 724 564" stroke="#4ea8ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-blue)"/>
+<text x="738" y="500" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="600" fill="#4ea8ff" text-anchor="start">sees</text>
+<path d="M 1026.0 402 L 1026.0 564" stroke="#4ea8ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-blue)"/>
+<path d="M 1413.0 402 L 1413.0 564" stroke="#4ea8ff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ah-blue)"/>
+<text x="1040.0" y="500" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="600" fill="#4ea8ff" text-anchor="start">sees</text>
+<text x="1427.0" y="500" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="600" fill="#4ea8ff" text-anchor="start">sees</text>
+<rect x="64" y="744" width="1472" height="58" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
+<text x="90" y="782" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" text-anchor="start" xml:space="preserve"><tspan fill="#eceff4" font-weight="700" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace">core/</tspan><tspan fill="#a3acba" font-weight="400">   math, log, paths, time</tspan></text>
+<text x="1510" y="781" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="19" font-weight="400" fill="#6b7484" text-anchor="end" font-style="italic">under everything</text>
+<text x="64" y="866" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#6b7484" text-anchor="start">docs/concepts/architecture.md  ·  tests/unit/check_layering.cmake</text>
+<text x="1536" y="866" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="22" font-weight="700" fill="#eceff4" text-anchor="end">ProjectV</text>
+<path d="M 1414 844 L 1424.392 850.0 L 1414 856.0 L 1403.608 850.0 Z" fill="#f39237"/>
+<path d="M 1403.608 850.0 L 1414 856.0 L 1414 868.0 L 1403.608 862.0 Z" fill="#b86a24"/>
+<path d="M 1424.392 850.0 L 1414 856.0 L 1414 868.0 L 1424.392 862.0 Z" fill="#7a4416"/>
+</svg>

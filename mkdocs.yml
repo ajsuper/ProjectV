@@ -73,6 +73,7 @@ markdown_extensions:
 
 nav:
   - Home: README.md
+  - Showcase: showcase.md
   - Getting started:
       - getting-started/README.md
       - Build: getting-started/build.md

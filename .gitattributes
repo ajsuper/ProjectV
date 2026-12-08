@@ -1,0 +1,15 @@
+# Line endings. No `* text=auto`: the tree is already LF, and these rules only pin the files whose bytes
+# matter, so adding them renormalizes nothing. Git for Windows checks text out as CRLF by default
+# (core.autocrlf=true); the files below must reach a Windows checkout as committed.
+
+# Patches configure applies to submodules with `git apply` (cmake/patches/), which fails on CRLF hunks.
+*.patch     -text
+
+# Scripts run by bash (the examples' selftest.sh): a CR ends every line in "$'\r': command not found".
+*.sh        text eol=lf
+
+# Binary data, compared or read byte for byte: the golden physics recordings, voxel scenes, glTF buffers.
+*.rec       binary
+*.data      binary
+*.bin       binary
+*.vox       binary

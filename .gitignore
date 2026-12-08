@@ -18,6 +18,8 @@ examples/60-scene-editor/brushes/*.params.json
 # Allow example models
 !examples/30-renderers/SponzaScene/**/*.bin
 !examples/20-mesh-voxelizer/testScene/**/*.bin
+# glTF buffers: the ultra-res demo's boulder models (examples/98-ultra-res-demo/assets/models/<name>/<name>.bin)
+!examples/98-ultra-res-demo/assets/models/**/*.bin
 
 # Ignore VS Code config files
 .vscode/

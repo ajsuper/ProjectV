@@ -22,6 +22,26 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # Configure runs between builds, so it clears them here (cmake/scrub_truncated_build.cmake).
 include(scrub_truncated_build)
 projv_scrub_truncated_build("${PROJECT_BINARY_DIR}")
+# The submodule patches (cmake/patches/) are applied with `git apply`, which takes a patch's line endings
+# literally. .gitattributes keeps them LF in a checkout, but a clone made before it, or a patch copied through
+# an editor, can carry CRLF, and then every hunk fails to match. So configure applies an LF copy written to the
+# build folder, whatever the checkout holds. (`--ignore-whitespace` would match the context but write the CRs into
+# the patched sources.)
+#
+# Written with file(CONFIGURE ... NEWLINE_STYLE LF), not file(WRITE): on Windows file(WRITE) writes text mode and
+# turns every LF back into CRLF. CONFIGURE substitutes @VAR@, so each @ goes in as @PROJV_AT@ and comes out as itself
+# (a hunk line starts with a space, + or -, so no #cmakedefine line can occur).
+function(projv_lf_patch patch outVar)
+    file(READ "${patch}" text)
+    string(REPLACE "\r\n" "\n" text "${text}")
+    string(REPLACE "@" "@PROJV_AT@" text "${text}")
+    set(PROJV_AT "@")
+    get_filename_component(leaf "${patch}" NAME)
+    set(lf "${PROJECT_BINARY_DIR}/patches/${leaf}")
+    file(CONFIGURE OUTPUT "${lf}" CONTENT "${text}" @ONLY NEWLINE_STYLE LF)
+    set(${outVar} "${lf}" PARENT_SCOPE)
+endfunction()
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -154,9 +174,12 @@ else()
     #   for copying each eye into the headset's swapchain (src/xr/). Unset, the hooks change nothing,
     #   so a non-xr build that finds them applied (by an xr configure: the submodule is shared) leaves them.
     # Both touch src/renderer_vk.cpp, in hunks apart, so each applies with or without the other.
-    set(PROJV_BGFX_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch")
+    # Each is applied from an LF copy (projv_lf_patch), so a checkout with CRLF line endings still applies.
+    projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch" PROJV_BGFX_TIMER_PATCH)
+    set(PROJV_BGFX_PATCHES "${PROJV_BGFX_TIMER_PATCH}")
     if(PROJV_XR)
-        list(APPEND PROJV_BGFX_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-vulkan-hooks.patch")
+        projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-vulkan-hooks.patch" PROJV_BGFX_HOOKS_PATCH)
+        list(APPEND PROJV_BGFX_PATCHES "${PROJV_BGFX_HOOKS_PATCH}")
     endif()
     find_package(Git QUIET)
     if(GIT_FOUND)
@@ -296,7 +319,7 @@ if(NOT TARGET Jolt::Jolt)
     # contact, which breaking under load needs (runtime/physics/physics_world.h: contactLoads). Applied
     # here when it is not already; a Jolt found elsewhere lacks it, and the engine then breaks on
     # impact energy alone (PROJV_JOLT_APPLIED_IMPULSES undefined).
-    set(PROJV_JOLT_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/jolt-applied-impulses.patch")
+    projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/jolt-applied-impulses.patch" PROJV_JOLT_PATCH)
     find_package(Git QUIET)
     if(GIT_FOUND)
         execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_JOLT_PATCH}"
@@ -690,6 +713,7 @@ if(APPLE)
         "-framework Cocoa" "-framework Metal" "-framework IOKit" "-framework QuartzCore")
 endif()
 
+include(ProjectVRuntimeDlls)
 include(ProjectVShaders)
 include(ProjectVEngineShaders)
 projv_embed_engine_shaders(TARGET projectV SHADER_DIRS shaders/engine shaders/engine/imgui shaders/engine/rmlui INCLUDE_DIR shaders/include)
@@ -725,6 +749,7 @@ if(PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES)
     add_executable(projv_voxel_report tools/voxel_report/main.cpp)
     target_link_libraries(projv_voxel_report PRIVATE projectV)
     target_compile_features(projv_voxel_report PRIVATE cxx_std_20)
+    projv_copy_runtime_dlls(projv_voxel_report)
 endif()
 
 # Documentation: the `docs` target (web site + API reference) and the `docs` link-check test.

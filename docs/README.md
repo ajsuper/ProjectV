@@ -20,6 +20,7 @@ Plain Markdown; the same files build a searchable site with `cmake --build build
 
 | If you want to... | Read |
 |---|---|
+| See what it can do | [Showcase](showcase.md) |
 | Build the engine and run something | [Build](getting-started/build.md), then the [examples](../examples/README.md) |
 | Write your own program | [Your first app](getting-started/first-app.md) |
 | Understand how it fits together | [Architecture](concepts/architecture.md), then the rest of [Concepts](concepts/README.md) |

@@ -454,7 +454,7 @@ panel's settings (camera still, 3 km up) -- a setting that changes the passes' s
 (`libnvidia-glvkspirv`); the same build started cleanly the next time. Next step: `__GL_SHADER_DISK_CACHE=0`, and find which pipeline is compiled
 that late (a bgfx pipeline made on first use of a new state or framebuffer size).
 
-## 29. Santa Fe passes bind more inputs than fit below the scene's sampler stages
+## 29. Santa Fe passes bind more inputs than fit below the scene's sampler stages — **resolved**
 
 `./santa_fe` warns at start-up that some passes bind more than the 9 input textures that fit below the scene's
 stages (9..15; `src/graphics/perform_renderer.cpp`, `PROJV_MAX_PASS_SAMPLERS`): since S23 `reflect.frag` binds 13,
@@ -464,6 +464,17 @@ the scene's textures first, so a pass's own inputs win the collision and only th
 are lost; none of these passes reads the scene, so nothing is drawn wrong today. It becomes a bug if one of them starts to
 trace the voxels. Fix if so: fewer inputs (split the trace's eight targets, or read what is needed from a smaller
 target).
+
+**Resolved (2026-12-07): the warning is now a check of what the shader reads.** A Windows install (RTX 4070 SUPER) saw
+the warning and asked whether it was a Windows problem: it is not. The budget is the engine's constant (bgfx has
+sixteen stages on every backend), so Linux printed the same lines for passes 13, 14, 21, 22 and 32. An audit of
+every renderer in `examples/` found no overrunning pass that reads a scene sampler (Santa Fe's five, the film
+renderer's `gi_sample`, the advanced renderer's `accumulate` and `display`). `constructRenderPasses`
+(`src/graphics/manage_resources.cpp`) now asks bgfx which samplers an overrunning pass's shader uses and logs an
+error, once, when the renderer is built, for any scene sampler one of its inputs displaced; the per-frame warning in
+`performRenderPasses` is gone. A pass that starts to trace the voxels with too many inputs now says so instead of
+reading garbage.
+
 
 ## 30. The dev layer's Log panel crashed formatting the log
 
@@ -535,7 +546,54 @@ memory exists with no memory bound, and the blit or uploads into it write throug
 handle cannot see it. With #32's bound in place that allocation should not fail; if the fault comes back, check
 the log for a grow just before it, and try a bgfx upgrade.
 
-## 34. `pickVoxel` returns a hit at a NaN distance for a ray along an axis from a chunk's face
+## 34. The gallery's restir-pt looks much darker and greyer than fast (seen on Windows)
+
+Found 2026-12-07 on the Windows install (RTX 4070 SUPER, driver 32.0.16.1088): in `renderer_gallery` at the same
+sun (49.3° elevation), restir-pt's image is much darker and greyer than fast's. Not yet compared on Linux at the
+same view, and there is no reference capture, so it is not known whether it is Windows-specific, restir-pt's look
+as designed (it has an auto exposure and a grade, `examples/shared/restir_pt.h` `Post`; fast has neither), or a
+defect. Next: on Linux, the same `--look` and `GALLERY_SUN` for both renderers and pt-reference (the ground truth),
+captured with `--capture`; then the same on Windows, compared with `projv_imgdiff`. Turning restir-pt's post off
+(its panel) separates the exposure and grade from the light itself.
+
+## 35. Santa Fe's window was white for ~20 s while the world generated
+
+Found 2026-12-07 on the Windows install: a pure white window for about 20 s at start-up, then 250 ms frames at
+first, settling to ~21 ms. `startup` (`examples/56-santa-fe/main.cpp`) builds the landform, grows the trees with the
+editor's brush (no cache on a first run: longer) and builds the prop library before the first frame, and nothing
+had painted the window, which Windows shows white. **Mitigated (2026-12-07):** two frames cleared to a sky colour
+right after the window opens, so the wait shows a colour, not an unpainted window. Not checked on a GPU (none free
+when it was made). Still open: the window does not answer events during the setup (Windows may call it
+"Not responding"), and the first seconds of rings at 250 ms a frame show the world filling in. A loading screen
+would need the setup off the main thread, or split across frames.
+
+## 36. Ultra-res frames spike to 30-102 ms while blocks stream in
+
+Found 2026-12-07 on the Windows install: 8-10 ms frames on average, with spikes of 30-102 ms while full-detail
+blocks stream in. Not measured yet on Linux at the same view. Candidates, unmeasured: a voxel pool bank growing
+(a copy of the whole bank, #32), a frame's uploads (`uploadDirtyBlobs`) over budget, the loader installing many
+blocks in one frame, and the renderer's histories resetting on new blocks. Next: `ULTRA_FLY` with the dev layer's
+Frame panel (or `PROJV_LOG_PERF`) to see which frames spike and what ran in them.
+
+## 37. The explosion demo dropped 5 physics steps at start-up — **resolved** (the message)
+
+Found 2026-12-07 on the Windows install: "the simulation is running slower than real time (5 steps dropped)" at
+start-up, though a physics step took 0.59 ms. Not the simulation: `Time::advance` (`src/core/time.cpp`) clamps a
+frame to `maxDelta` (0.25 s) and runs at most `maxFixedStepsPerFrame` (8) steps of it, dropping the rest, so 5
+dropped steps is one frame of ~0.22 s -- a hitch in the first frames (pipelines built, the scene uploaded). That is
+the guard doing its job: excluding or clamping the first frames further would only change how many of those 83 ms
+of simulated time are skipped, before anything has happened. The demos' message (explosion, Voxel Mayhem) claimed
+a slow simulation from one dropped batch; it now says a frame fell behind the physics clock, and that once at
+start-up that is a loading hitch. The engine's own warning already said where the time went.
+
+## 38. MSVC reports 1,189 warnings under /W4
+
+Found 2026-12-07 on the Windows install (MSVC 14.44, the `windows-examples` build): 1,189 warnings at `/W4`. Not
+triaged: most are likely conversions (`size_t` to `int`, `double` to `float`) and unreferenced parameters, the
+kinds GCC's `-Wall -Wextra` does not report. A pass over them is its own change; until then a new warning is hard
+to see among them.
+
+## 39. `pickVoxel` returns a hit at a NaN distance for a ray along an axis from a chunk's face
 
 Found 2026-12-03 by `examples/73-vr`'s `findSpawn`: a ray straight down, `(0, -1, 0)`, through the arena's centre
 came back as a hit with a NaN distance. The path read from the code (not traced in a debugger): `pickVoxel`'s slab test (`intersectBox`, `src/utils/picking.cpp`) takes
@@ -546,7 +604,7 @@ Not triggered by the editor or the demos (their rays are never exactly axis-alig
 ray by 1e-4 instead. Fix: treat a zero direction component as its own case in `intersectBox` (inside the slab: the
 whole ray; outside: no hit), and a test with a ray along each axis from a chunk's face.
 
-## 35. A submodule build's install cannot be consumed: ENet and RmlUi are not in it
+## 40. A submodule build's install cannot be consumed: ENet and RmlUi are not in it
 
 Found 2026-12-04, checking the xr module's install rules with a consumer project (`find_package(ProjectV)`, link
 `ProjectV::projectV`) against a `dev`-style install (submodules, not vcpkg); on `main` too, not the xr branch's.

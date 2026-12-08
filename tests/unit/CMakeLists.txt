@@ -67,6 +67,7 @@ add_executable(projv_unit_tests
 target_link_libraries(projv_unit_tests PRIVATE projectV doctest::doctest)
 # The VR sculptor's model (examples/73-vr/sculpt.h): pure CPU, so tested whether or not PROJV_XR is on.
 target_include_directories(projv_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/examples/73-vr")
+projv_copy_runtime_dlls(projv_unit_tests)   # GLFW's DLL beside it on Windows (cmake/ProjectVRuntimeDlls.cmake)
 if(PROJV_BUILD_UI)
     target_sources(projv_unit_tests PRIVATE test_ui.cpp test_ui_user.cpp)
 endif()

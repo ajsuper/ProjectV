@@ -6,10 +6,10 @@ Requirements, presets, options, installing, troubleshooting.
 
 | | |
 |---|---|
-| Compiler | C++20. GCC and Clang are tested. |
+| Compiler | C++20. GCC and Clang (Linux) and MSVC (Windows) are tested. |
 | CMake | 3.20 or newer |
-| GPU | Vulkan (Linux) or Metal (macOS) |
-| System packages | **GLFW**, plus `wayland-devel` on Linux (or X11 headers with `PROJV_USE_X11=ON`) |
+| GPU | Vulkan (Linux, Windows) or Metal (macOS) |
+| System packages | **GLFW**, plus `wayland-devel` on Linux (or X11 headers with `PROJV_USE_X11=ON`); on Windows, vcpkg's `glfw3:x64-windows` |
 | Everything else | Submodules, built for you: bgfx/bx/bimg (+ shaderc), glm, spdlog, nlohmann/json, EnTT, Jolt, doctest |
 
 ```bash
@@ -20,7 +20,7 @@ sudo dnf install gcc-c++ cmake git glfw-devel wayland-devel     # Fedora
 |---|---|
 | Linux | Primary. Wayland by default; `-DPROJV_USE_X11=ON` for X11. Vulkan backend. |
 | macOS | Works, Metal backend, less exercised. |
-| Windows | **In progress** ([plan](../plans/windows.md)): MSVC and Vulkan. CI builds and tests it (`.github/workflows/windows.yml`); drawing has not been tried on a real GPU yet. |
+| Windows | Works ([plan](../plans/windows.md)): MSVC and Vulkan, GLFW from vcpkg. CI builds the library and every example and runs the unit, socket and soak tests (`.github/workflows/windows.yml`). Tried on a real GPU (2026-12-07: RTX 4070 SUPER, driver 32.0.16.1088, MSVC 14.44, vcpkg GLFW 3.5.1): every demo drew correctly, `MAYHEM_SELFTEST=1` and `ctest --preset windows-soak` passed. See [below](#windows). |
 
 ## First build
 
@@ -37,6 +37,27 @@ cmake --build --preset dev -j$(nproc)
 count, so a build without `-j` runs on one core. The first build is slow, since it compiles bgfx, bx, bimg
 and shaderc.
 
+### Windows
+
+From a Developer Command Prompt for VS (or after `vcvars64.bat`), with GLFW from vcpkg:
+
+```bat
+git clone https://github.com/ajsuper/ProjectV.git C:\dev\ProjectV
+cd C:\dev\ProjectV
+git submodule update --init --recursive
+vcpkg install glfw3:x64-windows
+
+cmake --preset windows-examples -DCMAKE_PREFIX_PATH=%VCPKG_ROOT%/installed/x64-windows
+cmake --build --preset windows-examples
+```
+
+- **Clone to a short path** (`C:\dev`): the submodules' nested paths pass Windows' 260-character `MAX_PATH`
+  under a deep folder. Or enable long paths (`git config --global core.longpaths true`, and the
+  `LongPathsEnabled` registry setting).
+- The build copies `glfw3.dll` beside every example and `projv_unit_tests.exe`, so they run from their own
+  folders without vcpkg's `bin\` on `PATH` (CMake 3.21+).
+- Git for Windows' default `core.autocrlf=true` is fine: configure applies its patches from LF copies.
+
 ## Presets
 
 | Preset | Build dir | For |
@@ -45,6 +66,8 @@ and shaderc.
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
 | `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
+| `windows` | `build-windows/` | `dev` on Windows: MSVC and Ninja, GLFW through `CMAKE_PREFIX_PATH`. Library and tests (test presets `windows`, `windows-net`, `windows-soak`). |
+| `windows-examples` | `build-windows-examples/` | `windows` with the examples. |
 | `vcpkg` | `build-vcpkg/` | Every dependency through `find_package` from a vcpkg toolchain. Needs `VCPKG_ROOT`. |
 
 ```bash
@@ -148,6 +171,10 @@ the `*_GPU` switches, `SANTA_FE_BENCH`, `ISLAND_BENCH`, `SANTA_FE_FRAMES`, the g
 happen while one of them runs. A program of your own: `bgfx::setDebug(BGFX_DEBUG_PROFILER)`, then read
 `bgfx::getStats()` a few frames later.
 
+Configure applies an LF copy of each patch (written to `<build>/patches/`), so a patch checked out with CRLF line
+endings -- Git for Windows' default, `core.autocrlf=true` -- still applies. `.gitattributes` keeps `*.patch`
+byte for byte in new checkouts.
+
 The patches show as changes in their submodule (`git status`); that is expected. To take one off,
 `git checkout .` in the submodule and delete the patch from `CMakeLists.txt`.
 
@@ -156,9 +183,12 @@ The patches show as changes in their submodule (`git status`); that is expected.
 | Symptom | Cause and fix |
 |---|---|
 | `bgfx was not found and external/bgfx.cmake is missing` | Submodules not checked out: `git submodule update --init --recursive`. |
+| Windows: `Filename too long`, or a submodule checkout or build fails under a deep folder | Windows' 260-character `MAX_PATH`. Clone to a short path (`C:\dev\ProjectV`), or enable long paths: `git config --global core.longpaths true` and the `LongPathsEnabled` registry value (Windows 10+). |
+| Windows: a program exits at once with `0xc0000135` | `glfw3.dll` is not beside it. The build copies it there (CMake 3.21+); with an older CMake, put vcpkg's `installed\x64-windows\bin` on `PATH`. |
 | Configure skips `20-mesh-voxelizer` or `60-scene-editor` | They need their own submodules (Assimp; ImGui and Lua). Same command. |
 | CMake error naming `external/bimg/3rdparty` or `l-smash` | `bgfx.cmake` has drifted from the `bgfx`/`bx`/`bimg` pins. The four move together: `git submodule update --init --recursive`. |
 | `Could not apply cmake/patches/...patch` | The submodule is not at its pinned commit: `git submodule update --init --recursive`. |
+| Windows: `patch failed: src/renderer_vk.cpp:8624` and configure stops at `CMakeLists.txt`, on a commit before 2026-12-07 | The patches were checked out with CRLF line endings (`core.autocrlf=true`). Update: configure now applies an LF copy. Or, in an old checkout, `git config core.autocrlf false` and check `cmake/patches/` out again. |
 | An example renders nothing | Check the `Loaded N chunk(s)` line. Some bundled scenes are `.data` version 1, which the loader rejects. See [known latent issues](../plans/known-latent-issues.md). |
 | MSVC: `'auto': no variable declared before '='`, `no members defined using this type`, `syntax error: '.'` | A variable or member named `near` or `far`: `<windows.h>` (pulled in through the dependencies) defines both as empty macros, so `auto far = ...` compiles as `auto = ...`. Rename it (`farField`, `nearRing`). Likewise `small`, `interface`, `ERROR`, `OPAQUE`, `TRANSPARENT`, `ABSOLUTE`, `RELATIVE`, `IN`, `OUT`. GCC and Clang on Linux accept the code, so only the Windows CI catches it. |
 | After a killed build (Ctrl-C, OOM, a crash): `undefined reference` to a function plainly defined, or `cmGccStyleDependency ... Assertion '!this->empty()' failed` | The kill left zero-byte objects or dependency files, which make trusts. Configure deletes them (`cmake --preset dev`, then build), or without configuring: `cmake -DBUILD_DIR=build -P cmake/scrub_truncated_build.cmake`. Run either between builds, not during one. |

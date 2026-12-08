@@ -275,7 +275,7 @@ rows for what the engine gained -- `graphics.md` (`setFrameOutput`, the GPU ids,
 `setBasicRendererUniforms`, twelve camera uniforms), `data-structures.md` (`CameraView`'s `up`, `frustum`,
 `foveation`), `shader-library.md` (`pjv_camera.sc`'s frustum and foveation functions); `examples/73-vr/README.md` and
 its row in `examples/README.md`; the `xr` preset and `PROJV_XR` in `getting-started/build.md` and `AGENTS.md`;
-`pickVoxel`'s NaN in `known-latent-issues.md` (34).
+`pickVoxel`'s NaN in `known-latent-issues.md` (39).
 
 ### As built (S7, install)
 
@@ -284,7 +284,7 @@ off). A fetched OpenXR loader installs itself (`lib/cmake/openxr/OpenXRConfig.cm
 dependencies do, and `ProjectVConfig.cmake` finds `Vulkan` and `OpenXR` when the module was built in. Checked
 with a consumer project against an install in a scratch prefix: it configures, `PROJV_XR` reaches it, it links the
 installed loader and runs. Getting there showed that no submodule install can be consumed today, xr or not (ENet
-and RmlUi missing from it): known-latent-issues 35.
+and RmlUi missing from it): known-latent-issues 40.
 
 ### As built (S7, Windows) -- written, not yet run
 

@@ -80,11 +80,11 @@ namespace projv {
     // gridInfo, cellMap, tree64, headers) on stages 9..15, which leaves 0..8 -- nine -- for a pass's
     // own inputs, assigned in framebuffer-declaration order.
     //
-    // Unlike PROJV_MAX_PASS_INPUTS above, exceeding this is not a soft loss of metadata: input ten
-    // lands on stage 9 and the shader reads a uint scene texture through a float sampler. See the
-    // binding order note in performRenderPasses -- the scene is bound FIRST so that a pass which
-    // overruns loses the scene texture rather than its own input, and performRenderPasses warns once
-    // per offending pass.
+    // A pass may bind more: input ten lands on stage 9 and replaces the scene texture there (the scene is
+    // bound FIRST -- see the binding order note in performRenderPasses -- so the pass keeps its own input).
+    // That is harmless for a compositing pass that never reads the scene, and wrong for one that does:
+    // constructRenderPasses checks each overrunning pass's shader for the scene samplers it displaced, and
+    // reports any as an error when the renderer is built.
     #define PROJV_MAX_PASS_SAMPLERS 9
 
     // NOTE: this deliberately carries no size. A pass's size is its OUTPUT framebuffer's size, looked

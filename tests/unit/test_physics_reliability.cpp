@@ -105,7 +105,7 @@ TEST_CASE("tunnel: a thousand one-voxel balls at 200 m/s do not pass a one-voxel
     Voxels voxels;
     // A wall 6.4 m square and one 10 cm voxel thick, its face at z = 0.
     CollisionShapeRef wall = physics.voxelShape(voxels.box({0, 0, 0}, {63, 63, 0}, 64), 64);
-    REQUIRE(wall);
+    REQUIRE(static_cast<bool>(wall));
     addStatic(physics, wall, 0.1f, vec3(-3.2f, -3.2f, 0.0f));
     std::mt19937 random(5);
     std::uniform_real_distribution<float> across(-3.0f, 3.0f), back(-8.0f, -2.0f);
