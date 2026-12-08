@@ -241,6 +241,11 @@ bodies exist, so a handler can shape them in the step that made them.
   one wall in a step, and a whole pass for each was a stall of most of a second.
   The flood starts beside what `editVoxels` removed; voxels a program changed directly (a whole chunk
   installed with `replaceChunkTiles`) start one only where it names them, with `recheckSupport`.
+- **A grid's static collider is not rebuilt.** Static tile-table chunks of one size on a lattice (a grid
+  component's cells, `CollisionRepresentation::Tiles`) are one grid shape: its cells found by coordinate,
+  not through a compound's tree. After an edit the changed cells' shapes are swapped into the same body
+  (`replaceVoxelParts`), ~3 ms on a 56k-cell ground where a new compound and body took ~48. A cell that
+  had no voxels getting some, or the body moving, makes it again.
 - **A big static collider rebuilt** after an edit takes the shapes of its unchanged chunks from the
   body it replaces: a level's ground of tens of thousands of chunks costs its compound, not a lookup
   per chunk.

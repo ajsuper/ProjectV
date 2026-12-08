@@ -197,6 +197,41 @@ TEST_CASE("tiles: a shape given fewer id bits names its contacts by coarser cell
     CHECK_FALSE(physics.createBody(moving).valid());
 }
 
+TEST_CASE("tiles: a static collider of several chunks is a grid: a chunk emptied is swapped out, one filled makes it again") {
+    Fixture f(CollisionRepresentation::Tiles);
+    // Three 16^3 chunks side by side along x, a floor four voxels deep.
+    Entity floor = f.solid(fill({0, 0, 0}, {47, 3, 15}), vec3(0), 0.25f);
+    f.frames(2);
+    REQUIRE(hasBody(f.app.world, floor));
+    PhysicsWorld& physics = physicsWorld(f.app.world);
+    const BodyId first = f.app.world.get<projv::PhysicsBody>(floor).id;
+    CHECK(physics.isVoxelGrid(first));
+    auto ground = [&](float x) { return physics.castRay(vec3(x, 5, 2), vec3(0, -1, 0), 10.0f).has_value(); };
+    CHECK(ground(2.0f));
+    CHECK(ground(6.0f));
+
+    // The middle chunk emptied: swapped out, the same body.
+    const ComponentHandle h = f.app.world.get<projv::VoxelComponent>(floor).handle;
+    std::vector<projv::PendingVoxelOp> clear = fill({16, 0, 0}, {31, 3, 15});
+    for (auto& op : clear) op.isAdd = false;
+    utils::queueVoxelRemove(f.scene, h, clear);
+    utils::updateScene(f.scene);
+    f.frames(2);
+    REQUIRE(hasBody(f.app.world, floor));
+    CHECK(f.app.world.get<projv::PhysicsBody>(floor).id == first);
+    CHECK(ground(2.0f));
+    CHECK_FALSE(ground(6.0f));
+
+    // A chunk that had no part gets voxels: the body is made again, the emptied one left out.
+    utils::queueVoxelAdd(f.scene, h, fill({48, 0, 0}, {63, 3, 15}));
+    utils::updateScene(f.scene);
+    f.frames(2);
+    REQUIRE(hasBody(f.app.world, floor));
+    CHECK(ground(2.0f));
+    CHECK_FALSE(ground(6.0f));
+    CHECK(ground(14.0f));
+}
+
 TEST_CASE("tiles bench: a pile of voxel pieces on a voxel floor, boxes against tiles" * doctest::skip()) {
     // Run with: build/bin/projv_unit_tests -tc="tiles bench*" --no-skip
     // 400 pieces of four shapes dropped in a 6 m square onto a voxel floor; ms a step and how they settle.

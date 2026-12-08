@@ -1,6 +1,6 @@
 # Fast collapse: support, collider and cut at the tile table's levels
 
-Status: **approved** (2026-12-07). **M0 built**: the split measured (below); S0 next. Asked for after a session on the Terraformer
+Status: **approved** (2026-12-07). **M0 and S0 built** (below); S1 next. Asked for after a session on the Terraformer
 ([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
 the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
 the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
@@ -184,6 +184,47 @@ What it says:
 
 Order unchanged: S0, S1 (with S1b), S2, S3, S4.
 
+## S0, as built
+
+`VoxelGridShape` (`src/runtime/physics/voxel_grid_shape.h`, subtype `User3`): a translation-only compound of
+the cells' own shapes (each the `ScaledShape` of its unit `VoxelShape`, as in the compound), a dense lattice of
+part indices, rays walked cell by cell (a 3D DDA), contacts and sweeps against the parts under their bounds.
+`makeCompound` makes one for any compound whose parts are static tile shapes of one voxel size and resolution,
+unturned, on one lattice (D2); a part's id is its index in a compound's bits, so `pathTo`, hits and materials
+are unchanged (D4). `PhysicsWorld::replaceVoxelParts` swaps parts between steps, wakes the given boxes,
+invalidates the body's contact cache and tells the broad phase when the bounds grew (D3); it is a recorded op
+(log version 16) and replays (D5). The runtime swaps instead of rebuilding when a grid's chunks are the ones it
+was built from, in order, its pose and materials unchanged; a chunk with no part that gets voxels makes it
+again.
+
+Found on the way:
+- `PhysicsBody::built`: the stamps the shape was built from. `sources` is moved on without the shape by a
+  replicated edit or an applied split, so a swap read from it found nothing changed on the client and the
+  server's and client's pieces parted (`a split a server made, applied on a client`, under Tiles).
+- A rebuild after a swap reused the emptied parts (no shape) and the whole ground was refused; the runtime test
+  `tiles: a static collider of several chunks is a grid` covers it.
+- A chunk appearing put both chunk lists through `changedSources`' map path (~29 ms each on 56k): the swap is
+  tried only when the lists line up.
+- `PhysicsSettings::voxelGrids` (recorded; `PROJV_VOXEL_GRIDS=0`) makes compounds again, for comparing. The
+  golden recordings were regenerated: one byte each, the setting (neither session swaps).
+
+Measured, `--bench-case physics`, two runs each, interleaved (grid | compound):
+
+| | Grid | Compound |
+|---|---|---|
+| A step that changes the ground: its shape kept current | ~3 ms (the swap, the change scan) | ~48 ms (rebuild, describe, the body made) |
+| Over the cap's collapse (10.8 s), in all | ~443 ms | 6.1-6.5 s |
+| The step after the 20 m carve | 169-170 ms (the floods: S1) | 226 ms |
+| The step that adds the cap (new cells: made again) | ~100 ms | 109-114 ms |
+
+The collapse's pieces and Jolt's own step vary run to run (126-198 pieces, either way): the bench steps physics
+by the wall clock, so a faster step moves every later one. Not attributable to the grid.
+
+Left open: a cell that had no voxels getting some (a mountain raised into air) still makes the ground again
+(~100 ms). Room for parts the grid was not made with -- spare indices, the lattice's empty cells -- is a
+follow-up when sculpting upward needs it. Clang's golden check was not run (no Clang on this machine); Windows
+CI replays them on MSVC.
+
 ## Out of scope
 
 - **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
@@ -197,7 +238,7 @@ Order unchanged: S0, S1 (with S1b), S2, S3, S4.
 | | What | Checks |
 |---|---|---|
 | **M0** (built) | Timers by stage on a ground change's step (D1), logged through `core::perf` | the two bench cases and the two GPU cases, by stage, recorded here; the order of S0-S3 confirmed |
-| **S0** | `VoxelGridShape` for a grid's static body (D2-D5); the compound kept for non-grid bodies | unit: contacts, casts, rays and points against a grid equal the compound's on the same cells; a cell swapped mid-session; save, restore and replay; the golden recordings (regenerated only if the contact order is meant to change, with why). `ctest --preset dev`, `soak`, `DEMOS_SELFTEST=1 ./physics`. Bench: the rebuild's ms |
+| **S0** (built) | `VoxelGridShape` for a grid's static body (D2-D5); the compound kept for non-grid bodies | unit: contacts, casts, rays and points against a grid equal the compound's on the same cells; a cell swapped mid-session; save, restore and replay; the golden recordings (regenerated only if the contact order is meant to change, with why). `ctest --preset dev`, `soak`, `DEMOS_SELFTEST=1 ./physics`. Bench: the rebuild's ms |
 | **S1** | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
 | **S1b** | A moving body's whole island pass (`splitIslands`, Rest::Largest) over the same levels | unit: the `islands:` and `support:` tests; the randomised comparison on a moving body; bench: the cap's landing breaks against 237 / 205 ms |
 | **S2** | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |

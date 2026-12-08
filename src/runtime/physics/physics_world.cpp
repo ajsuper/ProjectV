@@ -56,6 +56,7 @@
 #include "job_pool.h"
 #include "mass_cached_shape.h"
 #include "utils/blob_voxels.h"
+#include "voxel_grid_shape.h"
 #include "voxel_shape.h"
 
 namespace projv::runtime {
@@ -103,6 +104,7 @@ namespace projv::runtime {
             JPH::RegisterTypes();
             MassCachedShape::sRegister();
             VoxelShape::sRegister();
+            VoxelGridShape::sRegister();
         }
 
         void releaseJolt() {
@@ -172,13 +174,39 @@ namespace projv::runtime {
         }
 
         // The shape a description asks for, or null with the reason logged.
-        JPH::ShapeRefC makeShape(const PhysicsShape& shape, float density = 1000.0f);
+        JPH::ShapeRefC makeShape(const PhysicsShape& shape, float density = 1000.0f, bool grids = true);
 
         // Shapes are made at Jolt's default density and the body's mass set from PhysicsShape::volume
         // instead (createBody): a voxel shape is shared by bodies of different densities, and one
         // rule for every kind is simpler than two. The exception is a body with voxel materials,
         // whose mass is the shape's own: its primitives are made at `density`, the body's.
-        JPH::ShapeRefC makeCompound(const PhysicsShape& shape, float density) {
+        // A compound's parts as a VoxelGridShape, when they are a lattice of static tile shapes: every part
+        // a Voxels shape of a tile table not made for motion, unturned, all of one voxel size and
+        // resolution. Null otherwise (or when they do not fall on one lattice): a compound then.
+        JPH::Ref<VoxelGridShape> latticeOf(const PhysicsShape& shape, const std::vector<JPH::ShapeRefC>& made) {
+            if (shape.parts.size() < 2) return nullptr;
+            float voxelSize = 0.0f;
+            uint32_t resolution = 0;
+            std::vector<VoxelGridShape::Part> parts;
+            parts.reserve(shape.parts.size());
+            for (size_t i = 0; i < shape.parts.size(); i++) {
+                const PhysicsShapePart& part = shape.parts[i];
+                const PhysicsShape& s = part.shape;
+                if (s.kind != PhysicsShape::Kind::Voxels || !s.voxels || !s.voxels->tiles || s.voxels->moving) return nullptr;
+                if (part.rotation != core::quat(1, 0, 0, 0)) return nullptr;
+                if (i == 0) {
+                    voxelSize = s.voxelSize;
+                    resolution = s.voxels->tiles->resolution;
+                } else if (s.voxelSize != voxelSize || s.voxels->tiles->resolution != resolution) {
+                    return nullptr;
+                }
+                parts.push_back({made[i], toJolt(part.position)});
+            }
+            if (resolution == 0) return nullptr;
+            return VoxelGridShape::make(std::move(parts), float(resolution) * voxelSize);
+        }
+
+        JPH::ShapeRefC makeCompound(const PhysicsShape& shape, float density, bool grids) {
             if (shape.parts.empty()) {
                 core::warn("physics: refused a compound with no parts");
                 return nullptr;
@@ -190,7 +218,7 @@ namespace projv::runtime {
                     core::warn("physics: refused a compound part with a non-finite placement");
                     return nullptr;
                 }
-                JPH::ShapeRefC child = makeShape(part.shape, density);
+                JPH::ShapeRefC child = makeShape(part.shape, density, grids);
                 if (!child) return nullptr;
                 made.push_back(child);
             }
@@ -202,6 +230,11 @@ namespace projv::runtime {
                 if (part.position == core::vec3(0.0f) && part.rotation == core::quat(1, 0, 0, 0)) return made[0];
                 return new JPH::RotatedTranslatedShape(toJolt(part.position), rotationOf(part), made[0]);
             }
+            // Static tile shapes of one size, unturned, on a lattice -- a grid component's cells: a grid,
+            // its parts found by coordinate and swapped one at a time (replaceVoxelParts), with the
+            // compound's sub-shape ids.
+            if (grids)
+                if (JPH::Ref<VoxelGridShape> grid = latticeOf(shape, made)) return JPH::ShapeRefC(grid.GetPtr());
             JPH::StaticCompoundShapeSettings compound;
             for (size_t i = 0; i < made.size(); i++)
                 compound.AddShape(toJolt(shape.parts[i].position), rotationOf(shape.parts[i]), made[i], uint32_t(i));
@@ -214,7 +247,7 @@ namespace projv::runtime {
         }
 
         // The shape a description asks for, or null with the reason logged.
-        JPH::ShapeRefC makeShape(const PhysicsShape& shape, float density) {
+        JPH::ShapeRefC makeShape(const PhysicsShape& shape, float density, bool grids) {
             JPH::Shape::ShapeResult result;
             switch (shape.kind) {
                 case PhysicsShape::Kind::Box: {
@@ -269,7 +302,7 @@ namespace projv::runtime {
                     return new JPH::ScaledShape(unit, JPH::Vec3::sReplicate(shape.voxelSize));
                 }
                 case PhysicsShape::Kind::Compound:
-                    return makeCompound(shape, density);
+                    return makeCompound(shape, density, grids);
             }
             if (result.HasError()) {
                 core::warn("physics: shape creation failed: {}", result.GetError().c_str());
@@ -544,13 +577,13 @@ namespace projv::runtime {
     // simulation, in the order made: what a fresh world needs to be given to end up the same.
     namespace {
         constexpr uint32_t LOG_MAGIC = 0x4c564a50u;   // "PJVL"
-        constexpr uint32_t LOG_VERSION = 15;   // 15: tile shapes for motion; 14: destroys that wake given boxes; 13: character velocity; 12: body states asleep; 11: body states, characters alone; 2: joint motor modes; 3: collideConnected; 4: materials; 5: sleep settings; 6: collision filters, no debris layer; 7: contact reports, senses; 8: kinematic blocking; 9: minImpactSpeed per body (written as 8 by mistake until 10); 10: frozen bodies
+        constexpr uint32_t LOG_VERSION = 16;   // 16: voxel grids (the setting, ReplaceParts); 15: tile shapes for motion; 14: destroys that wake given boxes; 13: character velocity; 12: body states asleep; 11: body states, characters alone; 2: joint motor modes; 3: collideConnected; 4: materials; 5: sleep settings; 6: collision filters, no debris layer; 7: contact reports, senses; 8: kinematic blocking; 9: minImpactSpeed per body (written as 8 by mistake until 10); 10: frozen bodies
 
         enum class Op : uint8_t {
             Create = 1, Destroy, Impulse, AngularImpulse, AddVelocity, SetVelocity, SetPose, MoveKinematic,
             Gravity, Step, Restore, CreateCharacter, DestroyCharacter, CharacterInput, CharacterPosition,
             CreateJoint, DestroyJoint, JointMotor, SetMaterial, SetFilter, CharacterFilter, ReportContacts, Freeze,
-            SetState, CharacterRestore, CharacterAlone, CharacterVelocity, DestroyWaking
+            SetState, CharacterRestore, CharacterAlone, CharacterVelocity, DestroyWaking, ReplaceParts
         };
 
         void writeSettings(std::vector<uint8_t>& out, const PhysicsSettings& s) {
@@ -560,6 +593,7 @@ namespace projv::runtime {
             put(out, s.restRadius); put(out, s.restAngle); put(out, s.restSeconds); put(out, s.restDamping);
             put(out, int32_t(s.velocitySteps)); put(out, int32_t(s.positionSteps));
             put(out, s.sleepSpeed); put(out, s.sleepSeconds);
+            put(out, uint8_t(s.voxelGrids));
         }
         bool readSettings(const std::vector<uint8_t>& in, size_t& at, PhysicsSettings& s) {
             int32_t velocity = 0, position = 0;
@@ -569,6 +603,9 @@ namespace projv::runtime {
                       get(in, at, s.minGyrationRadius) && get(in, at, s.restRadius) && get(in, at, s.restAngle) &&
                       get(in, at, s.restSeconds) && get(in, at, s.restDamping) && get(in, at, velocity) &&
                       get(in, at, position) && get(in, at, s.sleepSpeed) && get(in, at, s.sleepSeconds);
+            uint8_t grids = 1;
+            ok = ok && get(in, at, grids);
+            s.voxelGrids = grids != 0;
             s.velocitySteps = velocity;
             s.positionSteps = position;
             return ok;
@@ -861,6 +898,8 @@ namespace projv::runtime {
         impl = std::make_unique<Impl>();
         impl->tempAllocator = std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(32u * 1024u * 1024u);
         impl->settings = settings;
+        // PROJV_VOXEL_GRIDS=0 makes every lattice a Jolt compound, for comparing the two on a whole program.
+        if (const char* grids = std::getenv("PROJV_VOXEL_GRIDS"); grids && grids[0] == '0') impl->settings.voxelGrids = false;
         int threads = settings.threads;
         if (threads < 0) threads = std::clamp(int(std::thread::hardware_concurrency()) - 1, 0, 7);
         if (threads == 0) impl->jobSystem = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
@@ -932,7 +971,7 @@ namespace projv::runtime {
             return refuse("a moving body of tile-table voxels not made for motion (shapeFromTiles' `moving`)");
         // Voxel materials: the shape is built with each piece's density, and weighs what it says.
         const bool materials = containsMaterials(desc.shape);
-        JPH::ShapeRefC shape = materials ? makeShape(desc.shape, desc.density) : makeShape(desc.shape);
+        JPH::ShapeRefC shape = makeShape(desc.shape, materials ? desc.density : 1000.0f, impl->settings.voxelGrids);
         if (!shape) return refuse("its shape");
 
         core::quat rotation = desc.rotation / qlen;
@@ -1126,6 +1165,67 @@ namespace projv::runtime {
             bodies.ActivateBodiesInAABox(bounds, JPH::BroadPhaseLayerFilter(), JPH::ObjectLayerFilter());
         }
         removeBody(id);
+    }
+
+    bool PhysicsWorld::isVoxelGrid(BodyId id) const {
+        if (!isAlive(id)) return false;
+        JPH::BodyLockRead lock(impl->system.GetBodyLockInterface(), JPH::BodyID(id.value));
+        return lock.Succeeded() && lock.GetBody().GetShape()->GetSubType() == VoxelGridShape::SUBTYPE;
+    }
+
+    bool PhysicsWorld::replaceVoxelParts(BodyId id, const std::vector<std::pair<uint32_t, PhysicsShape>>& parts,
+                                         const std::vector<WorldBox>& wake) {
+        if (impl->recording) {
+            impl->op(Op::ReplaceParts);
+            put(impl->log, id.value);
+            put(impl->log, uint32_t(parts.size()));
+            for (const auto& [index, shape] : parts) {
+                put(impl->log, index);
+                writeShape(impl->log, shape);
+            }
+            put(impl->log, uint32_t(wake.size()));
+            for (const WorldBox& box : wake) { put(impl->log, box.min); put(impl->log, box.max); }
+        }
+        if (!isAlive(id)) return false;
+        // The new parts made first: a part that cannot be made, or does not fit its cell, changes nothing.
+        std::vector<JPH::ShapeRefC> made(parts.size());
+        for (size_t i = 0; i < parts.size(); i++) {
+            const PhysicsShape& shape = parts[i].second;
+            if (shape.kind != PhysicsShape::Kind::Voxels) return false;
+            if (!shape.voxels) continue;   // the cell emptied
+            if (!shape.voxels->tiles || shape.voxels->moving) return false;
+            made[i] = makeShape(shape);
+            if (!made[i]) return false;
+        }
+        JPH::BodyID jid(id.value);
+        bool grew = false;
+        {
+            JPH::BodyLockWrite lock(impl->system.GetBodyLockInterface(), jid);
+            if (!lock.Succeeded() || lock.GetBody().GetShape()->GetSubType() != VoxelGridShape::SUBTYPE) return false;
+            // The body holds the grid const; it is this world's, made by makeCompound, and changed only
+            // here, between steps.
+            auto* grid = const_cast<VoxelGridShape*>(static_cast<const VoxelGridShape*>(lock.GetBody().GetShape()));
+            for (const auto& [index, shape] : parts)
+                if (index >= grid->parts()) return false;
+            for (size_t i = 0; i < parts.size(); i++) {
+                bool partGrew = false;
+                if (!grid->replace(parts[i].first, made[i], partGrew)) {
+                    core::warn("physics: part {} of body {} does not fit its cell; left as it was", parts[i].first, id.value);
+                    continue;
+                }
+                grew = grew || partGrew;
+            }
+        }
+        JPH::BodyInterface& bodies = impl->system.GetBodyInterface();
+        if (grew) bodies.NotifyShapeChanged(jid, JPH::Vec3::sZero(), false, JPH::EActivation::DontActivate);
+        bodies.InvalidateContactCache(jid);
+        for (const WorldBox& box : wake) {
+            if (!finite(box.min) || !finite(box.max)) continue;
+            JPH::AABox bounds(toJolt(glm::min(box.min, box.max)), toJolt(glm::max(box.min, box.max)));
+            bounds.ExpandBy(JPH::Vec3::sReplicate(0.05f));   // and what rests exactly on its faces
+            bodies.ActivateBodiesInAABox(bounds, JPH::BroadPhaseLayerFilter(), JPH::ObjectLayerFilter());
+        }
+        return true;
     }
 
     void PhysicsWorld::removeBody(BodyId id) {
@@ -2777,6 +2877,15 @@ namespace projv::runtime {
                     path.push_back(compound->GetCompoundUserData(index));
                     shape = compound->GetSubShape(index).mShape;
                     id = rest;
+                } else if (type == VoxelGridShape::SUBTYPE) {
+                    // As a compound: the part's index (a compound's user data is its index too).
+                    const auto* grid = static_cast<const VoxelGridShape*>(shape);
+                    JPH::SubShapeID rest;
+                    const uint32_t index = grid->partOf(id, rest);
+                    if (index >= grid->parts()) break;
+                    path.push_back(index);
+                    shape = grid->part(index);
+                    id = rest;
                 } else if (type == VoxelShape::SUBTYPE) {
                     // The cell the id names, its first voxel packed 10 bits an axis in units of the cell
                     // (utils::tileCellShift), and the cell's level.
@@ -2950,6 +3059,19 @@ namespace projv::runtime {
                     for (WorldBox& box : wake)
                         if (!get(in, at, box.min) || !get(in, at, box.max)) return truncated();
                     world.destroyBody(BodyId{id}, wake);
+                    break;
+                }
+                case Op::ReplaceParts: {
+                    uint32_t count = 0, boxes = 0;
+                    if (!get(in, at, id) || !get(in, at, count) || count > in.size() - at) return truncated();
+                    std::vector<std::pair<uint32_t, PhysicsShape>> parts(count);
+                    for (auto& [index, shape] : parts)
+                        if (!get(in, at, index) || !readShape(in, at, shape, build)) return truncated();
+                    if (!get(in, at, boxes) || boxes > (in.size() - at) / sizeof(WorldBox)) return truncated();
+                    std::vector<WorldBox> wake(boxes);
+                    for (WorldBox& box : wake)
+                        if (!get(in, at, box.min) || !get(in, at, box.max)) return truncated();
+                    world.replaceVoxelParts(BodyId{id}, parts, wake);
                     break;
                 }
                 case Op::Impulse:

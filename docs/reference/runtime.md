@@ -158,8 +158,9 @@ input. Path: `runtime/physics/physics_world.h`.
 | `PhysicsWorld` | `createBody`/`destroyBody`, `step(dt)`, `tick`, `bodyState`, impulses and velocities, `setPose`, `moveKinematic` |
 | | `saveState`/`restoreState`, `stateHash`, `recording`, `replay(log)` |
 | | `voxelShape(blob, res, params, materials)` (cached by content stamp), `setMaterial` |
+| | `isVoxelGrid`, `replaceVoxelParts(id, parts, wake)`: a lattice of static tile shapes is a grid, its cells swapped in place |
 | | characters, joints, `castRay`/`castSphere`/`overlap*`, `impacts()`, `stats()`, `takeBodiesThatLeftTheWorld` |
-| `PhysicsSettings` | Capacities, gravity, world bounds, speed limits, rest damping, solver steps, `minImpactSpeed`, `record`, `threads` |
+| `PhysicsSettings` | Capacities, gravity, world bounds, speed limits, rest damping, solver steps, `minImpactSpeed`, `record`, `threads`, `voxelGrids` (`PROJV_VOXEL_GRIDS=0`: off) |
 | `BodyDesc`, `BodyId`, `BodyState`, `MotionType`, `PhysicsLayer` | Bodies |
 | `PhysicsShape`, `PhysicsShapePart`, `CollisionShape` | Box, sphere, capsule, voxels, compound |
 | `PhysicsMaterial`, `MAX_PHYSICS_MATERIALS` | density, friction, restitution, strength, fracture, shardSize, grain |

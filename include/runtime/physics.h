@@ -195,6 +195,9 @@ namespace projv {
         // The voxels the shape was built from: each chunk and its blob's content stamp. When they
         // differ from what the Scene holds now, the shape is rebuilt at the next step.
         std::vector<std::pair<ChunkHandle, uint64_t>> sources;
+        // The same, as the shape itself was last built or had parts swapped (a grid). `sources` may be
+        // moved on without the shape (a replicated edit, a split applied); this never is.
+        std::vector<std::pair<ChunkHandle, uint64_t>> built;
         // The shape's voxel parts, in the order the shape holds them; empty for a primitive.
         std::vector<PhysicsVoxelPart> voxelParts;
         // The physics materials the body was built with (its own, its palettes' and the library's

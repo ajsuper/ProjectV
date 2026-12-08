@@ -525,6 +525,7 @@ add_library(projv_physics OBJECT
     src/runtime/physics/job_pool.cpp
     src/runtime/physics/mass_cached_shape.cpp
     src/runtime/physics/physics_world.cpp
+    src/runtime/physics/voxel_grid_shape.cpp
     src/runtime/physics/voxel_shape.cpp
 )
 target_include_directories(projv_physics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

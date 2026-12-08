@@ -480,8 +480,8 @@ namespace projv::runtime {
         }
 
         bool changedChunkBoxes(const Scene& scene, const PhysicsBody& body, const Sources& now,
-                               std::vector<WorldBox>& out) {
-            const std::vector<ChunkHandle> changed = changedSources(body.sources, now);
+                               std::vector<WorldBox>& out, bool sinceBuilt = false) {
+            const std::vector<ChunkHandle> changed = changedSources(sinceBuilt ? body.built : body.sources, now);
             if (changed.empty()) return false;
             std::vector<uint8_t> present;   // after the change, by chunk
             for (const auto& [chunk, stamp] : now) {
@@ -582,7 +582,8 @@ namespace projv::runtime {
                         }
                     continue;
                 }
-                if (!reuse.empty() && reuse[c] && reuseStamp[c] == blob.contentStamp) {
+                // (A part a grid emptied -- no shape -- is made again, as any chunk with no part is.)
+                if (!reuse.empty() && reuse[c] && reuseStamp[c] == blob.contentStamp && previous->parts[reuse[c] - 1].shape) {
                     const PhysicsVoxelPart& old = previous->parts[reuse[c] - 1];
                     const float voxelSize = chunk.header.scale / float(chunk.header.resolution);
                     PhysicsShapePart part;
@@ -2158,6 +2159,91 @@ namespace projv::runtime {
                 if (world.valid(e)) world.destroy(e);
         }
 
+        // A static grid body (PhysicsWorld::isVoxelGrid: a grid component's cells) whose voxels changed:
+        // the changed cells' shapes swapped into it, the body kept -- instead of a new body over every cell
+        // (support-detection.md S0). False when it cannot be done that way, and nothing changed: a cell
+        // that had no shape gets one, the body moved, its materials or its cells' id bits changed.
+        bool swapGridParts(World& world, PhysicsRuntime& physics, Scene& scene, Entity entity, PhysicsBody& body,
+                           const Sources& now, const std::vector<WorldBox>& wake) {
+            const VoxelComponent* link = world.try_get<VoxelComponent>(entity);
+            if (!link || body.motion != MotionType::Static || body.voxelParts.empty()) return false;
+            const ComponentHandle h = link->handle;
+            const core::vec3 position = utils::getComponentWorldPosition(scene, h);
+            const core::quat rotation = utils::getComponentWorldRotation(scene, h);
+            if (position != body.position || rotation != body.rotation) return false;
+            const uint16_t own = ownMaterial(world, physics, entity);
+            if (materialKeyOf(physics, &scene, h, true, own) != body.materialKey) return false;
+            const float density = own ? physics.world->material(own).density : BodyDesc{}.density;   // as describe gives a static one
+            std::vector<ChunkHandle> chunks;
+            collectChunks(scene, h, chunks);
+            uint32_t idBits = 32;
+            for (size_t n = 1; n < chunks.size(); n <<= 1) idBits--;
+            for (const PhysicsVoxelPart& part : body.voxelParts)
+                if (part.shape) {
+                    if (!part.shape->tiles || part.shape->idBits != std::min(idBits, 32u)) return false;
+                    break;
+                }
+
+            const std::vector<ChunkHandle> changed = changedSources(body.built, now);
+            std::vector<int32_t> partOf(scene.chunks.size(), -1);
+            for (size_t i = 0; i < body.voxelParts.size(); i++)
+                if (body.voxelParts[i].chunk < partOf.size()) partOf[body.voxelParts[i].chunk] = int32_t(i);
+            // A chunk with no part that now has voxels needs the body made again: found before any shape is.
+            for (ChunkHandle c : changed) {
+                if (c < partOf.size() && partOf[c] >= 0) continue;
+                const Chunk* chunk = c < scene.chunks.size() ? &scene.chunks[c] : nullptr;
+                if (!chunk || !chunk->alive || chunk->geometryPoolIndex < 0 || size_t(chunk->geometryPoolIndex) >= scene.geometryPool.size())
+                    continue;
+                core::ivec3 low, high;
+                if (utils::blobContentBounds(scene.geometryPool[size_t(chunk->geometryPoolIndex)], low, high)) return false;
+            }
+            const core::quat inverse = glm::conjugate(rotation);
+            std::vector<std::pair<uint32_t, PhysicsShape>> parts;
+            std::vector<PhysicsVoxelPart> placed;
+            ComponentHandle lastOwner = INVALID_COMPONENT_HANDLE;
+            utils::SlotMaterials slots;
+            bool hasSlots = false;
+            for (ChunkHandle c : changed) {
+                const int32_t index = c < partOf.size() ? partOf[c] : -1;
+                const Chunk* chunk = c < scene.chunks.size() ? &scene.chunks[c] : nullptr;
+                const bool present = chunk && chunk->alive && chunk->geometryPoolIndex >= 0 &&
+                                     size_t(chunk->geometryPoolIndex) < scene.geometryPool.size() && chunk->header.resolution != 0;
+                CollisionShapeRef shape;
+                float voxelSize = 1.0f;
+                if (present) {
+                    const ComponentHandle owner = paletteOwner(scene, *chunk);
+                    if (owner != lastOwner || lastOwner == INVALID_COMPONENT_HANDLE) {
+                        lastOwner = owner;
+                        hasSlots = slotMaterialsOf(physics, scene, owner, slots);
+                    }
+                    voxelSize = chunk->header.scale / float(chunk->header.resolution);
+                    shape = physics.world->voxelShape(scene.geometryPool[size_t(chunk->geometryPoolIndex)], chunk->header.resolution,
+                                                      physics.collision, hasSlots ? &slots : nullptr, density, idBits, false);
+                }
+                if (index < 0) {
+                    if (shape) return false;   // a cell with no part gets voxels: the body is made again
+                    continue;
+                }
+                const PhysicsVoxelPart& old = body.voxelParts[size_t(index)];
+                if (shape) {
+                    if (!shape->tiles) return false;
+                    const core::vec3 at = inverse * (chunk->header.position - position);
+                    const core::quat turn = glm::normalize(inverse * chunk->header.rotation);
+                    if (at != old.position || turn != old.rotation || voxelSize != old.voxelSize) return false;
+                }
+                PhysicsShape part;
+                if (shape) part = PhysicsShape::fromVoxels(shape, voxelSize);
+                else part.kind = PhysicsShape::Kind::Voxels;   // emptied: no voxels
+                parts.push_back({uint32_t(index), std::move(part)});
+                placed.push_back({c, shape, old.position, old.rotation, old.voxelSize});
+            }
+            if (!parts.empty() && !physics.world->replaceVoxelParts(body.id, parts, wake)) return false;
+            for (size_t i = 0; i < parts.size(); i++) body.voxelParts[parts[i].first] = std::move(placed[i]);
+            body.sources = now;
+            body.built = now;
+            return true;
+        }
+
         void step(Application& app) {
             World& world = app.world;
             PhysicsRuntime& physics = runtimeOf(world);
@@ -2398,6 +2484,24 @@ namespace projv::runtime {
                 }
                 // A static body of voxels wakes only what its changed chunks touch.
                 std::vector<WorldBox> wake;
+                // A grid: its changed cells swapped in, the body kept -- whatever asked for the rebuild (an
+                // edit here, a split from a server), so every peer changes it the same way.
+                if (PhysicsBody* grid = world.try_get<PhysicsBody>(e);
+                    grid && grid->motion == MotionType::Static && scene && sim.isVoxelGrid(grid->id)) {
+                    const VoxelComponent* gridLink = world.try_get<VoxelComponent>(e);
+                    // Only when its chunks are the ones it was built from, in order (one that came or went makes it
+                    // again; and the lists are compared side by side, not looked up).
+                    if (gridLink && utils::isComponentAlive(*scene, gridLink->ref())) {
+                        const Sources now = sourcesOf(*scene, gridLink->handle);
+                        bool aligned = now.size() == grid->built.size();
+                        for (size_t i = 0; aligned && i < now.size(); i++) aligned = now[i].first == grid->built[i].first;
+                        if (aligned) {
+                            changedChunkBoxes(*scene, *grid, now, wake, true);
+                            if (swapGridParts(world, physics, *scene, e, *grid, now, wake)) continue;
+                            wake.clear();
+                        }
+                    }
+                }
                 const PhysicsBody* body = world.try_get<PhysicsBody>(e);
                 const VoxelComponent* link = world.try_get<VoxelComponent>(e);
                 if (body && body->motion == MotionType::Static && scene && link && utils::isComponentAlive(*scene, link->ref()) &&
@@ -2468,6 +2572,7 @@ namespace projv::runtime {
                 body.motion = described.desc.motion;
                 body.previousPosition = body.position = described.desc.position;
                 body.previousRotation = body.rotation = glm::normalize(described.desc.rotation);
+                body.built = described.sources;
                 body.sources = std::move(described.sources);
                 body.voxelParts = std::move(described.voxelParts);
                 body.materialKey = described.materialKey;
@@ -2754,7 +2859,7 @@ namespace projv::runtime {
                 sim.step(dt);
             }
             gatherImpacts(world, physics);
-            if (const double total = msSince(stepFrom); total >= 5.0) {
+            if (const double total = msSince(stepFrom); total >= 16.0) {
                 const StageTimes& t = stageTimes;
                 core::perf("physics step {:.1f} ms: change scan {:.1f}, island pass {:.1f} (floods {:.1f}: {} floods, {} held, {} at the budget, "
                            "{} voxels reached; cut {:.1f}: {} voxels), rebuild {:.1f}, describe {:.1f}, bodies made {:.1f}, Jolt's step {:.1f}",

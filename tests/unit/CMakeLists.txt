@@ -39,6 +39,7 @@ add_executable(projv_unit_tests
     test_physics_fracture.cpp
     test_physics_golden.cpp
     test_physics_tiles.cpp
+    test_physics_grid.cpp
     test_physics_debris.cpp
     test_physics_groups.cpp
     test_physics_contacts.cpp
