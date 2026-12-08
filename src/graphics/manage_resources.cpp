@@ -6,6 +6,18 @@
 #include <filesystem>
 
 namespace projv::graphics {
+    // bgfx::createFrameBuffer, saying so when it fails. bgfx hands back an invalid handle when its framebuffer
+    // table is full (BGFX_CONFIG_MAX_FRAME_BUFFERS), and a pass whose target is invalid draws into the window:
+    // nothing fails, the pass's output is simply missing and the window shows it.
+    static bgfx::FrameBufferHandle createCheckedFrameBuffer(uint16_t count, const bgfx::Attachment* attachments, bool destroyTextures) {
+        bgfx::FrameBufferHandle handle = bgfx::createFrameBuffer(count, attachments, destroyTextures);
+        if (!bgfx::isValid(handle)) {
+            core::error("A render target could not be created: bgfx's framebuffers are used up "
+                        "(BGFX_CONFIG_MAX_FRAME_BUFFERS). Its pass will draw into the window instead.");
+        }
+        return handle;
+    }
+
     std::vector<bgfx::Attachment> getTextureAttachments(const std::unordered_map<uint32_t, bgfx::TextureHandle>& textureHandles, std::vector<uint32_t> textureIDs) {
         std::vector<bgfx::TextureHandle> textures;
         for (size_t i = 0; i < textureIDs.size(); i++) {
@@ -101,7 +113,7 @@ namespace projv::graphics {
         for (size_t i = 0; i < frameBuffers.size(); i++) {
             FrameBuffer frameBuffer = frameBuffers[i];
             std::vector<bgfx::Attachment> attachments = getTextureAttachments(constructedTextures.textureHandles, frameBuffer.TextureIDs);
-            constructedFramebuffers.frameBufferHandles[frameBuffer.frameBufferID] = bgfx::createFrameBuffer(uint16_t(frameBuffer.TextureIDs.size()), attachments.data(), false); //Bindings in GLSL are determined by the texture order.
+            constructedFramebuffers.frameBufferHandles[frameBuffer.frameBufferID] = createCheckedFrameBuffer(uint16_t(frameBuffer.TextureIDs.size()), attachments.data(), false); //Bindings in GLSL are determined by the texture order.
             constructedFramebuffers.frameBufferTextureMapping[frameBuffer.frameBufferID] = frameBuffer.TextureIDs;
             constructedFramebuffers.pingPongFBOs[frameBuffer.frameBufferID] = false;
             constructedFramebuffers.frameBufferTextureMapping[frameBuffer.frameBufferID] = frameBuffer.TextureIDs;
@@ -111,7 +123,7 @@ namespace projv::graphics {
             if (frameBuffer.pingPongFBO == true) {
                 std::vector<bgfx::Attachment> attachmentsAlternate = getTextureAttachments(constructedTextures.textureHandlesAlternate, frameBuffer.TextureIDs);
                 core::info("Got alternate texture attachments");
-                constructedFramebuffers.frameBufferHandlesAlternate[frameBuffer.frameBufferID] = bgfx::createFrameBuffer(uint16_t(frameBuffer.TextureIDs.size()), attachmentsAlternate.data(), false); //Bindings in GLSL are determined by the texture order.
+                constructedFramebuffers.frameBufferHandlesAlternate[frameBuffer.frameBufferID] = createCheckedFrameBuffer(uint16_t(frameBuffer.TextureIDs.size()), attachmentsAlternate.data(), false); //Bindings in GLSL are determined by the texture order.
                 constructedFramebuffers.frameBufferTextureMappingAlternate[frameBuffer.frameBufferID] = frameBuffer.TextureIDs;               
                 constructedFramebuffers.pingPongFBOs[frameBuffer.frameBufferID] = true;
                 core::info("Created alternate frame buffer");
@@ -244,9 +256,12 @@ namespace projv::graphics {
         constructedRenderer.resources.passInputRes = bgfx::createUniform("passInputRes", bgfx::UniformType::Vec4, PROJV_MAX_PASS_INPUTS);
         constructedRenderer.resources.pjvMotionSets = bgfx::createUniform("pjvMotionSets", bgfx::UniformType::Vec4, PROJV_MOTION_SET_VEC4S);
         constructedRenderer.resources.pjvAnimTime = bgfx::createUniform("pjvAnimTime", bgfx::UniformType::Vec4);
-        static const char* cameraUniformNames[7] = {"pjvCameraPos", "pjvCameraDir", "pjvCameraLens", "pjvCameraJitter",
-                                                    "pjvPrevCameraPos", "pjvPrevCameraDir", "pjvPrevCameraLens"};
-        for (int i = 0; i < 7; i++) {
+        static const char* cameraUniformNames[CAMERA_UNIFORM_COUNT] = {
+            "pjvCameraPos",     "pjvCameraDir",     "pjvCameraLens",   "pjvCameraJitter",
+            "pjvPrevCameraPos", "pjvPrevCameraDir", "pjvPrevCameraLens",
+            "pjvCameraUp",      "pjvCameraFrustum", "pjvPrevCameraUp", "pjvPrevCameraFrustum",
+            "pjvCameraFoveation"};
+        for (int i = 0; i < CAMERA_UNIFORM_COUNT; i++) {
             constructedRenderer.resources.pjvCamera[i] = bgfx::createUniform(cameraUniformNames[i], bgfx::UniformType::Vec4);
         }
         const Resources &resources = renderer.resources;
@@ -304,6 +319,15 @@ namespace projv::graphics {
     // ConstructedFramebuffers. Every createFrameBuffer here passes destroyTexture=false to match
     // constructFramebuffers -- passing true made the framebuffer co-own attachments this function
     // destroys itself.
+    void scaleReducedTargets(ConstructedTextures& textures, float factor) {
+        if (!(factor > 0.0f)) {
+            core::warn("scaleReducedTargets: factor {} is not positive; nothing changed", factor);
+            return;
+        }
+        for (auto& relativeTexture : textures.relativeTextureScales)
+            if (relativeTexture.second < 1.0f) relativeTexture.second *= factor;
+    }
+
     bool resizeRenderTargets(ConstructedTextures& textures, ConstructedFramebuffers& frameBuffers, int renderWidth, int renderHeight) {
         renderWidth = std::max(1, renderWidth);
         renderHeight = std::max(1, renderHeight);
@@ -378,7 +402,7 @@ namespace projv::graphics {
             }
             std::vector<bgfx::Attachment> attachments = getTextureAttachments(textures.textureHandles, textureIDs);
             frameBuffers.frameBufferHandles.at(frameBufferID) =
-                bgfx::createFrameBuffer(uint16_t(textureIDs.size()), attachments.data(), false); // Bindings in GLSL are determined by the textureID order.
+                createCheckedFrameBuffer(uint16_t(textureIDs.size()), attachments.data(), false); // Bindings in GLSL are determined by the textureID order.
 
             if (!frameBuffers.pingPongFBOs.at(frameBufferID)) continue;
             if (bgfx::isValid(frameBuffers.frameBufferHandlesAlternate.at(frameBufferID))) {
@@ -386,7 +410,7 @@ namespace projv::graphics {
             }
             std::vector<bgfx::Attachment> alternateAttachments = getTextureAttachments(textures.textureHandlesAlternate, textureIDs);
             frameBuffers.frameBufferHandlesAlternate.at(frameBufferID) =
-                bgfx::createFrameBuffer(uint16_t(textureIDs.size()), alternateAttachments.data(), false);
+                createCheckedFrameBuffer(uint16_t(textureIDs.size()), alternateAttachments.data(), false);
         }
 
         return true;

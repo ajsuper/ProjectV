@@ -64,6 +64,7 @@ cmake --build --preset windows-examples
 |---|---|---|
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
+| `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
 | `windows` | `build-windows/` | `dev` on Windows: MSVC and Ninja, GLFW through `CMAKE_PREFIX_PATH`. Library and tests (test presets `windows`, `windows-net`, `windows-soak`). |
 | `windows-examples` | `build-windows-examples/` | `windows` with the examples. |
@@ -92,6 +93,7 @@ cmake --preset release && cmake --build --preset release -j$(nproc)
 | `PROJV_PHYSICS_ASSERTS` | `ON` (`OFF` in `release`) | Jolt's own assertions |
 | `PROJV_INSTALL` | `ON` | Install and export rules |
 | `PROJV_USE_X11` | `OFF` | X11 instead of Wayland for GLFW |
+| `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR, Vulkan only. Defines `PROJV_XR` for consumers; builds `73-vr` |
 | `PROJV_LOG_MINIMAL` | `OFF` | Compile out every log category except `WARN` and `ERROR` |
 | `PROJV_LOG_TRACE` `PERF` `EDIT` `RENDER` `INFO` `WARN` `ERROR` | `ON` | One switch per [log category](../guides/logging.md) |
 
@@ -153,13 +155,15 @@ projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
 
 ## Patched submodules
 
-Configure applies two patches from `cmake/patches/` to their submodules when they are not in place
-already (with `git apply`; a dependency found through `find_package` instead, as in `vcpkg`, has neither):
+Configure applies these patches from `cmake/patches/` to their submodules when they are not in place
+already (with `git apply`, the two bgfx ones in the table's order; a dependency found through `find_package`
+instead, as in `vcpkg`, has none):
 
 | Patch | Submodule | What |
 |---|---|---|
 | `jolt-applied-impulses.patch` | `external/JoltPhysics` | The solver's contact impulses, for breaking under load. Without it, breaking is on impact energy alone. |
 | `bgfx-frame-timer-opt-in.patch` | `external/bgfx` | Vulkan's whole-frame GPU timer runs only while bgfx's profiler is on (`BGFX_DEBUG_PROFILER`), as the per-view timers already do. The NVIDIA driver segfaults in that timer now and then ([known issue #25](../plans/known-latent-issues.md)). |
+| `bgfx-vulkan-hooks.patch` | `external/bgfx` | With `PROJV_XR` only: hooks through which the OpenXR runtime creates bgfx's `VkInstance` and `VkDevice`, and a texture's `VkImage` ([xr](../reference/xr.md)). Unset, the hooks change nothing, so a build without `PROJV_XR` that finds them applied (the submodule is shared between build folders) keeps them. |
 
 **GPU times are opt-in.** With the profiler off, `bgfx::Stats::gpuTimerFreq` is 0 and no timer query
 is recorded. Everything that reads GPU times turns the profiler on first: the dev layer while shown,
@@ -171,7 +175,7 @@ Configure applies an LF copy of each patch (written to `<build>/patches/`), so a
 endings -- Git for Windows' default, `core.autocrlf=true` -- still applies. `.gitattributes` keeps `*.patch`
 byte for byte in new checkouts.
 
-Both patches show as changes in their submodule (`git status`); that is expected. To take one off,
+The patches show as changes in their submodule (`git status`); that is expected. To take one off,
 `git checkout .` in the submodule and delete the patch from `CMakeLists.txt`.
 
 ## Troubleshooting

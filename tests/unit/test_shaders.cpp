@@ -110,6 +110,79 @@ TEST_CASE("camera: world to uv inverts the ray, perspective and orthographic") {
     }
 }
 
+TEST_CASE("camera: a centred frustum given as tangents is the field of view it describes") {
+    const projv::core::vec2 resolution(1600.0f, 900.0f);
+    projv::CameraView fov = testView(projv::core::vec3(0.4f, -0.3f, 0.8f));
+    fov.verticalFovDegrees = 50.0f;
+    projv::CameraView tangents = fov;
+    const float t = std::tan(glm::radians(25.0f)), a = resolution.x / resolution.y;
+    tangents.frustum = projv::core::vec4(-t * a, t * a, t, -t);
+    for (projv::core::vec2 uv : {projv::core::vec2(0.5f), projv::core::vec2(0.0f), projv::core::vec2(0.83f, 0.21f)}) {
+        projv::core::vec3 x = projv::graphics::cameraRayDirection(fov, uv, resolution);
+        projv::core::vec3 y = projv::graphics::cameraRayDirection(tangents, uv, resolution);
+        CHECK(glm::length(x - y) < 1e-5f);
+    }
+}
+
+TEST_CASE("camera: an off-centre, rolled view (a headset eye) inverts its own ray") {
+    const projv::core::vec2 resolution(1550.0f, 1620.0f);
+    projv::CameraView eye = testView(projv::core::vec3(0.1f, -0.2f, -1.0f));
+    eye.up = projv::core::vec3(0.3f, 1.0f, 0.0f);                       // the head tilted
+    eye.frustum = projv::core::vec4(-1.03f, 0.84f, 0.93f, -1.15f);     // Quest 3's left eye, about
+    for (float foveation : {0.0f, 1.0f, 2.0f})
+    for (projv::core::vec2 uv : {projv::core::vec2(0.5f), projv::core::vec2(0.02f, 0.9f), projv::core::vec2(0.97f, 0.05f)}) {
+        eye.foveation = foveation;
+        projv::core::vec3 point = eye.position + projv::graphics::cameraRayDirection(eye, uv, resolution) * 15.0f;
+        bool inFront = false;
+        projv::core::vec2 back = projv::graphics::cameraWorldToUV(eye, point, resolution, &inFront);
+        CHECK(inFront);
+        CHECK(back.x == doctest::Approx(uv.x).epsilon(1e-4));
+        CHECK(back.y == doctest::Approx(uv.y).epsilon(1e-4));
+    }
+}
+
+TEST_CASE("camera: foveation keeps the frustum's edges and puts its pixels round the forward axis") {
+    const projv::core::vec2 resolution(1000.0f, 1000.0f);
+    projv::CameraView eye = testView(projv::core::vec3(0.0f, 0.0f, -1.0f));
+    eye.up = projv::core::vec3(0.0f, 1.0f, 0.0f);
+    eye.frustum = projv::core::vec4(-1.2f, 1.0f, 1.0f, -1.2f);
+    eye.foveation = 1.0f;
+    // The image's edges are still the frustum's: the corner rays agree with the unfoveated camera's.
+    projv::CameraView even = eye;
+    even.foveation = 0.0f;
+    for (projv::core::vec2 uv : {projv::core::vec2(0.0f), projv::core::vec2(1.0f), projv::core::vec2(0.0f, 1.0f)})
+        CHECK(glm::length(projv::graphics::cameraRayDirection(eye, uv, resolution) -
+                          projv::graphics::cameraRayDirection(even, uv, resolution)) < 1e-5f);
+    // Straight ahead lands nearer its own place in the image than an even image puts it ... and a pixel there
+    // spans less of the view: the middle is denser.
+    const projv::core::vec3 ahead = eye.position + projv::core::vec3(0.0f, 0.0f, -10.0f);
+    const projv::core::vec2 foveated = projv::graphics::cameraWorldToUV(eye, ahead, resolution);
+    const projv::core::vec2 plain = projv::graphics::cameraWorldToUV(even, ahead, resolution);
+    CHECK(std::abs(foveated.x - plain.x) < 0.1f);
+    const float step = 0.001f;
+    auto angle = [&](const projv::CameraView& c, projv::core::vec2 uv) {
+        return std::acos(glm::dot(projv::graphics::cameraRayDirection(c, uv, resolution),
+                                  projv::graphics::cameraRayDirection(c, uv + projv::core::vec2(step, 0.0f), resolution)));
+    };
+    CHECK(angle(eye, foveated) < angle(even, plain));                                   // denser in the middle
+    CHECK(angle(eye, projv::core::vec2(0.98f, 0.5f)) > angle(even, projv::core::vec2(0.98f, 0.5f)));   // sparser out
+}
+
+TEST_CASE("camera: up rolls the image") {
+    const projv::core::vec2 resolution(1000.0f, 1000.0f);
+    projv::CameraView view = testView(projv::core::vec3(0.0f, 0.0f, 1.0f));
+    view.verticalFovDegrees = 90.0f;
+    // Rolled a quarter turn: the image's top is +x.
+    view.up = projv::core::vec3(1.0f, 0.0f, 0.0f);
+    projv::core::vec3 top = projv::graphics::cameraRayDirection(view, projv::core::vec2(0.5f, 0.0f), resolution);
+    CHECK(top.x == doctest::Approx(std::sqrt(0.5f)));
+    CHECK(top.y == doctest::Approx(0.0f));
+    // Unset, it is the engine's no-roll camera.
+    view.up = projv::core::vec3(0.0f);
+    top = projv::graphics::cameraRayDirection(view, projv::core::vec2(0.5f, 0.0f), resolution);
+    CHECK(top.y == doctest::Approx(std::sqrt(0.5f)));
+}
+
 TEST_CASE("camera: the uniforms are laid out as pjv_engine.sc declares them") {
     projv::CameraView now = testView(projv::core::vec3(0.0f, 0.0f, 2.0f));
     now.verticalFovDegrees = 50.0f;
@@ -132,4 +205,15 @@ TEST_CASE("camera: the uniforms are laid out as pjv_engine.sc declares them") {
     CHECK(u[4] == projv::core::vec4(before.position, 60.0f));        // pjvPrevCameraPos
     CHECK(u[5] == projv::core::vec4(1.0f, 0.0f, 0.0f, 0.0f));        // pjvPrevCameraDir
     CHECK(u[6].w == 0.57735026f);                                    // pjvPrevCameraLens: tan(30 degrees), as a float
+    CHECK(u[7] == projv::core::vec4(0.0f));                          // pjvCameraUp: unset, no roll
+    CHECK(u[8] == projv::core::vec4(0.0f));                          // pjvCameraFrustum: unset, centred
+
+    now.up = projv::core::vec3(0.0f, 2.0f, 0.0f);
+    now.frustum = projv::core::vec4(-1.0f, 0.8f, 0.9f, -1.1f);
+    before.frustum = projv::core::vec4(-0.5f, 0.5f, 0.5f, -0.5f);
+    u = projv::graphics::cameraUniformValues(now, before);
+    CHECK(u[7] == projv::core::vec4(0.0f, 2.0f, 0.0f, 1.0f));        // pjvCameraUp, w: set
+    CHECK(u[8] == now.frustum);                                      // pjvCameraFrustum
+    CHECK(u[9] == projv::core::vec4(0.0f));                          // pjvPrevCameraUp
+    CHECK(u[10] == before.frustum);                                  // pjvPrevCameraFrustum
 }

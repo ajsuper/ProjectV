@@ -54,7 +54,7 @@ vec3 filmGenWhere(vec2 uv, vec2 res) {
     }
     // Drawn where the camera is (a tool in hand, gMotion.z): it stays where it is on screen.
     if (texelFetch(gMotion, g, 0).z > 0.5) return vec3(uv, s.w);
-    vec2 now = filmWorldToUV(s.xyz, pjvViewPosition(), pjvViewDirection(), res, inFront);
+    vec2 now = pjvViewUV(s.xyz, res, inFront);
     vec2 atReal = pjvPrevViewUV(s.xyz, res, wasInFront);
     if (!inFront || !wasInFront) return vec3(-10.0, -10.0, s.w);
     vec2 moved = now - atReal;

@@ -16,6 +16,8 @@
 //   pt-reference        the ground truth: a plain path tracer on the engine's BSDF, accumulated while still
 //   fast                direct sun + screen-space AO at half resolution, rebuilt to the window, TAA. Cheapest.
 //   film                a soft sun and the sky (its occlusion traced, a ground bounce), with a film's look
+//   film-fast           film's look over a lean light: the sky from filtered probes, the lamps flood-filled
+//                       through the walls once at load (what the headset draws; examples/73-vr)
 //
 // The Gallery panel (the dev layer, F1) switches between them and holds each one's settings. A renderer
 // is built the first time it is picked and kept, so switching back is instant (docs/plans/gallery-ui.md).
@@ -344,7 +346,10 @@ static void readFilmEnvironment() {
     if (const char* v = std::getenv("FILM_CONTACT")) g_film.contactAO = std::atoi(v) != 0 ? film::CONTACT_AO : 0.0f;
 }
 
-static void uploadFilmUniforms(std::shared_ptr<projv::ConstructedRenderer> renderer, const FrameContext& ctx) {
+// film-fast's settings: film's, with the lean light's (film::leanSettings), set once the environment is read.
+static film::Settings g_filmFast;
+
+static void uploadFilmWith(std::shared_ptr<projv::ConstructedRenderer> renderer, const FrameContext& ctx, const film::Settings& settings) {
     static auto lastFrame = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     static bool first = true;
@@ -362,7 +367,25 @@ static void uploadFilmUniforms(std::shared_ptr<projv::ConstructedRenderer> rende
     frame.seconds = std::chrono::duration<float>(now - lastFrame).count();
     lastFrame = now;
     first = false;
-    film::upload(renderer, frame, {finestVoxel(*ctx.world), g_sceneRadius, g_sceneGround, g_sceneHeight}, g_film, ctx.world);
+    // FILM_INTERNAL=f: its lighting at f of the window instead of RENDER_SCALE, the output still full size
+    // (graphics::scaleReducedTargets; measuring what a headset's eyes cost, examples/73-vr).
+    static const float internal = [] {
+        const char* v = std::getenv("FILM_INTERNAL");
+        return v ? std::strtof(v, nullptr) : film::RENDER_SCALE;
+    }();
+    static const projv::ConstructedRenderer* scaled = nullptr;
+    if (internal != film::RENDER_SCALE && scaled != renderer.get()) {
+        projv::graphics::scaleReducedTargets(renderer->resources.textures, internal / film::RENDER_SCALE);
+        scaled = renderer.get();
+    }
+    frame.renderScale = internal;
+    film::upload(renderer, frame, {finestVoxel(*ctx.world), g_sceneRadius, g_sceneGround, g_sceneHeight}, settings, ctx.world);
+}
+static void uploadFilmUniforms(std::shared_ptr<projv::ConstructedRenderer> renderer, const FrameContext& ctx) {
+    uploadFilmWith(renderer, ctx, g_film);
+}
+static void uploadFilmFastUniforms(std::shared_ptr<projv::ConstructedRenderer> renderer, const FrameContext& ctx) {
+    uploadFilmWith(renderer, ctx, g_filmFast);
 }
 
 // The registry: the renderers the gallery shows (docs/plans/gallery-ui.md), one folder each under
@@ -404,6 +427,16 @@ static std::vector<RendererModule> buildRendererRegistry() {
         "A soft sun and the sky, its occlusion traced, with a ground bounce; a half-res G-buffer reconstructed, then a film's look.",
         "./renderers/film/",
         uploadFilmUniforms
+    });
+
+    // film-fast: film's G-buffer, sun and look with the lean light (film::makeLean; docs/plans/xr.md, L1-L2) --
+    // the sky from filtered probes, the emitters flood-filled through the walls once at load, no ReSTIR GI or
+    // reflections. What the headset draws; a fraction of film's cost.
+    registry.push_back({
+        "film-fast",
+        "film's look over a lean light: the sky from filtered probes, the lamps flood-filled through the walls once at load. A fraction of film's cost.",
+        "./renderers/film/",
+        uploadFilmFastUniforms
     });
 
     return registry;
@@ -1003,8 +1036,11 @@ static std::string g_scenePath;
 
 // Loads, constructs and returns one renderer, as renderer slot `index + 1`.
 static std::shared_ptr<projv::ConstructedRenderer> buildRenderer(projv::graphics::RenderInstance& renderInstance,
-                                                                 const RendererModule& module, int index) {
+                                                                 const RendererModule& module, int index,
+                                                                 const projv::Scene& scene) {
     projv::RendererSpecification rendererSpec = projv::graphics::loadRendererSpecification(module.directory);
+    const bool lean = module.id == "film-fast";
+    if (lean && !film::makeLean(rendererSpec)) return nullptr;
     // restir-pt's path targets are its quarter-size ones; --restir-gi sets how far below the window they are.
     if (module.id == "restir-pt")
         for (projv::Texture& texture : rendererSpec.resources.textures)
@@ -1032,6 +1068,11 @@ static std::shared_ptr<projv::ConstructedRenderer> buildRenderer(projv::graphics
             projv::core::warn("Could not load LDR_RGBA_7.png; sampling will be correlated and noisier.");
         }
     }
+    if (lean) {
+        const film::FloodLight flood = film::buildFloodLight(scene);
+        film::logFloodLight(flood);
+        film::uploadFloodLight(renderer, flood);
+    }
     projv::core::info("Renderer built: {}", module.id);
     return renderer;
 }
@@ -1052,7 +1093,7 @@ static void offerEditables(projv::Application& app, const projv::ConstructedRend
 // Makes renderer `index` the one drawing, building it if this is its first time.
 static void activateRenderer(projv::Application& app, projv::graphics::RenderInstance& renderInstance, Gallery& gallery, int index) {
     if (!gallery.built[index]) {
-        gallery.built[index] = buildRenderer(renderInstance, gallery.registry[index], index);
+        gallery.built[index] = buildRenderer(renderInstance, gallery.registry[index], index, app.world.ctx().get<projv::Scene>());
         if (gallery.built[index]) offerEditables(app, *gallery.built[index], gallery.registry[index].id);
     }
     renderInstance.setActiveRenderer(gallery.built[index]);
@@ -1720,6 +1761,8 @@ int main(int argc, char** argv) {
     projv::ui::setCommandLine(argc, argv);
     readRestirEnvironment();
     readFilmEnvironment();
+    g_filmFast = g_film;
+    film::leanSettings(g_filmFast);
     if (const char* v = std::getenv("GALLERY_FAST_BLUR")) g_fast.blur = std::atoi(v) != 0;   // the fast renderer's AO blur, unattended
 
     // The renderer folders and the bundled scene are staged beside the binary by the build, and

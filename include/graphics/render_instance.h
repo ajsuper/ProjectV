@@ -63,6 +63,13 @@ namespace projv::graphics {
             bool resizable = true;
 
             /**
+            * The GPU initialize asks bgfx for (bgfx::Init::vendorId and deviceId): BGFX_PCI_ID_NONE and
+            * 0 let bgfx choose. xr::prepareXr sets them to the GPU the headset is wired to.
+            */
+            uint16_t gpuVendorId = BGFX_PCI_ID_NONE;
+            uint16_t gpuDeviceId = 0;
+
+            /**
             * The back buffer's bgfx reset flags (BGFX_RESET_*): what initialize and every resize reset
             * it with. BGFX_RESET_NONE by default -- no vsync. Change it with setVsync, which resets at
             * once.
@@ -164,6 +171,18 @@ namespace projv::graphics {
             /** Frees the frame texture: before bgfx goes. */
             void releaseFrameTexture();
 
+            // ---- An external output (xr/) ------------------------------------------------------------
+            // While set, the passes that write the window write `target` instead -- a headset eye's
+            // image -- and endFrame copies `mirror` to the window in FRAME_COPY_VIEW unless the frame
+            // was consumed, so the window shows what the headset does. Takes precedence over the frame
+            // texture. Whoever sets it clears it after endFrame.
+
+            void setFrameOutput(bgfx::FrameBufferHandle target, bgfx::TextureHandle mirror) {
+                outputTarget = target;
+                outputMirror = mirror;
+            }
+            void clearFrameOutput() { setFrameOutput(BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE); }
+
             RenderInstance() = default;
         private:
             bool frameWanted = false, redirected = false, consumed = false;
@@ -172,6 +191,8 @@ namespace projv::graphics {
             bgfx::FrameBufferHandle frameTarget = BGFX_INVALID_HANDLE;
             bgfx::ProgramHandle frameCopy = BGFX_INVALID_HANDLE;
             bgfx::UniformHandle frameSampler = BGFX_INVALID_HANDLE;
+            bgfx::FrameBufferHandle outputTarget = BGFX_INVALID_HANDLE;
+            bgfx::TextureHandle outputMirror = BGFX_INVALID_HANDLE;
 
             std::unordered_map<uint32_t, RendererSpecification> renderers;
             std::shared_ptr<ConstructedRenderer> constructedRenderer;

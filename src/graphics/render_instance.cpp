@@ -42,6 +42,7 @@ namespace projv::graphics {
     }
 
     bgfx::FrameBufferHandle RenderInstance::windowTarget(core::ivec2 size) {
+        if (bgfx::isValid(outputTarget)) return outputTarget;   // a headset eye (xr/)
         if (!frameWanted || size.x <= 0 || size.y <= 0) return BGFX_INVALID_HANDLE;
         if (!bgfx::isValid(frameTarget) || frameSize != size) {
             if (bgfx::isValid(frameTarget)) bgfx::destroy(frameTarget);   // destroys its texture too
@@ -55,7 +56,11 @@ namespace projv::graphics {
     }
 
     void RenderInstance::finishFrame(core::ivec2 size) {
-        if (redirected && !consumed && bgfx::isValid(frameColour)) {
+        // The window shows the external output's mirror while one is set, else a redirected frame.
+        const bgfx::TextureHandle source = bgfx::isValid(outputMirror) ? outputMirror
+                                         : redirected                  ? frameColour
+                                                                       : bgfx::TextureHandle(BGFX_INVALID_HANDLE);
+        if (!consumed && bgfx::isValid(source)) {
             if (!bgfx::isValid(frameCopy)) {
                 bgfx::ShaderHandle vs = loadEngineShader("vs_quad");
                 bgfx::ShaderHandle fs = loadEngineShader("frame_copy");
@@ -69,7 +74,7 @@ namespace projv::graphics {
                 bgfx::setViewTransform(FRAME_COPY_VIEW, nullptr, nullptr);
                 bgfx::setVertexBuffer(0, vertexBuffer);
                 bgfx::setIndexBuffer(indexBuffer);
-                bgfx::setTexture(0, frameSampler, frameColour);
+                bgfx::setTexture(0, frameSampler, source);
                 bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
                 bgfx::submit(FRAME_COPY_VIEW, frameCopy);
             }
@@ -151,6 +156,8 @@ namespace projv::graphics {
         // backend, not a second one in HLSL.
         bgfxInit.type = bgfx::RendererType::Vulkan;
 #endif
+        bgfxInit.vendorId = gpuVendorId;
+        bgfxInit.deviceId = gpuDeviceId;
         bgfxInit.resolution.width = width;
         bgfxInit.resolution.height = height;
         bgfxInit.resolution.reset = resetFlags;

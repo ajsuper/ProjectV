@@ -16,7 +16,7 @@
 
 #define FILM_PROBE_TILE 8
 
-uniform vec4 filmProbes;   // x on, y the far reach (world units), z the probes' history (frames), w -
+uniform vec4 filmProbes;   // x on, y the far reach (world units), z the probes' history (frames), w rays a frame (0: FILM_PROBE_RAYS)
 
 vec4 filmShBasis(vec3 d) {
     return vec4(0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x);

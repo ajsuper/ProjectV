@@ -31,7 +31,7 @@ namespace projv::graphics {
 #endif
         const core::ivec2 backBufferSize(backBufferWidth, backBufferHeight);
         // The camera, and the one this renderer last drew from (itself, the first time).
-        const std::array<core::vec4, 7> camera = cameraUniformValues(
+        const std::array<core::vec4, CAMERA_UNIFORM_COUNT> camera = cameraUniformValues(
             constructedRenderer->camera,
             constructedRenderer->hasDrawnCamera ? constructedRenderer->drawnCamera : constructedRenderer->camera);
 
@@ -72,7 +72,7 @@ namespace projv::graphics {
                 1.0f / float(std::max(targetSize.y, 1))
             };
             bgfx::setUniform(constructedRenderer->resources.passTargetRes, passTargetRes);
-            for (int c = 0; c < 7; c++) {
+            for (int c = 0; c < CAMERA_UNIFORM_COUNT; c++) {
                 bgfx::setUniform(constructedRenderer->resources.pjvCamera[c], glm::value_ptr(camera[c]));
             }
 

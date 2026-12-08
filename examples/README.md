@@ -3,7 +3,7 @@
 Twenty-two programs of two kinds. Each one is a complete application, not a snippet, and each has its own
 README explaining how to run it, why it exists and what it does differently from its neighbours.
 
-- **Feature examples** (`00`–`72`) each teach one part of the engine, and reading them in order teaches
+- **Feature examples** (`00`–`73`) each teach one part of the engine, and reading them in order teaches
   the engine. They draw with the engine's **basic renderer** ([Draw a scene](../docs/guides/draw-a-scene.md);
   Hello Voxel writes it out as a folder): one ray a pixel, the voxel's colour
   under a fixed sun, and nothing else. The image is plain, so what you see is the feature. The exceptions
@@ -53,6 +53,7 @@ cd build/examples/hello_voxel && ./hello_voxel
 | **60** | [scene-editor](60-scene-editor/) | A complete tool. ImGui docking, the scene living inside a panel, tools, undo, and Lua-scripted brushes. | ImGui + Lua submodules |
 | **70** | [multiplayer](70-multiplayer/) | A dedicated server and clients as separate programs over UDP: a headless server simulating every player, clients that join, see each other and walk. `selftest.sh` runs all three headless. | — |
 | **72** | [user-interface](72-user-interface/) | The player's UI: RmlUi documents beside the program -- a HUD with bound values, a menu whose buttons send actions and whose slider, checkbox and text field write the program's variables. Edit them while it runs. | — |
+| **73** | [vr](73-vr/) | VR through OpenXR: a voxel sculptor -- a brush in the right hand, an eraser in the left, a menu of colours and sizes over the left hand -- with a floating island to carve, each eye drawn with film. `VR_SELFTEST=1` with `PROJV_XR_SIMULATE=1` checks it with no headset. | `xr` preset (`PROJV_XR`), an OpenXR runtime (WiVRn, Monado, SteamVR) |
 
 ## Demos
 

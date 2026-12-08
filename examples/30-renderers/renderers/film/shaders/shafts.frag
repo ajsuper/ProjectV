@@ -79,7 +79,7 @@ void main() {
     vec3 history = vec3(0.0, 0.0, 0.0);
     if (filmJitter.w < 0.5 && frameCount.z < 1.5) {
         bool inFront;
-        vec2 then = filmWorldToUV(pjvViewPosition() + view * min(t, 1.0e3), pjvPrevViewPosition(), pjvPrevViewDirection(), res, inFront);
+        vec2 then = pjvPrevViewUV(pjvViewPosition() + view * min(t, 1.0e3), res, inFront);
         ivec2 q = ivec2(floor(then * res));
         if (inFront && q.x >= 0 && q.y >= 0 && q.x < int(res.x) && q.y < int(res.y)) {
             float was = texelFetch(shaftDepth, q, 0).x;

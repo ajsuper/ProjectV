@@ -215,8 +215,7 @@ bool filmSameSurface(vec3 x, vec3 n, vec3 x0, vec3 n0, float t0) {
 // False when the tap falls off the screen or behind the camera.
 bool filmSurfaceTap(vec3 P, vec3 T, vec3 B, vec2 disc, float radius, out ivec2 q) {
     bool inFront;
-    vec2 uv = filmWorldToUV(P + (T * disc.x + B * disc.y) * radius, pjvViewPosition(), pjvViewDirection(),
-                            passTargetRes.xy, inFront);
+    vec2 uv = pjvViewUV(P + (T * disc.x + B * disc.y) * radius, passTargetRes.xy, inFront);
     q = ivec2(floor(uv * passTargetRes.xy));
     return inFront && uv.x >= 0.0 && uv.y >= 0.0 && uv.x < 1.0 && uv.y < 1.0;
 }
