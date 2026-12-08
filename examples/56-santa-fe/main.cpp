@@ -2003,6 +2003,12 @@ void startup(projv::Application& app) {
     int winW = 1600, winH = 900;   // SANTA_FE_WINDOW=WxH (the realtime target is 1920x1080, S28)
     if (const char* w = std::getenv("SANTA_FE_WINDOW")) std::sscanf(w, "%dx%d", &winW, &winH);
     ri.initialize(winW, winH, "ProjectV Santa Fe (reference)");
+    // The world takes seconds to set up before the first frame -- the landform, the trees (grown by the brush on a
+    // first run), the props -- and the rings take more to fill in. Meanwhile the window shows a sky colour, not an
+    // unpainted one (white on Windows). The passes set their own clear and rect on view 0 every frame after this.
+    bgfx::setViewRect(0, 0, 0, bgfx::BackbufferRatio::Equal);
+    bgfx::setViewClear(0, BGFX_CLEAR_COLOR, 0x8fa9c4ff);
+    for (int i = 0; i < 2; i++) { bgfx::touch(0); bgfx::frame(); }
     projv::graphics::installPlatform(app, ri);
     auto& scene = app.world.ctx().emplace<projv::Scene>();
     auto& st = app.world.ctx().emplace<State>();
