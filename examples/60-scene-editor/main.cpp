@@ -20283,6 +20283,17 @@ static void runBrushSelfTest(projv::Scene& scene, EditorState& editor) {
         pinned.pin(*trees, "canopy", 5.0);
         pinned.pin(*trees, "spacing", 6.0);
     }
+    // The boulders and rocks brushes likewise: their defaults are a stone 14 voxels tall on a 40- or 48-voxel lattice
+    // at 40% coverage, so whether the slab gets a site at all depends on where in the model it was built (every
+    // boulders check failed on Untitled 3, every rocks check on SmallVox). Small stones, close and always planted,
+    // exercise the same placement path wherever the slab is.
+    for (const char* stones : {"boulders", "rocks"}) {
+        if (projv::editor::BrushDefinition* brush = editor.brushLibrary.find(stones)) {
+            pinned.pin(*brush, "height", 6.0);
+            pinned.pin(*brush, "spacing", 8.0);
+            pinned.pin(*brush, "density", 1.0);
+        }
+    }
 
     // Somewhere empty inside an existing component to build a test subject, found exactly the way the
     // operator test finds its room and for the same reason: a slab parked off in space would make a
@@ -20632,18 +20643,26 @@ static void runBrushSelfTest(projv::Scene& scene, EditorState& editor) {
         // own blade reads as two plants one voxel apart to anything counting voxels.
         int spacing = std::max(1, int(std::lround(brushParamValueOr(brush,
                                        projv::editor::BRUSH_SPACING_PARAM, 3.0))));
+        //
+        // Only the sites on the top face, off its edges: the lattice runs across each face by the surface's
+        // normal (x and z on the top, y and z on a side), so a dab wide enough to reach the slab's sides --
+        // the boulders' is, at Spacing 8 -- has side sites whose x, z cells mean nothing.
         std::unordered_set<uint64_t> occupiedCells;
-        size_t sharedCells = 0;
+        size_t sharedCells = 0, siteCount = 0;
         for (const ivec3& site : editor.brushPreviewScatterSites) {
-            // The top face is what this dab lands on, so the lattice runs in x and z there.
+            if (site.y != scatterCentre.y || site.x <= base.x || site.x >= base.x + SLAB - 1 ||
+                site.z <= base.z || site.z >= base.z + SLAB - 1) {
+                continue;
+            }
+            siteCount++;
             int32_t cellX = projv::utils::floorDiv(site.x, spacing);
             int32_t cellZ = projv::utils::floorDiv(site.z, spacing);
             uint64_t key = (uint64_t(uint32_t(cellX)) << 32) | uint32_t(cellZ);
             if (!occupiedCells.insert(key).second) sharedCells++;
         }
-        size_t siteCount = editor.brushPreviewScatterSites.size();
-        check(siteCount > 0 && sharedCells == 0,
-              brush.id + ": one site per lattice cell (" + std::to_string(siteCount) +
+        // At least one site somewhere: a wide lattice may put the dab's only ones on the sides.
+        check(!editor.brushPreviewScatterSites.empty() && sharedCells == 0,
+              brush.id + ": one site per lattice cell on the top face (" + std::to_string(siteCount) +
               " sites, " + std::to_string(sharedCells) + " sharing a cell, spacing " +
               std::to_string(spacing) + ")");
 
@@ -21611,6 +21630,21 @@ static void runSculptStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
     if (!opening.hit) {
         projv::core::warn("SCULPTTEST: the probe ray missed the scene; skipped");
         return;
+    }
+    // The stroke sculpts whatever the ray meets first, and in a scene of several components that need not be the
+    // one the seed came from (StonehillCastle: another stands in front of it). Measuring and restoring the seed's
+    // component then read the wrong voxels: the add control "held" and the control's restore failed. So the
+    // component under test is the one the ray hits.
+    if (opening.component != component) {
+        ComponentVoxelSpace hitSpace = opening.component < scene.components.size()
+                                           ? resolveComponentVoxelSpace(scene, opening.component)
+                                           : ComponentVoxelSpace{};
+        if (!hitSpace.valid || scene.components[opening.component].materialPalette.empty()) {
+            projv::core::warn("SCULPTTEST: the probe ray hits a component that cannot be sculpted; skipped");
+            return;
+        }
+        component = opening.component;
+        space = hitSpace;
     }
 
     // --- Set the tool up ---
