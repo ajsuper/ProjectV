@@ -65,10 +65,10 @@ Voxels have unique properties that make them ideal for advanced rendering while 
 
 ---
 
-Linux and macOS. Windows is not currently supported: the renderer backend is never selected for
-it (`src/graphics/render_instance.cpp`), so it does not run even though the dependencies are all
-cross-platform. On Linux the default GLFW backend is Wayland; configure with `-DPROJV_USE_X11=ON`
-for X11.
+Linux, Windows and macOS. Linux and Windows draw with Vulkan, macOS with Metal. On Linux the default
+GLFW backend is Wayland; configure with `-DPROJV_USE_X11=ON` for X11. On Windows, build with MSVC and
+GLFW from vcpkg (`cmake --preset windows-examples`): see
+[docs/getting-started/build.md](/docs/getting-started/build.md#windows).
 
 Fedora:
 ```bash
@@ -108,7 +108,7 @@ Demos (`80` and up, named `_demo`) put many features together to show what the e
 | `PROJV_INSTALL` | `ON` | Generate install/export rules (see below) |
 
 Presets: `dev` (submodule dependencies, examples on), `release` (optimised, minimal logging),
-`vcpkg` (dependencies via `find_package`).
+`windows` / `windows-examples` (MSVC and Ninja), `vcpkg` (dependencies via `find_package`).
 
 For everything else — platform notes, the shader rule, troubleshooting — see
 [docs/getting-started/build.md](/docs/getting-started/build.md).

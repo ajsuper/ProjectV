@@ -1,6 +1,6 @@
 # Windows
 
-Status: **in progress**, 2026-10-27. **W0-W3 done**: the library, all 380 unit tests, the real-socket test, the physics soak and every example (shaders included) build and pass on MSVC in CI, which is a check on every push. **W4 (draws on a real GPU) is next, by hand**: CI builds the programs it needs as the `projectv-windows` artifact. W5 (docs) follows.
+Status: **done**, 2026-12-07. **W0-W5 done**: the library, the unit tests, the real-socket test, the physics soak and every example (shaders included) build and pass on MSVC in CI, which is a check on every push. It draws: a fresh install on an RTX 4070 SUPER (driver 32.0.16.1088, MSVC 14.44, vcpkg GLFW 3.5.1) ran every demo correctly, and `MAYHEM_SELFTEST=1` and `ctest --preset windows-soak` passed there. What that install found is in the log below; what is left is in [known latent issues](known-latent-issues.md) (#34-#38).
 
 Goal: ProjectV builds, passes its tests and draws on Windows 10/11, with a CI check that keeps it
 that way. Nobody develops on Windows, so **GitHub's `windows-latest` runner is the Windows machine**
@@ -34,8 +34,8 @@ compiled with MSVC, so the rest was unknown. What was already there: ENet linked
 | **W1** | The library and `projv_unit_tests` compile with MSVC | The workflow's Build step is green. **Done** |
 | **W2** | The unit tests pass on Windows, **including the golden recordings** (D4) | The workflow's Test step is green. **Done**: four whole suites and 100 loops of the character tests in a row, the sockets test and the soak |
 | **W3** | The examples build on Windows: their submodules in CI, shaders compiled by `shaderc` for the `windows` platform, scripts and paths | The workflow builds every example with `PROJV_BUILD_EXAMPLES=ON`. **Done** |
-| **W4** | It draws: on the Windows machine with a GPU, `hello_voxel`, the renderer gallery, Voxel Mayhem and the terrain generator | A checklist below, run by hand and recorded here |
-| **W5** | `build.md` and `README` say Windows works, and how to build it; release builds, if wanted | Docs match what was tried |
+| **W4** | It draws: on the Windows machine with a GPU, `hello_voxel`, the renderer gallery, Voxel Mayhem and the terrain generator | A checklist below, run by hand and recorded here. **Done** (2026-12-07) |
+| **W5** | `build.md` and `README` say Windows works, and how to build it; release builds, if wanted | Docs match what was tried. **Done** (2026-12-07): `build.md` has a Windows section, README says it works |
 
 ## The hand check (W4)
 
@@ -88,3 +88,23 @@ Artifacts) or `gh run download <run> -n projectv-windows`, unzip, and run each f
   typedef) written `uint32_t`, `FAR` (a windows.h macro) renamed, `Canvas` made move-only (MSVC's `unordered_map`
   move may throw, libstdc++'s cannot, so a vector of them fell back to a copy that cannot exist), and Lua built
   without `LUA_USE_POSIX`. The sockets test and the ten-minute soak pass on Windows.
+- **2026-12-07 (W4, W5):** a fresh install on a Windows PC with a GPU (RTX 4070 SUPER, driver 32.0.16.1088, MSVC
+  14.44, vcpkg GLFW 3.5.1), built from a clone rather than the CI artifact. **Every demo drew correctly**;
+  `MAYHEM_SELFTEST=1` and `ctest --preset windows-soak` passed. What it found, all fixed:
+  - *Configure failed on the clone*: Git for Windows checks text out as CRLF (`core.autocrlf=true`), so
+    `cmake/patches/*.patch` did not apply. CI had turned autocrlf off and never saw it. Configure now applies LF
+    copies, `.gitattributes` pins the patches, scripts and binary data, and CI's examples job checks out with
+    autocrlf on.
+  - *No program started from its folder* (`0xc0000135`): `glfw3.dll` stayed in vcpkg's `bin/`. The build copies
+    each program's runtime DLLs beside it (`cmake/ProjectVRuntimeDlls.cmake`), and CI's tests run without vcpkg
+    on `PATH`.
+  - *The ultra-res demo had no boulders*: their glTF buffers (`.bin`) were caught by `.gitignore` and never
+    committed. Not Windows-specific.
+  - *Santa Fe warned of passes reading garbage textures*: not Windows-specific either (Linux printed the same) and
+    not true; the warning is now a check of the samplers each shader reads (known issue #29).
+  - The docs said Windows did not run, or had not drawn; the Santa Fe README was the mountains'. Clone paths
+    past `MAX_PATH` are in build.md's troubleshooting.
+  - Recorded in known latent issues: restir-pt darker and greyer than fast in the gallery (#34), Santa Fe's white
+    window while it generates (#35, mitigated: a sky colour), ultra-res frame spikes while blocks stream (#36), the
+    explosion demo's dropped steps at start-up (#37: one start-up hitch, the message fixed), and 1,189 MSVC `/W4`
+    warnings (#38).

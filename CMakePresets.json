@@ -42,7 +42,7 @@
             "name": "windows",
             "inherits": "dev",
             "displayName": "Windows (MSVC, Ninja)",
-            "description": "The dev build on Windows: Ninja with the MSVC compiler, run from a Developer Command Prompt (or after vcvars64.bat). Vendored dependencies except GLFW, which find_package takes from CMAKE_PREFIX_PATH (vcpkg install glfw3:x64-windows). Library and unit tests only until the examples build there. Plan: docs/plans/windows.md.",
+            "description": "The dev build on Windows: Ninja with the MSVC compiler, run from a Developer Command Prompt (or after vcvars64.bat). Vendored dependencies except GLFW, which find_package takes from CMAKE_PREFIX_PATH (vcpkg install glfw3:x64-windows). The library and unit tests; windows-examples adds the examples. Plan: docs/plans/windows.md.",
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build-windows",
             "cacheVariables": {

@@ -6,10 +6,10 @@ Requirements, presets, options, installing, troubleshooting.
 
 | | |
 |---|---|
-| Compiler | C++20. GCC and Clang are tested. |
+| Compiler | C++20. GCC and Clang (Linux) and MSVC (Windows) are tested. |
 | CMake | 3.20 or newer |
-| GPU | Vulkan (Linux) or Metal (macOS) |
-| System packages | **GLFW**, plus `wayland-devel` on Linux (or X11 headers with `PROJV_USE_X11=ON`) |
+| GPU | Vulkan (Linux, Windows) or Metal (macOS) |
+| System packages | **GLFW**, plus `wayland-devel` on Linux (or X11 headers with `PROJV_USE_X11=ON`); on Windows, vcpkg's `glfw3:x64-windows` |
 | Everything else | Submodules, built for you: bgfx/bx/bimg (+ shaderc), glm, spdlog, nlohmann/json, EnTT, Jolt, doctest |
 
 ```bash
@@ -20,7 +20,7 @@ sudo dnf install gcc-c++ cmake git glfw-devel wayland-devel     # Fedora
 |---|---|
 | Linux | Primary. Wayland by default; `-DPROJV_USE_X11=ON` for X11. Vulkan backend. |
 | macOS | Works, Metal backend, less exercised. |
-| Windows | **In progress** ([plan](../plans/windows.md)): MSVC and Vulkan. CI builds and tests it (`.github/workflows/windows.yml`); drawing has not been tried on a real GPU yet. |
+| Windows | Works ([plan](../plans/windows.md)): MSVC and Vulkan, GLFW from vcpkg. CI builds the library and every example and runs the unit, socket and soak tests (`.github/workflows/windows.yml`). Tried on a real GPU (2026-12-07: RTX 4070 SUPER, driver 32.0.16.1088, MSVC 14.44, vcpkg GLFW 3.5.1): every demo drew correctly, `MAYHEM_SELFTEST=1` and `ctest --preset windows-soak` passed. See [below](#windows). |
 
 ## First build
 
@@ -57,7 +57,6 @@ cmake --build --preset windows-examples
 - The build copies `glfw3.dll` beside every example and `projv_unit_tests.exe`, so they run from their own
   folders without vcpkg's `bin\` on `PATH` (CMake 3.21+).
 - Git for Windows' default `core.autocrlf=true` is fine: configure applies its patches from LF copies.
-- `windows` builds the library and tests only (`ctest --preset windows`, `windows-net`, `windows-soak`).
 
 ## Presets
 
@@ -66,6 +65,8 @@ cmake --build --preset windows-examples
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
+| `windows` | `build-windows/` | `dev` on Windows: MSVC and Ninja, GLFW through `CMAKE_PREFIX_PATH`. Library and tests (test presets `windows`, `windows-net`, `windows-soak`). |
+| `windows-examples` | `build-windows-examples/` | `windows` with the examples. |
 | `vcpkg` | `build-vcpkg/` | Every dependency through `find_package` from a vcpkg toolchain. Needs `VCPKG_ROOT`. |
 
 ```bash
@@ -178,6 +179,8 @@ Both patches show as changes in their submodule (`git status`); that is expected
 | Symptom | Cause and fix |
 |---|---|
 | `bgfx was not found and external/bgfx.cmake is missing` | Submodules not checked out: `git submodule update --init --recursive`. |
+| Windows: `Filename too long`, or a submodule checkout or build fails under a deep folder | Windows' 260-character `MAX_PATH`. Clone to a short path (`C:\dev\ProjectV`), or enable long paths: `git config --global core.longpaths true` and the `LongPathsEnabled` registry value (Windows 10+). |
+| Windows: a program exits at once with `0xc0000135` | `glfw3.dll` is not beside it. The build copies it there (CMake 3.21+); with an older CMake, put vcpkg's `installed\x64-windows\bin` on `PATH`. |
 | Configure skips `20-mesh-voxelizer` or `60-scene-editor` | They need their own submodules (Assimp; ImGui and Lua). Same command. |
 | CMake error naming `external/bimg/3rdparty` or `l-smash` | `bgfx.cmake` has drifted from the `bgfx`/`bx`/`bimg` pins. The four move together: `git submodule update --init --recursive`. |
 | `Could not apply cmake/patches/...patch` | The submodule is not at its pinned commit: `git submodule update --init --recursive`. |
