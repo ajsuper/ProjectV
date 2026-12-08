@@ -113,4 +113,4 @@ Artifacts) or `gh run download <run> -n projectv-windows`, unzip, and run each f
     sculpt test measured the component its seed came from while the stroke sculpted the one the ray met first (in
     StonehillCastle another stands in front); the brush test ran the boulders and rocks brushes at their defaults,
     a 40-48 voxel lattice that may give its 21-voxel slab no site, and keyed side-face sites by the top face's
-    axes. All four of Untitled 3, SmallVox and StonehillCastle now pass both.
+    axes. Untitled 3, SmallVox and StonehillCastle now pass both.
