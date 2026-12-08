@@ -108,3 +108,9 @@ Artifacts) or `gh run download <run> -n projectv-windows`, unzip, and run each f
     window while it generates (#35, mitigated: a sky colour), ultra-res frame spikes while blocks stream (#36), the
     explosion demo's dropped steps at start-up (#37: one start-up hitch, the message fixed), and 1,189 MSVC `/W4`
     warnings (#38).
+  - The scene editor's self-tests passed there except `EDITOR_SCULPTTEST` on StonehillCastle (2) and `BRUSHTEST` on
+    Untitled 3 (9, the boulders brush). **Not Windows**: both failed the same way on Linux, and were test bugs. The
+    sculpt test measured the component its seed came from while the stroke sculpted the one the ray met first (in
+    StonehillCastle another stands in front); the brush test ran the boulders and rocks brushes at their defaults,
+    a 40-48 voxel lattice that may give its 21-voxel slab no site, and keyed side-face sites by the top face's
+    axes. All four of Untitled 3, SmallVox and StonehillCastle now pass both.
