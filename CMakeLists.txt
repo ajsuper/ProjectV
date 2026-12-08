@@ -27,12 +27,18 @@ projv_scrub_truncated_build("${PROJECT_BINARY_DIR}")
 # an editor, can carry CRLF, and then every hunk fails to match. So configure applies an LF copy written to the
 # build folder, whatever the checkout holds. (`--ignore-whitespace` would match the context but write the CRs into
 # the patched sources.)
+#
+# Written with file(CONFIGURE ... NEWLINE_STYLE LF), not file(WRITE): on Windows file(WRITE) writes text mode and
+# turns every LF back into CRLF. CONFIGURE substitutes @VAR@, so each @ goes in as @PROJV_AT@ and comes out as itself
+# (a hunk line starts with a space, + or -, so no #cmakedefine line can occur).
 function(projv_lf_patch patch outVar)
     file(READ "${patch}" text)
     string(REPLACE "\r\n" "\n" text "${text}")
+    string(REPLACE "@" "@PROJV_AT@" text "${text}")
+    set(PROJV_AT "@")
     get_filename_component(leaf "${patch}" NAME)
     set(lf "${PROJECT_BINARY_DIR}/patches/${leaf}")
-    file(WRITE "${lf}" "${text}")
+    file(CONFIGURE OUTPUT "${lf}" CONTENT "${text}" @ONLY NEWLINE_STYLE LF)
     set(${outVar} "${lf}" PARENT_SCOPE)
 endfunction()
 
