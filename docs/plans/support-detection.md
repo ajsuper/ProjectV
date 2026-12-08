@@ -1,6 +1,6 @@
 # Fast collapse: support, collider and cut at the tile table's levels
 
-Status: **approved** (2026-12-07). **M0, S0 and S1 built** (below); S1b next. Asked for after a session on the Terraformer
+Status: **approved** (2026-12-07). **M0, S0, S1 and S2 built** (below); S3 next, then S1b. Asked for after a session on the Terraformer
 ([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
 the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
 the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
@@ -273,6 +273,43 @@ floods only 0.1-0.9 s of it (up to 357k floods, all held). The rest is the seeds
 hash set and sorted -- tens of millions on a tick that removes a million voxels. Seeding by block (one seed a
 solid atom beside a carved block, D12's sculptor-named seeds) is S2's first job.
 
+## S2, as built
+
+Changed from D12: the program names **a box**, not voxels on the carved surface. `runtime::recheckSupportIn(world,
+entity, low, high)`: `LevelFlood::seedsIn` seeds one voxel of each piece of solid voxels (joined as the flood
+joins) of each partly filled 16^3 block touching the box, a solid block only when a block beside it is empty, a
+solid region once. *Why complete:* whatever a change inside the box (grown by a voxel) cut loose has a voxel beside
+a removed one, in the box, so in a partly filled block or a solid one beside an emptied block. The Terraformer names
+each carve's box (`carveBox`) instead of D35's ceiling voxels, so a piece held only at its side falls too.
+
+Built on the way, each for a measured reason (the 20 m carve's step, one ball of 137.7M voxels, 125k blocks in its
+box):
+- A block's pieces by **runs**: each row of 16 cells a bitmask, runs joined to the runs they touch in the four rows
+  before (union-find over runs, not cells): 2.1 s -> 0.1 s of grouping over 12k partly filled blocks.
+- Seeding reads a block's **bits straight from its masks and leaves** (`rowsOf`), and empty or solid blocks from the
+  region masks (`peek`), with no map entry.
+- The flood's **decode of a partly filled block** goes brick by brick from the masks and leaves, the brick masks
+  made as it goes (it was voxel by voxel through `forEachTileVoxelIn`, then every cell again): floods 360 -> 148 ms.
+- `tableAt` keeps the last chunk it found.
+- `recheckSupport`'s voxels are tested by the levels when they are on (they were decoded a second time voxel by
+  voxel: most of the 2.9 s brush ticks seen on the GPU).
+
+Checked: `support: a box asked about finds what fell, held from above or only at its side`; the randomised test
+also cuts through utils and names each cut's box, and gets what `editVoxels`' removals get, both floods, chunks of
+16 and 64 (a seeding that joins a block's pieces through empty cells fails both). `ctest --preset dev` both ways,
+`soak`, `DEMOS_SELFTEST=1 ./physics --headless`.
+
+Measured, the same engine, the Terraformer's seeds (ceiling voxels | box):
+
+| | Ceiling (misses what is held at its side) | Box |
+|---|---|---|
+| 20 m carve: the step after it | 45 ms | 321 ms (2.7 s before the items above) |
+| `carve-drag` with physics: the worst support step | 209 ms | 478 ms (before the last two items) |
+
+Left open: the cost is per partly filled block in the box, ~12k for the 20 m carve, a third of them the untouched
+surface the ball's box takes in. The sculptor knows the 16^3 blocks it rewrote; naming those (the engine seeding
+them and the blocks beside them) would leave out that third. Stopped there on the user's word (2026-12-08).
+
 ## Out of scope
 
 - **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
@@ -289,7 +326,7 @@ solid atom beside a carved block, D12's sculptor-named seeds) is S2's first job.
 | **S0** (built) | `VoxelGridShape` for a grid's static body (D2-D5); the compound kept for non-grid bodies | unit: contacts, casts, rays and points against a grid equal the compound's on the same cells; a cell swapped mid-session; save, restore and replay; the golden recordings (regenerated only if the contact order is meant to change, with why). `ctest --preset dev`, `soak`, `DEMOS_SELFTEST=1 ./physics`. Bench: the rebuild's ms |
 | **S1** (built) | The flood over levels (D6-D11) in `localSupport`, the voxel flood kept behind a switch; per-blob anchor bits | unit: every `support:` test unchanged; **a randomised comparison**: seeded grids of solid, partial and empty blocks across cell faces, holes cut, both floods' islands equal voxel for voxel; the golden recordings. Bench: the floods' ms and nodes |
 | **S1b** | A moving body's whole island pass (`splitIslands`, Rest::Largest) over the same levels | unit: the `islands:` and `support:` tests; the randomised comparison on a moving body; bench: the cap's landing breaks against 237 / 205 ms |
-| **S2** | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
+| **S2** (built) | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
 | **S3** | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |
 | **S4** | The budget raised to what S1-S3 afford; D37's hold-back retired or shortened | headless: a 20 m cap undercut falls whole, its step measured. GPU: the D37 tables, physics on against off; the user's feel of a big collapse |
 

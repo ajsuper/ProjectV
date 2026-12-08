@@ -55,25 +55,18 @@ namespace terra {
         return c;
     }
 
-    // Where a carved ball may have cut something loose (D35): the voxel over the ball's top in each column whose
-    // ground stood higher than that before the carve -- the underside of what was over the hole -- every other
-    // column. A bowl carved from the open surface has none. Ground voxel coordinates (the ground grid's origin is 0).
-    inline std::vector<ivec3> ceilingSeeds(const Terrain& t, float cx, float cy, float cz, float radius) {
-        std::vector<ivec3> out;
+    // Where a carved ball may have cut something loose (D35, support-detection.md S2): its box, grown by a voxel, in
+    // ground voxel coordinates (the ground grid's origin is 0). The engine seeds each piece of each 16^3 block in it
+    // (recheckSupportIn), so what hung over the hole and what was held only at its side are both found.
+    struct CarveBox { ivec3 low, high; };
+    inline std::optional<CarveBox> carveBox(const Terrain& t, float cx, float cy, float cz, float radius) {
         const float r = radius / VOXEL, x0 = cx / VOXEL, y0 = cy / VOXEL, z0 = cz / VOXEL;
-        const int ax = std::max(0, int(std::floor(x0 - r))), bx = std::min(t.nx - 1, int(std::ceil(x0 + r)));
-        const int az = std::max(0, int(std::floor(z0 - r))), bz = std::min(t.nz - 1, int(std::ceil(z0 + r)));
-        for (int z = az & ~1; z <= bz; z += 2)
-            for (int x = ax & ~1; x <= bx; x += 2) {
-                const float dx = float(x) + 0.5f - x0, dz = float(z) + 0.5f - z0, d2 = r * r - dx * dx - dz * dz;
-                if (d2 <= 0.0f) continue;
-                const float half = std::sqrt(d2);
-                const int top = int(std::floor(y0 + half - 0.5f)) + 1;   // the first voxel over the ball in this column
-                const int bottom = int(std::ceil(y0 - half - 0.5f));
-                const int h = t.height[t.column(x, z)];
-                if (top < h && bottom < h && top >= 0) out.push_back(ivec3(x, top, z));
-            }
-        return out;
+        CarveBox b{ivec3(int(std::floor(x0 - r)) - 1, int(std::floor(y0 - r)) - 1, int(std::floor(z0 - r)) - 1),
+                   ivec3(int(std::ceil(x0 + r)) + 1, int(std::ceil(y0 + r)) + 1, int(std::ceil(z0 + r)) + 1)};
+        b.low = glm::max(b.low, ivec3(0));
+        b.high = glm::min(b.high, ivec3(t.nx - 1, b.high.y, t.nz - 1));
+        if (glm::any(glm::greaterThan(b.low, b.high))) return std::nullopt;
+        return b;
     }
 
     struct PhysicsNumbers {
@@ -173,8 +166,8 @@ namespace terra {
             projv::Scene& scene = app_.world.ctx().get<projv::Scene>();
             settleCuts(scene);
             touched_ = true;
-            if (state_ == State::On && !seeds_.empty() && app_.world.valid(ground_))
-                projv::runtime::recheckSupport(app_.world, ground_, seeds_);
+            if (state_ == State::On && app_.world.valid(ground_))
+                for (const CarveBox& b : seeds_) projv::runtime::recheckSupportIn(app_.world, ground_, b.low, b.high);
             seeds_.clear();
         }
 
@@ -182,8 +175,7 @@ namespace terra {
         void carving(float x, float y, float z, float radius) {
             if (state_ != State::On) return;
             std::shared_lock lock(sculptor_.heightLock());
-            std::vector<ivec3> s = ceilingSeeds(t_, x, y, z, radius);
-            seeds_.insert(seeds_.end(), s.begin(), s.end());
+            if (std::optional<CarveBox> b = carveBox(t_, x, y, z, radius)) seeds_.push_back(*b);
         }
 
         // The time the last frame's fixed steps took (the caller times them); counted as a changed step when the ground
@@ -452,7 +444,7 @@ namespace terra {
         size_t next_ = 0;
         projv::utils::SlotMaterials slots_{};
         uint32_t idBits_ = 32;
-        std::vector<ivec3> seeds_;                 // the next install's support seeds
+        std::vector<CarveBox> seeds_;              // where the next install looks at support again
         std::vector<ivec3> cut_;                   // ground voxels physics cut since they were last settled
         std::vector<projv::Entity> early_;
         std::map<projv::Entity, float> asleep_;

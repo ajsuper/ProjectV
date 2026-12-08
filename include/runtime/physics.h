@@ -553,6 +553,11 @@ namespace projv::runtime {
     // was undercut -- a few voxels apart, not every voxel removed: each costs a flood's first steps.
     // Made at once, like an edit through utils: not a command, and not sent to peers.
     void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels);
+    // The same for every voxel in [low, high] (inclusive, the component's voxel space): one seed for each
+    // piece of solid voxels in each 16^3 block the box touches, so whatever a change in the box cut loose is
+    // found -- what hung from above the cut and what was held only at its side alike -- at about a flood a
+    // block. Name the box a change was made in (a brush's ball, a chunk installed), grown by a voxel.
+    void recheckSupportIn(World& world, Entity entity, core::ivec3 low, core::ivec3 high);
     // While held, changes to `entity`'s voxels wait: its body is not rebuilt and no island pass runs for
     // them (a strike still does), so it collides as it was. Let go, the next step takes every change since,
     // with any recheckSupport asked meanwhile. For a program that rewrites a big static collider many times a

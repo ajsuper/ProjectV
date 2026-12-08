@@ -1131,6 +1131,49 @@ TEST_CASE("support: voxels removed directly fall only when asked about (recheckS
     }
 }
 
+TEST_CASE("support: a box asked about finds what fell, held from above or only at its side (recheckSupportIn)") {
+    // The level above with a shelf: a slab held only by a wall at its side, over nothing. The wall is cut
+    // through utils (no removals to seed from); the box of the cut is named, nothing in it from the slab.
+    for (bool byLevels : {true, false}) {
+        CAPTURE(byLevels);
+        runtime::PhysicsConfig::FractureLimits limits;
+        limits.supportByLevels = byLevels;
+        Fixture f(-1, 3000, runtime::ImpactFractureConfig{}, limits);
+        ComponentHandle level = utils::addComponent(f.scene, projv::ComponentKind::Chunk, "level", INVALID_COMPONENT_HANDLE, 16, 0.25f);
+        utils::queueVoxelAdd(f.scene, level, fill({0, 0, 0}, {39, 17, 11}, GREY));
+        utils::queueVoxelAdd(f.scene, level, fill({4, 18, 4}, {7, 33, 7}, GREY));     // a tower
+        utils::queueVoxelAdd(f.scene, level, fill({20, 18, 0}, {21, 40, 11}, GREY));  // a wall
+        utils::queueVoxelAdd(f.scene, level, fill({22, 36, 0}, {33, 37, 11}, GREY));  // a shelf off its side
+        utils::queueVoxelAdd(f.scene, level, fill({5000, 0, 5000}, {5000, 0, 5000}, GREY));
+        utils::updateScene(f.scene);
+        REQUIRE(utils::setMaterialPhysics(f.scene, level, slotOf(f.scene, level, GREY), "stone"));
+        Entity e = runtime::spawnComponent(f.app.world, level);
+        projv::StaticCollider collider;
+        collider.splits = true;
+        collider.anchorBase = true;
+        f.app.world.emplace<projv::StaticCollider>(e, collider);
+        f.frames(2);
+        // The wall cut through above its foot, the shelf's level untouched, and the tower's foot.
+        utils::queueVoxelRemove(f.scene, level, slot({20, 30, 0}, {21, 31, 11}));
+        utils::queueVoxelRemove(f.scene, level, slot({4, 18, 4}, {7, 18, 7}));
+        utils::updateScene(f.scene);
+        f.frames(2);
+        CHECK(f.splits.empty());
+        runtime::recheckSupportIn(f.app.world, e, ivec3(19, 29, -1), ivec3(22, 32, 12));
+        runtime::recheckSupportIn(f.app.world, e, ivec3(3, 17, 3), ivec3(8, 19, 8));
+        f.frames(1);
+        REQUIRE(f.splits.size() == 1);
+        REQUIRE(f.splits[0].pieces.size() == 2);
+        std::multiset<uint64_t> fell;
+        for (Entity p : f.splits[0].pieces) fell.insert(countOf(f.scene, f.app.world.get<projv::VoxelComponent>(p).handle).voxels);
+        CHECK(fell == std::multiset<uint64_t>{4 * 15 * 4, 2 * 9 * 12 + 12 * 2 * 12});   // the tower; the wall's top and the shelf
+        // Asked about what stands: nothing more falls.
+        runtime::recheckSupportIn(f.app.world, e, ivec3(0, 0, 0), ivec3(39, 29, 11));
+        f.frames(2);
+        CHECK(f.splits.size() == 1);
+    }
+}
+
 TEST_CASE("support: voxels that meet at an edge or a corner hold each other up -- a pylon's braces fall with it") {
     // A pylon on a pedestal: an upright, a diagonal brace from its top touching voxel to voxel only at
     // corners (a shape laid onto the grid at an angle), and a crossbar on the brace's end, met at a corner
@@ -1615,7 +1658,7 @@ TEST_CASE("support: changes to a held collider wait for its release (holdVoxelCh
     CHECK(runtime::bodyPose(f.app.world, ball).position.y < rested - 1.0f);   // into the hole
 }
 
-TEST_CASE("support by levels finds what the voxel flood does: the same pieces, of the same voxels, in the same order") {
+TEST_CASE("support by levels finds what the voxel flood does: the same pieces, of the same voxels, in the same order; and a box asked about, what its removals would") {
     // A level too big to look over whole (one voxel far off), with whole solid 64^3 regions (a pillar
     // and the cube it carries), solid 16^3 blocks and bricks and voxels of random boxes, two materials
     // (one an anchor), cut at random. Searched by levels and voxel by voxel, every split must match.
@@ -1625,7 +1668,8 @@ TEST_CASE("support by levels finds what the voxel flood does: the same pieces, o
     };
     for (int resolution : {16, 64}) {
     CAPTURE(resolution);
-    auto run = [&](bool byLevels) {
+    // byBox: each cut made through utils and named by its box (recheckSupportIn), not by editVoxels.
+    auto run = [&](bool byLevels, bool byBox = false) {
         runtime::PhysicsConfig::FractureLimits limits;
         limits.supportByLevels = byLevels;
         limits.localSupportVoxels = 1u << 24;
@@ -1645,7 +1689,18 @@ TEST_CASE("support by levels finds what the voxel flood does: the same pieces, o
         utils::queueVoxelAdd(f.scene, level, fill({0, 0, 0}, {127, 65, 63}, GREY));
         utils::queueVoxelAdd(f.scene, level, fill({0, 66, 0}, {63, 191, 63}, GREY));
         utils::queueVoxelAdd(f.scene, level, fill({70, 66, 20}, {70, 66, 20}, RED));
-        for (int i = 0; i < 60; i++) {
+        // Pillars on the ground, each with an arm off its top; and random boxes, some in the air, some
+        // touching them, some of the anchor.
+        struct Pillar { ivec3 low; int width, height; };
+        std::vector<Pillar> pillars;
+        for (int i = 0; i < 24; i++) {
+            const Pillar p{ivec3(64 + 10 * (i % 6) + next(3), 66, 2 + 10 * (i / 6) + next(3)), 1 + next(5), 10 + next(50)};
+            pillars.push_back(p);
+            utils::queueVoxelAdd(f.scene, level, fill(p.low, p.low + ivec3(p.width - 1, p.height, p.width - 1), GREY));
+            const ivec3 arm = p.low + ivec3(p.width, p.height - next(4), 0);
+            utils::queueVoxelAdd(f.scene, level, fill(arm, arm + ivec3(1 + next(8), next(3), next(3)), next(6) == 0 ? RED : GREY));
+        }
+        for (int i = 0; i < 12; i++) {
             const ivec3 low(64 + next(56), 66 + next(60), next(56));
             const ivec3 size(1 + next(10), 1 + next(10), 1 + next(10));
             utils::queueVoxelAdd(f.scene, level, fill(low, low + size - ivec3(1), next(8) == 0 ? RED : GREY));
@@ -1661,9 +1716,25 @@ TEST_CASE("support by levels finds what the voxel flood does: the same pieces, o
         f.app.world.emplace<projv::StaticCollider>(e, collider);
         runtime::assignNetId(f.app.world, e);
         f.frames(2);
+        // What stands on nothing from the start (random boxes in the air) falls first, in every run: a box
+        // asked about finds it, removals beside it only if a cut comes near.
+        runtime::recheckSupportIn(f.app.world, e, ivec3(0), ivec3(127, 191, 63));
+        f.frames(1);
+        f.splits.clear();
         std::vector<std::vector<Piece>> out;
         auto cut = [&](std::vector<projv::PendingVoxelOp> ops) {
-            runtime::editVoxels(f.app.world, e, std::move(ops));
+            if (byBox) {
+                ivec3 low(std::numeric_limits<int>::max()), high(std::numeric_limits<int>::min());
+                for (const projv::PendingVoxelOp& o : ops) {
+                    low = glm::min(low, o.position);
+                    high = glm::max(high, o.position);
+                }
+                utils::queueVoxelRemove(f.scene, level, std::move(ops));
+                utils::updateScene(f.scene);
+                runtime::recheckSupportIn(f.app.world, e, low - ivec3(1), high + ivec3(1));
+            } else {
+                runtime::editVoxels(f.app.world, e, std::move(ops));
+            }
             f.frames(1);
             for (const projv::BodyBroken& b : f.splits) {
                 std::vector<Piece> pieces;
@@ -1680,15 +1751,37 @@ TEST_CASE("support by levels finds what the voxel flood does: the same pieces, o
                    slab.end());
         cut(slab);
         cut(slot({30, 100, 30}, {30, 101, 30}));
+        // Each pillar cut through at a random height (every fourth but for a corner voxel), and random
+        // boxes cut between.
         for (int i = 0; i < 40; i++) {
+            if (i < int(pillars.size())) {
+                const Pillar& p = pillars[size_t(i)];
+                const int y = p.low.y + 1 + next(p.height - 1);
+                std::vector<projv::PendingVoxelOp> ops = slot(ivec3(p.low.x, y, p.low.z), ivec3(p.low.x + p.width - 1, y + next(2), p.low.z + p.width - 1));
+                if (i % 4 == 0) ops.erase(ops.begin());
+                cut(ops);
+                continue;
+            }
             const ivec3 low(64 + next(60), 66 + next(64), next(60));
-            const ivec3 size = i % 3 == 0 ? ivec3(1 + next(3), 1, 1 + next(3)) : ivec3(1 + next(6), 1 + next(6), 1 + next(6));
+            const ivec3 size(1 + next(6), 1 + next(6), 1 + next(6));
             cut(slot(low, low + size - ivec3(1)));
         }
         out.push_back({{countOf(f.scene, level).voxels, vec3(0)}});
         return out;
     };
     const auto voxels = run(false), levels = run(true);
+    for (bool byLevels : {true, false}) {   // named by box: the same again
+        CAPTURE(byLevels);
+        const auto boxed = run(byLevels, true);
+        REQUIRE(boxed.size() == voxels.size());
+        for (size_t i = 0; i < voxels.size(); i++) {
+            REQUIRE(boxed[i].size() == voxels[i].size());
+            for (size_t j = 0; j < voxels[i].size(); j++) {
+                CHECK(boxed[i][j].voxels == voxels[i][j].voxels);
+                CHECK(boxed[i][j].centre == voxels[i][j].centre);
+            }
+        }
+    }
     REQUIRE(voxels.size() == levels.size());
     size_t pieces = 0;
     for (size_t i = 0; i < voxels.size(); i++) {

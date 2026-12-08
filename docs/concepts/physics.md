@@ -242,7 +242,8 @@ bodies exist, so a handler can shape them in the step that made them.
   only partly filled bricks go voxel by voxel; off, it goes voxel by voxel to `localSupportVoxels`. A boulder's hit is dozens of strikes on
   one wall in a step, and a whole pass for each was a stall of most of a second.
   The flood starts beside what `editVoxels` removed; voxels a program changed directly (a whole chunk
-  installed with `replaceChunkTiles`) start one only where it names them, with `recheckSupport`.
+  installed with `replaceChunkTiles`) start one only where it names them: voxels with `recheckSupport`, or the
+  box it changed with `recheckSupportIn`, which finds everything a change in it cut loose.
 - **A grid's static collider is not rebuilt.** Static tile-table chunks of one size on a lattice (a grid
   component's cells, `CollisionRepresentation::Tiles`) are one grid shape: its cells found by coordinate,
   not through a compound's tree. After an edit the changed cells' shapes are swapped into the same body

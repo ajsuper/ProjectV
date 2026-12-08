@@ -556,7 +556,8 @@ question (a 20 m carve is 130 M voxels; each seed's flood dives to the anchor). 
 Excavate, Sphere add's right button) names, every other column, the voxel just over the ball where the ground stood
 higher before the carve -- the underside of whatever was over the hole -- to `runtime::recheckSupport` after its
 install. A bowl from the open surface names none; a carve into a slope names its uphill lip, which it did undercut.
-*Limit:* something held only at its side, with none of it over the cut, is not asked about and stays.
+*Limit:* something held only at its side, with none of it over the cut, is not asked about and stays. *Later:*
+the carve's box is named instead (`recheckSupportIn`, support-detection.md S2), and that falls too.
 
 **D36. Excavate is Sphere remove where the cursor meets a voxel face.** A ray marched through the voxels (half-voxel
 steps under the heightmap, longer over it) rather than the heightmap, so it reaches a cliff's face under its cap.

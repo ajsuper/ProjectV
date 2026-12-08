@@ -168,9 +168,13 @@ namespace projv::runtime {
             // The voxels each entity's plain edits removed this step (its component's voxel space): where
             // the island pass of a collider too big to look over whole starts (localSupport).
             std::map<Entity, std::vector<core::ivec3>> removed;
-            // Voxels whose support the program asked to be looked at again (runtime::recheckSupport): kept
-            // until the next step's island pass takes them.
-            std::map<Entity, std::vector<core::ivec3>> recheck;
+            // Where the program asked for support to be looked at again (runtime::recheckSupport: voxels;
+            // recheckSupportIn: boxes, inclusive): kept until the next step's island pass takes them.
+            struct Recheck {
+                std::vector<core::ivec3> voxels;
+                std::vector<std::pair<core::ivec3, core::ivec3>> boxes;
+            };
+            std::map<Entity, Recheck> recheck;
             // Bodies whose voxel changes wait (runtime::holdVoxelChanges), and whether one was let go since the
             // last step: its changes are looked for even if no blob changed since.
             std::set<Entity> held;
@@ -1513,6 +1517,84 @@ namespace projv::runtime {
                     if (n.mark != atom.mark) fn(n);
                 });
             }
+            // A voxel of each piece of solid voxels (joined as in the flood) of the 16^3 blocks touching
+            // [a, c], each block once: its lowest in (z, y, x) order -- every piece of a partly filled block,
+            // a solid block (one piece) beside an empty one, a solid region. Whatever a change inside [a, c]
+            // grown by a voxel cut loose has a voxel beside what went, so in one of those: a seed reaches it.
+            void seedsIn(core::ivec3 a, core::ivec3 c, std::vector<core::ivec3>& out) {
+                const core::ivec3 ba = div(a, 16), bc = div(c, 16);
+                for (int z = ba.z; z <= bc.z; z++)
+                    for (int y = ba.y; y <= bc.y; y++)
+                        for (int x = ba.x; x <= bc.x; x++) {
+                            const core::ivec3 b(x, y, z);
+                            if (regions_) {
+                                RegionData& R = region(div(b, 4));
+                                if (R.full) {
+                                    if (!R.seeded) out.push_back(div(b, 4) * 64);
+                                    R.seeded = true;
+                                    continue;
+                                }
+                            }
+                            const uint8_t state = peek(b);
+                            if (state == 0) continue;
+                            if (state == 1) {
+                                // A solid block: only beside an empty one (else its neighbours' pieces reach it).
+                                if (seededFull_.count(key(b))) continue;
+                                bool open = false;
+                                for (core::ivec3 f : aroundVoxel())
+                                    if (peek(b + f) == 0) { open = true; break; }
+                                seededFull_.insert(key(b));
+                                if (open) out.push_back(b * 16);
+                                continue;
+                            }
+                            if (!seededPartial_.insert(key(b)).second) continue;
+                            std::array<uint16_t, 256> rows;
+                            if (!rowsOf(b, rows)) continue;
+                            // Its pieces, by runs: each row of 16 cells (y, z) a bitmask, each run of solid cells
+                            // in it joined to the runs it touches (x within one) in the four rows before it --
+                            // (y-1, z) and (y-1..y+1, z-1) -- by union-find over the runs.
+                            runs_.clear();
+                            std::array<uint16_t, 257> rowStart;
+                            for (int row = 0; row < 256; row++) {
+                                rowStart[size_t(row)] = uint16_t(runs_.size());
+                                uint32_t bits = rows[size_t(row)];
+                                while (bits) {
+                                    const int a = std::countr_zero(bits);
+                                    const int len = std::countr_one(bits >> a);
+                                    runs_.push_back({uint8_t(a), uint8_t(a + len - 1), uint16_t(row)});
+                                    bits &= len >= 32 ? 0u : ~(((1u << len) - 1u) << a);
+                                }
+                            }
+                            rowStart[256] = uint16_t(runs_.size());
+                            parent_.resize(runs_.size());
+                            for (size_t i = 0; i < runs_.size(); i++) parent_[i] = uint16_t(i);
+                            auto find = [&](uint16_t i) {
+                                while (parent_[i] != i) i = parent_[i] = parent_[parent_[i]];
+                                return i;
+                            };
+                            for (size_t i = 0; i < runs_.size(); i++) {
+                                const SeedRun r = runs_[i];
+                                const int y = r.row & 15, z = r.row >> 4;
+                                uint16_t ri = uint16_t(i);   // its root, kept as it joins (it is a root until then)
+                                const int before[4][2] = {{y - 1, z}, {y - 1, z - 1}, {y, z - 1}, {y + 1, z - 1}};
+                                for (const auto& [py, pz] : before) {
+                                    if (py < 0 || py > 15 || pz < 0) continue;
+                                    const int row = py + 16 * pz;
+                                    for (uint16_t j = rowStart[size_t(row)]; j < rowStart[size_t(row) + 1]; j++) {
+                                        if (runs_[j].a > r.b + 1 || runs_[j].b + 1 < r.a) continue;
+                                        const uint16_t rj = find(j);
+                                        if (ri == rj) continue;
+                                        parent_[std::max(ri, rj)] = std::min(ri, rj);
+                                        ri = std::min(ri, rj);
+                                    }
+                                }
+                            }
+                            // A piece's root is its first run, and runs go in (z, y, x) order.
+                            for (size_t i = 0; i < runs_.size(); i++)
+                                if (find(uint16_t(i)) == uint16_t(i))
+                                    out.push_back(b * 16 + core::ivec3(runs_[i].a, runs_[i].row & 15, runs_[i].row >> 4));
+                        }
+            }
             // An atom's voxels and their slots.
             template <typename Fn>
             void voxelsOf(const Atom& atom, Fn&& fn) {
@@ -1556,11 +1638,12 @@ namespace projv::runtime {
                 uint8_t  state = 0;      // 0 empty, 1 a solid tile (one atom), 2 read voxel by voxel
                 uint8_t  slot = 0;       // a tile's
                 uint8_t  mark = 0;       // a tile's
+                bool     seeded = false; // seedsIn has taken it
                 uint64_t brickFull = 0, brickAny = 0, brickAnchored = 0;   // bit x + 4 (y + 4 z)
                 std::unique_ptr<Partial> partial;
             };
             struct RegionData {
-                bool full = false, anchored = false;
+                bool full = false, anchored = false, seeded = false;
                 uint8_t mark = 0;
                 std::array<uint8_t, 64> slots{};   // its blocks', x + 4 (y + 4 z)
             };
@@ -1580,9 +1663,94 @@ namespace projv::runtime {
                         for (int x = 0; x < e; x++) fn(lo + core::ivec3(x, y, z), slot);
             }
 
+            // Block b's state without reading it: 0 empty, 1 one solid tile, 2 partly filled (or touched by
+            // a voxel that went). Read from the block when read, else from its region's masks.
+            uint8_t peek(core::ivec3 b) {
+                if (auto it = blocks_.find(key(b)); it != blocks_.end()) return it->second.state;
+                core::ivec3 offset;
+                const utils::TileLayout* L = nullptr;
+                const utils::TileTable* t = tableAt(b * 16, offset, L);
+                if (!t) return 0;
+                const core::ivec3 lb = div(b * 16 - offset, 16);
+                const int64_t rl = L->regionIndex(div(lb, 4));
+                if (rl < 0) return 0;
+                const uint32_t* m = &t->texels[(L->regionMasks + size_t(rl)) * 4];
+                const uint32_t zb = z4(core::ivec3(lb.x & 3, lb.y & 3, lb.z & 3));
+                if (!bit(m, zb)) return 0;
+                return bit(m + 2, zb) && !goneBlocks_.count(key(b)) ? 1 : 2;
+            }
+
+            // Block b's solid cells as 256 rows of 16 bits (row y + 16 z, bit x), read from its masks and leaves
+            // (no slots), the voxels that went taken out. False if it holds none.
+            bool rowsOf(core::ivec3 b, std::array<uint16_t, 256>& rows) {
+                rows.fill(0);
+                core::ivec3 offset;
+                const utils::TileLayout* L = nullptr;
+                const utils::TileTable* t = tableAt(b * 16, offset, L);
+                if (!t) return false;
+                const core::ivec3 lb = div(b * 16 - offset, 16);
+                const int64_t rl = L->regionIndex(div(lb, 4));
+                if (rl < 0) return false;
+                const uint32_t* m = &t->texels[(L->regionMasks + size_t(rl)) * 4];
+                const uint32_t zb = z4(core::ivec3(lb.x & 3, lb.y & 3, lb.z & 3));
+                if (!bit(m, zb)) return false;
+                if (bit(m + 2, zb)) {
+                    rows.fill(0xFFFF);
+                } else {
+                    const int64_t bl = L->blockIndex(lb);
+                    if (bl < 0) return false;
+                    const uint32_t* block = &t->texels[(L->blockMasks + size_t(bl)) * 4];
+                    const uint32_t* start = &t->texels[L->blockStarts * 4 + size_t(bl) * 2];
+                    const uint64_t occupied = (uint64_t(block[0]) << 32) | block[1], full = (uint64_t(block[2]) << 32) | block[3];
+                    const uint64_t partial = occupied & ~full;
+                    uint32_t leaf = t->leafStart + start[0];
+                    for (uint32_t zr = 0; zr < 64; zr++) {   // in rank order, so the leaves come in turn
+                        const uint64_t brickBit = 1ull << (63u - zr);
+                        if (!(occupied & brickBit)) continue;
+                        const core::ivec3 o = utils::tile_detail::childAt(zr) * 4;
+                        uint64_t mask = ~0ull;
+                        if (partial & brickBit) {
+                            const uint32_t* l = &t->texels[size_t(leaf++) * 4];
+                            mask = (uint64_t(l[0]) << 32) | l[1];
+                        }
+                        if (mask == ~0ull) {
+                            for (int z = 0; z < 4; z++)
+                                for (int y = 0; y < 4; y++) rows[size_t(o.y + y + 16 * (o.z + z))] |= uint16_t(0xFu << o.x);
+                            continue;
+                        }
+                        for (uint32_t z = 0; z < 64; z++) {
+                            if (!(mask & (1ull << (63u - z)))) continue;
+                            const core::ivec3 c = o + utils::tile_detail::childAt(z);
+                            rows[size_t(c.y + 16 * c.z)] |= uint16_t(1u << c.x);
+                        }
+                    }
+                }
+                if (auto gone = goneBlocks_.find(key(b)); gone != goneBlocks_.end())
+                    for (core::ivec3 p : gone->second) {
+                        const core::ivec3 c = p - b * 16;
+                        rows[size_t(c.y + 16 * c.z)] &= uint16_t(~(1u << c.x));
+                    }
+                for (uint16_t r : rows)
+                    if (r) return true;
+                return false;
+            }
+
             // The part holding voxel p, its table and layout (null outside every part, or no table).
             const utils::TileTable* tableAt(core::ivec3 p, core::ivec3& offset, const utils::TileLayout*& layout) {
-                const Key k = key(div(p, res_));
+                const core::ivec3 cell = div(p, res_);
+                if (cell == lastCell_) {   // the last one asked for: nearly always, a flood and a box go block by block
+                    offset = lastOffset_;
+                    layout = lastLayout_;
+                    return lastTable_;
+                }
+                lastCell_ = cell;
+                lastTable_ = tableAtUncached(cell, lastOffset_, lastLayout_);
+                offset = lastOffset_;
+                layout = lastLayout_;
+                return lastTable_;
+            }
+            const utils::TileTable* tableAtUncached(core::ivec3 cell, core::ivec3& offset, const utils::TileLayout*& layout) {
+                const Key k = key(cell);
                 auto it = std::lower_bound(partAt_.begin(), partAt_.end(), k, [](const auto& e, const Key& v) { return e.first < v; });
                 if (it == partAt_.end() || it->first != k) return nullptr;
                 const VoxelSource::Part& part = source_.parts[it->second];
@@ -1644,27 +1812,80 @@ namespace projv::runtime {
                     return B;
                 }
                 B.partial = std::make_unique<Partial>();
+                // Straight from the masks and leaves, a brick at a time (in rank order: the leaves and the
+                // full bricks' materials come in turn), its masks as it goes.
                 auto& cells = B.partial->cells;
-                const core::ivec3 origin = lb * 16;
-                utils::forEachTileVoxelIn(*t, origin, origin + core::ivec3(15),
-                                          [&](core::ivec3 v, uint8_t s) { cells[cellIndex(v - origin)] = uint16_t(s + 1); });
-                if (gone != goneBlocks_.end())
-                    for (core::ivec3 p : gone->second) cells[cellIndex(p - b * 16)] = 0;
-                for (int i = 0; i < 64; i++) {
-                    const core::ivec3 o = core::ivec3(i % 4, i / 4 % 4, i / 16) * 4;
-                    int solid = 0;
-                    bool anchor = false;
+                auto slotAt = [&](size_t i) { return i < t->materials.size() ? t->materials[i] : uint8_t(0); };
+                auto fillBrick = [&](core::ivec3 o, uint8_t slot) {
+                    const uint16_t c = uint16_t(slot + 1);
                     for (int z = 0; z < 4; z++)
-                        for (int y = 0; y < 4; y++)
-                            for (int x = 0; x < 4; x++)
-                                if (const uint16_t c = cells[cellIndex(o + core::ivec3(x, y, z))]) {
-                                    solid++;
-                                    anchor = anchor || anchorSlot_[c - 1];
-                                }
-                    if (solid) B.brickAny |= 1ull << i;
-                    if (solid == 64) B.brickFull |= 1ull << i;
-                    if (anchor) B.brickAnchored |= 1ull << i;
+                        for (int y = 0; y < 4; y++) {
+                            uint16_t* row = &cells[cellIndex(o + core::ivec3(0, y, z))];
+                            row[0] = row[1] = row[2] = row[3] = c;
+                        }
+                };
+                auto brickOf = [](core::ivec3 o) { return (o.x >> 2) + 4 * ((o.y >> 2) + 4 * (o.z >> 2)); };
+                if (bit(m + 2, zb)) {   // a solid tile with voxels gone from it
+                    const uint64_t full = (uint64_t(m[2]) << 32) | m[3];
+                    const uint8_t slot = slotAt(t->texels[L->regionStarts * 4 + size_t(rl)] + (zb == 0 ? 0u : uint32_t(std::popcount(full >> (64u - zb)))));
+                    for (uint32_t zr = 0; zr < 64; zr++) fillBrick(utils::tile_detail::childAt(zr) * 4, slot);
+                    B.brickAny = B.brickFull = ~0ull;
+                    if (anchorSlot_[slot]) B.brickAnchored = ~0ull;
+                } else {
+                    const int64_t bl = L->blockIndex(lb);
+                    if (bl < 0) { B.partial.reset(); return B; }
+                    const uint32_t* block = &t->texels[(L->blockMasks + size_t(bl)) * 4];
+                    const uint32_t* start = &t->texels[L->blockStarts * 4 + size_t(bl) * 2];
+                    const uint64_t occupied = (uint64_t(block[0]) << 32) | block[1], full = (uint64_t(block[2]) << 32) | block[3];
+                    uint32_t leaf = t->leafStart + start[0], fullMaterial = start[1];
+                    for (uint32_t zr = 0; zr < 64; zr++) {
+                        const uint64_t brickBit = 1ull << (63u - zr);
+                        if (!(occupied & brickBit)) continue;
+                        const core::ivec3 o = utils::tile_detail::childAt(zr) * 4;
+                        const uint64_t own = 1ull << brickOf(o);
+                        B.brickAny |= own;
+                        if (full & brickBit) {
+                            const uint8_t slot = slotAt(fullMaterial++);
+                            fillBrick(o, slot);
+                            B.brickFull |= own;
+                            if (anchorSlot_[slot]) B.brickAnchored |= own;
+                            continue;
+                        }
+                        const uint32_t* l = &t->texels[size_t(leaf++) * 4];
+                        const uint64_t mask = (uint64_t(l[0]) << 32) | l[1];
+                        const bool uniform = (l[2] & 2u) != 0;
+                        uint32_t cursor = l[2] >> 2;
+                        bool anchor = false;
+                        for (uint32_t z = 0; z < 64; z++) {
+                            if (!(mask & (1ull << (63u - z)))) continue;
+                            const uint8_t slot = slotAt(uniform ? (l[2] >> 2) : cursor++);
+                            cells[cellIndex(o + utils::tile_detail::childAt(z))] = uint16_t(slot + 1);
+                            anchor = anchor || anchorSlot_[slot];
+                        }
+                        if (mask == ~0ull) B.brickFull |= own;
+                        if (anchor) B.brickAnchored |= own;
+                    }
                 }
+                if (gone != goneBlocks_.end())
+                    for (core::ivec3 p : gone->second) {
+                        const core::ivec3 c = p - b * 16;
+                        if (!cells[cellIndex(c)]) continue;
+                        cells[cellIndex(c)] = 0;
+                        const uint64_t own = 1ull << brickOf(c);
+                        B.brickFull &= ~own;
+                        // Any left, and an anchor among them: the brick read again.
+                        const core::ivec3 o = (c / 4) * 4;
+                        bool any = false, anchor = false;
+                        for (int z = 0; z < 4; z++)
+                            for (int y = 0; y < 4; y++)
+                                for (int x = 0; x < 4; x++)
+                                    if (const uint16_t v = cells[cellIndex(o + core::ivec3(x, y, z))]) {
+                                        any = true;
+                                        anchor = anchor || anchorSlot_[v - 1];
+                                    }
+                        if (!any) B.brickAny &= ~own;
+                        if (!anchor) B.brickAnchored &= ~own;
+                    }
                 B.state = B.brickAny ? 2 : 0;
                 if (!B.brickAny) B.partial.reset();
                 return B;
@@ -1724,6 +1945,13 @@ namespace projv::runtime {
             std::unordered_set<Key, Hash> goneRegions_;
             std::unordered_map<Key, RegionData, Hash> regionData_;
             std::unordered_map<Key, BlockData, Hash> blocks_;
+            struct SeedRun { uint8_t a, b; uint16_t row; };   // seedsIn's, reused from block to block
+            std::vector<SeedRun> runs_;
+            std::vector<uint16_t> parent_;
+            std::unordered_set<Key, Hash> seededFull_, seededPartial_;
+            core::ivec3 lastCell_{std::numeric_limits<int>::min()}, lastOffset_{0};
+            const utils::TileTable* lastTable_ = nullptr;
+            const utils::TileLayout* lastLayout_ = nullptr;
         };
 
         // Whether anything could hold a splitting static collider up: its base (anchorBase), or an anchor
@@ -1757,7 +1985,7 @@ namespace projv::runtime {
         void localSupport(World& world, PhysicsRuntime& physics, Scene& scene, Entity entity, ComponentHandle h,
                           const VoxelSource& source, ComponentHandle owner, bool anchorBase, int baseTop, uint32_t budget,
                           uint32_t levelBudget, const BodyState& state, const PhysicsRuntime::Break* strike, std::vector<core::ivec3> removed,
-                          std::vector<core::ivec3> recheck = {}) {
+                          PhysicsRuntime::Recheck recheck = {}) {
             // The voxels that went: an edit's removals and the strike's shards (cut below, so not solid).
             // Looked up by hash, never iterated: the seeds below are sorted.
             using Key = std::tuple<int, int, int>;
@@ -1774,7 +2002,7 @@ namespace projv::runtime {
             if (strike)
                 for (const auto& shard : strike->shards)
                     for (const FractureVoxel& v : shard) goneList.push_back(v.position);
-            if (goneList.empty() && recheck.empty()) return;   // nothing to start from
+            if (goneList.empty() && recheck.voxels.empty() && recheck.boxes.empty()) return;   // nothing to start from
             std::unordered_set<Key, Hash> gone;
             gone.reserve(goneList.size());
             for (core::ivec3 p : goneList) gone.insert(key(p));
@@ -1846,17 +2074,38 @@ namespace projv::runtime {
             auto anchored = [&](core::ivec3 p, uint8_t slot) { return anchorSlot[slot] || (anchorBase && p.y < baseTop); };
 
             const std::array<core::ivec3, 26>& around = aroundVoxel();
+            // The levels (LevelFlood): the flood's when FractureLimits::supportByLevels, and the seeds of a
+            // box either way. Null when the parts are not on the 16^3 grid.
+            std::optional<LevelFlood> levels;
+            levels.emplace(scene, source, goneList, anchorSlot, anchorBase, baseTop);
+            if (!levels->usable()) levels.reset();
+            const bool byLevels = levels && physics.fractureLimits.supportByLevels;
             std::vector<core::ivec3> seeds;
             seeds.reserve(goneList.size() * around.size());
             for (core::ivec3 p : goneList)
                 for (core::ivec3 f : around) seeds.push_back(p + f);
             // Asked for (recheckSupport): a solid voxel starts a flood itself; an empty one, as a removed
             // voxel does, from each solid voxel around it.
-            for (core::ivec3 p : recheck) {
+            for (core::ivec3 p : recheck.voxels) {
                 uint8_t slot = 0;
-                if (at(p, slot)) seeds.push_back(p);
+                const bool solid = levels ? levels->atomAt(p).has_value() : at(p, slot) != nullptr;
+                if (solid) seeds.push_back(p);
                 else
                     for (core::ivec3 f : around) seeds.push_back(p + f);
+            }
+            // Asked for by box (recheckSupportIn): one seed for each piece of each 16^3 block in it (a
+            // solid region or block is one) -- whatever came loose has a voxel in the box, so a seed.
+            for (const auto& [low, high] : recheck.boxes) {
+                if (levels) {
+                    levels->seedsIn(low, high, seeds);
+                    continue;
+                }
+                for (int z = low.z; z <= high.z; z++)   // not on the 16^3 grid: every solid voxel
+                    for (int y = low.y; y <= high.y; y++)
+                        for (int x = low.x; x <= high.x; x++) {
+                            uint8_t slot = 0;
+                            if (at(core::ivec3(x, y, z), slot)) seeds.push_back(core::ivec3(x, y, z));
+                        }
             }
             std::sort(seeds.begin(), seeds.end(), [](core::ivec3 a, core::ivec3 b) {
                 return std::make_tuple(a.z, a.y, a.x) < std::make_tuple(b.z, b.y, b.x);
@@ -1882,12 +2131,7 @@ namespace projv::runtime {
             // By levels (FractureLimits::supportByLevels): the same floods over the tile tables' pieces;
             // the same islands, in the same order. Held past `levelBudget` pieces or `budget` voxels
             // (what falls is no bigger than the voxel flood lets fall: the cut is by voxels still).
-            std::optional<LevelFlood> levels;
-            if (physics.fractureLimits.supportByLevels) {
-                levels.emplace(scene, source, goneList, anchorSlot, anchorBase, baseTop);
-                if (!levels->usable()) levels.reset();
-            }
-            if (levels) {
+            if (byLevels) {
                 using Atom = LevelFlood::Atom;
                 for (core::ivec3 seed : seeds) {
                     const std::optional<Atom> start = levels->atomAt(seed);
@@ -1937,7 +2181,7 @@ namespace projv::runtime {
                 }
             }
             for (core::ivec3 seed : seeds) {
-                if (levels) break;
+                if (byLevels) break;
                 uint8_t slot = 0;
                 uint8_t* mark = at(seed, slot);
                 if (!mark || *mark != 0) continue;
@@ -1991,8 +2235,8 @@ namespace projv::runtime {
                 return std::make_tuple(p.z, p.y, p.x) < std::make_tuple(q.z, q.y, q.x);
             });
             core::trace("physics: entity {}: local support pass from {} voxels gone and {} asked about: {} islands, {} 16^3 blocks decoded{}",
-                        static_cast<uint32_t>(entity), gone.size(), recheck.size(), islands, blocks.size(),
-                        levels ? fmt::format(" ({} read by levels)", levels->blocksRead()) : std::string());
+                        static_cast<uint32_t>(entity), gone.size(), recheck.voxels.size() + recheck.boxes.size(), islands, blocks.size(),
+                        byLevels ? fmt::format(" ({} read by levels)", levels->blocksRead()) : std::string());
             if (cuts.empty()) return;
             cutIslands(world, physics, scene, entity, h, source, voxels, std::move(cuts), 0, state, strike,
                        strike ? strike->s.cause : BreakCause::Support);
@@ -2061,7 +2305,7 @@ namespace projv::runtime {
                     removed = std::move(it->second);
                     physics.removed.erase(it);
                 }
-                std::vector<core::ivec3> recheck;
+                PhysicsRuntime::Recheck recheck;
                 if (auto it = physics.recheck.find(entity); it != physics.recheck.end()) {
                     recheck = std::move(it->second);
                     physics.recheck.erase(it);
@@ -2081,7 +2325,7 @@ namespace projv::runtime {
                     removed = std::move(it->second);
                     physics.removed.erase(it);
                 }
-                std::vector<core::ivec3> recheck;
+                PhysicsRuntime::Recheck recheck;
                 if (auto it = physics.recheck.find(entity); it != physics.recheck.end()) {
                     recheck = std::move(it->second);
                     physics.recheck.erase(it);
@@ -3622,8 +3866,14 @@ namespace projv::runtime {
 
     void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels) {
         if (!world.ctx().contains<PhysicsRuntime>() || !world.valid(entity) || voxels.empty()) return;
-        std::vector<core::ivec3>& list = runtimeOf(world).recheck[entity];
+        std::vector<core::ivec3>& list = runtimeOf(world).recheck[entity].voxels;
         list.insert(list.end(), voxels.begin(), voxels.end());
+    }
+
+    void recheckSupportIn(World& world, Entity entity, core::ivec3 low, core::ivec3 high) {
+        if (!world.ctx().contains<PhysicsRuntime>() || !world.valid(entity)) return;
+        if (glm::any(glm::greaterThan(low, high))) return;
+        runtimeOf(world).recheck[entity].boxes.push_back({low, high});
     }
 
     void acceptVoxelChanges(World& world, Entity entity) {
