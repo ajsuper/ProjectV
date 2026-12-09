@@ -152,7 +152,10 @@ the driver a few seconds in, twice; and the engine's systems (physics, the bridg
 so a second world could not be entered cleanly anyway. *Revised 2026-12-09:* the world is entered in
 place. The scene gpu module (`graphics/scene_gpu.h`) replaces the GPU data in two phases, so the old and
 the new are never resident together, and the renderers start their histories over
-([application-lifecycle.md](application-lifecycle.md), M4). Save and quit is still the way out. *Why:* the user asked for it; the engine's format
+([application-lifecycle.md](application-lifecycle.md), M4). The Esc menu's **Save and exit to main menu**
+goes back to the start screen: the world saved, `runtime::closeWorld` (entities, voxels, bodies, the GPU data),
+the gameplay's resources and handler taken away; physics, the bridge and fracture stay installed for the next
+world. `ISLAND_ROUNDTRIP=a,b,...` plays that loop by itself. *Why:* the user asked for it; the engine's format
 means a saved island is an ordinary scene.
 
 

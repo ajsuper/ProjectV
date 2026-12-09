@@ -214,7 +214,10 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   streaming budgets, the editor's own measured swap). `73-vr` not yet: it builds only in the `xr` preset.
   **The island demo enters a world chosen on its start screen in place**; the restart (`execv`) is gone
   (known-latent-issues #18 and #19 resolved). Its self-test passes, and a world picked on the start screen
-  (`ISLAND_START_PICK`) was entered and played without a fault.
+  (`ISLAND_START_PICK`) was entered and played without a fault. Then **Save and exit to main menu**: the
+  island goes back to its start screen (`closeWorld`, its gameplay resources erased, the tools' break
+  handler disconnected) and any world can be entered again; seven trips by hand, one into a new world,
+  and `ISLAND_ROUNDTRIP` twice, with the menu's texture memory flat after the first.
   Found while testing: `19-lifecycle` crashed at exit, every time, once its UI was in at the end --
   nothing in the framework shuts bgfx down, and the driver unloaded under bgfx's render thread. The
   example stops bgfx in its `"shutdown"`, as four demos already do; the framework fix is

@@ -83,6 +83,7 @@ namespace tools {
     }
 
     struct Tools {
+        projv::Events::Connection onBreak = 0;   // install's BodyBroken handler: disconnected when the world is left
         // The hotbar slot in hand: 0 the pickaxe, 1 the chisel, 2.. the materials (build.h places them).
         int    slot = 0;
         Tool   selected = Tool::Pickaxe;   // the tool in slot 0 or 1 (the last one held)
@@ -209,7 +210,7 @@ namespace tools {
         t.plants = plants;
         t.walker = walker;
         // Inside the physics step: only note what went (the scene edit waits for the frame).
-        app.events().on<projv::BodyBroken>([&world](const projv::BodyBroken& e) {
+        t.onBreak = app.events().on<projv::BodyBroken>([&world](const projv::BodyBroken& e) {
             Tools& t = world.ctx().get<Tools>();
             if (std::getenv("ISLAND_DEBUG_BREAKS"))
                 projv::core::info("island: break of {} (island {}): cause {}, {} pieces, {} shards, {} debris, {} dust, at ({:.2f},{:.2f},{:.2f})",

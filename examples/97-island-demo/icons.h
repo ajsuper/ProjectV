@@ -109,7 +109,7 @@ namespace icons {
     // panel to its board exactly.
     // The HUD's pieces are boards too, with a thin frame and only the top's vine and short ones at the ends.
     struct BoardSize { const char* name; int width, height, frame; };
-    constexpr BoardSize BOARDS[] = {{"board", 208, 264, 8}, {"board-pause", 184, 156, 8}, {"board-graphics", 244, 272, 8},
+    constexpr BoardSize BOARDS[] = {{"board", 208, 264, 8}, {"board-pause", 204, 180, 8}, {"board-graphics", 244, 272, 8},
                                     {"hud-hotbar", 246, 32, 3}, {"hud-compass", 125, 16, 2}};
 
     inline std::vector<Rgba> board(int W, int H, int F = 8) {

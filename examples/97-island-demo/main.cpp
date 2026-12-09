@@ -30,6 +30,8 @@
 // collecting on or off (on: rubble near you and where you look comes in as it lands); F1 the dev layer.
 //
 //   ISLAND_SELFTEST=1 ./island_demo   checks itself and exits 0 or 1 (D10; what it checks grows per milestone)
+//   ISLAND_ROUNDTRIP=a,b ./island_demo   each world picked on the start screen, played 5 s, then Save and exit to
+//                                  main menu; then it exits (the GPU's textures logged at the menu each time)
 
 #include <algorithm>
 #include <cctype>
@@ -43,6 +45,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <sstream>
 #include <string>
 
 #include <bgfx/bgfx.h>
@@ -57,6 +60,7 @@
 #include "graphics/render_instance.h"
 #include "film.h"
 #include "restir_pt.h"
+#include "runtime/loading.h"
 #include "runtime/physics.h"
 #include "runtime/scene_bridge.h"
 #include "ui/ui.h"
@@ -115,7 +119,8 @@ namespace {
     // Which world, and whether it is being played yet (D11). Before a world is chosen the start screen is up
     // over the sky; choosing one loads it in this program -- its GPU data replaced under the renderer by the
     // scene gpu module, in two phases (docs/plans/application-lifecycle.md, D5) -- so a program plays one world
-    // and the menu's way out is Save and quit.
+    // and the menu's ways out are Save and exit to main menu (leaveWorld: back to the start screen, any world
+    // can be entered next) and Save and quit.
     struct Session {
         bool playing = false;
         bool saves = true;             // off for captures: they leave their world as it was
@@ -569,6 +574,9 @@ namespace {
 
     void installWorld(projv::Application& app, const fs::path& here) {
         World& world = app.world;
+        // Physics, the bridge and fracture stay installed from the first world to the last (closeWorld empties
+        // them); the materials and the group are defined once with them.
+        const bool firstWorld = !app.hasModule("physics");
         runtime::installSceneBridge(app);
         runtime::PhysicsConfig physics;
         physics.settings.worldMin = vec3(-60.0f, -30.0f, -60.0f);
@@ -582,9 +590,11 @@ namespace {
         physics.fracture.minImpactBreak = 2.0f;
         runtime::installPhysics(app, physics);
         runtime::installImpactFracture(app);
-        if (!runtime::loadPhysicsMaterials(world, (here / "physics_materials.json").string()))
-            projv::core::error("island: physics_materials.json did not load; nothing will break");
-        runtime::definePhysicsGroup(world, "player");
+        if (firstWorld) {
+            if (!runtime::loadPhysicsMaterials(world, (here / "physics_materials.json").string()))
+                projv::core::error("island: physics_materials.json did not load; nothing will break");
+            runtime::definePhysicsGroup(world, "player");
+        }
 
         // The island: static, and what a break or a dig leaves standing on nothing falls -- held up by its
         // bottom, the sea floor.
@@ -637,6 +647,7 @@ namespace {
 
     bool playing(const World& world) { return world.ctx().get<Session>().playing; }
     void saveWorld(projv::Application& app, bool wait);   // below
+    void leaveWorld(projv::Application& app);             // below
 
     // The graphics panel, in place of the menu while it is open.
     void showGraphics(projv::Application& app, bool open) {
@@ -1097,6 +1108,49 @@ namespace {
     // Loads the world in session.folder (new: made from session.info.seed) and starts playing it.
     void finishWorld(projv::Application& app, const fs::path& here);   // below
 
+    // Save and exit to main menu: the world saved, everything entering it made taken away -- its entities,
+    // voxels, bodies and GPU data (runtime::closeWorld), the gameplay's resources and handler -- and the start
+    // screen up again, from which any world can be entered as at startup.
+    void leaveWorld(projv::Application& app) {
+        World& world = app.world;
+        Session& session = world.ctx().get<Session>();
+        if (!session.playing) return;
+        saveWorld(app, true);
+        session.saver.wait();
+        setPause(app, false);
+        projv::ui::user::close(app, "hud");
+        if (const tools::Tools* t = world.ctx().find<tools::Tools>()) app.events().disconnect(t->onBreak);
+        world.ctx().erase<tools::Tools>();
+        world.ctx().erase<critters::Critters>();
+        world.ctx().erase<gather::Inventory>();
+        world.ctx().erase<gather::Gather>();
+        world.ctx().erase<build::Build>();
+        world.ctx().erase<build::Preview>();
+        world.ctx().erase<fx::Fx>();
+        world.ctx().erase<voxel_renderer::WithCamera>();
+        world.ctx().erase<Player>();
+        world.ctx().erase<Island>();
+        runtime::closeWorld(app);
+        // Bound to the HUD by address: reset in place.
+        world.ctx().get<Hud>() = Hud{};
+        world.ctx().get<Drawing>().has = false;
+        session.playing = false;
+        session.saves = true;
+        session.folder.clear();
+        session.info = saving::WorldInfo{};
+        session.saver.savedSignature = 0;
+        session.saver.sinceSave = 0.0f;
+        session.saver.saves = 0;
+        refreshStartScreen(world);
+        // Not open when the program went straight into a world (--world, --seed, the self-test).
+        if (projv::ui::user::isOpen(app, "start")) projv::ui::user::show(app, "start");
+        else projv::ui::user::open(app, "start", (projv::core::executableDirectory() / "ui/start.rml").string(), {.shown = true, .modal = true});
+        auto& renderInstance = world.ctx().get<projv::graphics::RenderInstance>();
+        projv::graphics::setCursorCaptured(app, renderInstance, false);
+        glfwSetWindowTitle(renderInstance.window, "ProjectV Island");
+        projv::core::info("island: back at the start screen");
+    }
+
     // Starts entering the world in session.folder (new: made from session.info.seed): the loader's thread
     // makes and reads it while the loading screen shows; finishWorld takes it in when it is read.
     void beginWorld(projv::Application& app, const fs::path&) {
@@ -1228,6 +1282,33 @@ namespace {
             projv::ui::user::setDpRatio(app, float(std::max(1, int(std::lround(float(stats->height) / 450.0f)))));
         // ISLAND_START_PICK=<folder>: the start screen picks that world at frame 60 (to test entering it in place).
         if (const char* pick = std::getenv("ISLAND_START_PICK"); pick && !session.playing && app.frameCount == 60) session.pending = pick;
+        // ISLAND_ROUNDTRIP=a,b,...: each world in turn picked on the start screen, played 5 s, then Save and exit to
+        // main menu; then quit (to test leaving a world). The GPU's textures are logged at the menu each time.
+        if (const char* trip = std::getenv("ISLAND_ROUNDTRIP")) {
+            static std::vector<std::string> worlds = [trip] {
+                std::vector<std::string> list;
+                std::stringstream in(trip);
+                for (std::string w; std::getline(in, w, ',');) if (!w.empty()) list.push_back(w);
+                return list;
+            }();
+            static size_t next = 0;
+            static uint64_t pickAt = 60;
+            if (!session.playing && world.ctx().get<Loader>().stage == Loader::Idle && app.frameCount == pickAt) {
+                if (next == worlds.size()) {
+                    app.closeRequested = true;
+                } else {
+                    session.pending = worlds[next++];
+                }
+            }
+            if (session.playing && app.frameCount - session.playFrame == 300) {
+                leaveWorld(app);
+                pickAt = app.frameCount + 30;
+            }
+            if (!session.playing && app.frameCount == pickAt - 1)
+                if (const bgfx::Stats* stats = bgfx::getStats())
+                    projv::core::info("island: round trip {} at the menu: {} textures, {:.1f} MB", next, stats->numTextures,
+                                      double(stats->textureMemoryUsed) / double(1 << 20));
+        }
         if (!session.playing && (session.pendingNew || !session.pending.empty())) {
             StartScreen& start = world.ctx().get<StartScreen>();
             std::string folder = session.pending;
@@ -1251,7 +1332,8 @@ namespace {
             session.pendingNew = false;
             session.folder = session.worlds / folder;
             if (!saving::readInfo(session.folder, session.info)) {
-                start.status = "That world could not be read.";
+                projv::core::error("island: could not read '{}'", (session.folder / "world.json").string());
+                start.status = "'" + folder + "' could not be read.";
                 return;
             }
             beginWorld(app, here);
@@ -1573,6 +1655,7 @@ namespace {
             else if (action.name == "graphics") showGraphics(app, true);
             else if (action.name == "back") showGraphics(app, false);
             else if (action.name == "cycle" && !action.args.empty()) cycleGraphics(w, action.args[0]);
+            else if (action.name == "savemenu") leaveWorld(app);
             else if (action.name == "savequit") {
                 saveWorld(app, true);
                 s.saves = false;   // saved: nothing more to save on the way out

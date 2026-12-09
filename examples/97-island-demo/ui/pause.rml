@@ -6,8 +6,8 @@
         body { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity 0.15s linear-in-out; }
         body.ui-shown { opacity: 1; pointer-events: auto; }
         .shade { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background-color: #160f1e8c; }
-        /* The board (pixel.rcss): this one 184 x 156. */
-        .board { position: absolute; left: 50%; top: 50%; margin-left: -92dp; margin-top: -78dp; width: 184dp; height: 156dp;
+        /* The board (pixel.rcss): this one 204 x 180. */
+        .board { position: absolute; left: 50%; top: 50%; margin-left: -102dp; margin-top: -90dp; width: 204dp; height: 180dp;
                  decorator: image(../icons/board-pause.pixel.tga); }
         h1 { text-align: center; }
         .saved { color: #e9c98a; text-align: center; margin-bottom: 5dp; }
@@ -16,7 +16,7 @@
 </head>
 <!-- The island demo's menu (docs/plans/island-demo.md, D11): Esc. A wooden board with vines, as the start
      screen (D9). Model "pause": world, saved, graphics (its button's text). Actions: resume, graphics (the
-     graphics panel, graphics.rml), savequit. -->
+     graphics panel, graphics.rml), savemenu (back to the start screen), savequit. -->
 <body data-model="pause">
     <div class="shade"></div>
     <div class="board">
@@ -24,6 +24,7 @@
         <p class="saved">{{saved}}</p>
         <button id="resume" class="primary" onclick="resume"><div class="bevel">Resume</div></button>
         <button id="graphics" onclick="graphics"><div class="bevel">{{graphics}}</div></button>
+        <button id="savemenu" onclick="savemenu"><div class="bevel">Save and exit to main menu</div></button>
         <button id="savequit" onclick="savequit"><div class="bevel">Save and quit</div></button>
     </div>
 </body>
