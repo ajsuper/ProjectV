@@ -261,6 +261,9 @@ flat arrays, for passes that read neighbourhoods, written back as the difference
 | `VoxelWindow` | `solid`, `slot`; `solidAt(coord, outside)` (the caller says what outside reads as), `set`, `contains`, `inCore` |
 | `writeVoxelWindow(scene, window, coreOnly)` | Queue what changed since the read (adds name the slot); then `updateScene` |
 | `forEachWindowVoxel(window, visit)` | Every solid cell |
+| `applyKernelPass(window, low, high, within, decide)` | One neighbourhood pass, every cell decided against the window as the pass began; a new operator is a lambda |
+| `smoothVoxels(window, low, high, SmoothSettings, within)` | Majority smoothing (kernel radius, threshold, minimum disagreement); a filled cell takes its neighbours' commonest slot |
+| `dilateVoxels`, `erodeVoxels` | Grow or peel one layer through face neighbours |
 
 ## `utils/voxel_islands.h`
 

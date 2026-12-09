@@ -455,7 +455,7 @@ static constexpr int SELECTION_SCOPE_COUNT = 2;
 // so a large brush lays down *fewer* dabs over a given distance, not more.
 //
 // What is still true, and is why these are not simply enormous: the cost is cubic in the radius, and
-// Smooth/Bump additionally hold a dense scratch box of it (see SculptScratch -- ~180 MB at this
+// Smooth/Bump additionally hold a dense scratch box of it (see runSculptPass -- ~180 MB at this
 // ceiling, kept between ticks). Doubling this again is a memory decision as much as a time one.
 static constexpr float SCULPT_MAX_RADIUS = 128.0f;
 
@@ -9193,215 +9193,35 @@ enum class SculptOperator {
     BumpPush
 };
 
-// A dense copy of the neighbourhood the tick works in, and the reason these brushes are affordable.
+// The tick works in a dense window of the neighbourhood (the framework's utils::VoxelWindow): **the
+// cost of these two brushes is reading the geometry, not writing it**. Both operators ask about a cell
+// and then about the cells around it, and a 3x3x3 count re-reads 18 of the 27 cells its neighbour just
+// read; asked of the voxel tables one at a time that was half a million descents per tick of a
+// radius-10 Smooth. The window reads the box once, block by block, and every pass is array indexing.
+// Its buffers are kept between ticks (this runs ten times a second); at SCULPT_MAX_RADIUS the box is
+// tens of MB, held for the session -- the memory half of why the radius ceiling is where it is.
 //
-// **The cost of these two brushes is reading the geometry, not writing it.** Both operators ask about
-// a cell and then about the cells around it, and neighbouring cells overlap heavily -- a 3x3x3 count
-// re-reads 18 of the 27 cells its neighbour just read. Asked of the tree64 one at a time that is ~28
-// descents per cell: half a million per tick of a radius-10 Smooth, five million a second at ten
-// ticks, and at the largest radius far more than the machine can do in the time available. Copying
-// the box into a flat array first makes it one descent per cell and turns every pass into array
-// indexing -- the same tick drops to ~17k descents.
-//
-// Writing is not the problem and never was: the engine's edit path handles large geometry edits
-// comfortably. Gathering the whole tick into a single difference is worth doing anyway -- it is
-// simpler than applying each pass, and it keeps the intermediate states of a blend off the screen --
-// but it is a tidiness, not the fix.
-//
-// Buffers are kept between ticks (this runs ten times a second) and this is single-threaded UI code.
-// The box is ten bytes a cell across the four arrays, so it is a few hundred KB at the radius these
-// brushes are normally used at and ~180 MB at SCULPT_MAX_RADIUS -- held for the rest of the session,
-// since the vectors are static and never shrink. That is the memory half of why the radius ceiling is
-// where it is, and it is the thing to revisit first if it is ever raised again.
-struct SculptScratch {
-    projv::core::ivec3 origin = projv::core::ivec3(0);   // Component coord of the box's low corner.
-    int side = 0;
-    std::vector<uint8_t> solid;
-    std::vector<uint32_t> color;
-    std::vector<uint8_t> initialSolid;
-    std::vector<uint32_t> initialColor;
-
-    int index(projv::core::ivec3 coord) const {
-        projv::core::ivec3 local = coord - origin;
-        if (local.x < 0 || local.y < 0 || local.z < 0 ||
-            local.x >= side || local.y >= side || local.z >= side) {
-            return -1;
-        }
-        return (local.z * side + local.y) * side + local.x;
-    }
-    bool solidAt(projv::core::ivec3 coord) const {
-        int at = index(coord);
-        // Outside the box reads as empty. Nothing is ever written within one cell of the boundary --
-        // see how boxRadius is chosen -- so no decision ever depends on this.
-        return at >= 0 && solid[size_t(at)] != 0;
-    }
-};
-
-// One descent per cell, into the flat array.
-static void snapshotSculptScratch(const projv::Scene& scene, projv::ComponentHandle component,
-                                  const ComponentVoxelSpace& space, projv::core::ivec3 centre,
-                                  int boxRadius, SculptScratch& scratch) {
-    using projv::core::ivec3;
-
-    (void)space;
-    scratch.side = 2 * boxRadius + 1;
-    scratch.origin = centre - ivec3(boxRadius);
-    size_t cells = size_t(scratch.side) * size_t(scratch.side) * size_t(scratch.side);
-    scratch.solid.assign(cells, 0);
-    scratch.color.assign(cells, 0);
-
-    // The framework's dense window reads the box block by block; the scratch keeps colours, which is
-    // what the sculpt's writes and its undo speak.
-    static projv::utils::VoxelWindow window;
-    if (projv::utils::readVoxelWindow(scene, component, scratch.origin, scratch.origin + ivec3(scratch.side - 1), 0,
-                                      window) == projv::utils::WindowStatus::Ok) {
-        for (size_t at = 0; at < cells; at++) {
-            if (!window.solid[at]) continue;
-            scratch.solid[at] = 1;
-            scratch.color[at] = componentVoxelColor(scene, component, window.slot[at]);
-        }
-    }
-    scratch.initialSolid = scratch.solid;
-    scratch.initialColor = scratch.color;
-}
-
-// One pass over a sphere, entirely within the scratch array.
-//
-// Every cell is decided against the state at the *start* of the pass: the changes are gathered first
-// and written to the array afterwards. Deciding against a half-updated array would make the result
-// depend on the order of the loop -- a pass sweeping in +x would smooth differently from one sweeping
-// in -x, and a bump would run away across the sphere in a single tick instead of growing one layer.
-//
-// `smoothCutoff` and `smoothKernelRadius` are the two halves of Smooth's strength, and are ignored by
-// the two Bump operators; see SCULPT_SMOOTH_MAX_CUTOFF and SCULPT_SMOOTH_MAX_KERNEL.
-static void runSculptPass(SculptScratch& scratch, projv::core::ivec3 centre, SculptOperator op,
+// The passes are the framework's morphology (utils::smoothVoxels, dilateVoxels, erodeVoxels), each
+// deciding every cell against the window as it was when the pass began, inside the brush's sphere.
+static void runSculptPass(projv::utils::VoxelWindow& window, projv::core::ivec3 centre, SculptOperator op,
                           float radius, int smoothCutoff, int smoothKernelRadius) {
     using projv::core::ivec3;
-
-    static std::vector<int> changedIndices;
-    static std::vector<uint8_t> changedSolid;
-    static std::vector<uint32_t> changedColor;
-    changedIndices.clear();
-    changedSolid.clear();
-    changedColor.clear();
-
     int extent = int(std::floor(radius));
     float radiusSquared = radius * radius;
-    bool pulling = op == SculptOperator::BumpPull;
-    int smoothThreshold = sculptSmoothThreshold(smoothKernelRadius);
-
-    static const ivec3 FACE_NEIGHBOURS[6] = {
-        ivec3(1, 0, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0),
-        ivec3(0, -1, 0), ivec3(0, 0, 1), ivec3(0, 0, -1)
+    projv::utils::CellFilter inSphere = [centre, radiusSquared](ivec3 coord) {
+        ivec3 d = coord - centre;
+        return float(d.x * d.x + d.y * d.y + d.z * d.z) <= radiusSquared;
     };
-
-    for (int z = -extent; z <= extent; z++) {
-        for (int y = -extent; y <= extent; y++) {
-            for (int x = -extent; x <= extent; x++) {
-                if (float(x * x + y * y + z * z) > radiusSquared) continue;
-                ivec3 coord = centre + ivec3(x, y, z);
-                int at = scratch.index(coord);
-                if (at < 0) continue;
-                bool solid = scratch.solid[size_t(at)] != 0;
-
-                if (op == SculptOperator::Smooth) {
-                    // Solid cells in the kernel, including this one. Counting is all this loop does:
-                    // the colour vote below is worth its own pass over a much smaller box, and only
-                    // for the cells that turn out to be changing.
-                    int neighbours = 0;
-                    for (int nz = -smoothKernelRadius; nz <= smoothKernelRadius; nz++) {
-                        for (int ny = -smoothKernelRadius; ny <= smoothKernelRadius; ny++) {
-                            for (int nx = -smoothKernelRadius; nx <= smoothKernelRadius; nx++) {
-                                int neighbour = scratch.index(coord + ivec3(nx, ny, nz));
-                                if (neighbour >= 0 && scratch.solid[size_t(neighbour)]) neighbours++;
-                            }
-                        }
-                    }
-                    bool shouldBeSolid = neighbours > smoothThreshold;
-                    if (shouldBeSolid == solid) continue;
-                    // How far past the line this cell sits, and the cutoff is a floor on it. Both
-                    // sides start at 1 -- a solid cell flips at the threshold or fewer, an empty one
-                    // at one more -- so a single comparison covers shaving and filling alike, and a
-                    // surface with nothing out of place is left untouched at every setting.
-                    int disagreement = solid ? (smoothThreshold + 1 - neighbours)
-                                             : (neighbours - smoothThreshold);
-                    if (disagreement < smoothCutoff) continue;
-
-                    // The colour a *filled* cell takes: the one that turns up most often among the
-                    // cells it actually touches, so a dent healed in the middle of a wall comes back
-                    // as that wall rather than as whatever happened to be nearest. Deliberately the
-                    // inner 3x3x3 whatever the kernel is -- widening the kernel widens what counts as
-                    // rough, not what a cell is made of, and a vote over 343 cells would be both
-                    // wrong (colours from three voxels away are not what this cell adjoins) and, with
-                    // a per-voxel palette, the most expensive thing in the tool.
-                    uint32_t bestColor = 0;
-                    if (shouldBeSolid) {
-                        int bestCount = 0;
-                        uint32_t seenColors[27];
-                        int seenCounts[27];
-                        int seenTotal = 0;
-                        for (int nz = -1; nz <= 1; nz++) {
-                            for (int ny = -1; ny <= 1; ny++) {
-                                for (int nx = -1; nx <= 1; nx++) {
-                                    int neighbour = scratch.index(coord + ivec3(nx, ny, nz));
-                                    if (neighbour < 0 || !scratch.solid[size_t(neighbour)]) continue;
-                                    uint32_t found = scratch.color[size_t(neighbour)];
-                                    int slot = 0;
-                                    for (; slot < seenTotal; slot++) {
-                                        if (seenColors[slot] == found) break;
-                                    }
-                                    if (slot == seenTotal) {
-                                        seenColors[seenTotal] = found;
-                                        seenCounts[seenTotal] = 0;
-                                        seenTotal++;
-                                    }
-                                    if (++seenCounts[slot] > bestCount) {
-                                        bestCount = seenCounts[slot];
-                                        bestColor = found;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    changedIndices.push_back(at);
-                    changedSolid.push_back(shouldBeSolid ? 1 : 0);
-                    changedColor.push_back(bestColor);
-                    continue;
-                }
-
-                // Bump. Pulling grows the surface outward by one layer -- every empty cell that
-                // touches solid becomes solid, in that neighbour's own colour, so the bump is made of
-                // whatever it is growing out of. Pushing is the exact mirror, peeling one layer off.
-                // Face neighbours only, for the same reason every other spread in the editor uses
-                // them: growing diagonally would round the bump into a ball no matter what shape the
-                // surface under it had.
-                if (pulling == solid) continue;   // Pulling only fills air; pushing only eats stone.
-
-                bool touchesOpposite = false;
-                uint32_t sourceColor = 0;
-                for (const ivec3& step : FACE_NEIGHBOURS) {
-                    int neighbour = scratch.index(coord + step);
-                    if (neighbour < 0) continue;
-                    if ((scratch.solid[size_t(neighbour)] != 0) == pulling) {
-                        touchesOpposite = true;
-                        sourceColor = scratch.color[size_t(neighbour)];
-                        break;
-                    }
-                }
-                if (!touchesOpposite) continue;
-
-                changedIndices.push_back(at);
-                changedSolid.push_back(pulling ? 1 : 0);
-                changedColor.push_back(sourceColor);
-            }
-        }
-    }
-
-    for (size_t change = 0; change < changedIndices.size(); change++) {
-        size_t at = size_t(changedIndices[change]);
-        scratch.solid[at] = changedSolid[change];
-        if (changedSolid[change]) scratch.color[at] = changedColor[change];
+    ivec3 low = centre - ivec3(extent), high = centre + ivec3(extent);
+    switch (op) {
+        case SculptOperator::Smooth:
+            projv::utils::smoothVoxels(window, low, high,
+                                       {smoothKernelRadius, sculptSmoothThreshold(smoothKernelRadius), smoothCutoff},
+                                       inSphere);
+            break;
+        // Pulling grows the surface one layer, in the colour it grows out of; pushing peels one.
+        case SculptOperator::BumpPull: projv::utils::dilateVoxels(window, low, high, inSphere); break;
+        case SculptOperator::BumpPush: projv::utils::erodeVoxels(window, low, high, inSphere); break;
     }
 }
 
@@ -9431,8 +9251,11 @@ static void applySculptIteration(projv::Scene& scene, EditorState& editor, projv
     float writeRadius = radius + (blendPasses > 0 ? SCULPT_BLEND_MARGIN : 0.0f);
     int boxRadius = int(std::floor(writeRadius)) + smoothKernel;
 
-    static SculptScratch scratch;
-    snapshotSculptScratch(scene, component, space, centre, boxRadius, scratch);
+    static projv::utils::VoxelWindow scratch;
+    if (projv::utils::readVoxelWindow(scene, component, centre - ivec3(boxRadius), centre + ivec3(boxRadius), 0,
+                                      scratch) != projv::utils::WindowStatus::Ok) {
+        return;
+    }
 
     if (smoothing) {
         runSculptPass(scratch, centre, SculptOperator::Smooth, radius,
@@ -9452,19 +9275,20 @@ static void applySculptIteration(projv::Scene& scene, EditorState& editor, projv
     // The whole tick as one difference: two queue calls and two chunk rebuilds however many passes ran.
     std::vector<ivec3> toAdd, toRemove;
     std::vector<uint32_t> addColors;
+    // Colours rather than the window's slots: the sculpt's writes and its undo speak colours.
     size_t at = 0;
-    for (int z = 0; z < scratch.side; z++) {
-        for (int y = 0; y < scratch.side; y++) {
-            for (int x = 0; x < scratch.side; x++, at++) {
-                bool before = scratch.initialSolid[at] != 0;
+    for (int z = scratch.low.z; z <= scratch.high.z; z++) {
+        for (int y = scratch.low.y; y <= scratch.high.y; y++) {
+            for (int x = scratch.low.x; x <= scratch.high.x; x++, at++) {
+                bool before = scratch.readSolid[at] != 0;
                 bool after = scratch.solid[at] != 0;
-                if (before == after && (!after || scratch.color[at] == scratch.initialColor[at])) {
+                if (before == after && (!after || scratch.slot[at] == scratch.readSlot[at])) {
                     continue;
                 }
-                ivec3 coord = scratch.origin + ivec3(x, y, z);
+                ivec3 coord(x, y, z);
                 if (after) {
                     toAdd.push_back(coord);
-                    addColors.push_back(scratch.color[at]);
+                    addColors.push_back(componentVoxelColor(scene, component, scratch.slot[at]));
                 } else {
                     toRemove.push_back(coord);
                 }
@@ -17212,7 +17036,7 @@ static void drawRenderModeInterface(projv::Scene& scene, EditorState& editor,
 // about skin depth at all.
 //
 // **The cost of a context-hungry brush is reading the geometry, not writing it** -- the same finding
-// the Smooth and Bump brushes are built on (see SculptScratch). Skin depth and crevice occupancy are
+// the Smooth and Bump brushes are built on (see runSculptPass). Skin depth and crevice occupancy are
 // both questions about a voxel's *neighbours*, and neighbouring voxels' neighbourhoods overlap almost
 // entirely; asked of the tree64 one cell at a time that is ~28 descents per cell per field. Copying
 // the box in once makes every one of them an array index.

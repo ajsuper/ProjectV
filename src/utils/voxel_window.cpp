@@ -73,4 +73,73 @@ namespace projv::utils {
         if (!adds.empty()) queueVoxelAdd(scene, window.component, adds);
         return adds.size() + removes.size();
     }
+
+    namespace {
+        const core::ivec3 FACES[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    }
+
+    size_t dilateVoxels(VoxelWindow& window, core::ivec3 low, core::ivec3 high, const CellFilter& within) {
+        return applyKernelPass(window, low, high, within, [](const VoxelWindow& w, core::ivec3 c, CellChange& change) {
+            if (w.solidAt(c)) return false;
+            for (const core::ivec3& step : FACES) {
+                const core::ivec3 n = c + step;
+                if (!w.contains(n) || !w.solid[w.index(n)]) continue;
+                change = {true, w.slot[w.index(n)]};
+                return true;
+            }
+            return false;
+        });
+    }
+
+    size_t erodeVoxels(VoxelWindow& window, core::ivec3 low, core::ivec3 high, const CellFilter& within) {
+        return applyKernelPass(window, low, high, within, [](const VoxelWindow& w, core::ivec3 c, CellChange& change) {
+            if (!w.solidAt(c)) return false;
+            for (const core::ivec3& step : FACES) {
+                const core::ivec3 n = c + step;
+                if (!w.contains(n) || w.solid[w.index(n)]) continue;
+                change = {false, 0};
+                return true;
+            }
+            return false;
+        });
+    }
+
+    size_t smoothVoxels(VoxelWindow& window, core::ivec3 low, core::ivec3 high, SmoothSettings s,
+                        const CellFilter& within) {
+        const int k = s.kernelRadius < 1 ? 1 : s.kernelRadius;
+        const int side = 2 * k + 1;
+        const int threshold = s.threshold >= 0 ? s.threshold : (side * side * side) / 2;
+        const int cutoff = s.minDisagreement < 1 ? 1 : s.minDisagreement;
+        return applyKernelPass(window, low, high, within, [&](const VoxelWindow& w, core::ivec3 c, CellChange& change) {
+            const bool solid = w.solidAt(c);
+            int count = 0;
+            for (int z = -k; z <= k; z++)
+                for (int y = -k; y <= k; y++)
+                    for (int x = -k; x <= k; x++) count += w.solidAt(c + core::ivec3(x, y, z)) ? 1 : 0;
+            const bool shouldBeSolid = count > threshold;
+            if (shouldBeSolid == solid) return false;
+            const int disagreement = solid ? (threshold + 1 - count) : (count - threshold);
+            if (disagreement < cutoff) return false;
+            if (!shouldBeSolid) {
+                change = {false, 0};
+                return true;
+            }
+            uint8_t slots[27];
+            int counts[27], seen = 0, best = 0;
+            uint8_t bestSlot = 0;
+            for (int z = -1; z <= 1; z++)
+                for (int y = -1; y <= 1; y++)
+                    for (int x = -1; x <= 1; x++) {
+                        const core::ivec3 n = c + core::ivec3(x, y, z);
+                        if (!w.solidAt(n)) continue;
+                        const uint8_t found = w.slot[w.index(n)];
+                        int i = 0;
+                        while (i < seen && slots[i] != found) i++;
+                        if (i == seen) { slots[seen] = found; counts[seen] = 0; seen++; }
+                        if (++counts[i] > best) { best = counts[i]; bestSlot = found; }
+                    }
+            change = {true, bestSlot};
+            return true;
+        });
+    }
 }
