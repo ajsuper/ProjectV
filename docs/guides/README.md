@@ -9,6 +9,7 @@ One task each. They build on the [concepts](../concepts/README.md).
 | [Edit voxels](edit-voxels.md) | A brush: pick under the cursor, add, remove, recolour, undo |
 | [Gameplay components](gameplay-components.md) | Your own ECS components, saved in `entities.json` and spawned from it |
 | [Add physics](add-physics.md) | Rigid bodies, static colliders, characters and joints from voxels |
+| [Change worlds](change-worlds.md) | A title screen and worlds to go between, sessions hosted and left, nothing left behind |
 | [Draw a scene](draw-a-scene.md) | The scene on screen with the engine's basic renderer: no renderer folder, no shaders |
 | [Write a renderer](write-a-renderer.md) | A renderer folder, from one pass to a G-buffer with accumulation |
 | [Add a dev panel](dev-panel.md) | A window of your own in the F1 dev layer: stats to watch, values to tweak |

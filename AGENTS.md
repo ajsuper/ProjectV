@@ -33,6 +33,7 @@ cd build/examples/entities          && ./entities
 cd build/examples/sandbox           && ./sandbox            # SANDBOX_SELFTEST=600 plays itself
 cd build/examples/physics           && ./physics            # DEMOS_SELFTEST=1 checks all eleven (DEMOS_ONLY=9 or 2,11: some)
 cd build/examples/world_loading     && ./world_loading      # --headless-check: the loader alone, no window
+cd build/examples/lifecycle         && ./lifecycle          # worlds left and entered; LIFECYCLE_SELFTEST=1 checks it; --headless-check: no window
 cd build/examples/renderer_gallery  && ./renderer_gallery --renderer fast
 cd build/examples/advanced_renderer && ./advanced_renderer
 cd build/examples/terrain_generator && ./terrain_generator
@@ -247,7 +248,7 @@ Full version: `CONTRIBUTING.md`.
 | `include/` `src/` | The framework. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`, `xr/` (`PROJV_XR`; only `src/xr/xr.cpp` includes OpenXR and Vulkan). |
 | `shaders/` | The framework's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
 | `cmake/` | `ProjectVConfig.cmake.in`, plus the `projv_compile_shaders()` and `projv_add_example()` helpers. |
-| `examples/` | Sixteen feature examples and seven `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
+| `examples/` | Seventeen feature examples and seven `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
 | `tests/unit/` | The automated suite (doctest, ctest). CPU only. |
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |

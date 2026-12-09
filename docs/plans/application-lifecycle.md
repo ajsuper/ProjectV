@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 built (`closeWorld`, `resetPhysics`, `resetNetIds`, `Scene::generationBase`); M3 built (every installer a module with an uninstall); M5 built (teardown order); M4 (needs the GPU) and M6 next.
+Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1, M2, M3, M5 and M6 built; M4 in part (`installSceneGpu`, two-phase replacement, `generation`); its rest -- the gallery's renderers resetting histories, the examples and the island demo moved onto it -- next.
 
 ## What this is
 
@@ -131,7 +131,7 @@ title (empty Scene, basic renderer drawing nothing, a prompt)
   -> quit                                    the D6 order
 ```
 
-`LIFECYCLE_SELFTEST=1` runs the loop N times (default 20) without input. After each transition it
+`LIFECYCLE_SELFTEST=1` runs the loop N times (`LIFECYCLE_ROUNDS`, default 10) without input. After each transition it
 checks:
 - the system lists are exactly what that state installs;
 - ctx holds exactly that state's resources;
@@ -192,6 +192,27 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   EnTT's order; `installSceneGpu` (M4) takes the GPUData out of it. ASan could not be run here
   (no `libasan` or Clang installed); the suite ran clean under glibc's heap checks with freed
   memory poisoned (`MALLOC_CHECK_=3`, `MALLOC_PERTURB_`).
+
+- **M4, in part**: `graphics/scene_gpu.h`. `installSceneGpu` builds the GPUData at install and
+  flushes it in Render before `"basic renderer"` (which stops flushing when the module is there);
+  `replaceSceneGpu` destroys the old data at once and puts an empty scene's in its place -- a few
+  kilobytes -- so renderers keep drawing and frames keep being submitted while bgfx frees the old
+  textures, then builds the new after `retireFrames` (3). The stand-in means no renderer needs a
+  null check. `closeWorld` and `openWorld` call it directly rather than through `WorldClosed`: events
+  pump after PostUpdate, and the release must come before that frame's Render. Graphics does not
+  include runtime; runtime calls graphics. `GPUData::generation` is a process-wide build count.
+  The release runs in Shutdown before the program's `"shutdown"`, where programs shut bgfx down.
+  Not yet: film and restir-pt resetting their histories on `generation`, the examples moved onto
+  the module, the island demo changing worlds in place.
+- **M6**: `examples/19-lifecycle`, a feature example. Title, world A (three crates toppling), UI in
+  and out, world B, a session hosted over `LoopbackNetwork` with a guest `Application` in the same
+  process joining and leaving, back to the title. Each checkpoint is compared with round 0's
+  (modules, every stage's system names, entities, live components, bodies). Found building it: the
+  crates landed differently in round 1 -- physics makes bodies without NetIds in entity order, and
+  EnTT reuses entity ids in a different order once some have been freed. Not a defect (local-only
+  bodies are not promised to be history-independent), so the crates carry NetIds, and the guide says
+  so. 20 rounds with the GPU: 528 checks pass, the title's texture count and memory do not grow.
+  `--headless-check` (no window, scene gpu, UI) is `lifecycle_check` in ctest.
 
 ## Open questions (answered 2026-12-08)
 

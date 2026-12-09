@@ -124,6 +124,14 @@ if(NOT WIN32 AND TARGET playground_demo_server AND TARGET playground_demo)
     set_tests_properties(playground_selftest PROPERTIES LABELS net TIMEOUT 180)
 endif()
 
+# The lifecycle example's whole loop -- worlds closed and opened, a session hosted and left -- without a
+# window (examples/19-lifecycle: --headless-check). CPU only.
+if(TARGET lifecycle)
+    add_test(NAME lifecycle_check COMMAND lifecycle --headless-check
+             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/examples/lifecycle)
+    set_tests_properties(lifecycle_check PROPERTIES TIMEOUT 120)
+endif()
+
 # The logo demo's scene, built without a window and checked (examples/96-logo-demo: --headless-check). CPU only.
 if(TARGET logo_demo)
     add_test(NAME logo_demo_check COMMAND logo_demo --headless-check
