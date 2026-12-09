@@ -52,6 +52,7 @@ components.
 |---|---|
 | `NetId` | `value`, 0 = none. Saved as `"projv.netid"`. |
 | `installNetIds(world)` | Register + start the allocator (`installPhysics` calls it) |
+| `resetNetIds(world)` | Back to 1, once no entity holds one (`closeWorld` calls it) |
 | `assignNetId(world, entity)` | Authority only |
 | `entityForNetId(world, id)` | |
 
@@ -63,7 +64,8 @@ components.
 
 | Name | What |
 |---|---|
-| `openWorld(app, folder, config)` | Open a compose folder lazily (no voxels), install the bridge, add `"world loading"` to PreUpdate. Then `spawnEntities` as usual. |
+| `openWorld(app, folder, config)` | Open a compose folder lazily (no voxels), install the bridge, add `"world loading"` to PreUpdate. Then `spawnEntities` as usual. A world it opened is closed first. Sends `WorldOpened{folder}`. |
+| `closeWorld(app)` | Leave the world, keeping everything installed: loader dropped, every entity destroyed, the Scene emptied, `resetPhysics`, `resetNetIds`; sends `WorldClosed`. The GPUData must be replaced after it (two phases). For a hand-built Scene too |
 | `WorldLoadingConfig` | `loader` (`utils::LoaderConfig`), `policy` |
 | `setLoadRule`, `setViewers`, `worldLoader`, `hasWorldLoading` | The rule, the points the world is seen from, the loader |
 | `updateWorldLoading`, `settleWorld` | One pass now; load everything the rule wants before returning |
@@ -126,6 +128,7 @@ asked for, not assumed.
 | `physicsStateHash`, `savePhysics`, `restorePhysics` | Compare and rewind (**not** across anything that makes or removes bodies) |
 | `castRay`, `castSphere`, `overlapSphere`, `overlapBox` → `QueryHit` | Queries, traced to the voxel |
 | `bodyPose`, `hasBody`, `physicsWorld(world)`, `hasPhysics` | State; the raw `PhysicsWorld` |
+| `resetPhysics(world)` | An empty simulation with the install's settings; the material library and groups kept; live entities' bodies made again next step |
 
 Events (`core::Events`): `PhysicsBodyRefused`, `BodyLeftWorld`, `BodyBroken` (`cause`: `Edit`,
 `Support`, `Strike`, `Impact`, `Replicated`; delivered **inside the step**, before the pieces' bodies

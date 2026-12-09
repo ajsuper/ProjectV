@@ -679,6 +679,16 @@ namespace projv{
         // a frame and would otherwise race with a concurrent intern from a worker thread.
         mutable std::mutex materialPaletteMutex;
 
+        // The generation every new row of this Scene starts at. Drawn from a process-wide counter in
+        // steps of 65536, so each Scene made has its own range: a ComponentRef from one Scene (a world
+        // that was closed, a scene that was replaced) never resolves in another, as it would if both
+        // numbered rows from 0. Copies keep it: a copy holds the same components.
+        uint32_t generationBase = nextGenerationBase();
+        static uint32_t nextGenerationBase() {
+            static std::atomic<uint32_t> next{0};
+            return next.fetch_add(1u << 16, std::memory_order_relaxed);
+        }
+
         // std::mutex is neither movable nor copyable, which would otherwise make Scene itself
         // neither. Moving is needed: loadComposeFromDisk (compose_io.cpp) returns a Scene by value.
         // Copying is a real operation too -- a whole scene, attachments included, which the unit
@@ -706,6 +716,7 @@ namespace projv{
             , documentPath(std::move(other.documentPath))
             , slots(std::move(other.slots))
             , rootIndex(std::move(other.rootIndex))
+            , generationBase(other.generationBase)
         {}
         Scene& operator=(Scene&& other) noexcept {
             if (this == &other) return *this;
@@ -724,6 +735,7 @@ namespace projv{
             documentPath = std::move(other.documentPath);
             slots = std::move(other.slots);
             rootIndex = std::move(other.rootIndex);
+            generationBase = other.generationBase;
             return *this;
         }
         Scene(const Scene& other)
@@ -742,6 +754,7 @@ namespace projv{
             , documentPath(other.documentPath)
             , slots(other.slots)
             , rootIndex(other.rootIndex)
+            , generationBase(other.generationBase)
         {}
         Scene& operator=(const Scene& other) {
             if (this == &other) return *this;
@@ -760,6 +773,7 @@ namespace projv{
             documentPath = other.documentPath;
             slots = other.slots;
             rootIndex = other.rootIndex;
+            generationBase = other.generationBase;
             return *this;
         }
     };

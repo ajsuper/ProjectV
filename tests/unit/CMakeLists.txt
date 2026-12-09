@@ -19,6 +19,7 @@ endif()
 add_executable(projv_unit_tests
     main.cpp
     test_application.cpp
+    test_lifecycle.cpp
     test_attachments.cpp
     test_block_table.cpp
     test_component_space.cpp

@@ -464,6 +464,17 @@ namespace projv::runtime {
     // Whether installPhysics has run on this world.
     bool hasPhysics(const World& world);
 
+    // Empties the simulation, as installPhysics left it: a new PhysicsWorld with the install's settings,
+    // and nothing pending, waiting, breaking or remembered about any entity. The material library and
+    // the collision groups stay (they are the program's, defined once). What closeWorld uses between
+    // worlds; a world made again after it steps as the first one did.
+    //
+    // Meant for a world whose entities are gone. Any still there lose their PhysicsBody,
+    // PhysicsCharacter, PhysicsJoint, PhysicsHold and Debris, and those with a RigidBody,
+    // StaticCollider, CharacterController or Joint are made again at the next step (at rest).
+    // Nothing when physics is not installed.
+    void resetPhysics(World& world);
+
     // ---- Physics materials ---------------------------------------------------------------------------
     // The project's library: named materials (stone, wood, ice) that palette entries
     // (Material::physics) and bodies (RigidBody::material) name. Many palette entries can name one

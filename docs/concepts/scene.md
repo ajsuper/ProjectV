@@ -116,6 +116,7 @@ if (h != INVALID_COMPONENT_HANDLE) { /* still the same component */ }   // whate
 | **Create rows through the engine**: `addComponent`, `reserveComponentSlot` + `placeComponent`, `allocateChunkSlot` (freed with `freeChunkSlot`) | `push_back` skips the free list and the root index |
 | **`Scene::deletions`** counts deletes | Code holding handles (the Scene bridge) rechecks only when it moves |
 | **`scene.slots.enabled = false`** keeps rows as tombstones forever | For programs that still keep bare handles (the scene editor) |
+| **A ref never crosses Scenes**: each Scene numbers its rows' generations from its own `generationBase` | A ref held through `closeWorld`, or a Scene replaced by another, resolves to nothing rather than to the new row 0 |
 | **Never persist a handle.** Files use `localId` | Handles are positions for one load |
 
 ### `localId`

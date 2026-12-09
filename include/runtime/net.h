@@ -28,6 +28,9 @@ namespace projv {
 namespace projv::runtime {
     // Registers NetId with entities.json and starts the allocator. Idempotent. installPhysics calls it.
     void installNetIds(World& world);
+    // Starts NetIds again from 1, as a new world's first entities had them. Only once no entity holds
+    // one (closeWorld calls it); with any left it does nothing and warns.
+    void resetNetIds(World& world);
 
     // Gives `entity` the next unused NetId (keeping one it already has) and returns it. Authority
     // only: a client is told its ids, it does not make them.

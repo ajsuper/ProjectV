@@ -50,6 +50,16 @@ namespace projv::runtime {
         world.on_destroy<NetId>().connect<&removed>();
     }
 
+    void resetNetIds(World& world) {
+        NetIds* ids = world.ctx().find<NetIds>();
+        if (!ids) return;
+        if (!ids->byId.empty() || !world.view<NetId>().empty()) {
+            core::warn("net: resetNetIds with {} entities holding a NetId - not reset", world.view<NetId>().size());
+            return;
+        }
+        ids->next = 1;
+    }
+
     NetId assignNetId(World& world, Entity entity) {
         installNetIds(world);
         if (const NetId* existing = world.try_get<NetId>(entity); existing && existing->value != 0) return *existing;

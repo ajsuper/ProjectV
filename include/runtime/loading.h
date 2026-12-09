@@ -67,6 +67,21 @@ namespace projv::runtime {
     // False if the folder did not open. Spawn the folder's entities afterwards, as usual.
     bool openWorld(Application& app, const std::string& folder, const WorldLoadingConfig& config = {});
 
+    // Leaves the world, keeping everything installed: the loader dropped (its threads joined), every
+    // entity destroyed (their links and bodies going through the usual signals), the Scene emptied
+    // (its recycling setting kept), physics reset (resetPhysics), NetIds from 1 again (resetNetIds).
+    // Systems keep running, on the empty world. Sends WorldClosed. openWorld on a world it opened
+    // closes it first. For a Scene built without openWorld it is the same.
+    //
+    // A GPUData made from the Scene now describes a scene that is gone: replace it, releasing the old
+    // one and letting a few frames pass before building (docs/plans/application-lifecycle.md, D5).
+    // A ComponentRef from the old Scene resolves to nothing in the new one (Scene::generationBase).
+    void closeWorld(Application& app);
+
+    // Sent by closeWorld, and by openWorld once the folder is open.
+    struct WorldClosed {};
+    struct WorldOpened { std::string folder; };
+
     utils::SceneLoader& worldLoader(World& world);
     bool hasWorldLoading(const World& world);
     void setLoadRule(World& world, utils::LoadPolicy policy);

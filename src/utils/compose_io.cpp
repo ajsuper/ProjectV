@@ -780,6 +780,7 @@ namespace projv::utils {
                 ComponentHandle myHandle = static_cast<ComponentHandle>(scene.components.size());
                 scene.components.push_back(ComponentRecord{});
                 ComponentRecord& rec = scene.components.back();
+                rec.generation     = scene.generationBase;
                 rec.name           = disambiguated;
                 rec.sourcePath     = "";
                 rec.localPosition  = c.position;

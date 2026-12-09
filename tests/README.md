@@ -11,7 +11,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 
 | Suite | What it checks |
 |---|---|
-| [`unit/test_application.cpp`](unit/test_application.cpp) | `Application`: stage order, system order, fixed steps before Update, pausing, Shutdown once. |
+| [`unit/test_application.cpp`](unit/test_application.cpp) | `Application`: stage order, system order, fixed steps before Update, pausing, Shutdown once; removing systems by group and name (mid-stage too), and the module record. |
 | [`unit/test_time.cpp`](unit/test_time.cpp) | `Time`: the first advance, the fixed-step accumulator, `maxDelta` clamping, dropped steps. |
 | [`unit/test_events.cpp`](unit/test_events.cpp) | `Events`: queued delivery at the pump, handler order, sends during a pump wait a frame, `trigger`. |
 | [`unit/test_input.cpp`](unit/test_input.cpp) | `Input`: pressed/released edges last exactly one frame; keys and buttons independent. |
@@ -21,6 +21,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 | [`unit/test_slot_reuse.cpp`](unit/test_slot_reuse.cpp) | Slot reuse: freed rows reused, `ComponentRef` noticing the new occupant, recycling off, tables bounded over long spawn/destroy runs, the root index. |
 | [`unit/test_voxel_edits.cpp`](unit/test_voxel_edits.cpp) | Edits that remove nothing change nothing; a chunk carved to nothing uploads as empty. |
 | [`unit/test_component_space.cpp`](unit/test_component_space.cpp) | The component lattice: loose chunks and grids grown both ways read back, world and chunk mappings agree with the blocks' headers, a pick lands on the voxel the edit queue writes; content bounds across blocks, after edits; hidden components neither drawn nor picked, through a chunk becoming a grid and a copy. |
+| [`unit/test_lifecycle.cpp`](unit/test_lifecycle.cpp) | Leaving a world and entering another: a closed world leaves nothing and systems run on in it, a reopened world steps bit for bit as the first, opening a second world closes the first, refs never cross Scenes, physics keeps its library and groups through a reset. |
 | [`unit/test_voxel_set.cpp`](unit/test_voxel_set.cpp) | Voxel sets: the table against a `std::map` through 200k sets and erases, intersect from either side, the resample against its definition cell by cell and a turned one-voxel wall left closed, quarter turns exact, merges carrying whole materials, palette overflow refused by name and count, carving and an exact undo, a set baked under a scaled parent. |
 | [`unit/test_voxel_window.cpp`](unit/test_voxel_window.cpp) | Dense windows: what a grid holds read exactly across blocks, write-back of only the changed cells (margin left with `coreOnly`), refusals; dilate, erode and smooth, order independent (a mirrored input smooths to the mirrored result). |
 | [`unit/test_loose_bvh.cpp`](unit/test_loose_bvh.cpp) | The loose-chunk BVH against brute force: content bounds, world bounds, ray traversal, overlaps. |

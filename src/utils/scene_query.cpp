@@ -692,6 +692,7 @@ namespace projv::utils {
         ComponentRecord placeholder;
         placeholder.kind = ComponentKind::Asset;
         placeholder.name = DELETED_NAME;
+        placeholder.generation = scene.generationBase;
         scene.components.push_back(std::move(placeholder));
         scene.rootIndex.indexedUpTo = scene.components.size();
         return static_cast<ComponentHandle>(scene.components.size() - 1);

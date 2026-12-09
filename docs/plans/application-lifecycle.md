@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 next.
+Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 built (`closeWorld`, `resetPhysics`, `resetNetIds`, `Scene::generationBase`); M3 next.
 
 ## What this is
 
@@ -154,6 +154,20 @@ checks:
 | M6 | `examples/19-lifecycle`, its self-test, a guide (`docs/guides/`) and reference rows | `LIFECYCLE_SELFTEST=1`, `--headless-check` in ctest |
 
 M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
+
+## As built
+
+- **M1** (9b75e70): `SystemOrder::group`, `removeSystems`, `removeSystem`; a removed system is skipped
+  at once and compacted out (names and seconds together) when no stage runs. `addModule`,
+  `hasModule`, `removeModule`, `modules`.
+- **M2**: `closeWorld` in `runtime/loading.h`, with `WorldClosed` and `WorldOpened`; `openWorld`
+  closes a world it opened. `resetPhysics` keeps the install's settings (now kept in the runtime),
+  the material library (copied into the new `PhysicsWorld` at the same indices) and the groups.
+  `resetNetIds`. Not in the plan, found building it: a `ComponentRef` from a closed world resolved
+  into the next one, because every Scene numbered row generations from 0. Each Scene now draws a
+  `generationBase` from a process-wide counter (steps of 65536), so a ref never crosses Scenes.
+  Physics steps on in an empty world after a close, from zero; a reopened world matches the first
+  bit for bit when it is opened after the same number of empty steps.
 
 ## Open questions (answered 2026-12-08)
 

@@ -86,6 +86,7 @@ namespace projv::runtime {
             // yet (a continuous body's sweep), for the next step's.
             std::vector<BodyImpact> impacts, waiting;
             std::unique_ptr<PhysicsWorld> world;
+            PhysicsSettings               settings;   // the install's: what resetPhysics makes the world again with
             utils::CollisionParams        collision;
             bool                          destroyLeavers = true;
             uint32_t                      maxPieces = 3000;
@@ -2815,6 +2816,7 @@ namespace projv::runtime {
         if (world.ctx().contains<PhysicsRuntime>()) return;
         PhysicsRuntime& physics = world.ctx().emplace<PhysicsRuntime>();
         physics.world = std::make_unique<PhysicsWorld>(config.settings);
+        physics.settings = config.settings;
         physics.collision = config.collision;
         physics.destroyLeavers = config.destroyBodiesThatLeaveTheWorld;
         physics.maxPieces = config.maxPieces;
@@ -3176,6 +3178,46 @@ namespace projv::runtime {
         }
         physics.library.version++;
         return index;
+    }
+
+    void resetPhysics(World& world) {
+        if (!world.ctx().contains<PhysicsRuntime>()) return;
+        // The simulation's components first, while the old runtime is there to take what their
+        // removal signals push (stale body ids, which go with it).
+        world.clear<PhysicsBody>();
+        world.clear<PhysicsCharacter>();
+        world.clear<PhysicsJoint>();
+        world.clear<PhysicsHold>();
+        world.clear<Debris>();
+
+        PhysicsRuntime& old = runtimeOf(world);
+        PhysicsRuntime fresh;
+        fresh.world = std::make_unique<PhysicsWorld>(old.settings);
+        fresh.settings = old.settings;
+        fresh.collision = old.collision;
+        fresh.destroyLeavers = old.destroyLeavers;
+        fresh.maxPieces = old.maxPieces;
+        fresh.dustVoxels = old.dustVoxels;
+        fresh.debris = old.debris;
+        fresh.worldMin = old.worldMin;
+        fresh.worldMax = old.worldMax;
+        fresh.fractureLimits = old.fractureLimits;
+        // The program's definitions: the library's materials into the new simulation at the same
+        // indices, and the group names as they were.
+        fresh.library = std::move(old.library);
+        for (const auto& [name, index] : fresh.library.index) fresh.world->setMaterial(index, old.world->material(index));
+        fresh.groups = std::move(old.groups);
+        fresh.groups.seen = 0;
+        fresh.warnedPatterns = std::move(old.warnedPatterns);
+        fresh.seenResidency = blockResidencyCounter;
+        fresh.seenStamp = latestBlobContentStamp();
+        old = std::move(fresh);
+
+        PhysicsRuntime& physics = runtimeOf(world);
+        for (Entity e : world.view<RigidBody>()) physics.pending.push_back(e);
+        for (Entity e : world.view<StaticCollider>()) physics.pending.push_back(e);
+        for (Entity e : world.view<CharacterController>()) physics.pendingCharacters.push_back(e);
+        for (Entity e : world.view<Joint>()) physics.pendingJoints.push_back(e);
     }
 
     uint32_t definePhysicsGroup(World& world, const std::string& name) {

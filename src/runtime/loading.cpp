@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include "core/log.h"
+#include "runtime/net.h"
 #include "runtime/physics.h"
 #include "runtime/scene_bridge.h"
 #include "utils/scene_query.h"
@@ -129,8 +130,27 @@ namespace projv::runtime {
         }
     }
 
+    void closeWorld(Application& app) {
+        World& world = app.world;
+        if (WorldLoading* state = stateOf(world)) {
+            state->loader.reset();
+            state->unloaded.clear();
+        }
+        world.clear();
+        if (Scene* scene = world.ctx().find<Scene>()) {
+            Scene empty;
+            empty.slots.enabled = scene->slots.enabled;
+            empty.deletions = scene->deletions + 1;   // anything watching for deletions looks again
+            *scene = std::move(empty);
+        }
+        resetPhysics(world);
+        resetNetIds(world);
+        if (Events* events = world.ctx().find<Events>()) events->send(WorldClosed{});
+    }
+
     bool openWorld(Application& app, const std::string& folder, const WorldLoadingConfig& config) {
         World& world = app.world;
+        if (hasWorldLoading(world)) closeWorld(app);
         installSceneBridge(app);
         registerComponent<LoadViewer>(world);
         registerComponent<LoadBounds>(world);
@@ -147,6 +167,8 @@ namespace projv::runtime {
             app.addSystem(Stage::PreUpdate, "world loading", [](Application& a) { updateWorldLoading(a.world); });
         }
         if (!ok) core::error("openWorld: {} did not open", folder);
+        if (ok)
+            if (Events* events = world.ctx().find<Events>()) events->send(WorldOpened{folder});
         return ok;
     }
 
@@ -158,7 +180,7 @@ namespace projv::runtime {
 
     void setLoadRule(World& world, utils::LoadPolicy policy) {
         WorldLoading* state = stateOf(world);
-        if (!state) return;
+        if (!state || !state->loader) return;
         if (!policy.rule) policy = utils::loadEverything();
         world.ctx().get<Policy>().policy = policy;
         state->loader->setRule(std::move(policy));
