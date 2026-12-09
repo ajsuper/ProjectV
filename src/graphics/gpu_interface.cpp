@@ -891,6 +891,27 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         bgfx::updateTexture2D(tex, 0, 0, x, y, uint16_t(GPU_HEADER_TEXELS), 1, mem);
     }
 
+    // Headers written as runs: consecutive slots in one row, one update a run.
+    struct HeaderRun {
+        bgfx::TextureHandle tex;
+        uint32_t first = 0;
+        std::vector<projv::GPUChunkHeader> headers;
+        void add(uint32_t slot, const projv::GPUChunkHeader& hdr) {
+            const uint32_t hpr = headersPerRow();
+            if (!headers.empty() && (slot != first + headers.size() || slot / hpr != first / hpr)) flush();
+            if (headers.empty()) first = slot;
+            headers.push_back(hdr);
+        }
+        void flush() {
+            if (headers.empty()) return;
+            const uint32_t hpr = headersPerRow();
+            const bgfx::Memory* mem = bgfx::copy(headers.data(), uint32_t(headers.size() * sizeof(projv::GPUChunkHeader)));
+            bgfx::updateTexture2D(tex, 0, 0, uint16_t((first % hpr) * GPU_HEADER_TEXELS), uint16_t(first / hpr),
+                                  uint16_t(headers.size() * GPU_HEADER_TEXELS), 1, mem);
+            headers.clear();
+        }
+    };
+
     // Builds a 1-row RGBA32U texture from a raw uint list (4 uints per texel). Used for the
     // small grid-info table, read in the shader via texelFetch(gridInfo, ivec2(texel, 0)).
     bgfx::TextureHandle createUintRowTexture(std::vector<uint32_t> data) {
@@ -1483,6 +1504,13 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // full-detail 1024^3 block took 300 ms and more, on the thread that draws.
         constexpr uint64_t ASYNC_PREP_BYTES = 2ull << 20;
         constexpr size_t   ASYNC_PREP_THREADS = 4;   // at most this many at once
+        // The most a flush stages for the voxel pool (see uploadDirtyBlobs): three quarters of bgfx's per-frame
+        // staging buffer (BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE, PROJV_BGFX_STAGING_MB in CMake: 128 MB
+        // when bgfx is built here, bgfx's 32 otherwise); the headers, the scene tables and film share the rest.
+#ifndef PROJV_BGFX_STAGING_MB
+#define PROJV_BGFX_STAGING_MB 32
+#endif
+        constexpr uint64_t FLUSH_STAGING_BYTES = (uint64_t(PROJV_BGFX_STAGING_MB) << 20) / 4 * 3;
 
         // The bank each of a blob's four ranges lives in: geometry, materials, envelope, envelope motion.
         constexpr uint32_t kRangeBank[4] = {GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS, GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS};
@@ -1802,12 +1830,18 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // one), by the size of their stored tables; the rest wait for the next flush (D12). Blobs prepared
         // off the thread count against it first.
         const uint64_t rate = gpuData.memory.uploadBytesPerFrame;
-        if (rate && !readyBlobs.empty()) {
+        // Whatever the rate, a flush stages at most FLUSH_STAGING_BYTES: past bgfx's per-frame staging buffer
+        // (shared with the headers and the scene tables) every texture update allocates its own Vulkan
+        // memory, milliseconds each -- a flush of tens of MB in thousands of updates stalled for seconds
+        // (known-latent-issues #45). What does not fit waits for the next flush, drawing what it had.
+        const uint64_t budget = rate ? std::min(rate, FLUSH_STAGING_BYTES) : FLUSH_STAGING_BYTES;
+        uint64_t budgetLeft = budget;
+        if (!readyBlobs.empty()) {
             uint64_t bytes = 0;
             size_t take = 0;
             while (take < readyBlobs.size()) {
                 const uint64_t est = readyPrepared[take].bytes();
-                if (take > 0 && bytes + est > rate) break;
+                if (take > 0 && bytes + est > budget) break;
                 bytes += est;
                 take++;
             }
@@ -1824,16 +1858,16 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             }
             readyBlobs.resize(take);
             readyPrepared.resize(take);
-            dirty.clear();   // this flush's room went to them
+            budgetLeft = bytes >= budget ? 0 : budget - bytes;   // they go first; small blobs take what is left
         }
-        if (rate && !dirty.empty()) {
+        if (!dirty.empty()) {
             uint64_t bytes = 0;
             size_t take = 0;
             while (take < dirty.size()) {
                 const GeometryBlob& blob = scene.geometryPool[dirty[take]];
                 const utils::TileTable& t = utils::blobTiles(blob);
                 const uint64_t est = (t.texels.size() * 4 + t.materials.size()) >> (4u * std::min(blob.renderLOD, 4u));
-                if (take > 0 && bytes + est > rate) break;
+                if ((take > 0 || !readyBlobs.empty()) && bytes + est > budgetLeft) break;
                 bytes += est;
                 take++;
             }
@@ -1863,11 +1897,17 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         };
         if (gpuData.recentGrowFlushes > 0 && --gpuData.recentGrowFlushes == 0) gpuData.recentGrowBytes = 0;
 
+        uint64_t staged = 0;   // the budget, by what is really uploaded (the choice above estimates)
         for (size_t i = 0; i < dirty.size(); ++i) {
             const size_t b = dirty[i];
             GeometryBlob& blob = scene.geometryPool[b];
             GPUBlobRange& r = gpuData.blobRanges[b];
             const PreparedBlob& p = prepared[i];
+            if (staged > 0 && staged + p.bytes() > budget) {
+                requeueReady(i);
+                break;
+            }
+            staged += p.bytes();
 
             // An LOD change forces a realloc even when the blob shrank. The normal test only fires
             // on growth, so without this a demoted blob would keep its old oversized range until
@@ -1984,6 +2024,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                                     const std::unordered_set<uint32_t>& uploadedPools) {
         auto t0 = std::chrono::high_resolution_clock::now();
         uint32_t updated = 0;
+        // Consecutive slots in one row go up as one update, not one each: every texture update past bgfx's
+        // per-frame staging buffer allocates its own Vulkan memory (milliseconds each on NVIDIA), so a first
+        // build's tens of thousands of single headers stalled for a minute (known-latent-issues #45).
+        HeaderRun run{gpuData.headerTexture, 0, {}};
 
         for (ChunkHandle h = 0; h < scene.chunks.size(); h++) {
             const Chunk& c = scene.chunks[h];
@@ -2020,10 +2064,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 hdr = makeHeader(c, gpuData.blobRanges[c.geometryPoolIndex], scene, gpuData);
             }
 
-            writeHeaderTexel(gpuData.headerTexture, h, hdr);
+            run.add(h, hdr);
             scene.chunks[h].headerDirty = false;   // P6: clear after sync
             updated++;
         }
+        run.flush();
 
         // Advance the watermark to cover all existing chunks.
         if (gpuData.uploadedChunkCount < scene.chunks.size())

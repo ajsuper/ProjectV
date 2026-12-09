@@ -1,5 +1,6 @@
 #include "graphics/render_instance.h"
 #include "graphics/engine_shaders.h"
+#include "core/log.h"
 
 // The native window handle bgfx draws into. Here and not in render_instance.h: glfw3native.h brings in
 // the platform's window headers (<windows.h>, X11, Wayland), and their macros, for every consumer.
@@ -20,6 +21,7 @@
 #include "GLFW/glfw3native.h"
 
 #include <algorithm>
+#include <chrono>
 
 namespace projv::graphics {
     void RenderInstance::setActiveRenderer(const std::shared_ptr<ConstructedRenderer>& constructedRendererToUse) {
@@ -172,7 +174,10 @@ namespace projv::graphics {
         bgfxInit.resolution.reset = resetFlags;
         bgfxInit.platformData = platformData;
 
+        const auto initStart = std::chrono::steady_clock::now();
         bgfx::init(bgfxInit);
+        core::info("bgfx: {} initialised in {:.0f} ms", bgfx::getRendererName(bgfx::getRendererType()),
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - initStart).count());
 
         static PosTexVertex vertexQuadVertices[] = {  
             {-1.0f,  1.0f, 0.0f, 0.0f, 0.0f},  // top-left: UV (0,0)  

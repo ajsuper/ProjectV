@@ -13,6 +13,7 @@
 #include "runtime/net.h"
 #include "runtime/physics/physics_world.h"
 #include "runtime/scene_bridge.h"
+#include "utils/editing.h"
 
 // Physics for entities: rigid bodies made from the voxels an entity links, stepped in FixedUpdate.
 //
@@ -195,6 +196,9 @@ namespace projv {
         // The voxels the shape was built from: each chunk and its blob's content stamp. When they
         // differ from what the Scene holds now, the shape is rebuilt at the next step.
         std::vector<std::pair<ChunkHandle, uint64_t>> sources;
+        // The same, as the shape itself was last built or had parts swapped (a grid). `sources` may be
+        // moved on without the shape (a replicated edit, a split applied); this never is.
+        std::vector<std::pair<ChunkHandle, uint64_t>> built;
         // The shape's voxel parts, in the order the shape holds them; empty for a primitive.
         std::vector<PhysicsVoxelPart> voxelParts;
         // The physics materials the body was built with (its own, its palettes' and the library's
@@ -334,6 +338,10 @@ namespace projv {
         // voxels, in the broken component's voxel space, and the motion it was given; and the voxels
         // cut as dust, with nothing made of them.
         std::vector<std::vector<core::ivec3>>            pieceVoxels;
+        // With FractureLimits::blocksInEvents: each piece's voxels by 16^3 block (whole, or the cells it
+        // took of a block), in the same voxel space, not in pieceVoxels. Else empty lists. voxelSplitOf
+        // lists their voxels.
+        std::vector<std::vector<utils::VoxelBlock>>      pieceBlocks;
         std::vector<std::pair<core::vec3, core::vec3>>   pieceMotion;   // linear, angular
         std::vector<core::ivec3>                         dust;
         // The pieces made cheap debris (PhysicsConfig::debris): Debris, not bodies. Not in `pieces`,
@@ -443,10 +451,22 @@ namespace projv::runtime {
             float    minImpactBreak = 1.0f;
             // A static collider that splits but is too big to look over whole (a level's world): what
             // a change cut loose is searched for from the change outward instead, and a search that
-            // reaches more than this many voxels (1024 .. 16M) without closing off counts as held.
+            // reaches more than this many voxels (1024 .. 256M) without closing off counts as held.
             // The most a falling piece of it can be. (A struck collider of any size is searched from
             // the strike outward too, with no limit.)
             uint32_t localSupportVoxels = 1u << 21;
+            // How that search walks the voxels (support-detection.md S1). On: over the tile table's
+            // levels -- a 64^3 region all of solid blocks, a solid 16^3 block or a solid 4^3 brick is
+            // one step, and only partly filled bricks are walked voxel by voxel -- and the limit is
+            // localSupportNodes such steps, and localSupportVoxels voxels still (the most a piece
+            // may be). Off (or PROJV_SUPPORT_LEVELS=0): voxel by voxel, to localSupportVoxels. Either
+            // finds the same pieces within its limits.
+            bool     supportByLevels = true;
+            uint32_t localSupportNodes = 1u << 20;   // 1024 .. 64M
+            // A piece's voxels by 16^3 block in BodyBroken::pieceBlocks, not listed one by one in
+            // pieceVoxels (support-detection.md S4: a 6.5M-voxel piece's list was most of its break).
+            // Off: every voxel in pieceVoxels, as a program that reads them expects.
+            bool     blocksInEvents = false;
         } fracture;
     };
 
@@ -547,6 +567,27 @@ namespace projv::runtime {
     // rest, and nothing more. No island or support pass runs on it: what came loose is the server's
     // to say (applyVoxelSplit). VoxelsEdited is not sent for it.
     void applyVoxelEdit(World& world, Entity entity, std::vector<PendingVoxelOp> ops);
+
+    // The support of these voxels of `entity` (in its component's voxel space) is looked at again at the
+    // next step: for a static collider that splits and is too big to look over whole, whose voxels the
+    // program changed directly (utils::replaceChunkTiles, a tile edit) rather than through editVoxels --
+    // whose removals seed the pass themselves. A solid voxel starts a flood of its own, an empty one (a
+    // voxel removed) one from each solid voxel around it; what a flood finds standing on nothing falls
+    // (BodyBroken, BreakCause::Support). Name voxels on the far side of a cut -- the underside of what
+    // was undercut -- a few voxels apart, not every voxel removed: each costs a flood's first steps.
+    // Made at once, like an edit through utils: not a command, and not sent to peers.
+    void recheckSupport(World& world, Entity entity, const std::vector<core::ivec3>& voxels);
+    // The same for every voxel in [low, high] (inclusive, the component's voxel space): one seed for each
+    // piece of solid voxels in each 16^3 block the box touches, so whatever a change in the box cut loose is
+    // found -- what hung from above the cut and what was held only at its side alike -- at about a flood a
+    // block. Name the box a change was made in (a brush's ball, a chunk installed), grown by a voxel.
+    void recheckSupportIn(World& world, Entity entity, core::ivec3 low, core::ivec3 high);
+    // While held, changes to `entity`'s voxels wait: its body is not rebuilt and no island pass runs for
+    // them (a strike still does), so it collides as it was. Let go, the next step takes every change since,
+    // with any recheckSupport asked meanwhile. For a program that rewrites a big static collider many times a
+    // second (a brush held on a level's ground), whose every rebuild costs tens of milliseconds: it lets the
+    // rebuilds through at the rate it chooses. Made at once, not a command, and not sent to peers.
+    void holdVoxelChanges(World& world, Entity entity, bool held);
 
     // The voxels of `entity` were changed by someone whose word they are (a server's copy of them):
     // its body is rebuilt at the next step, with no island or support pass.

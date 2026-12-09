@@ -94,6 +94,7 @@ cmake --preset release && cmake --build --preset release -j$(nproc)
 | `PROJV_INSTALL` | `ON` | Install and export rules |
 | `PROJV_USE_X11` | `OFF` | X11 instead of Wayland for GLFW |
 | `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR, Vulkan only. Defines `PROJV_XR` for consumers; builds `73-vr` |
+| `PROJV_BGFX_STAGING_MB` | `128` | bgfx's Vulkan staging buffer, per frame in flight (three, in VRAM where resizable BAR exposes it: 384 MB at 128); a flush uploads at most three quarters of it ([known-latent-issues](../plans/known-latent-issues.md) #45). Only when bgfx is built from the submodule; an installed bgfx keeps its 32 MB |
 | `PROJV_LOG_MINIMAL` | `OFF` | Compile out every log category except `WARN` and `ERROR` |
 | `PROJV_LOG_TRACE` `PERF` `EDIT` `RENDER` `INFO` `WARN` `ERROR` | `ON` | One switch per [log category](../guides/logging.md) |
 

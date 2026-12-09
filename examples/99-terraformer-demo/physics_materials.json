@@ -1,0 +1,15 @@
+{
+    "v": 1,
+    "materials": [
+        { "name": "grass",     "density": 1300, "friction": 0.8, "restitution": 0.0,  "strength": 20000,  "fracture": "crumble", "shardSize": 0.4 },
+        { "name": "soil",      "density": 1500, "friction": 0.8, "restitution": 0.0,  "strength": 20000,  "fracture": "crumble", "shardSize": 0.4 },
+        { "name": "sand",      "density": 1600, "friction": 0.7, "restitution": 0.0,  "strength": 12000,  "fracture": "crumble", "shardSize": 0.3 },
+        { "name": "scree",     "density": 1800, "friction": 0.8, "restitution": 0.0,  "strength": 15000,  "fracture": "crumble", "shardSize": 0.3 },
+        { "name": "sandstone", "density": 2300, "friction": 0.7, "restitution": 0.05, "strength": 40000,  "fracture": "shatter", "shardSize": 0.6 },
+        { "name": "shale",     "density": 2400, "friction": 0.6, "restitution": 0.05, "strength": 30000,  "fracture": "shatter", "shardSize": 0.4 },
+        { "name": "limestone", "density": 2500, "friction": 0.7, "restitution": 0.05, "strength": 60000,  "fracture": "shatter", "shardSize": 0.7 },
+        { "name": "granite",   "density": 2700, "friction": 0.7, "restitution": 0.05, "strength": 120000, "fracture": "shatter", "shardSize": 0.9 },
+        { "name": "bedrock",   "density": 2900, "friction": 0.7, "restitution": 0.05, "anchor": true },
+        { "name": "water",     "density": 1000, "friction": 0.3, "restitution": 0.0 }
+    ]
+}

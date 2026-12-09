@@ -5,6 +5,7 @@
 #include <bitset>
 #include <cstdint>
 #include <memory>
+#include <functional>
 #include <vector>
 
 #include "core/math.h"
@@ -123,6 +124,28 @@ namespace projv::utils {
     // table's cube are ignored. A table edited down to nothing is left empty (no texels), as an empty
     // tree builds one. `table.resolution` must be set, which it is on any table built from a tree.
     void applyTileEdits(TileTable& table, const std::vector<TileEdit>& edits);
+
+    // Edits whole 16^3 blocks: for each block of `blocks` (in 16^3 blocks, inside the table's cube; a block
+    // listed twice is edited twice), `edit(block, cells)` gets its voxels as a dense grid (0 empty, slot + 1
+    // solid) to change in place; then the table is rebuilt once. For edits that cover many blocks -- a 3D
+    // brush filling or carving a volume -- where one TileEdit a voxel would be millions; applyTileEdits is the
+    // one for a few voxels. `edit` runs on the calling thread.
+    void editTileBlocks(TileTable& table, const std::vector<core::ivec3>& blocks,
+                        const std::function<void(core::ivec3 block, TileBlockCells& cells)>& edit);
+
+    // One block of an editTileBlocks call: its cells edited by the callback (`Cells`), or the whole block at once,
+    // never decoded when it need not be -- its empty voxels filled with `slot` (`FillEmpty`: an empty block becomes
+    // one solid tile, a block with no empty voxel stays as it is) or every voxel cleared (`Clear`). For a volume
+    // brush, whose blocks are mostly wholly inside it: only the blocks its surface crosses are edited voxel by voxel.
+    struct TileBlockOp {
+        enum Kind : uint8_t { Cells, FillEmpty, Clear };
+        core::ivec3 block{0};
+        Kind kind = Cells;
+        uint8_t slot = 0;
+    };
+    // As above, a block op at a time; returns the voxels the whole-block ops (FillEmpty, Clear) changed.
+    uint64_t editTileBlocks(TileTable& table, const std::vector<TileBlockOp>& ops,
+                            const std::function<void(core::ivec3 block, TileBlockCells& cells)>& edit);
 
     // Storage LOD: the table `lodSteps` levels coarser, each step 4x per axis, at
     // resolutionAtLOD(resolution, lodSteps) (clamped by clampRenderLOD, so the result is never below 4^3).

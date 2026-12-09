@@ -43,6 +43,7 @@ add_executable(projv_unit_tests
     test_physics_fracture.cpp
     test_physics_golden.cpp
     test_physics_tiles.cpp
+    test_physics_grid.cpp
     test_physics_debris.cpp
     test_physics_groups.cpp
     test_physics_contacts.cpp
@@ -150,6 +151,13 @@ if(PROJV_INSTALL)
                      -DCONFIG=$<CONFIG>
                      -P ${PROJECT_SOURCE_DIR}/tests/install/check_install.cmake)
     set_tests_properties(install_consumer PROPERTIES TIMEOUT 600)
+endif()
+
+# The Terraformer demo's headless check (examples/99-terraformer-demo): a 64 m world generated and sculpted
+# twice, no window, no GPU. A few seconds.
+if(TARGET terraformer_demo)
+    add_test(NAME terraformer_headless COMMAND terraformer_demo --headless-check)
+    set_tests_properties(terraformer_headless PROPERTIES TIMEOUT 300)
 endif()
 
 # Not a compile: a scan of the voxel layer's includes. See check_layering.cmake.

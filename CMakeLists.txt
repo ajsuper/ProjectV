@@ -144,6 +144,7 @@ endif()
 find_package(bgfx CONFIG QUIET)
 if(bgfx_FOUND)
     message(STATUS "bgfx: found installed config package")
+    set(PROJV_BGFX_STAGING_MB 32)   # a bgfx built elsewhere keeps its default staging buffer
 else()
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/CMakeLists.txt")
         message(FATAL_ERROR
@@ -230,6 +231,13 @@ else()
         message(WARNING "git was not found to patch external/bgfx: Vulkan times every frame on the GPU")
     endif()
     add_subdirectory(external/bgfx.cmake)
+    # Vulkan stages a frame's buffer and texture updates in one scratch buffer per frame in flight;
+    # past it every update allocates Vulkan memory of its own, which stalled big uploads for seconds
+    # (docs/plans/known-latent-issues.md #45). bgfx's default is 32 MB; the engine's flush stages at
+    # most three quarters of this. Three of them are allocated (in VRAM, where resizable BAR exposes it).
+    set(PROJV_BGFX_STAGING_MB 128 CACHE STRING "bgfx's Vulkan scratch staging buffer, MB per frame in flight")
+    math(EXPR PROJV_BGFX_STAGING_BYTES "${PROJV_BGFX_STAGING_MB} * 1048576")
+    target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE=${PROJV_BGFX_STAGING_BYTES})
 endif()
 if(PROJV_XR AND bgfx_FOUND)
     message(FATAL_ERROR "PROJV_XR needs the submodule bgfx (cmake/patches/bgfx-vulkan-hooks.patch); "
@@ -535,6 +543,7 @@ target_compile_features(projectV PUBLIC cxx_std_20)
 # set than the library silently gets different behaviour -- which is the situation the
 # example Makefiles were in, each defining its own -DPROJV_ENABLE_* by hand.
 target_compile_definitions(projectV PUBLIC ${PROJV_LOG_DEFS})
+target_compile_definitions(projectV PRIVATE PROJV_BGFX_STAGING_MB=${PROJV_BGFX_STAGING_MB})
 if(WIN32)
     # windows.h defines min, max, near and far as macros unless told not to, and drags in half of Win32.
     target_compile_definitions(projectV PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -587,6 +596,7 @@ add_library(projv_physics OBJECT
     src/runtime/physics/job_pool.cpp
     src/runtime/physics/mass_cached_shape.cpp
     src/runtime/physics/physics_world.cpp
+    src/runtime/physics/voxel_grid_shape.cpp
     src/runtime/physics/voxel_shape.cpp
 )
 target_include_directories(projv_physics PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

@@ -237,8 +237,26 @@ bodies exist, so a handler can shape them in the step that made them.
 - **A struck collider, and one too big to look over whole** (a level's world), are searched from the
   change outward: a flood from beside what went, which stops at an anchor. A struck one is searched
   with no limit, and finds what a pass over the whole body would; a level's search stops at
-  `FractureLimits::localSupportVoxels` and counts as held. A boulder's hit is dozens of strikes on
+  `FractureLimits::localSupportNodes` and counts as held. The search walks the tile table's levels
+  (`supportByLevels`): a 64^3 region of solid blocks, a solid block or a solid brick is one step, and
+  only partly filled bricks go voxel by voxel; off, it goes voxel by voxel to `localSupportVoxels`, which bounds
+  the piece either way (1024 .. 256M). What it cuts loose moves by 16^3 block, whole blocks never decoded: a 30M-voxel
+  piece is cut and made in ~100 ms. A piece 128 voxels or more across is a grid of 64^3 cells, its corner on the
+  16-voxel lattice (a smaller one's cells are 16^3, its corner its lowest voxel), made the same whether its
+  voxels came listed (a client's `applyVoxelSplit`) or by block. `FractureLimits::blocksInEvents` gives
+  `BodyBroken` its voxels by block (`pieceBlocks`); off, every voxel is listed in `pieceVoxels`. A boulder's hit is dozens of strikes on
   one wall in a step, and a whole pass for each was a stall of most of a second.
+  The flood starts beside what `editVoxels` removed; voxels a program changed directly (a whole chunk
+  installed with `replaceChunkTiles`) start one only where it names them: voxels with `recheckSupport`, or the
+  box it changed with `recheckSupportIn`, which finds everything a change in it cut loose.
+- **A grid's static collider is not rebuilt.** Static tile-table chunks of one size on a lattice (a grid
+  component's cells, `CollisionRepresentation::Tiles`) are one grid shape: its cells found by coordinate,
+  not through a compound's tree. After an edit the changed cells' shapes are swapped into the same body
+  (`replaceVoxelParts`), ~3 ms on a 56k-cell ground where a new compound and body took ~48. A cell that
+  had no voxels getting some, or the body moving, makes it again.
+- **A big static collider rebuilt** after an edit takes the shapes of its unchanged chunks from the
+  body it replaces: a level's ground of tens of thousands of chunks costs its compound, not a lookup
+  per chunk.
 - **No world rollback.** `savePhysics` does not rewind across anything that makes or removes bodies,
   by design.
 - **An edit that removes every voxel**: the body goes, the entity stays, `BodyEmptied` is sent.

@@ -29,6 +29,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 | Plan | Status | What |
 |---|---|---|
 | [physics-jolt.md](physics-jolt.md) | in progress | Jolt physics from voxels, deterministic and networkable. M0–M6, joints, materials, fracture, debris and support built; fracture policy next |
+| [support-detection.md](support-detection.md) | approved (M0, S0-S3 built; S1b next) | Fast collapse at the tile table's levels: the ground one grid shape a cell swaps into, support found over regions, blocks and bricks, what falls cut by blocks; collapses no longer capped at a 6 m cube
 | [cheap-debris.md](cheap-debris.md) | built | A break's small pieces are not bodies: drawn, falling and bouncing against the static world |
 | [impact-loads.md](impact-loads.md) | in progress | What decides a break and how big it is: energy, load share, ragged rims. How big a break a big slow body buys is open |
 | [voxel-collision-shape.md](voxel-collision-shape.md) | Phases 1–3 built | Bodies collide as their tile tables, read in place. Phase 4 (the default) not started |
@@ -137,6 +138,7 @@ The twelve shader experiments:
 | [mountains-santa-fe.md](mountains-santa-fe.md) | approved; M1-M3 built, M5 first pass, M4 next | Mountains in the style of the Sangre de Cristo at Santa Fe: a clipmap of voxel rings to a ~100 km horizon, a fast renderer with aerial perspective |
 | [santa-fe-reference.md](santa-fe-reference.md) | in progress; S0-S27 built | The Santa Fe mountains as a quality reference (`56-santa-fe`): a progressive path-traced renderer, volumetric clouds and haze, the far field as terrain with trees, brush-grown trees, every feature a switch -- to find what an optimised version needs |
 | [island-demo.md](island-demo.md) | delivered (wind deferred) | A generated island to break, gather and build with: tools, rubble into a hotbar, blocks placed back, a compass, saved worlds |
+| [terraformer.md](terraformer.md) | approved | A demo of huge edits in real time: a 512 m landscape at 5 cm, brushes that raise mountains and cut canyons by millions of voxels, film's light following, undercuts collapsing, soil slumping, scripted strokes recorded as GIFs (`99-terraformer-demo`) |
 
 ## Infrastructure
 

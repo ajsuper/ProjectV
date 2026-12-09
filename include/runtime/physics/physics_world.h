@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/math.h"
@@ -293,6 +294,11 @@ namespace projv::runtime {
         // sleeping is the lesser fault. Lower it for a game where slow slides must finish.
         float      sleepSpeed = 0.03f;    // m/s
         float      sleepSeconds = 0.5f;
+        // A static compound of tile-table voxel shapes on a lattice (a grid component's cells) is made
+        // a grid (isVoxelGrid): its parts found by coordinate, swapped one at a time (replaceVoxelParts).
+        // Off (or PROJV_VOXEL_GRIDS=0): a Jolt compound, made again whole on any change -- for comparing
+        // the two.
+        bool       voxelGrids = true;
         float      restRadius = 0.05f;    // m
         float      restAngle = 0.1f;      // rad
         float      restSeconds = 1.0f;
@@ -544,6 +550,19 @@ namespace projv::runtime {
         // everything resting anywhere in the level.
         void destroyBody(BodyId id, const std::vector<WorldBox>& wake);
         bool isAlive(BodyId id) const;
+
+        // Whether a static body's shape is a grid: a compound of tile-table voxel shapes on a lattice
+        // (one voxel size and resolution, unturned -- a grid component's cells), whose parts can be
+        // swapped one at a time.
+        bool isVoxelGrid(BodyId id) const;
+        // Swaps parts of a grid body (isVoxelGrid): part `index` -- its index among the compound's parts
+        // when the body was made -- becomes the given Voxels shape (static, of a tile table, at the
+        // part's place; one with no `voxels`: empty), and the bodies the boxes touch wake. The body,
+        // its id and every other part stay: for a level's ground after an edit, instead of making it
+        // again. False, and nothing changed, when the body is not a grid, an index is out of range or
+        // a shape cannot be made; a part that no longer fits its cell is left as it was (logged).
+        bool replaceVoxelParts(BodyId id, const std::vector<std::pair<uint32_t, PhysicsShape>>& parts,
+                               const std::vector<WorldBox>& wake);
 
         // Default state for an id that is not alive.
         BodyState bodyState(BodyId id) const;

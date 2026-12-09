@@ -101,7 +101,8 @@ Options: `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUIL
 `PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
 through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and
-export rules), `PROJV_USE_X11`, `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
+export rules), `PROJV_USE_X11`, `PROJV_BGFX_STAGING_MB` (bgfx's Vulkan staging buffer per frame in flight, 128; a
+flush uploads at most three quarters of it), `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
 The log switches (`PROJV_ENABLE_<CATEGORY>`), `PROJV_USE_X11` and `PROJV_BUILD_UI` (`PROJV_UI`) are
 `PUBLIC` defines on the target, so consumers inherit them.
 

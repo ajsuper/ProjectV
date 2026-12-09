@@ -1,0 +1,115 @@
+<rml>
+<head>
+    <title>Terraformer: HUD</title>
+    <link type="text/rcss" href="../shared_ui/base.rcss"/>
+    <style>
+        body { width: 100%; height: 100%; pointer-events: none; font-size: 16dp; }
+        /* The brush readout (D16): bottom left, frosted, quiet. A fixed box of fixed rows -- a label and a value of
+           fixed widths, the value's numbers at fixed decimals -- so nothing moves as the numbers change. */
+        .bar { position: absolute; left: 20dp; bottom: 20dp; width: 320dp; height: 212dp; padding: 12dp 16dp; }
+        .brush { height: 30dp; font-size: 22dp; font-weight: bold; color: #ffd27a; white-space: nowrap; overflow: hidden; }
+        .row { height: 22dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
+        .row .k { display: inline-block; width: 86dp; color: #ffffff90; }
+        .row .v { display: inline-block; width: 182dp; text-align: right; }
+        .row.rate .v { color: #9fe3a8; }
+        .row.status .v { color: #f0b37a; }
+        /* The controls (top left): what each key and button does, the current tool's first. Shown at the start;
+           K or a click on its title folds it. */
+        .controls { position: absolute; left: 20dp; top: 20dp; width: 318dp; padding: 10dp 16dp 12dp 16dp; font-size: 14dp; }
+        .controls .title { pointer-events: auto; cursor: pointer; font-size: 15dp; font-weight: bold; color: #ffd27a; white-space: nowrap; }
+        .controls .title .hint { color: #ffffff70; font-weight: normal; }
+        .controls .group { margin-top: 8dp; color: #ffffff70; font-size: 12dp; }
+        .controls .c { height: 19dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
+        .controls .c .key { display: inline-block; width: 112dp; color: #ffd27a; }
+        .seed { position: absolute; right: 20dp; bottom: 20dp; color: #ffffffa0; font-size: 14dp; }
+        /* The tool bar (D22): bottom middle, a slot a tool -- its glyph, its name, its key; the current one raised
+           and gold. The slots take the mouse (a click selects); the rest of the HUD lets it through. */
+        .tools { position: absolute; left: 50%; bottom: 16dp; width: 638dp; margin-left: -319dp; padding: 8dp 8dp 6dp 8dp;
+                 text-align: center; }
+        .tool { display: inline-block; position: relative; width: 82dp; height: 74dp; margin: 0 2dp; pointer-events: auto;
+                border: 1dp #ffffff30; border-radius: 6dp; background-color: #10161e60; cursor: pointer; }
+        .tool:hover { background-color: #2a3a4c90; }
+        .tool img { display: block; width: 32dp; height: 32dp; margin: 7dp auto 2dp auto; image-color: #dfe6ee; }
+        .tool .name { display: block; color: #dfe6ee; font-size: 13dp; }
+        .tool .key { position: absolute; left: 5dp; top: 2dp; color: #ffffff80; font-size: 12dp; }
+        .tool.sel { margin-top: -6dp; border-color: #ffd27a; background-color: #4a3a1ac0; }
+        .tool.sel img { image-color: #ffd27a; }
+        .tool.sel .name { color: #ffd27a; font-weight: bold; }
+    </style>
+</head>
+<!-- The Terraformer's HUD (docs/plans/terraformer.md, D16, D22). Model "hud": brush, radius, strength, detailLabel,
+     detail, rate, statusLabel, status, seed, tick, physics, tool, controls. The tool bar's slots send "tool n" (a UiAction) when
+     clicked, the controls' title "controls". -->
+<body data-model="hud">
+    <div class="panel controls">
+        <p class="title" onclick="controls"><span data-if="controls">Controls</span><span data-if="!controls">Controls...</span><span class="hint">  K</span></p>
+        <div data-if="controls">
+            <p class="group">{{brush}}</p>
+            <div data-if="tool == 0">
+                <p class="c"><span class="key">left button</span>raise the ground</p>
+                <p class="c"><span class="key">right button</span>lower it</p>
+                <p class="c"><span class="key">H</span>falloff: soft, medium, hard</p>
+            </div>
+            <div data-if="tool == 1">
+                <p class="c"><span class="key">left button</span>lower the ground</p>
+                <p class="c"><span class="key">right button</span>raise it</p>
+                <p class="c"><span class="key">H</span>falloff: soft, medium, hard</p>
+            </div>
+            <div data-if="tool == 2">
+                <p class="c"><span class="key">left/right button</span>to the height pressed on</p>
+                <p class="c"><span class="key">H</span>falloff: soft, medium, hard</p>
+            </div>
+            <div data-if="tool == 3">
+                <p class="c"><span class="key">left button, hold</span>grow a peak</p>
+                <p class="c"><span class="key">drag</span>a ridge</p>
+            </div>
+            <div data-if="tool == 4">
+                <p class="c"><span class="key">left button</span>add a ball (it finishes)</p>
+                <p class="c"><span class="key">right button</span>carve one</p>
+                <p class="c"><span class="key">M</span>its material</p>
+            </div>
+            <div data-if="tool == 5">
+                <p class="c"><span class="key">left button</span>carve a ball (it finishes)</p>
+                <p class="c"><span class="key">right button</span>add one</p>
+            </div>
+            <div data-if="tool == 6">
+                <p class="c"><span class="key">left button</span>carve a ball where the cursor meets a face</p>
+                <p class="c"><span class="key">P</span>physics: what it undercuts falls</p>
+            </div>
+            <p class="group">Brush</p>
+            <p class="c"><span class="key">1 - 7, click</span>pick a tool</p>
+            <p class="c"><span class="key">Ctrl + wheel</span>radius</p>
+            <p class="c"><span class="key">Shift + wheel</span>strength</p>
+            <p class="c"><span class="key">T</span>ticks {{tick}}</p>
+            <p class="c"><span class="key">P</span>physics {{physics}}</p>
+            <p class="group">View</p>
+            <p class="c"><span class="key">middle drag</span>turn round (flying: look)</p>
+            <p class="c"><span class="key">wheel</span>zoom</p>
+            <p class="c"><span class="key">W A S D, Q E</span>move, turn</p>
+            <p class="c"><span class="key">F</span>fly (R, E: up, down)</p>
+            <p class="c"><span class="key">arrows</span>the sun</p>
+            <p class="c"><span class="key">G, C, F1</span>frame gen, camera, dev layer</p>
+        </div>
+    </div>
+    <div class="panel bar">
+        <p class="brush">{{brush}}</p>
+        <p class="row"><span class="k">radius</span><span class="v">{{radius}}</span></p>
+        <p class="row"><span class="k">strength</span><span class="v">{{strength}}</span></p>
+        <p class="row"><span class="k">{{detailLabel}}</span><span class="v">{{detail}}</span></p>
+        <p class="row rate"><span class="k">voxels</span><span class="v">{{rate}}</span></p>
+        <p class="row status"><span class="k">{{statusLabel}}</span><span class="v">{{status}}</span></p>
+        <p class="row"><span class="k">ticks</span><span class="v">{{tick}}</span></p>
+        <p class="row"><span class="k">physics</span><span class="v">{{physics}}</span></p>
+    </div>
+    <div class="panel tools">
+        <div class="tool" data-class-sel="tool == 0" onclick="tool 0"><span class="key">1</span><img src="icons/raise.tga"/><span class="name">Raise</span></div>
+        <div class="tool" data-class-sel="tool == 1" onclick="tool 1"><span class="key">2</span><img src="icons/lower.tga"/><span class="name">Lower</span></div>
+        <div class="tool" data-class-sel="tool == 2" onclick="tool 2"><span class="key">3</span><img src="icons/flatten.tga"/><span class="name">Flatten</span></div>
+        <div class="tool" data-class-sel="tool == 3" onclick="tool 3"><span class="key">4</span><img src="icons/mountain.tga"/><span class="name">Mountain</span></div>
+        <div class="tool" data-class-sel="tool == 4" onclick="tool 4"><span class="key">5</span><img src="icons/sphere-add.tga"/><span class="name">Sphere add</span></div>
+        <div class="tool" data-class-sel="tool == 5" onclick="tool 5"><span class="key">6</span><img src="icons/sphere-remove.tga"/><span class="name">Sphere remove</span></div>
+        <div class="tool" data-class-sel="tool == 6" onclick="tool 6"><span class="key">7</span><img src="icons/excavate.tga"/><span class="name">Excavate</span></div>
+    </div>
+    <p class="seed">{{seed}}</p>
+</body>
+</rml>

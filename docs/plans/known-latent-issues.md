@@ -678,3 +678,52 @@ stops bgfx itself. Fix: the platform module (or `RenderInstance`) stops bgfx and
 a Shutdown system after `"shutdown"`, or in its uninstall when `tearingDown()` -- and the programs' own
 `bgfx::shutdown` calls go; every module's GPU objects are already released in Shutdown before `"shutdown"`
 (scene gpu, UI), and `ConstructedRenderer` frees nothing on destruction.
+
+## 44. Film's `gi_sample` binds ten inputs, one more than fit below the scene's stages
+
+Found 2026-12-06 from the terraformer demo's log; every program that draws with film logs it once at start-up
+(the island demo's logs carry it too): "Render pass 4 binds 10 input textures. Only 9 fit below the scene's
+stages (9..15)". Pass 4 is `gi_sample`: fbo 6 (the four reservoir targets) plus gPos, gNormal, gMotion and the
+candidate's three targets, so `cand2` lands on stage 9, the voxel pool's material bank. The engine binds the scene
+first, so the pass's own input wins and `cand2` reads correctly; `gi_sample` traces no ray ("No ray is traced
+here"), so the lost bank is never read and nothing is drawn wrong today -- the same class as #29. It becomes a bug
+if `gi_sample` ever traces. Fix if so: read `cand2`'s channels from fewer targets, or split the reservoir fbo.
+
+## 45. A big voxel upload in one frame stalled the CPU for seconds -- **resolved**
+
+Found 2026-12-06 in the terraformer demo, started close to the ground: the frame after a flush of
+full-detail cells took about 0.85 s per MB -- 41 s for 46 MB in one flush, 13 s for 16 MB, 8 s for a later
+2,961-blob flush. The time looked like a GPU wait; it was not.
+
+**Cause** (found with gdb stacks of the stalled frame and a counter in bgfx's staging path): the pinned bgfx
+stages a frame's texture updates in a 32 MB scratch buffer (`BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE`)
+and, once it is full, gives *every* further `updateTexture2D` a staging buffer of its own
+(`allocFromScratchStagingBuffer` -> `createStagingBuffer`: a `vkAllocateMemory`, 45-75 us and growing with the
+count, then a `vkFreeMemory` in `CommandQueueVK::consume`). The engine wrote **one 96-byte update per chunk
+header** -- 57 k of them when a whole world is dirty -- besides each blob's spans, so a big flush overflowed the
+scratch buffer and then allocated tens of thousands of buffers: 46-60 s on the render thread (bgfx's
+`waitRender` counts that as waiting; the GPU's own views took ~10 ms). A 16 MB flush still stalled because its
+headers and cell map took it past 32 MB.
+
+**Fix** (`gpu_interface.cpp`): consecutive dirty header slots in a row go up as one update (`HeaderRun`), and a
+flush stages at most 24 MB of blobs (`FLUSH_STAGING_BYTES`, counted on the prepared bytes, whatever
+`uploadBytesPerFrame` asks; the rest waits for the next flush). After it, the terraformer's whole first load
+(74 MB of pool, 13,834 blobs) goes up in 4 flushes of up to 24 MB, 50-100 ms of CPU each, and is on the GPU
+~0.4 s after the world is taken in, with no slow frame. Still possible: the very first frame's
+`createTexturesForScene` uploads plus a full flush pass 32 MB by a few hundred updates (no stall measured).
+Anything that calls `updateTexture2D` many times a frame outside the flush should still mind the 32 MB.
+
+*Later (2026-12-06):* the buffer is now 128 MB a frame in flight when bgfx is built here
+(`PROJV_BGFX_STAGING_MB`, a compile definition on the bgfx target; bgfx's `config.h` takes it under `#ifndef`), and a
+flush stages at most three quarters of it, 96 MB. Three are allocated, in VRAM where resizable BAR exposes it: the
+terraformer's own VRAM was 1,328 MiB at 32, 1,616 at 128, 2,000 at 256; bgfx's init took 226-256 ms at each. The
+ultra-res demo, which asks for 128 MB a frame, loads in the same 17.1-17.4 s at every size (18.0 s under the 24 MB
+cap): its loading is bound by generation. An installed bgfx keeps its 32 MB, and the cap follows it (24 MB).
+
+## 46. The physics demo's composite-wall check sits at the edge of what a windowed run gives
+
+`examples/17-physics` demo 11 asks F's blow to break more than 2,000 voxels out of the composite wall. Headless,
+or with only that demo (`DEMOS_ONLY=11`), it breaks 2,353 every time. A full windowed `DEMOS_SELFTEST=1` steps
+physics by the wall clock after ten other demos, and has given 1,957, 2,143 and 2,166 (2026-12-08, both support
+floods): one run in three fails. Not caused by a change in what breaks. Fix when it next bites: a lower bound with
+room (1,500), or the check run on a step count rather than the clock.

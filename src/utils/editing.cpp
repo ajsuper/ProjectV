@@ -10,6 +10,9 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
+#include <functional>
+#include <limits>
+#include <tuple>
 #include <glm/gtc/quaternion.hpp>
 
 namespace projv::utils {
@@ -495,5 +498,264 @@ void applyEditsToChunk(Scene& scene, Chunk& chunk,
         if (processed > 0)
             core::edit("updateScene: processed {} component edit queues", processed);
         return processed;
+    }
+
+    namespace {
+        // A voxel keyed by where it is: chunk 24 bits, its 16^3 block in the chunk 28, its cell 12; and the
+        // slot it is given (for placing).
+        struct Keyed { uint64_t key; uint8_t slot; };
+
+        // The voxels of `positions` in the component's loaded chunks, keyed and sorted by chunk, block, cell
+        // (radix, 16 bits a pass), one of each place (the last named). False if they cannot be keyed (not on
+        // the 16^3 grid, or too big to key): the caller goes through the queue.
+        // A voxel's key (chunk << 40 | block << 12 | cell), if it is in a loaded chunk of the component. `res`
+        // is a multiple of 16 that keyVoxels has checked; a grid component has a grid.
+        bool keyOf(const Scene& scene, const ComponentRecord& comp, int32_t res, core::ivec3 p, uint64_t& key) {
+            const uint64_t blocksPerAxis = uint64_t(res / 16);
+            int32_t chunk = -1;
+            core::ivec3 local = p;
+            if (comp.kind == ComponentKind::Chunk) {
+                if (glm::any(glm::lessThan(p, core::ivec3(0))) || glm::any(glm::greaterThanEqual(p, core::ivec3(res)))) return false;
+                chunk = int32_t(comp.chunkHandle);
+            } else {
+                const SceneGrid& g = scene.grids[size_t(comp.gridIndex)];
+                const core::ivec3 cell(floorDiv(p.x, res), floorDiv(p.y, res), floorDiv(p.z, res));
+                const core::ivec3 l = cell - g.originCellCoord;
+                if (glm::any(glm::lessThan(l, core::ivec3(0))) || glm::any(glm::greaterThanEqual(l, g.dims))) return false;
+                chunk = g.cellToChunk[size_t(l.x + g.dims.x * (l.y + g.dims.y * l.z))];
+                local = p - cell * res;
+            }
+            if (chunk < 0 || size_t(chunk) >= scene.chunks.size()) return false;
+            const core::ivec3 b = local / 16, c = local % 16;
+            const uint64_t block = uint64_t(b.x) + blocksPerAxis * (uint64_t(b.y) + blocksPerAxis * uint64_t(b.z));
+            key = (uint64_t(chunk) << 40) | (block << 12) | uint64_t(c.x + 16 * (c.y + 16 * c.z));
+            return true;
+        }
+
+        bool keyVoxels(Scene& scene, ComponentRecord& comp, int32_t res, const std::vector<core::ivec3>& positions,
+                       const std::vector<uint8_t>* slots, std::vector<Keyed>& out) {
+            out.clear();
+            if (res < 16 || res % 16 != 0) return false;
+            const uint64_t blocksPerAxis = uint64_t(res / 16);
+            if (blocksPerAxis * blocksPerAxis * blocksPerAxis >= (1ull << 28) || scene.chunks.size() >= (1ull << 24)) return false;
+            if (comp.kind != ComponentKind::Chunk && comp.gridIndex < 0) return false;
+            out.reserve(positions.size());
+            for (size_t i = 0; i < positions.size(); i++) {
+                uint64_t key;
+                if (keyOf(scene, comp, res, positions[i], key)) out.push_back({key, slots ? (*slots)[i] : uint8_t(0)});
+            }
+            // Stable radix sort: of one place named twice, the last stays last.
+            std::vector<Keyed> spare(out.size());
+            std::vector<uint32_t> count(1u << 16);
+            for (int shift = 0; shift < 64; shift += 16) {
+                std::fill(count.begin(), count.end(), 0u);
+                for (const Keyed& k : out) count[(k.key >> shift) & 0xFFFF]++;
+                if (!out.empty() && count[(out[0].key >> shift) & 0xFFFF] == out.size()) continue;   // all one digit
+                uint32_t sum = 0;
+                for (uint32_t& c : count) { const uint32_t n = c; c = sum; sum += n; }
+                for (const Keyed& k : out) spare[count[(k.key >> shift) & 0xFFFF]++] = k;
+                out.swap(spare);
+            }
+            size_t w = 0;
+            for (size_t i = 0; i < out.size(); i++) {
+                if (w > 0 && out[w - 1].key == out[i].key) out[w - 1] = out[i];
+                else out[w++] = out[i];
+            }
+            out.resize(w);
+            return true;
+        }
+
+        // Edits each chunk the keyed voxels are in, a block at a time: `whole` for a block all of whose 4096
+        // are named (`wholeOf` says how, or Cells), else each named cell set to `cellOf(keyed)`.
+        // A whole block to edit, keyed as a voxel is with cell 0: Clear or FillEmpty with its slot.
+        // A block to edit, keyed as a voxel is with cell 0: Clear or FillEmpty with its slot when whole, else its
+        // named cells (slot + 1) set (placing) or cleared.
+        struct WholeBlock { uint64_t key; TileBlockOp::Kind kind; uint8_t slot; const std::array<uint16_t, 4096>* cells = nullptr; };
+
+        void editKeyed(Scene& scene, int32_t res, const std::vector<Keyed>& keyed,
+                       const std::function<bool(const Keyed* first, const Keyed* last, TileBlockOp& op)>& wholeOf,
+                       uint16_t (*cellOf)(const Keyed&), const std::vector<WholeBlock>& whole = {}, bool placing = false) {
+            const uint32_t blocksPerAxis = uint32_t(res / 16);
+            auto blockOf = [&](uint64_t key) {
+                const uint32_t i = uint32_t((key >> 12) & 0xFFFFFFF);
+                return core::ivec3(int(i % blocksPerAxis), int(i / blocksPerAxis % blocksPerAxis), int(i / (blocksPerAxis * blocksPerAxis)));
+            };
+            // Chunk by chunk, in order: those with voxels, those with whole blocks, or both.
+            size_t first = 0, wholeAt = 0;
+            while (first < keyed.size() || wholeAt < whole.size()) {
+                const uint64_t chunkKey = std::min(first < keyed.size() ? keyed[first].key >> 40 : ~0ull,
+                                                   wholeAt < whole.size() ? whole[wholeAt].key >> 40 : ~0ull);
+                size_t last = first;
+                while (last < keyed.size() && keyed[last].key >> 40 == chunkKey) last++;
+                Chunk& chunk = scene.chunks[size_t(chunkKey)];
+                std::vector<TileBlockOp> ops;
+                std::vector<std::pair<uint64_t, const std::array<uint16_t, 4096>*>> partial;   // (block, cells), in block order
+                for (; wholeAt < whole.size() && whole[wholeAt].key >> 40 == chunkKey; wholeAt++) {
+                    TileBlockOp op;
+                    op.block = blockOf(whole[wholeAt].key);
+                    op.kind = whole[wholeAt].cells ? TileBlockOp::Cells : whole[wholeAt].kind;
+                    op.slot = whole[wholeAt].slot;
+                    ops.push_back(op);
+                    if (whole[wholeAt].cells) partial.push_back({(whole[wholeAt].key >> 12) & 0xFFFFFFF, whole[wholeAt].cells});
+                }
+                std::vector<std::pair<size_t, size_t>> ranges;   // each block's voxels in `keyed`, in block order
+                for (size_t i = first; i < last;) {
+                    size_t j = i;
+                    while (j < last && keyed[j].key >> 12 == keyed[i].key >> 12) j++;
+                    TileBlockOp op;
+                    op.block = blockOf(keyed[i].key);
+                    op.kind = TileBlockOp::Cells;
+                    if (j - i == 4096) wholeOf(&keyed[i], &keyed[j - 1] + 1, op);
+                    ops.push_back(op);
+                    ranges.push_back({i, j});
+                    i = j;
+                }
+                // As applyEditsToChunk: a shared blob is forked, and the one forked from released.
+                const int32_t oldIdx = chunk.geometryPoolIndex;
+                const int32_t newIdx = forkBlob(scene, oldIdx);
+                chunk.geometryPoolIndex = newIdx;
+                if (newIdx != oldIdx) releaseBlob(scene, oldIdx);
+                GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
+                TileTable& tiles = editBlobTiles(blob, uint32_t(res));
+                editTileBlocks(tiles, ops, [&](core::ivec3 block, TileBlockCells& cells) {
+                    const uint64_t want = uint64_t(block.x) + blocksPerAxis * (uint64_t(block.y) + blocksPerAxis * uint64_t(block.z));
+                    // Named by a block (twice if named twice: setting a cell is the same each time).
+                    for (auto p = std::lower_bound(partial.begin(), partial.end(), std::make_pair(want, (const std::array<uint16_t, 4096>*)nullptr));
+                         p != partial.end() && p->first == want; ++p)
+                        for (size_t i = 0; i < 4096; i++)
+                            if (const uint16_t c = (*p->second)[i]) cells[i] = placing ? c : uint16_t(0);
+                    auto it = std::lower_bound(ranges.begin(), ranges.end(), want, [&](const std::pair<size_t, size_t>& r, uint64_t k) {
+                        return ((keyed[r.first].key >> 12) & 0xFFFFFFF) < k;
+                    });
+                    if (it == ranges.end() || ((keyed[it->first].key >> 12) & 0xFFFFFFF) != want) return;
+                    for (size_t k = it->first; k < it->second; k++) cells[keyed[k].key & 0xFFF] = cellOf(keyed[k]);
+                });
+                blob.brickMap.reset();
+                first = last;
+            }
+        }
+    }
+
+    namespace {
+        // Whole blocks keyed (cell 0), sorted, one of each; false as keyVoxels.
+        bool keyBlocks(Scene& scene, ComponentRecord& comp, int32_t res, const std::vector<VoxelBlock>& blocks,
+                       TileBlockOp::Kind kind, std::vector<WholeBlock>& out) {
+            out.clear();
+            if (blocks.empty()) return true;
+            if (res < 16 || res % 16 != 0 || (comp.kind != ComponentKind::Chunk && comp.gridIndex < 0)) return false;
+            for (const VoxelBlock& b : blocks) {
+                if (b.corner.x % 16 || b.corner.y % 16 || b.corner.z % 16) return false;
+                uint64_t key;
+                if (keyOf(scene, comp, res, b.corner, key)) out.push_back({key, kind, b.slot, b.cells.get()});
+            }
+            std::stable_sort(out.begin(), out.end(), [](const WholeBlock& a, const WholeBlock& b) { return a.key < b.key; });
+            return true;
+        }
+        // Each voxel of `blocks`, through the queue.
+        void queueBlocks(const ComponentRecord& comp, const std::vector<VoxelBlock>& blocks, bool add, std::vector<PendingVoxelOp>& ops) {
+            for (const VoxelBlock& b : blocks)
+                forEachBlockVoxel(b, [&](core::ivec3 p, uint8_t s) {
+                    ops.push_back({add, p, add && s < comp.materialPalette.size() ? comp.materialPalette[s].packedColor : 0u, s});
+                });
+        }
+    }
+
+    uint64_t removeVoxelsNow(Scene& scene, ComponentHandle h, const std::vector<core::ivec3>& voxels) {
+        return removeVoxelsNow(scene, h, voxels, {});
+    }
+
+    uint64_t removeVoxelsNow(Scene& scene, ComponentHandle h, const std::vector<core::ivec3>& voxels, const std::vector<VoxelBlock>& blocks) {
+        if (h >= scene.components.size() || (voxels.empty() && blocks.empty())) return 0;
+        ComponentRecord& comp = scene.components[h];
+        if (comp.kind != ComponentKind::Chunk && comp.kind != ComponentKind::Grid) return 0;
+        ensureDataReference(scene, comp);
+        const int32_t res = int32_t(scene.dataReferences[comp.dataRefID].resolution);
+        std::vector<Keyed> keyed;
+        std::vector<WholeBlock> whole;
+        if (!keyVoxels(scene, comp, res, voxels, nullptr, keyed) || !keyBlocks(scene, comp, res, blocks, TileBlockOp::Clear, whole)) {
+            std::vector<PendingVoxelOp> ops;   // through the queue
+            for (core::ivec3 p : voxels) ops.push_back({false, p, 0});
+            queueBlocks(comp, blocks, false, ops);
+            queueVoxelRemove(scene, h, ops);
+            updateScene(scene);
+            return ops.size();
+        }
+        editKeyed(scene, res, keyed, [](const Keyed*, const Keyed*, TileBlockOp& op) { op.kind = TileBlockOp::Clear; return true; },
+                  [](const Keyed&) { return uint16_t(0); }, whole);
+        uint64_t named = keyed.size();
+        for (const VoxelBlock& b : blocks) named += b.cells ? b.count : 4096;
+        return named;
+    }
+
+    uint64_t placeVoxelsNow(Scene& scene, ComponentHandle h, const std::vector<core::ivec3>& voxels, const std::vector<uint8_t>& slots) {
+        return placeVoxelsNow(scene, h, voxels, slots, {});
+    }
+
+    uint64_t placeVoxelsNow(Scene& scene, ComponentHandle h, const std::vector<core::ivec3>& voxels, const std::vector<uint8_t>& slots,
+                            const std::vector<VoxelBlock>& blocks) {
+        if (h >= scene.components.size() || (voxels.empty() && blocks.empty()) || slots.size() != voxels.size()) return 0;
+        ComponentRecord& comp = scene.components[h];
+        if (comp.kind != ComponentKind::Chunk && comp.kind != ComponentKind::Grid) return 0;
+        ensureDataReference(scene, comp);
+        const int32_t res = int32_t(scene.dataReferences[comp.dataRefID].resolution);
+        // Through the queue, one voxel a cell: what makes the cells (a grid grown, a chunk made a grid, a
+        // cell's chunk made) is the queue's, and stays so.
+        {
+            std::vector<std::pair<std::tuple<int, int, int>, size_t>> cells;
+            cells.reserve(voxels.size() / 64 + 1);
+            std::tuple<int, int, int> lastCell{std::numeric_limits<int>::min(), 0, 0};
+            // (cell, index): an index past the voxels is a block's.
+            for (size_t i = 0; i < voxels.size() + blocks.size(); i++) {
+                const core::ivec3 p = i < voxels.size() ? voxels[i] : blocks[i - voxels.size()].corner;
+                const std::tuple<int, int, int> c{floorDiv(p.x, res), floorDiv(p.y, res), floorDiv(p.z, res)};
+                if (c == lastCell) continue;
+                lastCell = c;
+                cells.push_back({c, i});
+            }
+            std::sort(cells.begin(), cells.end());
+            std::vector<PendingVoxelOp> first;
+            for (size_t i = 0; i < cells.size(); i++)
+                if (i == 0 || cells[i].first != cells[i - 1].first) {
+                    const size_t k = cells[i].second;
+                    core::ivec3 p = k < voxels.size() ? voxels[k] : blocks[k - voxels.size()].corner;
+                    uint8_t slot = k < voxels.size() ? slots[k] : blocks[k - voxels.size()].slot;
+                    if (k >= voxels.size() && blocks[k - voxels.size()].cells) {   // one of its voxels, not its corner
+                        const auto& named = *blocks[k - voxels.size()].cells;
+                        size_t c = 0;
+                        while (c < 4096 && !named[c]) c++;
+                        if (c == 4096) continue;
+                        p += core::ivec3(int(c & 15), int((c >> 4) & 15), int(c >> 8));
+                        slot = uint8_t(named[c] - 1);
+                    }
+                    first.push_back({true, p, slot < comp.materialPalette.size() ? comp.materialPalette[slot].packedColor : 0u, slot});
+                }
+            queueVoxelAdd(scene, h, first);
+            updateScene(scene);
+        }
+        ComponentRecord& now = scene.components[h];
+        const int32_t resNow = int32_t(scene.dataReferences[now.dataRefID].resolution);
+        std::vector<Keyed> keyed;
+        std::vector<WholeBlock> whole;
+        if (!keyVoxels(scene, now, resNow, voxels, &slots, keyed) || !keyBlocks(scene, now, resNow, blocks, TileBlockOp::FillEmpty, whole)) {
+            std::vector<PendingVoxelOp> ops;   // through the queue
+            auto colour = [&](uint8_t s) { return s < now.materialPalette.size() ? now.materialPalette[s].packedColor : 0u; };
+            for (size_t i = 0; i < voxels.size(); i++) ops.push_back({true, voxels[i], colour(slots[i]), slots[i]});
+            queueBlocks(now, blocks, true, ops);
+            queueVoxelAdd(scene, h, ops);
+            updateScene(scene);
+            return ops.size();
+        }
+        editKeyed(scene, resNow, keyed,
+                  [](const Keyed* a, const Keyed* b, TileBlockOp& op) {
+                      for (const Keyed* k = a; k != b; k++)
+                          if (k->slot != a->slot) return false;
+                      op.kind = TileBlockOp::FillEmpty;   // a new block all one slot: a tile, never decoded
+                      op.slot = a->slot;
+                      return true;
+                  },
+                  [](const Keyed& k) { return uint16_t(k.slot + 1); }, whole, true);
+        uint64_t named = keyed.size();
+        for (const VoxelBlock& b : blocks) named += b.cells ? b.count : 4096;
+        return named;
     }
 } // namespace projv::utils

@@ -121,7 +121,7 @@ asked for, not assumed.
 | `holdBody`, `isHeld`, `driveBody`, `setBodyState` | Held still; driven to a pose each step (what a client does to a networked proxy); set outright |
 | `setCharacterInput`, `characterState` | Characters |
 | `connectBodies`, `setJointMotor`, `jointState` | Joints |
-| `editVoxels`, `applyVoxelEdit`, `acceptVoxelChanges`, `voxelsInSphere`, `voxelComponentOf` | Voxel edits on a tick |
+| `editVoxels`, `applyVoxelEdit`, `acceptVoxelChanges`, `recheckSupport`, `recheckSupportIn`, `holdVoxelChanges`, `voxelsInSphere`, `voxelComponentOf` | Voxel edits on a tick; `recheckSupport` (voxels) and `recheckSupportIn` (a box: everything a change in it cut loose) name where support is looked at again after an edit made directly; `holdVoxelChanges` lets a big collider's rebuilds through at the program's pace |
 | `fracture(world, entity, strike)`, `fracture(world, entity, at, energy, push)`, `fractureWithin`, `canBreak` | Break a voxel body. `Strike`: `at`, `energy` or `reach`, `push`, `minimumBreak`, `shardSize`, `cause`, `striker`, `returnUnusedEnergy` |
 | `applyVoxelSplit` | Make a break's pieces from what a server sent (`VoxelSplit`), without a support pass |
 | `impacts(world)` → `BodyImpact` | The last step's collisions: point, normal, closing speed, energy, load share, impulse |
@@ -137,7 +137,8 @@ asked for, not assumed.
 
 Events (`core::Events`): `PhysicsBodyRefused`, `BodyLeftWorld`, `BodyBroken` (`cause`: `Edit`,
 `Support`, `Strike`, `Impact`, `Replicated`; delivered **inside the step**, before the pieces' bodies
-exist, so a handler can shape them), `PiecesCleared`, `ContactBegan`, `ContactEnded`, `BodyEmptied`,
+exist, so a handler can shape them; with `FractureLimits::blocksInEvents` a piece's voxels come by 16^3 block in
+`pieceBlocks`, not all in `pieceVoxels`), `PiecesCleared`, `ContactBegan`, `ContactEnded`, `BodyEmptied`,
 `VoxelsEdited`, `JointBroke`, `SimulationSlow`. A break's pieces carry `Piece`.
 
 Concepts: [Physics](../concepts/physics.md). Plans: [cheap-debris](../plans/cheap-debris.md),
@@ -166,8 +167,9 @@ input. Path: `runtime/physics/physics_world.h`.
 | `PhysicsWorld` | `createBody`/`destroyBody`, `step(dt)`, `tick`, `bodyState`, impulses and velocities, `setPose`, `moveKinematic` |
 | | `saveState`/`restoreState`, `stateHash`, `recording`, `replay(log)` |
 | | `voxelShape(blob, res, params, materials)` (cached by content stamp), `setMaterial` |
+| | `isVoxelGrid`, `replaceVoxelParts(id, parts, wake)`: a lattice of static tile shapes is a grid, its cells swapped in place |
 | | characters, joints, `castRay`/`castSphere`/`overlap*`, `impacts()`, `stats()`, `takeBodiesThatLeftTheWorld` |
-| `PhysicsSettings` | Capacities, gravity, world bounds, speed limits, rest damping, solver steps, `minImpactSpeed`, `record`, `threads` |
+| `PhysicsSettings` | Capacities, gravity, world bounds, speed limits, rest damping, solver steps, `minImpactSpeed`, `record`, `threads`, `voxelGrids` (`PROJV_VOXEL_GRIDS=0`: off) |
 | `BodyDesc`, `BodyId`, `BodyState`, `MotionType`, `PhysicsLayer` | Bodies |
 | `PhysicsShape`, `PhysicsShapePart`, `CollisionShape` | Box, sphere, capsule, voxels, compound |
 | `PhysicsMaterial`, `MAX_PHYSICS_MATERIALS` | density, friction, restitution, strength, fracture, shardSize, grain |

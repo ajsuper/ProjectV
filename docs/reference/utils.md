@@ -56,6 +56,8 @@ folders and `.data` files.
 | Name | What |
 |---|---|
 | `queueVoxelAdd(scene, comp, ops)`, `queueVoxelRemove(scene, comp, ops)` | Queue edits in component voxel space |
+| `removeVoxelsNow(scene, comp, voxels)`, `placeVoxelsNow(scene, comp, voxels, slots)` | The same at once, a 16^3 block at a time (a block named whole cleared or made a tile without decoding): for hundreds of thousands of voxels, what a break cuts and makes |
+| `VoxelBlock`, `forEachBlockVoxel`; `removeVoxelsNow(..., voxels, blocks)`, `placeVoxelsNow(..., voxels, slots, blocks)` | Voxels by 16^3 block, by low corner (a multiple of 16): all 4096 of one slot, or the cells a `cells` array names (slot + 1). Moved without being listed: millions of voxels, what a big piece is (`BodyBroken::pieceBlocks`) |
 | `updateScene(scene)` | Apply every queue on the CPU; then `graphics::flushSceneUpdates` |
 | `convertChunkToGrid(scene, comp)` | A chunk component → a one-cell grid (done for you on overflow) |
 | `expandGridToInclude(grid, cell, scene, gridIndex)` | Grow a grid, either direction |
@@ -127,6 +129,8 @@ one lattice, loose Chunk or Grid, defined where no block exists yet. The space t
 | `TileTableBuilder(res)`, `add(block, cells)`, `addSolid(block, slot)`, `absorb(other)`, `finish()`; `TileBlockCells` | A table a 16³ block at a time, from cells of slot + 1 (0 empty): what a generator builds without a whole grid in memory. `absorb` merges a builder filled on another thread (its blocks win) |
 | `tileTableVoxel(table, v, &slot)` | One voxel, looked up as the shader does |
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
+| `editTileBlocks(table, blocks, edit)` | Edit whole 16³ blocks as dense grids (`TileBlockCells`, slot + 1, 0 empty), the table rebuilt once: for volume brushes that touch most voxels of many blocks |
+| `editTileBlocks(table, ops, edit)` (`TileBlockOp`: `Cells`, `FillEmpty`, `Clear`) | The same, a block op at a time: a block wholly inside a brush is filled (its empty voxels; an empty block becomes one solid tile) or cleared without being decoded; returns the voxels those whole-block ops changed |
 | `downsampleTileTable(table, steps)` | Storage LOD, 4× per axis a step |
 | `sealBuriedBricks(table, sealable, out)` | The table the GPU is given: solid bricks of mixed slots that no ray reaches become one-slot tiles ([scene-optimization](../plans/scene-optimization.md) D15) |
 | `tileTableWellFormed`, `tileTableRecount` | Check an untrusted table; recompute its counts |
