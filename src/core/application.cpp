@@ -52,6 +52,7 @@ namespace projv {
         size_t earliest = 0, latest = systems.size();
         for (size_t i = 0; i < systems.size(); i++) {
             const NamedSystem& existing = systems[i];
+            if (existing.removed) continue;
             bool mustFollow = (!order.after.empty() && existing.name == order.after) ||
                               existing.order.before == name;
             bool mustPrecede = (!order.before.empty() && existing.name == order.before) ||
@@ -79,11 +80,82 @@ namespace projv {
         return seconds;
     }
 
+    size_t Application::removeSystems(const std::string& group) {
+        if (group.empty()) return 0;
+        size_t count = 0;
+        for (auto& systems : stages)
+            for (NamedSystem& system : systems)
+                if (!system.removed && system.order.group == group) {
+                    system.removed = true;
+                    count++;
+                }
+        anyRemoved = anyRemoved || count > 0;
+        if (runningStages == 0) compact();
+        return count;
+    }
+
+    bool Application::removeSystem(Stage stage, const std::string& name) {
+        for (NamedSystem& system : stages[static_cast<size_t>(stage)])
+            if (!system.removed && system.name == name) {
+                system.removed = true;
+                anyRemoved = true;
+                if (runningStages == 0) compact();
+                return true;
+            }
+        return false;
+    }
+
+    void Application::compact() {
+        if (!anyRemoved) return;
+        anyRemoved = false;
+        for (size_t s = 0; s < STAGE_COUNT; s++) {
+            std::vector<NamedSystem>& systems = stages[s];
+            std::vector<std::string>& list = names[s];
+            size_t kept = 0;
+            for (size_t i = 0; i < systems.size(); i++) {
+                if (systems[i].removed) continue;
+                if (kept != i) {
+                    systems[kept] = std::move(systems[i]);
+                    list[kept] = std::move(list[i]);
+                }
+                kept++;
+            }
+            systems.resize(kept);
+            list.resize(kept);
+        }
+    }
+
+    bool Application::addModule(std::string name, std::function<void(Application&)> uninstall) {
+        if (hasModule(name)) return false;
+        moduleNames.push_back(std::move(name));
+        moduleUninstalls.push_back(std::move(uninstall));
+        return true;
+    }
+
+    bool Application::hasModule(const std::string& name) const {
+        return std::find(moduleNames.begin(), moduleNames.end(), name) != moduleNames.end();
+    }
+
+    bool Application::removeModule(const std::string& name) {
+        auto it = std::find(moduleNames.begin(), moduleNames.end(), name);
+        if (it == moduleNames.end()) return false;
+        const size_t at = size_t(it - moduleNames.begin());
+        // Forgotten before the uninstall runs, so an uninstall that removes a module it depends on,
+        // or reinstalls something, sees the record as it will be.
+        std::function<void(Application&)> uninstall = std::move(moduleUninstalls[at]);
+        moduleNames.erase(moduleNames.begin() + static_cast<std::ptrdiff_t>(at));
+        moduleUninstalls.erase(moduleUninstalls.begin() + static_cast<std::ptrdiff_t>(at));
+        if (uninstall) uninstall(*this);
+        return true;
+    }
+
     void Application::runStage(Stage stage) {
         // By index, and re-reading the size each step: a system may add another system to the stage
         // it is running in, which then runs this frame, after it.
         std::vector<NamedSystem>& systems = stages[static_cast<size_t>(stage)];
+        runningStages++;
         for (size_t i = 0; i < systems.size(); i++) {
+            if (systems[i].removed) continue;
             System run = systems[i].run;   // a copy: addSystem may reallocate the vector under the call
             const size_t before = systems.size();
             auto start = std::chrono::steady_clock::now();
@@ -93,6 +165,8 @@ namespace projv {
             // rather than charged to a neighbour. That happens once, at startup-like moments.
             if (systems.size() == before) systems[i].seconds += took.count();
         }
+        runningStages--;
+        if (runningStages == 0) compact();
     }
 
     void Application::runStartup() {

@@ -20,8 +20,8 @@ the loop.
 |---|---|
 | `Stage` | `Startup`, `PreUpdate`, `FixedUpdate`, `Update`, `PostUpdate`, `Render`, `Shutdown` |
 | `System` | `std::function<void(Application&)>` |
-| `SystemOrder` | `{before, after}`: order a system relative to others by name |
-| `Application` | `world`, `addSystem`, `run`, `runFrame`/`runStartup`/`runShutdown`, `time()`, `events()`, `clock`, `closeRequested`, `closeOnRequest`, `frameCount`, `systemNames`, `systemSeconds` (each system's run time in the last completed frame: diagnostics only) |
+| `SystemOrder` | `{before, after, group}`: order a system relative to others by name; `group` is what `removeSystems` takes it out by |
+| `Application` | `world`, `addSystem`, `run`, `runFrame`/`runStartup`/`runShutdown`, `time()`, `events()`, `clock`, `closeRequested`, `closeOnRequest`, `frameCount`, `systemNames`, `systemSeconds` (each system's run time in the last completed frame: diagnostics only), `removeSystems(group)`/`removeSystem(stage, name)` (never run again from the call; listed until the running stage ends), `addModule`/`hasModule`/`removeModule`/`modules` (what is installed, in order, each with its uninstall) |
 | `CloseRequested`, `WindowResized` | Events the platform sends |
 | `stageName(Stage)` | The stage's name, for logs |
 

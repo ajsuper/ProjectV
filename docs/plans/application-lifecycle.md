@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **proposed** (2026-12-08). Not started; decisions D1-D7 to agree before code.
+Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 next.
 
 ## What this is
 
@@ -92,6 +92,27 @@ framework does not model "title", "playing", "paused". `closeWorld` is a mechani
 that wants to come back to a world as it was saves it first (`entities.json`, the voxel data).
 *Why:* the framework rule, and the physics plan's D9.
 
+**D8. An install is one contract, recorded on the Application.** Every `installX`:
+
+- is idempotent, and has an `uninstallX` (D3);
+- puts its systems in a group named after it (D1);
+- records itself, `app.addModule(name, uninstall)`, so `app.modules()` lists what is installed in
+  install order, `app.removeModule(name)` uninstalls by name, and teardown (D6) runs in reverse;
+- is a convenience over plain functions a program can call from a loop of its own
+  (`drawBasicRenderer` under `installBasicRenderer`, `updateWorldLoading` under `openWorld`).
+
+New: **`installSceneGpu`** owns the `GPUData` in ctx: built from the Scene at install, flushed each
+frame before the renderers, replaced in two phases on request (D5), destroyed at uninstall or
+teardown. Every example's hand-written create / flush / `destroyGPUData` goes. Audio, when it
+comes, is an install from the start.
+
+Not installs: `utils/`, `data_structures/`, `net/` (no Application, the layering rule), the
+`PhysicsWorld` core, and cameras, controllers or game modes (policy). No dependency resolution
+between modules: `SystemOrder` and an install calling the one it needs are enough until a case
+says otherwise. *Why:* the installs differ today in every one of these (a second
+`installBasicRenderer` adds a second system; the UI tears itself down, physics leaves it to the
+ctx's unordered destruction), and D6's order needs to know what was installed and when.
+
 ## The example: `19-lifecycle`
 
 A feature example (the basic renderer), number 19, after world loading, which it builds on.
@@ -125,23 +146,20 @@ checks:
 
 | # | What | Tests |
 |---|---|---|
-| M1 | `Application`: groups, `removeSystems`, `removeSystem`, removal deferred to the stage's end | unit: removal mid-stage, self-removal, add-after-remove, order constraints kept |
+| M1 | `Application`: groups, `removeSystems`, `removeSystem`, removal deferred to the stage's end; the module record (`addModule`, `modules`, `removeModule`) | unit: removal mid-stage, self-removal, add-after-remove, order constraints kept, modules in order |
 | M2 | `closeWorld`, and `openWorld` closing first; physics reset to empty | unit: open, close, open again; counts; a body's landing bit-identical across reopen |
-| M3 | Uninstalls for physics, bridge, impact fracture, replication, UI, basic renderer; installers keep their connections | unit: install/uninstall/install 100 times, signal and handler counts, ctx keys |
-| M4 | Two-phase GPUData replacement, `generation`, renderers resetting histories (basic, the gallery's film and restir-pt) | the example's GPU half; then the island demo changes worlds in place (its restart dropped) |
+| M3 | Every installer to the D8 contract: uninstalls for physics, bridge, impact fracture, replication, UI, platform, basic renderer; installers keep their connections | unit: install/uninstall/install 100 times, signal and handler counts, ctx keys |
+| M4 | `installSceneGpu` with two-phase replacement and `generation`; renderers resetting histories (basic, the gallery's film and restir-pt); the examples moved onto it | the example's GPU half; then the island demo changes worlds in place (its restart dropped) |
 | M5 | Teardown order (D6) | unit: ctx destruction order; the example under ASan |
 | M6 | `examples/19-lifecycle`, its self-test, a guide (`docs/guides/`) and reference rows | `LIFECYCLE_SELFTEST=1`, `--headless-check` in ctest |
 
 M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
 
-## Open questions
+## Open questions (answered 2026-12-08)
 
-1. Groups: a `SystemOrder::group` field, or a fourth `addSystem` argument? (Proposed: the field,
-   so existing calls stay as they are.)
-2. Should `closeWorld` keep entities the program marks as persistent (a player carried between
-   worlds), or does the program re-spawn them? (Proposed: re-spawn; a `Persistent` tag later if a
-   program needs it.)
-3. Does the example include the UI module and the loopback session, which makes it need
-   `PROJV_BUILD_UI`, or keep to physics and worlds and leave sessions to `70-multiplayer`?
-   (Proposed: include both, gated like `72-user-interface`.)
-4. After M4, does the island demo change worlds in place, or keep its restart?
+1. Groups are a `SystemOrder::group` field, so existing calls stay as they are.
+2. `closeWorld` keeps no entities; the program spawns again what it carries between worlds (a
+   `Persistent` tag later, if a program needs one).
+3. The example includes the UI module and a loopback session, built under `PROJV_BUILD_UI` like
+   `72-user-interface`.
+4. After M4 the island demo changes worlds in place, and its restart goes.

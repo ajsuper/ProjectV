@@ -36,9 +36,14 @@ namespace projv {
     // A constraint naming a system not added yet still holds when that system is added later: the
     // engine's installers use this so the order they need does not depend on the order a program
     // happens to install them in (physics writes poses before the Scene bridge reads them).
+    //
+    // `group` is what removeSystems takes the system out by: an install puts every system it adds in
+    // one group named after it ("physics", "net"), so taking a module out does not depend on knowing
+    // its systems' names. Empty is no group.
     struct SystemOrder {
         std::string before;
         std::string after;
+        std::string group;
     };
 
     // Owns the world, the stages and the frame loop.
@@ -82,6 +87,31 @@ namespace projv {
         // logs and profilers report.
         void addSystem(Stage stage, std::string name, System system, SystemOrder order = {});
 
+        // Removes every system in `group`, on every stage; returns how many. Removes one system by
+        // stage and name (the first, if two share it); false when there is none.
+        //
+        // A removed system never runs again, from the moment of the call -- a system may remove
+        // itself, or a later one in the stage that is running. It leaves systemNames when no stage is
+        // running: at the end of the running one, or at once when called between frames. Order
+        // constraints *other* systems gave relative to its name stay, and hold again if a system of
+        // that name is added later.
+        size_t removeSystems(const std::string& group);
+        bool   removeSystem(Stage stage, const std::string& name);
+
+        // ---- Modules -------------------------------------------------------------------------
+        //
+        // What is installed, in install order. An install records itself with its uninstall; nothing
+        // here installs anything (docs/plans/application-lifecycle.md, D8).
+        //
+        // addModule: false (and nothing recorded) when `name` is already installed -- an install
+        // checks hasModule first and returns, which is what makes installing twice harmless.
+        // removeModule: runs the module's uninstall and forgets it; false when not installed.
+        // The uninstall may be empty (a module that has nothing to undo).
+        bool addModule(std::string name, std::function<void(Application&)> uninstall);
+        bool hasModule(const std::string& name) const;
+        bool removeModule(const std::string& name);
+        const std::vector<std::string>& modules() const { return moduleNames; }
+
         // Startup, the loop until closeRequested, then Shutdown. Returns once Shutdown has run.
         void run();
 
@@ -117,8 +147,10 @@ namespace projv {
             SystemOrder order;
             double      seconds = 0.0;       // run time so far this frame
             double      lastSeconds = 0.0;   // ...and in the last completed frame
+            bool        removed = false;     // skipped from now on; gone at the next compact()
         };
         void runStage(Stage stage);
+        void compact();   // drops removed systems, when no stage is running
 
         std::array<std::vector<NamedSystem>, STAGE_COUNT> stages;
         std::array<std::vector<std::string>, STAGE_COUNT> names;
@@ -126,6 +158,11 @@ namespace projv {
         Events* eventsResource = nullptr;
         bool    startupRan = false;
         bool    shutdownRan = false;
+        int     runningStages = 0;   // nesting depth of runStage: removal is deferred while above 0
+        bool    anyRemoved = false;
+
+        std::vector<std::string> moduleNames;
+        std::vector<std::function<void(Application&)>> moduleUninstalls;
     };
 
     // Sent by the platform when the window asks to close. With Application::closeOnRequest set,

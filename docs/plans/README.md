@@ -14,7 +14,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 |---|---|---|
 | [direction.md](direction.md) | proposal | Where the engine goes next: lean into fine-detail destructible voxels, let one flagship game drive the work, then audio, scripting, rigid-part animation, navigation |
 | [framework-reframe.md](framework-reframe.md) | in progress (R1 built) | ProjectV as a voxel framework: mechanisms with neutral defaults, and an engine layer above it (renderers, presets, player, editor), first as a second target in this repo |
-| [application-lifecycle.md](application-lifecycle.md) | proposed | Leaving a world and entering another: system groups and removal, uninstalls, `closeWorld`, two-phase GPUData replacement, teardown order, and the `19-lifecycle` example (#18, #19) |
+| [application-lifecycle.md](application-lifecycle.md) | in progress | Leaving a world and entering another: system groups and removal, installs as one contract (D8), `closeWorld`, two-phase GPUData replacement, teardown order, and the `19-lifecycle` example (#18, #19) |
 
 ## Living documents
 

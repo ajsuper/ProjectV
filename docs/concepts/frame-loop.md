@@ -40,6 +40,12 @@ app.addSystem(Stage::Update, "spin", [](Application& app) {
   `addSystem(stage, name, fn, {.before = "scene bridge"})`. A constraint naming a system not added
   yet still holds when it is added; unsatisfiable ones are logged and the system goes last.
 - `app.systemNames(stage)` lists a stage's systems.
+- **Systems can be removed**: `app.removeSystems(group)` takes out every system added with that
+  `SystemOrder::group`, `app.removeSystem(stage, name)` one. A removed system never runs again, even
+  if it is later in the stage running now (a system may remove itself); it leaves `systemNames` when
+  the stage ends. Installs group their systems under their own name, and record themselves with
+  `app.addModule(name, uninstall)`: `app.modules()` is what is installed, in order, and
+  `app.removeModule(name)` uninstalls one (plan: `docs/plans/application-lifecycle.md`).
 
 ## Resources: `world.ctx()`
 

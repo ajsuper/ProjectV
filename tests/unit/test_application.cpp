@@ -199,3 +199,104 @@ TEST_CASE("an order that cannot hold is logged and the system appended") {
     app.addSystem(projv::Stage::Update, "bad", [](projv::Application&) {}, {.before = "x", .after = "y"});
     CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"x", "y", "bad"});
 }
+
+// ---- Removal and modules (docs/plans/application-lifecycle.md, M1) -----------------------------
+
+namespace {
+    using Log = std::vector<std::string>;
+    projv::System logs(Log& log, std::string name) {
+        return [&log, name](projv::Application&) { log.push_back(name); };
+    }
+}
+
+TEST_CASE("a group's systems leave every stage, and the rest keep their order") {
+    projv::Application app;
+    Log log;
+    app.addSystem(projv::Stage::PreUpdate, "physics: input", logs(log, "pi"), {.group = "physics"});
+    app.addSystem(projv::Stage::Update, "a", logs(log, "a"));
+    app.addSystem(projv::Stage::Update, "physics", logs(log, "p"), {.group = "physics"});
+    app.addSystem(projv::Stage::Update, "b", logs(log, "b"));
+    app.runStartup();
+    app.runFrame();
+    CHECK(log == Log{"pi", "a", "p", "b"});
+
+    CHECK(app.removeSystems("physics") == 2);
+    CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"a", "b"});
+    CHECK(app.systemNames(projv::Stage::PreUpdate).empty());
+    CHECK(app.systemSeconds(projv::Stage::Update).size() == 2);
+    log.clear();
+    app.runFrame();
+    CHECK(log == Log{"a", "b"});
+    CHECK(app.removeSystems("physics") == 0);
+    CHECK(app.removeSystems("") == 0);
+}
+
+TEST_CASE("a system removed while its stage runs never runs again, itself included") {
+    projv::Application app;
+    Log log;
+    app.addSystem(projv::Stage::Update, "once", [&log](projv::Application& a) {
+        log.push_back("once");
+        CHECK(a.removeSystem(projv::Stage::Update, "once"));
+        CHECK(a.removeSystem(projv::Stage::Update, "later"));   // later in this same pass
+        CHECK(a.removeSystems("fixed") == 1);                    // another stage, before its turn
+        // Still listed until the stage ends: the name and seconds lists stay paired by index.
+        CHECK(a.systemNames(projv::Stage::Update).size() == 3);
+    });
+    app.addSystem(projv::Stage::Update, "stays", logs(log, "stays"));
+    app.addSystem(projv::Stage::Update, "later", logs(log, "later"));
+    app.addSystem(projv::Stage::PostUpdate, "fixed-ish", logs(log, "fixed"), {.group = "fixed"});
+    app.runStartup();
+    app.runFrame();
+    CHECK(log == Log{"once", "stays"});
+    CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"stays"});
+    log.clear();
+    app.runFrame();
+    CHECK(log == Log{"stays"});
+}
+
+TEST_CASE("a removed system can be added again, and its order holds against the others' constraints") {
+    projv::Application app;
+    Log log;
+    app.addSystem(projv::Stage::Update, "present", logs(log, "present"), {.before = "bridge"});
+    app.addSystem(projv::Stage::Update, "bridge", logs(log, "bridge"));
+    app.addSystem(projv::Stage::Update, "physics", logs(log, "physics"), {.before = "present", .group = "physics"});
+    CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"physics", "present", "bridge"});
+    app.removeSystems("physics");
+    app.removeSystem(projv::Stage::Update, "bridge");
+    CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"present"});
+    // "present" still wants to be before "bridge": a bridge added back lands after it.
+    app.addSystem(projv::Stage::Update, "bridge", logs(log, "bridge"));
+    app.addSystem(projv::Stage::Update, "physics", logs(log, "physics"), {.before = "present", .group = "physics"});
+    CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"physics", "present", "bridge"});
+    app.runStartup();
+    app.runFrame();
+    CHECK(log == Log{"physics", "present", "bridge"});
+}
+
+TEST_CASE("modules are recorded in install order, once each, and removing one runs its uninstall") {
+    projv::Application app;
+    Log log;
+    auto install = [&log](projv::Application& a, std::string name) {
+        if (a.hasModule(name)) return;
+        a.addSystem(projv::Stage::Update, name, logs(log, name), {.group = name});
+        a.addModule(name, [name](projv::Application& b) { b.removeSystems(name); });
+    };
+    install(app, "physics");
+    install(app, "bridge");
+    install(app, "physics");   // harmless
+    CHECK(app.modules() == std::vector<std::string>{"physics", "bridge"});
+    CHECK(app.systemNames(projv::Stage::Update).size() == 2);
+    CHECK_FALSE(app.addModule("bridge", {}));
+
+    CHECK(app.removeModule("physics"));
+    CHECK_FALSE(app.hasModule("physics"));
+    CHECK(app.modules() == std::vector<std::string>{"bridge"});
+    CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"bridge"});
+    CHECK_FALSE(app.removeModule("physics"));
+
+    // Installed again, it is new: last in the order.
+    install(app, "physics");
+    CHECK(app.modules() == std::vector<std::string>{"bridge", "physics"});
+    CHECK(app.addModule("nothing to undo", {}));
+    CHECK(app.removeModule("nothing to undo"));
+}
