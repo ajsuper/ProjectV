@@ -523,8 +523,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // Testing the texture is what closes it, and it is the honest test: an invalid handle means
         // the GPU cannot be holding what the CPU has, whatever the versions say.
         bool haveTexture = bgfx::isValid(gpuData.materialPaletteTexture);
-        bool upToDate = totalVersion == gpuData.componentPaletteVersion && !globalPalette.empty() &&
-                        haveTexture && scene.slots.epoch == gpuData.componentSlotEpoch;
+        // An empty palette is up to date too, once its one-entry texture is made (below): requiring
+        // entries here made a scene with none -- a title screen, scene gpu's stand-in during a
+        // replacement -- destroy and remake the texture every frame.
+        bool upToDate = totalVersion == gpuData.componentPaletteVersion && haveTexture &&
+                        scene.slots.epoch == gpuData.componentSlotEpoch;
 
         core::trace("PAL-CPU: compOffsets[0]={} totalVer={} storedVer={} haveTexture={} rebuilt={}",
                    gpuData.componentPaletteOffsets.empty() ? 0xFFFF : gpuData.componentPaletteOffsets[0],
