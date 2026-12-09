@@ -333,6 +333,17 @@ namespace projv::ui::user {
 
     // ---- The layer -------------------------------------------------------------------------------
 
+    namespace {
+        // The documents' size: the back buffer, not GLFW's framebuffer -- on a scaled display they differ
+        // (the dev layer, U1). 1280x720 with no GPU (tests) or before bgfx has a frame.
+        Rml::Vector2i contextSize(bool gpu) {
+            if (gpu)
+                if (const bgfx::Stats* stats = bgfx::getStats(); stats && stats->width > 0)
+                    return Rml::Vector2i(stats->width, stats->height);
+            return Rml::Vector2i(1280, 720);
+        }
+    }
+
     UserLayer::UserLayer(Application& app, graphics::RenderInstance* renderInstance, bool reloadOnChange)
         : state(std::make_unique<Impl>()) {
         state->app = &app;
@@ -350,7 +361,10 @@ namespace projv::ui::user {
         }
         if (!state->gpu) state->recording = std::make_unique<RecordingRenderInterface>();
         static int contexts = 0;
-        state->context = Rml::CreateContext("projv-" + std::to_string(contexts++), Rml::Vector2i(1280, 720), state->renderInterface());
+        // At the back buffer's size now: a layer made mid-frame (a UI installed in Update) draws before
+        // its next input() would size it, and at 1280x720 that frame put its documents out of place.
+        state->context = Rml::CreateContext("projv-" + std::to_string(contexts++), contextSize(state->gpu != nullptr),
+                                            state->renderInterface());
         layersByContext()[state->context] = state.get();
     }
 
@@ -397,15 +411,7 @@ namespace projv::ui::user {
         Impl& s = *state;
         systemInterface().seconds += double(s.app->time().unscaledDelta);
 
-        int width = 1280, height = 720;
-        if (s.gpu) {
-            // The back buffer, not GLFW's framebuffer: on a scaled display they differ (the dev layer, U1).
-            if (const bgfx::Stats* stats = bgfx::getStats(); stats && stats->width > 0) {
-                width = stats->width;
-                height = stats->height;
-            }
-        }
-        s.context->SetDimensions(Rml::Vector2i(width, height));
+        s.context->SetDimensions(contextSize(s.gpu != nullptr));
 
         const int mods = modifiers(input);
         Capture took;
