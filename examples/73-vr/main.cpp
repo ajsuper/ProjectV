@@ -70,6 +70,7 @@
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
 #include "graphics/render_instance.h"
+#include "graphics/scene_gpu.h"
 #include "utils/blob_voxels.h"
 #include "utils/compose_io.h"
 #include "utils/editing.h"
@@ -640,7 +641,6 @@ void startup(projv::Application& app) {
     projv::graphics::installPlatform(app, renderInstance);
 
     auto& scene = app.world.ctx().emplace<projv::Scene>();
-    auto& gpuData = app.world.ctx().emplace<projv::GPUData>();
     const bool arena = g_arguments.scenePath.empty();
     const std::string path = arena ? std::string("arena/") : g_arguments.scenePath;
     projv::core::info("Loading {}", path);
@@ -651,7 +651,7 @@ void startup(projv::Application& app) {
     projv::core::info("Starting at ({:.1f}, {:.1f}, {:.1f})", mode.start.position.x, mode.start.position.y,
                       mode.start.position.z);
     createSculptor(app, scene, mode.start);
-    gpuData = projv::graphics::createTexturesForScene(scene);
+    projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
 
     const projv::graphics::BasicRendererOptions look;
     if (mode.vr && g_arguments.film && !std::filesystem::exists("renderers/film/render.json")) {
@@ -837,10 +837,6 @@ void frameStats(projv::Application& app) {
     }
 }
 
-void shutdown(projv::Application& app) {
-    projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
@@ -874,7 +870,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update, "move", move);
     app.addSystem(projv::Stage::Update, "sculpt", sculptSystem);
     app.addSystem(projv::Stage::Update, "frame stats", frameStats);
-    app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
     return g_exitCode;
 }

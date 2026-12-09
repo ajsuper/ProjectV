@@ -17,6 +17,9 @@ includes OpenXR and Vulkan. Plan: [xr.md](../plans/xr.md); the program that uses
  Render     "xr render": flush the Scene ──▶ left eye's renderer ──▶ swapchain ──▶ right eye's ──▶ swapchain ──▶ window mirror
 ```
 
+"xr render" flushes the `Scene`'s edits itself unless the `"scene gpu"` module (`graphics/scene_gpu.h`) is
+installed; then the module flushes, and "xr render" runs after it.
+
 ## `xr/xr.h`
 
 [`include/xr/xr.h`](../../include/xr/xr.h)

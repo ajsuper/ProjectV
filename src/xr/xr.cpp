@@ -257,7 +257,11 @@ namespace projv::xr {
         core::quat toQuat(const XrQuaternionf& q) { return {q.w, q.x, q.y, q.z}; }
 
         void Runtime::destroySession() {
-            if (device != VK_NULL_HANDLE) vkDeviceWaitIdle(device);
+            // Called twice on the way out: by the "xr shutdown" system, then by ~Runtime once the platform
+            // module has shut bgfx down and destroyed the device -- so wait on it only with work of ours left.
+            bool vulkanLeft = commandPool != VK_NULL_HANDLE;
+            for (const Eye& eye : eyes) vulkanLeft = vulkanLeft || eye.fence != VK_NULL_HANDLE;
+            if (device != VK_NULL_HANDLE && vulkanLeft) vkDeviceWaitIdle(device);
             for (Eye& eye : eyes) {
                 if (eye.fence) vkDestroyFence(device, eye.fence, nullptr);
                 if (bgfx::isValid(eye.framebuffer)) bgfx::destroy(eye.framebuffer);
@@ -975,7 +979,10 @@ namespace projv::xr {
             bool submitted = false;
             if ((rt.frameState.shouldRender || rt.alwaysRender) && headset.tracked && gpuData) {
                 const bool capture = !rt.captureDirectory.empty() && g_captureRequested.exchange(false);
-                if (Scene* scene = context.find<Scene>()) graphics::flushSceneUpdates(*scene, *gpuData);
+                // The scene gpu module flushes, before this system (and must not be bypassed while it
+                // replaces the data).
+                if (!app.hasModule("scene gpu"))
+                    if (Scene* scene = context.find<Scene>()) graphics::flushSceneUpdates(*scene, *gpuData);
                 submitted = true;
                 for (int i = 0; i < 2; ++i) {
                     const int e = i;
@@ -1217,7 +1224,7 @@ namespace projv::xr {
                       {.after = "platform"});
         app.addSystem(Stage::Render, "xr render", [runtime, &renderInstance](Application& a) {
             renderFrame(*runtime, a, renderInstance);
-        });
+        }, {.before = "", .after = "scene gpu", .group = ""});
         app.addSystem(Stage::Shutdown, "xr shutdown", [runtime](Application&) { runtime->destroySession(); });
         return true;
     }
