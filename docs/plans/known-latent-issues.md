@@ -307,6 +307,8 @@ on a group) more widely than the hit. Reproduce with the Physics panel's awake c
 
 ## 18. A scene's GPU data cannot be replaced under a running renderer
 
+Plan: [application-lifecycle.md](application-lifecycle.md) (D5).
+
 Found 2026-11-02 in the island demo (`examples/97-island-demo`, docs/plans/island-demo.md, I4). Its start
 screen drew an empty scene, then loaded the chosen world into the same `Scene`, called
 `graphics::destroyGPUData` on the old `GPUData` and `createTexturesForScene` for the new, and drew on
@@ -320,6 +322,8 @@ made once per renderer. Reproduce: the island demo before commit `f3dd8d6`, a wo
 screen.
 
 ## 19. Systems cannot be uninstalled
+
+Plan: [application-lifecycle.md](application-lifecycle.md) (D1-D4).
 
 `Application::addSystem` has no inverse, and `installPhysics`, `installSceneBridge`, `installUi`,
 `installImpactFracture` add systems for good, with no teardown for the state they keep in `world.ctx()`.
