@@ -33,8 +33,8 @@ row, and the editor switched to the framework's version where the two are the sa
 | P3 | 3. Component visibility | `setComponentRendered` / `isComponentRendered`, kept as `ComponentRecord::rendered` so hiding survives a chunk becoming a grid, a block streaming in and a copy | **built**; the editor uses it |
 | P4 | 7. Dense volume window | `utils/voxel_window.h`: read a box into flat arrays with an explicit margin, block by block; write back the difference through the edit queue | **built**; the editor's part snapshot, sculpt scratch and brush field read through it |
 | P5 | 8. Volume morphology | `applyKernelPass` over a window, decided against the pass's start; `smoothVoxels`, `dilateVoxels`, `erodeVoxels` as its callers | **built**; the editor's Smooth and Bump brushes run on it |
-| P6 | 6. Geometry merge with palette remap | One component's voxels into another, slots remapped, overflow reported by name and count | |
-| P7 | 2. The fold, reframed (below) | Resampling a component onto another's lattice (the pull), and union / subtract / intersect of voxel sets | |
+| P6 | 6. Geometry merge with palette remap | `utils/voxel_set.h`: `VoxelSet` (cells with whole palette entries), `resampleIntoLattice` (the pull, from item 2), `writeVoxelSet` with the palette merged and overflow refused by name and count, `mergeComponentInto`, `createComponentFromVoxelSet` | **built**; the editor's fold pulls its parts through it |
+| P7 | 2. The fold, reframed (below) | Union / subtract / intersect of voxel sets (`combineVoxelSets`), and the editor's fold and bake written on them | |
 
 **Item 2, reframed.** Its ruling rested on the framework *storing* `BooleanOp` without being able to
 evaluate it. That stopped being true when [component-attachments](component-attachments.md) moved the

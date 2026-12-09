@@ -22,6 +22,7 @@ add_executable(projv_unit_tests
     test_attachments.cpp
     test_block_table.cpp
     test_component_space.cpp
+    test_voxel_set.cpp
     test_voxel_window.cpp
     test_paged_allocator.cpp
     test_voxel_pool_sizing.cpp

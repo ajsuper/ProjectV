@@ -74,6 +74,7 @@
 #include "utils/component_space.h"
 #include "utils/picking.h"
 #include "utils/scene_query.h"
+#include "utils/voxel_set.h"
 #include "utils/voxel_window.h"
 #include "utils/voxel_math.h"
 
@@ -999,7 +1000,7 @@ static const char* RegionSelectorHint(RegionSelector selector) {
 //
 // **Every number here is derived from a measurement, and they were raised once the measurement
 // stopped being embarrassing.** On this machine, after FoldAccumulator stopped being a node-per-voxel
-// `unordered_map` and pullLeafIntoLattice stopped rebuilding three rotation matrices per cell:
+// `unordered_map` and the pull (now utils::resampleIntoLattice) stopped rebuilding three rotation matrices per cell:
 //
 //   * a walked cell (the snapshot read plus the pull) costs about 22 ns and allocates nothing;
 //   * a cell of the *result* costs about 60 ns, and 79 to 101 bytes across the four structures a
@@ -10780,185 +10781,30 @@ struct PartCells {
     std::vector<uint32_t> colors;
 };
 
-// One leaf's contribution. Split out of pullPartIntoLattice because a part can be a whole imported
-// asset -- a folder with several chunks under it -- and each of those has its own transform and its
-// own oriented bounding box.
-static bool pullLeafIntoLattice(const projv::Scene& scene, projv::ComponentHandle leaf,
-                                projv::core::ivec3 contentMin, projv::core::ivec3 contentMax,
-                                const ComponentVoxelSpace& lattice, size_t budget, PartCells& cells);
-
+// A part's cells on the resolve's lattice: the framework's utils::resampleIntoLattice, a pull over each
+// block's content box turned onto the lattice. It walks an Asset part's whole subtree -- an imported
+// compose folder is the union of its leaves, Grids included -- and a Grid one populated block at a time
+// (a grid's box is mostly empty cells). The cells come back with their whole palette entries; the fold
+// here speaks colours.
+//
+// Past the budget is a refusal, not an empty answer: read as empty, the row would contribute nothing and
+// the stack fold to nothing with no stated cause. `overBudget` names the limit and a way around it.
 static PartCells pullPartIntoLattice(const projv::Scene& scene, const Part& part,
                                      const ComponentVoxelSpace& lattice, size_t budget) {
-    using namespace projv::core;
     PartCells cells;
-
     if (part.component >= scene.components.size() || !lattice.valid) return cells;
-
-    // An Asset part -- an imported compose folder -- is the union of the leaves under it. That is
-    // the recursive answer one level at a time: a sub-resolve resolves to its own result before it
-    // is folded here, so subtracting a whole composed form is a child of type asset with
-    // op: subtract and no new evaluator.
-    if (scene.components[part.component].kind == projv::ComponentKind::Asset) {
-        std::vector<projv::ChunkHandle> leafChunks;
-        std::vector<projv::ComponentHandle> pending{ part.component };
-        cells.valid = true;
-        while (!pending.empty()) {
-            projv::ComponentHandle current = pending.back();
-            pending.pop_back();
-            if (current >= scene.components.size()) continue;
-            const projv::ComponentRecord& record = scene.components[current];
-            if (record.name == "__deleted__") continue;
-            if (record.kind == projv::ComponentKind::Chunk) {
-                ivec3 low(0), high(-1);
-                if (!componentContentBounds(scene, current, low, high)) continue;
-                if (!pullLeafIntoLattice(scene, current, low, high, lattice, budget, cells)) {
-                    cells.overBudget = true;
-                    cells.valid = false;
-                    return cells;
-                }
-                continue;
-            }
-            for (projv::ComponentHandle child : record.children) pending.push_back(child);
-        }
-        return cells;
-    }
-
-    // A Grid part is the union of its populated blocks, and it is walked one block at a time for the
-    // same reason an Asset is walked one leaf at a time: the alternative is a single dense snapshot
-    // over the grid's whole bounding box, and a grid's box is mostly empty cells -- a two-block grid
-    // standing at opposite corners of a world would ask for the world. Per block, the box is one
-    // chunk's worth, which is a size the fold already deals in.
-    //
-    // The blocks share one voxel space (the component's), so every block's cells land in the same
-    // lattice with no seam between them, and disjoint content boxes mean no cell is pulled twice.
-    if (scene.components[part.component].kind == projv::ComponentKind::Grid) {
-        cells.valid = true;
-        for (const GridBlock& block : gridBlocksOf(scene, part.component)) {
-            ivec3 low(0), high(-1);
-            if (!chunkContentBounds(scene, block.chunk, low, high)) continue;
-            if (!pullLeafIntoLattice(scene, part.component, low + block.origin, high + block.origin,
-                                     lattice, budget, cells)) {
-                cells.overBudget = true;
-                cells.valid = false;
-                return cells;
-            }
-        }
-        return cells;
-    }
-
-    if (!pullLeafIntoLattice(scene, part.component, part.contentMin, part.contentMax, lattice,
-                             budget, cells)) {
+    projv::utils::VoxelSet set;
+    projv::utils::ResampleReport report = projv::utils::resampleIntoLattice(scene, part.component, lattice, set, budget);
+    cells.walkCells = report.walked;
+    if (report.overBudget) {
         cells.overBudget = true;
         return cells;
     }
-    cells.valid = true;
+    cells.valid = report.ok;
+    cells.coords = std::move(set.coords);
+    cells.colors.reserve(set.materials.size());
+    for (uint16_t material : set.materials) cells.colors.push_back(set.palette[material].packedColor);
     return cells;
-}
-
-static bool pullLeafIntoLattice(const projv::Scene& scene, projv::ComponentHandle leaf,
-                                projv::core::ivec3 contentMin, projv::core::ivec3 contentMax,
-                                const ComponentVoxelSpace& lattice, size_t budget, PartCells& cells) {
-    using namespace projv::core;
-
-    PartSnapshot snapshot = snapshotComponentBox(scene, leaf, contentMin, contentMax);
-    // A box too large to snapshot is a refusal, not an empty answer. Read as empty -- which is what
-    // this did, because `!valid` covers both -- the row contributed nothing and the stack folded to
-    // nothing with no stated cause, which is exactly the failure this whole path is here to end.
-    // Returning false makes it "past the bake budget", which names a limit and a way around it.
-    if (snapshot.overBudget) return false;
-    if (!snapshot.valid) {
-        // An empty leaf is a valid answer -- an empty cell set -- rather than a failure. A subtract
-        // by nothing must leave the accumulator alone, not abandon the fold.
-        return true;
-    }
-
-    // Resolved once and read from throughout: a ComponentVoxelSpace holds a pointer into scene.grids
-    // that does not survive an edit. See the type's own comment. Nothing here writes.
-    ComponentVoxelSpace partSpace = projv::utils::componentSpace(scene, leaf);
-    if (!partSpace.valid) return true;
-
-    // The part's box, as eight world points, then as a lattice box around them. The corners are the
-    // box's *corners* rather than cell centres, so a rotated box is fully covered.
-    mat3 partRotation = glm::mat3_cast(partSpace.rotation);
-    vec3 boxLow(snapshot.boundsMin);
-    vec3 boxHigh = vec3(snapshot.boundsMax) + vec3(1.0f);
-    vec3 latticeLow(0.0f), latticeHigh(0.0f);
-    for (int corner = 0; corner < 8; corner++) {
-        vec3 pick(corner & 1 ? boxHigh.x : boxLow.x,
-                  corner & 2 ? boxHigh.y : boxLow.y,
-                  corner & 4 ? boxHigh.z : boxLow.z);
-        vec3 world = partSpace.latticeOrigin +
-                     partRotation * ((pick - vec3(partSpace.coordOrigin)) * partSpace.voxelSize);
-        vec3 local = (glm::transpose(glm::mat3_cast(lattice.rotation)) *
-                      (world - lattice.latticeOrigin)) / lattice.voxelSize +
-                     vec3(lattice.coordOrigin);
-        latticeLow = corner == 0 ? local : projv::core::min(latticeLow, local);
-        latticeHigh = corner == 0 ? local : projv::core::max(latticeHigh, local);
-    }
-
-    // One cell of margin on each side: the corner projection is exact but the cell a corner falls in
-    // is decided by a floor, and a part face sitting exactly on a cell boundary is the common case
-    // under Snap 90 rather than a rare one.
-    ivec3 cellMin(int(std::floor(latticeLow.x)) - 1, int(std::floor(latticeLow.y)) - 1,
-                  int(std::floor(latticeLow.z)) - 1);
-    ivec3 cellMax(int(std::ceil(latticeHigh.x)) + 1, int(std::ceil(latticeHigh.y)) + 1,
-                  int(std::ceil(latticeHigh.z)) + 1);
-    ivec3 walkSize = cellMax - cellMin + ivec3(1);
-    size_t walk = size_t(walkSize.x) * size_t(walkSize.y) * size_t(walkSize.z);
-    cells.walkCells += walk;
-    if (cells.walkCells > budget) return false;
-
-    // **The pull's transform, built once instead of per cell.**
-    //
-    // The loop below used to read
-    //     worldToComponentVoxel(partSpace, componentVoxelToWorld(lattice, cell))
-    // which is exactly right and was costing about 135 ns a cell -- because each of those two helpers
-    // builds a rotation matrix from a quaternion on entry, and one of them transposes it. Three
-    // matrix constructions per cell, all of them rebuilding the same constants, dwarfed the work they
-    // were set up for. That number is what every budget in this file was really measuring, and it is
-    // why they had to be as low as they were.
-    //
-    // Composed here instead: lattice cell -> part voxel is one affine map, so it is one 3x3 and one
-    // offset for the whole walk. Reassociating the arithmetic moves the result by an ulp or so, and
-    // the half-cell offset below is what makes that harmless -- a cell centre sits half a voxel from
-    // the floor boundary that decides its answer, which is a margin no rounding here comes near.
-    mat3 latticeRotation = glm::mat3_cast(lattice.rotation);
-    mat3 inversePartRotation = glm::transpose(partRotation);
-    float scale = lattice.voxelSize / partSpace.voxelSize;
-    mat3 latticeToPart = inversePartRotation * latticeRotation * scale;
-    vec3 latticeToPartOffset = inversePartRotation *
-                               (lattice.latticeOrigin - partSpace.latticeOrigin) / partSpace.voxelSize;
-
-    cells.coords.reserve(cells.coords.size() + snapshot.count);
-    cells.colors.reserve(cells.colors.size() + snapshot.count);
-    for (int z = cellMin.z; z <= cellMax.z; z++) {
-        for (int y = cellMin.y; y <= cellMax.y; y++) {
-            // Everything that does not vary along the row, lifted out of it. The x term is the
-            // matrix's first column, so stepping x is three adds -- but it is added to a row base
-            // recomputed exactly here rather than accumulated across the row, so a long row cannot
-            // drift away from the answer the per-cell form would have given.
-            vec3 rowBase = latticeToPartOffset +
-                           latticeToPart * (vec3(float(cellMin.x), float(y), float(z)) -
-                                            vec3(lattice.coordOrigin) + vec3(0.5f));
-            for (int x = cellMin.x; x <= cellMax.x; x++, rowBase += latticeToPart[0]) {
-                ivec3 cell(x, y, z);
-                // The pull: this cell's centre, back through the part's transform, into the part's
-                // own voxel space.
-                ivec3 source(int(std::floor(rowBase.x)), int(std::floor(rowBase.y)),
-                             int(std::floor(rowBase.z)));
-                source += partSpace.coordOrigin;
-                if (!snapshot.inBounds(source)) continue;
-                size_t index = snapshot.index(source);
-                if (!snapshot.occupied[index]) continue;
-                cells.coords.push_back(cell);
-                // The part voxel's own colour, not the palette's current entry -- the same principle
-                // Extrude follows in taking its source voxel's material. A lifted region keeps its
-                // pattern; a shape sculpted in two colours keeps both.
-                cells.colors.push_back(snapshot.colors[index]);
-            }
-        }
-    }
-    return true;
 }
 
 // The cached form. Recomputed only when the part has actually moved since the last pull, which is

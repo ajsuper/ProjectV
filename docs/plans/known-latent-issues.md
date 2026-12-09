@@ -638,3 +638,14 @@ Found 2026-12-07 filming `examples/73-vr` on a Quest 3: the window mirrors the l
 default 0.6 scale) while the window is 16:9, so the mirror is about 1.86x too wide -- a sphere reads as an ellipse.
 The showcase clip was scaled back by hand. Fix: draw the mirror at the eye's aspect, letterboxed or pillarboxed
 (or cropped to the window's aspect from the eye's centre, an option for recording), and keep it so on resize.
+
+## 42. `getComponentWorldRotation` is not a rotation under a scaled ancestor
+
+Found 2026-12-08 building `createComponentFromVoxelSet` (promotion P6). `utils::getComponentWorldRotation`
+(`src/utils/scene_query.cpp`) is `quat_cast(mat3(getComponentWorldMatrix(...)))`, and that matrix carries every
+ancestor's `localScale`: for a scale other than 1, `quat_cast` of it is neither unit length nor the rotation. A
+child placed with `inverse(getComponentWorldRotation(parent)) * worldRotation` under a folder at scale 2 came out
+turned and displaced. The editor's own `latticeAtNode` normalises the basis first, which is why its fold was right;
+its `parentWorldRotation` (snapping) does not, so a quarter-turn snap under a scaled asset is likely off too. Not
+hit by the demos (their assets are at scale 1). `createComponentFromVoxelSet` normalises its own. Fix: divide the
+basis by its column length before `quat_cast` in `getComponentWorldRotation`, and a test with a scaled parent.

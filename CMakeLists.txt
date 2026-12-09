@@ -510,6 +510,7 @@ add_library(projectV STATIC
     src/utils/picking.cpp
     src/utils/scene_query.cpp
     src/utils/voxel_islands.cpp
+    src/utils/voxel_set.cpp
     src/utils/voxel_window.cpp
     src/utils/voxel_management.cpp
     src/utils/voxel_math.cpp

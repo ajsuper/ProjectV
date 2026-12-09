@@ -250,6 +250,20 @@ every flush. `PROJV_LOOSE_BVH=0` turns it off.
 | `blobContentBounds`, `looseChunkWorldBounds` | Tight bounds (cached per blob) |
 | `rayBoxInterval`, `looseBVHEnabled` | Helpers |
 
+## `utils/voxel_set.h`
+
+[`include/utils/voxel_set.h`](../../include/utils/voxel_set.h): voxels lifted out of components onto one
+lattice, each with its whole palette entry, combined and written back.
+
+| Name | What |
+|---|---|
+| `VoxelSet` | Cells, and a material per cell from the set's own palette (`internMaterial`, `set`, `erase`, `find`, `bounds`) |
+| `resampleIntoLattice(scene, root, lattice, set, maxWalk)` → `ResampleReport` | A subtree's voxels onto a lattice by pulling each cell, so turned surfaces stay closed; the walk is budgeted and an overrun names the component |
+| `combineVoxelSets(into, other, SetOp)` | `Union` (the added material wins), `Subtract`, `Intersect` |
+| `writeVoxelSet(scene, set, lattice, target, op, settings)` → `WriteReport` | Into a component: palette merged (`sameMaterial`), a union that would overflow it refused by name and count; `recordPrevious` for undo |
+| `createComponentFromVoxelSet(scene, set, lattice, parent, name)` | A set as a new component where the lattice put it |
+| `mergeComponentInto(scene, source, target, op)` | Resample one component onto another and write it |
+
 ## `utils/voxel_window.h`
 
 [`include/utils/voxel_window.h`](../../include/utils/voxel_window.h): a box of a component's voxels in
