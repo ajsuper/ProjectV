@@ -1,7 +1,7 @@
 # Engine promotion candidates, from the SceneEditor
 
-Status: **review in progress.** Items 1-8 have been ruled on; 9-20 have not been discussed yet.
-Nothing here is implemented.
+Status: **in progress.** Items 1-8 have been ruled on; 9-20 have not been discussed yet. Items 1-4
+and 6-8 are being built, in the order of [Delivery](#delivery) (item 5 stays deferred).
 
 ## What this is
 
@@ -18,6 +18,41 @@ Sources read: `include/` in full (core, data_structures, graphics, utils), the e
 and helpers, `docs/plans/brush_system.md`, `docs/plans/render-target-sizing.md`.
 
 ---
+
+## Delivery
+
+Started 2026-12-08, after [framework-reframe](framework-reframe.md) wrote down the rule this review
+applies (mechanism in the framework; a look, a feel or a rule in the program). Built bottom-up, because
+each item stands on the ones before it; one commit per milestone, each with unit tests, its reference
+row, and the editor switched to the framework's version where the two are the same thing.
+
+| | Item | What lands | Status |
+|---|---|---|---|
+| P1 | 1. Component voxel lattice | `utils/component_space.h`: `ComponentSpace`, world <-> component voxel, chunk <-> component voxel, a pick to a component voxel, a voxel read | **built**; the editor uses it |
+| P2 | 4. Content bounds | A component's and a chunk's voxel box, from the blob's cached bound | |
+| P3 | 3. Component visibility | `setComponentRendered` / `isComponentRendered` | |
+| P4 | 7. Dense volume window | Read a box into flat arrays with an explicit margin; write back the difference through the edit queue | |
+| P5 | 8. Volume morphology | One kernel pass over a window, decided against the pass's start; smooth, dilate and erode as its callers | |
+| P6 | 6. Geometry merge with palette remap | One component's voxels into another, slots remapped, overflow reported by name and count | |
+| P7 | 2. The fold, reframed (below) | Resampling a component onto another's lattice (the pull), and union / subtract / intersect of voxel sets | |
+
+**Item 2, reframed.** Its ruling rested on the framework *storing* `BooleanOp` without being able to
+evaluate it. That stopped being true when [component-attachments](component-attachments.md) moved the
+op into the editor (the `projv.editor.csg` attachment): the framework no longer has a boolean in its
+format. What stays generic is underneath the fold: **resampling** one component's voxels onto another
+lattice (the pull, which closes surfaces a push would perforate) and **combining** voxel sets by union,
+subtract and intersect, with the two budgets reported separately. Runtime destruction, procedural
+assembly and flattening for LOD or export need those; the op attachment, the live per-part cache and
+the settle timer are the editor's policy and stay there. This also answers the deferred open question:
+the framework ships the bake-style operations, not the live resolve.
+
+**Item 4, revised.** "Walk the tree on call, not cache on the blob" predates the blob's own cached
+bound (`GeometryBlob::contentMin/Max`, `utils::blobContentBounds`, kept valid by
+`markBlobContentChanged`). The framework's version reads that cache; there is no second copy to
+keep in step.
+
+**Item 1, as ruled with its watch-for applied:** the space holds the grid's *index*, not a pointer
+into `scene.grids`.
 
 ## Decisions so far
 

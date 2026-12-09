@@ -1,0 +1,169 @@
+// The component voxel lattice (utils/component_space.h): one voxel space per data component, loose
+// Chunk or Grid, defined where no block exists yet, and the same space the edit queue speaks.
+
+#include "doctest/doctest.h"
+
+#include <cmath>
+#include <vector>
+
+#include <glm/gtc/quaternion.hpp>
+
+#include "utils/component_space.h"
+#include "utils/editing.h"
+#include "utils/picking.h"
+#include "utils/scene_query.h"
+
+namespace {
+    using projv::ChunkHandle;
+    using projv::ComponentHandle;
+    using projv::core::ivec3;
+    using projv::core::quat;
+    using projv::core::vec3;
+    namespace utils = projv::utils;
+
+    constexpr uint32_t RED = 0x3FF00000u, BLUE = 0x000003FFu;
+
+    ComponentHandle chunkComponent(projv::Scene& scene, uint32_t resolution = 16, float voxelScale = 0.5f) {
+        return utils::addComponent(scene, projv::ComponentKind::Chunk, "c", projv::INVALID_COMPONENT_HANDLE,
+                                   resolution, voxelScale);
+    }
+
+    void add(projv::Scene& scene, ComponentHandle h, const std::vector<ivec3>& voxels, uint32_t color = RED) {
+        std::vector<projv::PendingVoxelOp> ops;
+        for (ivec3 v : voxels) ops.push_back({true, v, color});
+        REQUIRE(utils::queueVoxelAdd(scene, h, ops));
+        utils::updateScene(scene);
+    }
+
+    bool near3(vec3 a, vec3 b, float tolerance = 1e-4f) {
+        return std::abs(a.x - b.x) < tolerance && std::abs(a.y - b.y) < tolerance && std::abs(a.z - b.z) < tolerance;
+    }
+
+    // The centre of a chunk-local voxel in the world, from the chunk's own header: what the renderer
+    // and pickVoxel place it at.
+    vec3 chunkVoxelCentre(const projv::Scene& scene, ChunkHandle handle, ivec3 local) {
+        const projv::Chunk& chunk = scene.chunks[handle];
+        float voxel = chunk.header.scale / float(chunk.header.resolution);
+        return chunk.header.position + glm::mat3_cast(chunk.header.rotation) * ((vec3(local) + 0.5f) * voxel);
+    }
+}
+
+TEST_CASE("a loose chunk's space is its own header, and reads what was written") {
+    projv::Scene scene;
+    ComponentHandle h = chunkComponent(scene);
+    utils::setComponentTransform(scene, h, vec3(3, -2, 7), glm::angleAxis(0.7f, glm::normalize(vec3(1, 2, 3))), 1.0f);
+    add(scene, h, {{1, 2, 3}, {15, 0, 0}});
+    add(scene, h, {{4, 4, 4}}, BLUE);
+
+    utils::ComponentSpace space = utils::componentSpace(scene, h);
+    REQUIRE(space.valid);
+    CHECK_FALSE(space.isGrid);
+    CHECK(space.resolution == 16);
+    CHECK(space.voxelSize == doctest::Approx(0.5f));
+
+    uint8_t red = 0, blue = 0;
+    CHECK(utils::componentVoxel(scene, space, {1, 2, 3}, &red));
+    CHECK(utils::componentVoxel(scene, space, {4, 4, 4}, &blue));
+    CHECK(red != blue);
+    CHECK_FALSE(utils::componentVoxel(scene, space, {2, 2, 2}));
+    CHECK_FALSE(utils::componentVoxel(scene, space, {16, 0, 0}));   // outside the cube: not held
+    CHECK_FALSE(utils::componentVoxel(scene, space, {-1, 0, 0}));
+
+    // World <-> voxel are inverses, and agree with the chunk's header.
+    for (ivec3 v : {ivec3(1, 2, 3), ivec3(15, 0, 0), ivec3(-4, 20, 9)}) {
+        vec3 world = utils::componentVoxelToWorld(space, v);
+        CHECK(utils::worldToComponentVoxel(space, world) == v);
+    }
+    CHECK(near3(utils::componentVoxelToWorld(space, {1, 2, 3}), chunkVoxelCentre(scene, space.chunk, {1, 2, 3})));
+
+    ivec3 out;
+    CHECK(utils::chunkVoxelToComponentVoxel(scene, h, space.chunk, {5, 6, 7}, out));
+    CHECK(out == ivec3(5, 6, 7));
+}
+
+TEST_CASE("a grid's space is one lattice across its blocks, after growing down as well as up") {
+    projv::Scene scene;
+    ComponentHandle h = chunkComponent(scene, 16, 0.25f);
+    utils::setComponentTransform(scene, h, vec3(-1, 4, 2), glm::angleAxis(1.1f, glm::normalize(vec3(0, 1, 1))), 1.0f);
+    add(scene, h, {{0, 0, 0}});
+    // Past the cube on both sides: the chunk becomes a grid, and the grid grows below its origin.
+    const std::vector<ivec3> voxels = {{0, 0, 0}, {20, 3, 3}, {-1, -1, -1}, {-17, 5, 40}, {33, -20, 2}};
+    add(scene, h, voxels);
+
+    REQUIRE(scene.components[h].kind == projv::ComponentKind::Grid);
+    utils::ComponentSpace space = utils::componentSpace(scene, h);
+    REQUIRE(space.valid);
+    CHECK(space.isGrid);
+    CHECK(space.resolution == 16);
+    CHECK(space.coordOrigin != ivec3(0));   // grown downward
+
+    for (ivec3 v : voxels) {
+        CAPTURE(v);
+        CHECK(utils::componentVoxel(scene, space, v));
+        ChunkHandle chunk;
+        ivec3 local;
+        REQUIRE(utils::componentVoxelToChunk(scene, space, v, chunk, local));
+        // The lattice's centre is the block's own centre for that voxel: no seam between blocks.
+        CHECK(near3(utils::componentVoxelToWorld(space, v), chunkVoxelCentre(scene, chunk, local)));
+        ivec3 back;
+        REQUIRE(utils::chunkVoxelToComponentVoxel(scene, h, chunk, local, back));
+        CHECK(back == v);
+        CHECK(utils::worldToComponentVoxel(space, utils::componentVoxelToWorld(space, v)) == v);
+    }
+    CHECK_FALSE(utils::componentVoxel(scene, space, {1, 1, 1}));
+    // Far outside every block: still a place on the lattice, just not held by anything.
+    ChunkHandle unused;
+    ivec3 local;
+    CHECK_FALSE(utils::componentVoxelToChunk(scene, space, {500, 500, 500}, unused, local));
+    vec3 far = utils::componentVoxelToWorld(space, {500, 500, 500});
+    CHECK(utils::worldToComponentVoxel(space, far) == ivec3(500, 500, 500));
+}
+
+TEST_CASE("a pick lands on the component voxel the edit queue would write") {
+    projv::Scene scene;
+    ComponentHandle h = chunkComponent(scene, 16, 1.0f);
+    add(scene, h, {{0, 0, 0}});
+    add(scene, h, {{-5, 2, 3}, {18, 2, 3}});   // a grid now, with blocks either side of the first
+    REQUIRE(scene.components[h].kind == projv::ComponentKind::Grid);
+    utils::ComponentSpace space = utils::componentSpace(scene, h);
+
+    for (ivec3 target : {ivec3(-5, 2, 3), ivec3(18, 2, 3)}) {
+        CAPTURE(target);
+        vec3 centre = utils::componentVoxelToWorld(space, target);
+        utils::VoxelPick pick = utils::pickVoxel(scene, centre + vec3(0, 50, 0), vec3(0, -1, 0));
+        REQUIRE(pick.hit);
+        ivec3 coord;
+        REQUIRE(utils::pickToComponentVoxel(scene, pick, coord));
+        CHECK(coord == target);
+        // The face struck was the top: the cell above is where an additive brush writes.
+        CHECK(utils::worldDirectionToComponentAxis(space, vec3(0, 1, 0)) == pick.faceNormal);
+    }
+}
+
+TEST_CASE("a chunk of another component is not this component's") {
+    projv::Scene scene;
+    ComponentHandle a = chunkComponent(scene), b = chunkComponent(scene);
+    add(scene, a, {{1, 1, 1}});
+    add(scene, b, {{1, 1, 1}});
+    ivec3 out;
+    CHECK_FALSE(utils::chunkVoxelToComponentVoxel(scene, a, scene.components[b].chunkHandle, {1, 1, 1}, out));
+
+    ComponentHandle folder = utils::addComponent(scene, projv::ComponentKind::Asset, "folder",
+                                                 projv::INVALID_COMPONENT_HANDLE, 16, 1.0f);
+    CHECK_FALSE(utils::componentSpace(scene, folder).valid);
+    CHECK_FALSE(utils::componentSpace(scene, 9999).valid);
+}
+
+TEST_CASE("a turned space names the axis a world direction points along") {
+    utils::ComponentSpace space = utils::latticeSpace(vec3(0), glm::angleAxis(glm::radians(90.0f), vec3(0, 1, 0)), 1.0f);
+    REQUIRE(space.valid);
+    CHECK(space.resolution == 0);   // mapping only
+    // A quarter turn about y takes component +x to world -z.
+    CHECK(utils::worldDirectionToComponentAxis(space, vec3(0, 0, -1)) == ivec3(1, 0, 0));
+    CHECK(utils::worldDirectionToComponentAxis(space, vec3(0.1f, 0.9f, 0)) == ivec3(0, 1, 0));
+    CHECK(utils::worldDirectionToComponentAxis(space, vec3(0)) == ivec3(0));
+    // A mapping-only space holds no voxels.
+    projv::Scene scene;
+    CHECK_FALSE(utils::componentVoxel(scene, space, {0, 0, 0}));
+    CHECK_FALSE(utils::latticeSpace(vec3(0), quat(1, 0, 0, 0), 0.0f).valid);
+}

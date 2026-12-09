@@ -495,6 +495,7 @@ add_library(projectV STATIC
     src/utils/animation.cpp
     src/utils/attachments.cpp
     src/utils/collision_geometry.cpp
+    src/utils/component_space.cpp
     src/net/transport_loopback.cpp
     src/net/wire.cpp
     src/utils/compose_io.cpp

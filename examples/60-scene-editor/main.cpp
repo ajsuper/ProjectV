@@ -71,6 +71,7 @@
 #include "utils/compose_io.h"
 #include "utils/editing.h"
 #include "utils/material.h"
+#include "utils/component_space.h"
 #include "utils/picking.h"
 #include "utils/scene_query.h"
 #include "utils/voxel_math.h"
@@ -8267,54 +8268,6 @@ static void drawToolPanel(projv::Scene& scene, EditorState& editor) {
     ImGui::End();
 }
 
-// A pick reports the voxel's coordinate *inside the chunk it hit*; the edit queue takes coordinates
-// in the component's own continuous voxel space. For a loose Chunk those are the same space. For a
-// Grid they are not: the chunk is one cell of it, and applyComponentQueue buckets an op back out to
-// a cell with floorDiv(position, resolution) against grid.originCellCoord. This is that bucketing
-// run backwards, so a coordinate handed to queueVoxelAdd lands in the cell it was picked from.
-//
-// False when the mapping is not defined — an Asset folder owns no voxels, and a chunk whose grid or
-// cell index is out of range is not somewhere an edit can be aimed.
-// Also false when the chunk is not one of `component`'s: the ray override asks about whatever chunk
-// the traversal walked into, which is routinely somebody else's.
-static bool chunkVoxelToComponentCoord(const projv::Scene& scene, projv::ComponentHandle componentHandle,
-                                       projv::ChunkHandle chunkHandle, projv::core::ivec3 localCoord,
-                                       projv::core::ivec3& outCoord) {
-    if (componentHandle >= scene.components.size() || chunkHandle >= scene.chunks.size()) return false;
-    const projv::ComponentRecord& component = scene.components[componentHandle];
-    const projv::Chunk& chunk = scene.chunks[chunkHandle];
-
-    if (component.kind == projv::ComponentKind::Chunk) {
-        if (component.chunkHandle != chunkHandle) return false;
-        outCoord = localCoord;
-        return true;
-    }
-    if (component.kind != projv::ComponentKind::Grid) return false;
-    if (chunk.gridIndex < 0 || chunk.gridIndex != component.gridIndex) return false;
-    if (size_t(chunk.gridIndex) >= scene.grids.size()) return false;
-
-    const projv::SceneGrid& grid = scene.grids[chunk.gridIndex];
-    if (grid.dims.x <= 0 || grid.dims.y <= 0 || chunk.cellIndex < 0) return false;
-
-    // Linear cell index back to the (ix, iy, iz) within the grid, exactly as the Grid path unpacks
-    // it when it creates a new cell.
-    int linear = chunk.cellIndex;
-    int iz = linear / (grid.dims.x * grid.dims.y);
-    int iy = (linear / grid.dims.x) % grid.dims.y;
-    int ix = linear % grid.dims.x;
-
-    int32_t resolution = int32_t(chunk.header.resolution);
-    if (resolution <= 0) return false;
-
-    outCoord = (grid.originCellCoord + projv::core::ivec3(ix, iy, iz)) * resolution + localCoord;
-    return true;
-}
-
-static bool pickToComponentVoxelCoord(const projv::Scene& scene, const projv::utils::VoxelPick& pick,
-                                      projv::core::ivec3& outCoord) {
-    return chunkVoxelToComponentCoord(scene, pick.component, pick.chunk, pick.voxelCoord, outCoord);
-}
-
 // Points every palette-facing piece of state at a component and a slot within it. Shared by the
 // eyedropper and by painting, which both have to answer "which palette, which entry" the same way.
 static void adoptPickedMaterial(projv::Scene& scene, EditorState& editor,
@@ -8364,191 +8317,18 @@ static projv::core::ivec3 unpackVoxelKey(uint64_t key) {
     return projv::core::ivec3(field(key >> 42), field(key >> 21), field(key));
 }
 
-// Everything needed to turn a component-space voxel coordinate back into the chunk that holds it,
-// resolved once per stroke rather than per voxel.
-//
-// Per-stroke matters: a brush asks about every coordinate in its bounding box, and for a Grid the
-// resolution has to be recovered by finding a populated cell. Doing that inside the inner loop would
-// put a scan of cellToChunk under every one of a quarter-million probes.
-struct ComponentVoxelSpace {
-    bool valid = false;
-    bool isGrid = false;
-    int32_t resolution = 0;
-    projv::ChunkHandle chunk = 0;         // Loose Chunk only.
-    // Grid only -- and a pointer *into* scene.grids, so it does not survive an edit.
-    //
-    // **Resolve, use, then mutate; never the other way round.** applyComponentQueue can push a new
-    // SceneGrid (convertChunkToGrid) and reallocate the vector, leaving this dangling, and it can
-    // move a grid's origin, leaving latticeOrigin/coordOrigin describing a lattice that has shifted.
-    // Every caller here resolves once per frame, reads whatever it needs, and only then queues -- the
-    // one place that got this wrong was a self-test that held a space across a dozen edits and read
-    // freed memory back as geometry.
-    const projv::SceneGrid* grid = nullptr;
+// A component's continuous voxel lattice is the framework's (utils/component_space.h): resolved once
+// per stroke rather than per voxel, and resolved again after every updateScene -- applying edits can
+// turn a Chunk into a Grid or grow a grid downward, which moves the lattice under an older space.
+using ComponentVoxelSpace = projv::utils::ComponentSpace;
+using projv::utils::componentVoxelToChunk;
+using projv::utils::componentVoxelToWorld;
+using projv::utils::worldDirectionToComponentAxis;
+using projv::utils::worldToComponentVoxel;
 
-    // --- The world lattice ---
-    //
-    // A component's voxels form one continuous grid in world space, and these four fields are it. A
-    // Grid's cells are laid out at `origin + R * (cellIJK * cellSize)` (see applyComponentQueue) and
-    // each cell subdivides into `resolution` voxels per axis, so the cells fall on the same lattice
-    // their voxels do — there is a single mapping for the whole component, not one per cell, and a
-    // coordinate does not need its cell to exist yet for the mapping to be defined. That last part is
-    // what additive sculpting needs: the cell is created *because* something was written there.
-    //
-    //     centre(coord) = latticeOrigin + R * ((vec3(coord - coordOrigin) + 0.5) * voxelSize)
-    //
-    // For a loose Chunk this is just the chunk's own header, with coordOrigin zero, which is exactly
-    // the mapping utils::pickVoxel inverts to report worldPosition.
-    projv::core::vec3 latticeOrigin = projv::core::vec3(0.0f);
-    projv::core::quat rotation = projv::core::quat(1.0f, 0.0f, 0.0f, 0.0f);
-    float voxelSize = 0.0f;
-    // The component-space coordinate sitting at latticeOrigin. Non-zero only after a Grid has been
-    // expanded downward, which moves grid.origin without moving any existing geometry.
-    projv::core::ivec3 coordOrigin = projv::core::ivec3(0);
-};
-
-// Centre of a component-space voxel, in world space.
-static projv::core::vec3 componentVoxelToWorld(const ComponentVoxelSpace& space,
-                                               projv::core::ivec3 coord) {
-    projv::core::vec3 local = (projv::core::vec3(coord - space.coordOrigin) + 0.5f) * space.voxelSize;
-    return space.latticeOrigin + glm::mat3_cast(space.rotation) * local;
-}
-
-// The exact inverse: which voxel of the component contains a world point. Defined everywhere, whether
-// or not a chunk exists there — "which cell would hold this" is a question about the lattice, not
-// about what has been built on it.
-static projv::core::ivec3 worldToComponentVoxel(const ComponentVoxelSpace& space,
-                                                projv::core::vec3 world) {
-    projv::core::mat3 inverseRotation = glm::transpose(glm::mat3_cast(space.rotation));
-    projv::core::vec3 local = (inverseRotation * (world - space.latticeOrigin)) / space.voxelSize;
-    return projv::core::ivec3(int(std::floor(local.x)), int(std::floor(local.y)),
-                              int(std::floor(local.z))) + space.coordOrigin;
-}
-
-// A direction in world space, expressed as the component-axis it most nearly points along. Used to
-// carry a pick's face normal into a component whose rotation is not the one the ray hit — and to give
-// the Extrude brush a plane to lie in when the stroke began over empty space and there is no face.
-static projv::core::ivec3 worldDirectionToComponentAxis(const ComponentVoxelSpace& space,
-                                                        projv::core::vec3 direction) {
-    if (glm::length(direction) <= 0.0f) return projv::core::ivec3(0);
-    projv::core::mat3 inverseRotation = glm::transpose(glm::mat3_cast(space.rotation));
-    projv::core::vec3 local = inverseRotation * direction;
-
-    int axis = 0;
-    for (int candidate = 1; candidate < 3; candidate++) {
-        if (std::abs(local[candidate]) > std::abs(local[axis])) axis = candidate;
-    }
-    projv::core::ivec3 result(0);
-    result[axis] = local[axis] >= 0.0f ? 1 : -1;
-    return result;
-}
-
-static ComponentVoxelSpace resolveComponentVoxelSpace(const projv::Scene& scene,
-                                                      projv::ComponentHandle component) {
-    ComponentVoxelSpace space;
-    if (component >= scene.components.size()) return space;
-    const projv::ComponentRecord& record = scene.components[component];
-
-    if (record.kind == projv::ComponentKind::Chunk) {
-        if (record.chunkHandle >= scene.chunks.size()) return space;
-        const projv::Chunk& chunk = scene.chunks[record.chunkHandle];
-        if (!chunk.alive || chunk.header.resolution == 0) return space;
-        space.valid = true;
-        space.chunk = record.chunkHandle;
-        space.resolution = int32_t(chunk.header.resolution);
-        space.latticeOrigin = chunk.header.position;
-        space.rotation = chunk.header.rotation;
-        space.voxelSize = chunk.header.scale / float(space.resolution);
-        return space;
-    }
-
-    if (record.kind != projv::ComponentKind::Grid) return space;
-    if (record.gridIndex < 0 || size_t(record.gridIndex) >= scene.grids.size()) return space;
-    const projv::SceneGrid& grid = scene.grids[record.gridIndex];
-
-    // The resolution is read off the first populated cell, NOT off dataReferences[dataRefID]:
-    // dataRefID is -1 until the component's first edit assigns one (see ensureDataReference), so on a
-    // freshly loaded scene -- which is every scene, before anything is painted -- that route reports
-    // nothing and the brush finds an empty world. Every cell of a grid shares one resolution, so the
-    // first one that exists is the answer. (This is the same fallback ensureDataReference itself uses.)
-    for (int32_t chunkIndex : grid.cellToChunk) {
-        if (chunkIndex < 0 || size_t(chunkIndex) >= scene.chunks.size()) continue;
-        if (!scene.chunks[chunkIndex].alive) continue;
-        space.resolution = int32_t(scene.chunks[chunkIndex].header.resolution);
-        break;
-    }
-    if (space.resolution <= 0) return space;
-
-    space.valid = true;
-    space.isGrid = true;
-    space.grid = &grid;
-    space.latticeOrigin = grid.origin;
-    space.rotation = grid.rotation;
-    space.voxelSize = grid.cellSize / float(space.resolution);
-    space.coordOrigin = grid.originCellCoord * space.resolution;
-    return space;
-}
-
-// The other direction of pickToComponentVoxelCoord: a coordinate in the component's continuous voxel
-// space back to the chunk that holds it and the coordinate within that chunk. Needed because a brush
-// spans coordinates nobody picked -- the ray hit one voxel, and the sphere around it has to be asked
-// about voxel by voxel.
-//
-// False when nothing holds that coordinate: outside a loose Chunk's resolution, outside a Grid's
-// current extent, or in a Grid cell that has no chunk. All three mean "empty", which is what a paint
-// brush does nothing about.
-static bool componentVoxelToChunk(const projv::Scene& scene, const ComponentVoxelSpace& space,
-                                  projv::core::ivec3 coord, projv::ChunkHandle& outChunk,
-                                  projv::core::ivec3& outLocal) {
-    if (!space.valid) return false;
-
-    if (!space.isGrid) {
-        if (coord.x < 0 || coord.y < 0 || coord.z < 0 ||
-            coord.x >= space.resolution || coord.y >= space.resolution || coord.z >= space.resolution) {
-            return false;
-        }
-        outChunk = space.chunk;
-        outLocal = coord;
-        return true;
-    }
-
-    const projv::SceneGrid& grid = *space.grid;
-    // Exactly applyComponentQueue's bucketing: floorDiv, not integer division, because a negative
-    // coordinate has to round toward the cell below it rather than toward zero.
-    projv::core::ivec3 cell(projv::utils::floorDiv(coord.x, space.resolution),
-                            projv::utils::floorDiv(coord.y, space.resolution),
-                            projv::utils::floorDiv(coord.z, space.resolution));
-    projv::core::ivec3 offset = cell - grid.originCellCoord;
-    if (offset.x < 0 || offset.y < 0 || offset.z < 0 ||
-        offset.x >= grid.dims.x || offset.y >= grid.dims.y || offset.z >= grid.dims.z) {
-        return false;
-    }
-    int linear = offset.x + grid.dims.x * (offset.y + grid.dims.y * offset.z);
-    if (linear < 0 || size_t(linear) >= grid.cellToChunk.size()) return false;
-    int32_t chunkIndex = grid.cellToChunk[linear];
-    if (chunkIndex < 0 || size_t(chunkIndex) >= scene.chunks.size()) return false;
-    if (!scene.chunks[chunkIndex].alive) return false;
-
-    outChunk = projv::ChunkHandle(chunkIndex);
-    outLocal = projv::core::ivec3(projv::utils::floorMod(coord.x, space.resolution),
-                                  projv::utils::floorMod(coord.y, space.resolution),
-                                  projv::utils::floorMod(coord.z, space.resolution));
-    return true;
-}
-
-// Whether a solid voxel exists at a component-space coordinate, and which palette entry it uses.
-// Reads the tree64 directly, the same descent utils::pickVoxel makes once it has chosen a chunk.
 static bool queryComponentVoxel(const projv::Scene& scene, const ComponentVoxelSpace& space,
                                 projv::core::ivec3 coord, uint8_t& outSlot) {
-    projv::ChunkHandle chunkHandle;
-    projv::core::ivec3 local;
-    if (!componentVoxelToChunk(scene, space, coord, chunkHandle, local)) return false;
-
-    const projv::Chunk& chunk = scene.chunks[chunkHandle];
-    if (chunk.geometryPoolIndex < 0 || size_t(chunk.geometryPoolIndex) >= scene.geometryPool.size()) {
-        return false;
-    }
-    return projv::utils::queryVoxelMaterial(scene.geometryPool[chunk.geometryPoolIndex],
-                                            chunk.header.resolution, local, outSlot);
+    return projv::utils::componentVoxel(scene, space, coord, &outSlot);
 }
 
 // A voxel's colour, via its palette entry. Two entries can hold the same colour, which matters for
@@ -8705,7 +8485,7 @@ static void collectPaintTargets(const projv::Scene& scene, projv::ComponentHandl
     using projv::core::ivec3;
     truncated = false;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) return;
 
     auto consider = [&](ivec3 coord) {
@@ -9052,7 +8832,7 @@ static void processPaintSample(projv::Scene& scene, EditorState& editor,
             editor.paintStrokeActive = false;   // Nothing painted yet, so there is nothing to commit.
             return;
         }
-        if (!resolveComponentVoxelSpace(scene, pick.component).valid) {
+        if (!projv::utils::componentSpace(scene, pick.component).valid) {
             editor.statusMessage = "Cannot paint that component (no voxel space to aim at).";
             editor.paintStrokeActive = false;
             return;
@@ -9070,7 +8850,7 @@ static void processPaintSample(projv::Scene& scene, EditorState& editor,
 
     projv::ComponentHandle component = editor.paintStrokeComponent;
     ivec3 centre;
-    if (!pickToComponentVoxelCoord(scene, pick, centre)) {
+    if (!projv::utils::pickToComponentVoxel(scene, pick, centre)) {
         editor.paintStrokeHasAnchor = false;
         return;
     }
@@ -9188,7 +8968,7 @@ static projv::utils::VoxelSolidityOverride makeSculptStrokeOverride(const projv:
     return [&scene, component, original](projv::ChunkHandle chunk, projv::core::ivec3 local,
                                          bool solidInScene) {
         projv::core::ivec3 coord;
-        if (!chunkVoxelToComponentCoord(scene, component, chunk, local, coord)) return solidInScene;
+        if (!projv::utils::chunkVoxelToComponentVoxel(scene, component, chunk, local, coord)) return solidInScene;
         auto remembered = original->find(packVoxelKey(coord));
         if (remembered == original->end()) return solidInScene;
         // Whatever the stroke has since done here, the ray is shown what was here to begin with.
@@ -9633,7 +9413,7 @@ static void applySculptIteration(projv::Scene& scene, EditorState& editor, projv
     using projv::core::ivec3;
 
     projv::ComponentHandle component = editor.sculptStrokeComponent;
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) return;
 
     bool smoothing = editor.sculptStrokeBrush == SculptBrush::Smooth;
@@ -10071,7 +9851,7 @@ static void endSculptStroke(projv::Scene& scene, EditorState& editor) {
     //
     // Four lists rather than two, because a single stroke can both add and remove: undo has to delete
     // what appeared *and* restore what vanished, and redo is the mirror.
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     auto undoRemove = std::make_shared<std::vector<projv::core::ivec3>>();
     auto undoRestore = std::make_shared<std::vector<projv::core::ivec3>>();
     auto undoColors = std::make_shared<std::vector<uint32_t>>();
@@ -10165,7 +9945,7 @@ static void processSculptSample(projv::Scene& scene, EditorState& editor,
     // else. Handled before the pick, so the ray is genuinely not cast rather than cast and ignored --
     // which is also why extrude never needed the solidity override the brush depends on.
     if (extruding && editor.sculptStrokeHasAnchor) {
-        ComponentVoxelSpace anchored = resolveComponentVoxelSpace(scene, editor.sculptStrokeComponent);
+        ComponentVoxelSpace anchored = projv::utils::componentSpace(scene, editor.sculptStrokeComponent);
         if (anchored.valid) updateExtrudeDrag(scene, editor, anchored, cursorRay);
         return;
     }
@@ -10213,7 +9993,7 @@ static void processSculptSample(projv::Scene& scene, EditorState& editor,
                     if (child >= scene.components.size()) continue;
                     if (scene.components[child].name == "__deleted__") continue;
                     if (opOf(scene, child) == BooleanOp::Subtract) continue;
-                    ComponentVoxelSpace childSpace = resolveComponentVoxelSpace(scene, child);
+                    ComponentVoxelSpace childSpace = projv::utils::componentSpace(scene, child);
                     if (!childSpace.valid || childSpace.resolution <= 0) continue;
                     uint8_t slot = 0;
                     if (queryComponentVoxel(scene, childSpace,
@@ -10238,7 +10018,7 @@ static void processSculptSample(projv::Scene& scene, EditorState& editor,
             editor.sculptStrokeActive = false;
             return;
         }
-        if (!resolveComponentVoxelSpace(scene, target).valid) {
+        if (!projv::utils::componentSpace(scene, target).valid) {
             editor.statusMessage = "Cannot sculpt " + scene.components[target].name +
                                    " (no voxel space to aim at).";
             editor.sculptStrokeActive = false;
@@ -10268,7 +10048,7 @@ static void processSculptSample(projv::Scene& scene, EditorState& editor,
     }
 
     projv::ComponentHandle component = editor.sculptStrokeComponent;
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) return;
     bool addMode = editor.sculptStrokeMode == SculptMode::Add;
 
@@ -10279,7 +10059,7 @@ static void processSculptSample(projv::Scene& scene, EditorState& editor,
         // The common case, and the exact one: the pick is already a coordinate of this component's
         // grid, and its face normal is already along this component's axes.
         ivec3 hitCoord;
-        if (!pickToComponentVoxelCoord(scene, pick, hitCoord)) return;
+        if (!projv::utils::pickToComponentVoxel(scene, pick, hitCoord)) return;
         faceAxis = pick.faceNormal;
         // Additive work goes in the empty cell outside the face; removal takes the cell that is there.
         centre = addMode ? hitCoord + faceAxis : hitCoord;
@@ -10583,9 +10363,9 @@ static void centrePrimitiveInChunk(std::vector<projv::core::ivec3>& coords, cons
 // One populated block of a Grid: the chunk holding it, and where its (0,0,0) sits in the *component's*
 // continuous voxel space.
 //
-// That space is the one every other voxel helper here speaks -- resolveComponentVoxelSpace defines it
+// That space is the one every other voxel helper here speaks -- utils::componentSpace defines it
 // for a Grid exactly as for a Chunk, anchored on the component's world position -- so a block's own
-// coordinates need only this offset added to join it. It is chunkVoxelToComponentCoord's mapping with
+// coordinates need only this offset added to join it. It is utils::chunkVoxelToComponentVoxel's mapping with
 // the local coordinate left out, which is where the arithmetic below comes from.
 struct GridBlock {
     projv::ChunkHandle chunk = 0;
@@ -10672,7 +10452,7 @@ static PartSnapshot snapshotComponentBox(const projv::Scene& scene, projv::Compo
     PartSnapshot snapshot;
 
     if (component >= scene.components.size()) return snapshot;
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) return snapshot;
 
     if (scanMax.x < scanMin.x || scanMax.y < scanMin.y || scanMax.z < scanMin.z) return snapshot;
@@ -10770,7 +10550,7 @@ static void snapshotToLists(const PartSnapshot& snapshot, std::vector<projv::cor
 // through snapshotPart.
 //
 // **It must not clear `alive`.** That was the first attempt, and it is self-defeating:
-// resolveComponentVoxelSpace refuses a dead chunk, so hiding a part made the next resolve unable to
+// utils::componentSpace refuses a dead chunk, so hiding a part made the next resolve unable to
 // see the geometry it was meant to be resolving, and the result silently came out empty. Un-listing
 // is the whole of "do not draw this"; `alive` means "this chunk exists".
 //
@@ -10945,14 +10725,8 @@ static ComponentVoxelSpace latticeAtNode(const projv::Scene& scene, projv::Compo
     basis[1] /= glm::length(basis[1]) > 1.0e-6f ? glm::length(basis[1]) : 1.0f;
     basis[2] /= glm::length(basis[2]) > 1.0e-6f ? glm::length(basis[2]) : 1.0f;
 
-    space.valid = true;
-    space.isGrid = false;
-    space.resolution = 0;                 // Mapping only. See above.
-    space.latticeOrigin = vec3(world[3]);
-    space.rotation = glm::normalize(glm::quat_cast(basis));
-    space.voxelSize = voxelScale * scale;
-    space.coordOrigin = ivec3(0);
-    return space;
+    return projv::utils::latticeSpace(vec3(world[3]), glm::normalize(glm::quat_cast(basis)),
+                                      voxelScale * scale);   // Mapping only. See above.
 }
 
 static ComponentVoxelSpace resolveLattice(const projv::Scene& scene, const Resolve& resolve) {
@@ -11012,7 +10786,7 @@ static float documentSnapVoxel(const projv::Scene& scene, const EditorState& edi
     for (projv::ComponentHandle handle = 0; handle < scene.components.size(); handle++) {
         if (scene.components[handle].name == "__deleted__") continue;
         if (isDerivedResult(editor, handle)) continue;
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, handle);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, handle);
         if (!space.valid || space.voxelSize <= 0.0f) continue;
         if (finest <= 0.0f || space.voxelSize < finest) finest = space.voxelSize;
     }
@@ -11203,7 +10977,7 @@ static void centrePartAt(projv::Scene& scene, EditorState& editor, Part& part,
                          projv::core::vec3 localCentre, projv::core::quat rotation) {
     using namespace projv::core;
     if (part.component >= scene.components.size()) return;
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, part.component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, part.component);
     if (!space.valid) return;
 
     vec3 contentCentre = (vec3(part.contentMin) + vec3(part.contentMax) + vec3(1.0f)) *
@@ -11358,7 +11132,7 @@ static bool pullLeafIntoLattice(const projv::Scene& scene, projv::ComponentHandl
 
     // Resolved once and read from throughout: a ComponentVoxelSpace holds a pointer into scene.grids
     // that does not survive an edit. See the type's own comment. Nothing here writes.
-    ComponentVoxelSpace partSpace = resolveComponentVoxelSpace(scene, leaf);
+    ComponentVoxelSpace partSpace = projv::utils::componentSpace(scene, leaf);
     if (!partSpace.valid) return true;
 
     // The part's box, as eight world points, then as a lattice box around them. The corners are the
@@ -11972,7 +11746,7 @@ static float latticeScaleOf(const projv::Scene& scene, projv::ComponentHandle no
     for (projv::ComponentHandle child : scene.components[node].children) {
         if (child >= scene.components.size()) continue;
         if (scene.components[child].name == "__deleted__") continue;
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, child);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, child);
         if (space.valid && space.voxelSize > 0.0f) return space.voxelSize;
     }
     return 0.0f;
@@ -12104,7 +11878,7 @@ static float subtreeVoxelScale(const projv::Scene& scene, projv::ComponentHandle
         if (current >= scene.components.size()) continue;
         const projv::ComponentRecord& record = scene.components[current];
         if (record.name == "__deleted__") continue;
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, current);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, current);
         if (space.valid && space.voxelSize > 0.0f) return space.voxelSize;
         for (projv::ComponentHandle child : record.children) pending.push_back(child);
     }
@@ -12495,7 +12269,7 @@ static PartRecipe recipeFromPart(const projv::Scene& scene, const Part& part) {
         // first time: coordinates outside the resolution overflow it (applyComponentQueue), and a
         // converted grid keeps every voxel's world position. Same geometry in the same place, which
         // is what undo owes; the block layout is an implementation detail underneath it.
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, part.component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, part.component);
         if (space.valid && space.resolution > 0) {
             recipe.resolution = uint32_t(space.resolution);
             recipe.voxelScale = space.voxelSize;
@@ -12699,14 +12473,14 @@ static projv::ComponentHandle createAssetNode(projv::Scene& scene, EditorState& 
 static float suggestedVoxelScale(const projv::Scene& scene, const EditorState& editor) {
     projv::ComponentHandle reference = editor.selectedComponent;
     if (reference < scene.components.size()) {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, reference);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, reference);
         if (space.valid && space.voxelSize > 0.0f) return space.voxelSize;
     }
     for (projv::ComponentHandle handle = 0; handle < scene.components.size(); handle++) {
         if (scene.components[handle].name == "__deleted__") continue;
         if (isDerivedResult(editor, handle)) continue;
         if (findPart(editor, handle)) continue;
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, handle);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, handle);
         if (space.valid && space.voxelSize > 0.0f) return space.voxelSize;
     }
     return editor.createVoxelScale > 0.0f ? editor.createVoxelScale : 1.0f;
@@ -12824,7 +12598,7 @@ static projv::ComponentHandle duplicateComponentInEditor(projv::Scene& scene, Ed
         voxel = owner->voxelScale;
     }
     if (voxel <= 0.0f) {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, copy);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, copy);
         if (space.valid && space.voxelSize > 0.0f) voxel = space.voxelSize;
     }
     if (voxel <= 0.0f) voxel = 1.0f;
@@ -13116,7 +12890,7 @@ static void regeneratePart(projv::Scene& scene, EditorState& editor, projv::Comp
     Resolve* resolve = findResolve(editor, ownerOf(scene, component));
     if (!resolve) return;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) return;
 
     // Kept fixed across the rebuild, so a resize grows the shape about where it is standing rather
@@ -13226,16 +13000,17 @@ static void regeneratePart(projv::Scene& scene, EditorState& editor, projv::Comp
 // is its resolution cube; a Grid is its cell extent times the resolution of one cell.
 static bool componentAddressableBox(const projv::Scene& scene, projv::ComponentHandle component,
                                     projv::core::ivec3& minimum, projv::core::ivec3& maximum) {
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid || space.resolution <= 0) return false;
     if (!space.isGrid) {
         minimum = projv::core::ivec3(0);
         maximum = projv::core::ivec3(space.resolution - 1);
         return true;
     }
-    if (!space.grid) return false;
+    if (space.gridIndex < 0 || size_t(space.gridIndex) >= scene.grids.size()) return false;
     minimum = space.coordOrigin;
-    maximum = space.coordOrigin + space.grid->dims * space.resolution - projv::core::ivec3(1);
+    maximum = space.coordOrigin + scene.grids[size_t(space.gridIndex)].dims * space.resolution -
+              projv::core::ivec3(1);
     return true;
 }
 
@@ -13309,7 +13084,7 @@ static CellWritePlan planCellWrite(const projv::Scene& scene, projv::ComponentHa
     CellWritePlan plan;
     if (target >= scene.components.size() || !sourceLattice.valid) return plan;
 
-    ComponentVoxelSpace targetSpace = resolveComponentVoxelSpace(scene, target);
+    ComponentVoxelSpace targetSpace = projv::utils::componentSpace(scene, target);
     if (!targetSpace.valid) return plan;
 
     // The fold is already a set of lattice cells; carrying it into the target's lattice is one
@@ -13761,7 +13536,7 @@ static void rotateSelected90(projv::Scene& scene, EditorState& editor, projv::co
 
     Part* part = findPart(editor, handle);
     if (part && part->contentMax.x >= part->contentMin.x) {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, handle);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, handle);
         if (space.valid) {
             vec3 contentLocal = (vec3(part->contentMin) + vec3(part->contentMax) + vec3(1.0f)) *
                                 0.5f * space.voxelSize;
@@ -13919,11 +13694,11 @@ static void applyRegionPick(projv::Scene& scene, EditorState& editor, const proj
     using projv::core::ivec3;
 
     ivec3 seed;
-    if (!pickToComponentVoxelCoord(scene, pick, seed)) {
+    if (!projv::utils::pickToComponentVoxel(scene, pick, seed)) {
         editor.statusMessage = "That voxel is not somewhere a selection can be aimed.";
         return;
     }
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, pick.component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, pick.component);
     if (!space.valid) {
         editor.statusMessage = "That component has no voxel grid to select in.";
         return;
@@ -14022,7 +13797,7 @@ static void liftSelection(projv::Scene& scene, EditorState& editor, bool cut) {
     VoxelSelection& selection = editor.regionSelection;
     if (selection.empty() || selection.component >= scene.components.size()) return;
 
-    ComponentVoxelSpace sourceSpace = resolveComponentVoxelSpace(scene, selection.component);
+    ComponentVoxelSpace sourceSpace = projv::utils::componentSpace(scene, selection.component);
     if (!sourceSpace.valid || sourceSpace.voxelSize <= 0.0f) {
         editor.statusMessage = "Could not resolve the selection's voxel grid.";
         return;
@@ -14166,7 +13941,7 @@ static void deleteSelection(projv::Scene& scene, EditorState& editor) {
     VoxelSelection& selection = editor.regionSelection;
     if (selection.empty() || selection.component >= scene.components.size()) return;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, selection.component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, selection.component);
     if (!space.valid) return;
 
     std::vector<ivec3> all;
@@ -14216,7 +13991,7 @@ static void fillSelection(projv::Scene& scene, EditorState& editor) {
     VoxelSelection& selection = editor.regionSelection;
     if (selection.empty() || selection.component >= scene.components.size()) return;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, selection.component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, selection.component);
     if (!space.valid) return;
 
     uint32_t newColor = currentToolColor(scene, editor);
@@ -14882,7 +14657,7 @@ static void layoutResizeHandles(const projv::Scene& scene, const EditorState& ed
     using namespace projv::core;
     const Part* part = findPart(editor, handle);
     if (!part || !part->procedural || part->contentMax.x < part->contentMin.x) return;
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, handle);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, handle);
     if (!space.valid) return;
 
     mat4 world = projv::utils::getComponentWorldMatrix(scene, handle);
@@ -14927,7 +14702,7 @@ static void resizeSelectedPart(projv::Scene& scene, EditorState& editor, const i
     regeneratePart(scene, editor, editor.selectedComponent);   // May hand the part a new component.
 
     part = findPart(editor, editor.selectedComponent);
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, editor.selectedComponent);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, editor.selectedComponent);
     if (!part || !space.valid) return;
     vec3 localAxis(0.0f);
     localAxis[axis] = 1.0f;
@@ -15012,7 +14787,7 @@ static bool updateAndDrawTransformGizmo(projv::Scene& scene, EditorState& editor
     if (editor.pivotAtCenter) {
         if (const Part* part = findPart(editor, handle)) {
             if (part->contentMax.x >= part->contentMin.x) {
-                ComponentVoxelSpace partSpace = resolveComponentVoxelSpace(scene, handle);
+                ComponentVoxelSpace partSpace = projv::utils::componentSpace(scene, handle);
                 if (partSpace.valid) {
                     pivotLocal = ((vec3(part->contentMin) + vec3(part->contentMax) + vec3(1.0f)) *
                                   0.5f - vec3(partSpace.coordOrigin)) * partSpace.voxelSize;
@@ -15063,7 +14838,7 @@ static bool updateAndDrawTransformGizmo(projv::Scene& scene, EditorState& editor
             int axis = index / 2;
             float t = 0.0f;
             const Part* part = findPart(editor, handle);
-            ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, handle);
+            ComponentVoxelSpace space = projv::utils::componentSpace(scene, handle);
             if (part && space.valid &&
                 closestPointOnAxis(layout.resizeFaceWorld[index], layout.resizeAxisWorld[axis],
                                    rayOrigin, rayDirection, t)) {
@@ -16496,7 +16271,7 @@ static void drawSymmetryOverlay(const projv::Scene& scene, EditorState& editor) 
     if (entry == editor.symmetryFrames.end() || !entry->second.enabled) return;
     const SymmetryFrame& frame = entry->second;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid || space.voxelSize <= 0.0f) return;
 
     ivec3 minimum(0), maximum(0);
@@ -16594,7 +16369,7 @@ static void drawRegionOverlay(const projv::Scene& scene, EditorState& editor, bo
 
     editor.regionHoverValid = false;
     if (editor.regionCornerPending && editor.regionCornerComponent < scene.components.size()) {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, editor.regionCornerComponent);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, editor.regionCornerComponent);
         ivec3 farther = editor.regionCornerA;
 
         if (imageHovered && !editor.cameraIsFlying) {
@@ -16604,7 +16379,7 @@ static void drawRegionOverlay(const projv::Scene& scene, EditorState& editor, bo
                 projv::utils::pickVoxel(scene, cursorRay.origin, cursorRay.direction);
             ivec3 hovered;
             if (pick.hit && pick.component == editor.regionCornerComponent &&
-                pickToComponentVoxelCoord(scene, pick, hovered)) {
+                projv::utils::pickToComponentVoxel(scene, pick, hovered)) {
                 farther = hovered;
                 editor.regionHoverCoord = hovered;
                 editor.regionHoverValid = true;
@@ -16617,7 +16392,7 @@ static void drawRegionOverlay(const projv::Scene& scene, EditorState& editor, bo
 
     if (!editor.regionSelection.empty() &&
         editor.regionSelection.component < scene.components.size()) {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, editor.regionSelection.component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, editor.regionSelection.component);
         drawVoxelBoxOutline(drawList, editor, space, editor.regionSelection.boundsMin,
                             editor.regionSelection.boundsMax, SELECTED, 2.0f);
     }
@@ -16648,7 +16423,7 @@ static void drawContentsOutlines(const projv::Scene& scene, const EditorState& e
         const Part* part = findPart(editor, child);
         if (!part) continue;
         if (part->contentMax.x < part->contentMin.x) continue;   // Empty: nothing to outline.
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, child);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, child);
         if (!space.valid) continue;
 
         mat3 rotation = glm::mat3_cast(space.rotation);
@@ -18047,7 +17822,7 @@ static void runBrushPreviewDab(projv::Scene& scene, EditorState& editor,
     using projv::core::ivec3;
     using projv::editor::BrushContextField;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) {
         editor.brushStatus = "That component has no voxel lattice to paint on.";
         return;
@@ -18278,7 +18053,7 @@ static void runBrushScatterDab(projv::Scene& scene, EditorState& editor,
     using projv::core::ivec3;
     using projv::editor::BrushContextField;
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) {
         editor.brushStatus = "That component has no voxel lattice to plant on.";
         return;
@@ -18752,7 +18527,7 @@ static void endCustomStroke(projv::Scene& scene, EditorState& editor) {
         return;
     }
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     auto undoRemove = std::make_shared<std::vector<projv::core::ivec3>>();
     auto undoRestore = std::make_shared<std::vector<projv::core::ivec3>>();
     auto undoColors = std::make_shared<std::vector<uint32_t>>();
@@ -18842,7 +18617,7 @@ static void processBrushPreviewSample(projv::Scene& scene, EditorState& editor,
         return;
     }
     projv::core::ivec3 coord;
-    if (!pickToComponentVoxelCoord(scene, pick, coord)) {
+    if (!projv::utils::pickToComponentVoxel(scene, pick, coord)) {
         editor.brushStatus = "That voxel is not somewhere a brush can be aimed.";
         return;
     }
@@ -20312,14 +20087,14 @@ static void runBrushSelfTest(projv::Scene& scene, EditorState& editor) {
          candidate < scene.components.size() && component == projv::INVALID_COMPONENT_HANDLE; candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
         if (scene.components[candidate].materialPalette.empty()) continue;
-        ComponentVoxelSpace probe = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace probe = projv::utils::componentSpace(scene, candidate);
         if (!probe.valid || probe.resolution < SLAB + 8) continue;
 
         std::vector<projv::ChunkHandle> leaves;
         collectLeafChunks(scene, candidate, leaves);
         if (leaves.empty()) continue;
         ivec3 cellOrigin;
-        if (!chunkVoxelToComponentCoord(scene, candidate, leaves.front(), ivec3(0), cellOrigin)) continue;
+        if (!projv::utils::chunkVoxelToComponentVoxel(scene, candidate, leaves.front(), ivec3(0), cellOrigin)) continue;
 
         for (int z = 2; z + SLAB + 4 < probe.resolution && component == projv::INVALID_COMPONENT_HANDLE; z += 11) {
             for (int y = 2; y + SLAB + HEADROOM < probe.resolution && component == projv::INVALID_COMPONENT_HANDLE; y += 11) {
@@ -20368,7 +20143,7 @@ static void runBrushSelfTest(projv::Scene& scene, EditorState& editor) {
     applyVoxelSculpt(&scene, &editor, component, slabCoords, slabColors, true);
     projv::core::info("BRUSHTEST comp={} slab={}^3 at ({},{},{})", component, SLAB, base.x, base.y, base.z);
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) {
         projv::core::error("BRUSHTEST: the component lost its lattice; aborting");
         return;
@@ -21391,7 +21166,7 @@ static void drawEditorInterface(projv::Application& app, projv::Scene& scene, pr
     drawStatusBar(scene, editor, mainViewport);
 }
 
-// Round-trip check on the two coordinate mappings the Paint tool stands on: pickToComponentVoxelCoord
+// Round-trip check on the two coordinate mappings the Paint tool stands on: utils::pickToComponentVoxel
 // (chunk-local -> component space, the direction a pick arrives in) and componentVoxelToChunk (back
 // again, the direction a brush asks in). They have to be exact inverses, and nothing else in the
 // editor would notice if they were not — a brush whose reverse map is off paints a plausible-looking
@@ -21411,7 +21186,7 @@ static void runPaintCoordSelfTest(const projv::Scene& scene) {
         const projv::ComponentRecord& record = scene.components[component];
         if (record.kind == projv::ComponentKind::Asset) continue;
 
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
         std::vector<projv::ChunkHandle> leaves;
         collectLeafChunks(scene, component, leaves);
         for (projv::ChunkHandle chunkHandle : leaves) {
@@ -21439,7 +21214,7 @@ static void runPaintCoordSelfTest(const projv::Scene& scene) {
                         pick.component = component;
                         pick.voxelCoord = local;
                         projv::core::ivec3 componentCoord;
-                        if (!pickToComponentVoxelCoord(scene, pick, componentCoord)) {
+                        if (!projv::utils::pickToComponentVoxel(scene, pick, componentCoord)) {
                             mapFail++;
                             continue;
                         }
@@ -21493,7 +21268,7 @@ static void runSculptLatticeSelfTest(const projv::Scene& scene) {
     for (projv::ComponentHandle component = 0; component < scene.components.size(); component++) {
         if (scene.components[component].kind == projv::ComponentKind::Asset) continue;
 
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
         if (!space.valid) continue;
 
         std::vector<projv::ChunkHandle> leaves;
@@ -21514,7 +21289,7 @@ static void runSculptLatticeSelfTest(const projv::Scene& scene) {
                     for (int x = 0; x < resolution; x += STRIDE) {
                         projv::core::ivec3 local(x, y, z);
                         projv::core::ivec3 componentCoord;
-                        if (!chunkVoxelToComponentCoord(scene, component, chunkHandle, local,
+                        if (!projv::utils::chunkVoxelToComponentVoxel(scene, component, chunkHandle, local,
                                                         componentCoord)) {
                             continue;
                         }
@@ -21587,7 +21362,7 @@ static void runSculptStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
          candidate < scene.components.size() && component == projv::INVALID_COMPONENT_HANDLE; candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
         if (scene.components[candidate].materialPalette.empty()) continue;
-        ComponentVoxelSpace candidateSpace = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace candidateSpace = projv::utils::componentSpace(scene, candidate);
         if (!candidateSpace.valid) continue;
 
         std::vector<projv::ChunkHandle> leaves;
@@ -21604,7 +21379,7 @@ static void runSculptStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
                                                               chunk.header.resolution, ivec3(x, y, z), slot)) {
                             continue;
                         }
-                        if (!chunkVoxelToComponentCoord(scene, candidate, chunkHandle, ivec3(x, y, z), seed)) {
+                        if (!projv::utils::chunkVoxelToComponentVoxel(scene, candidate, chunkHandle, ivec3(x, y, z), seed)) {
                             continue;
                         }
                         component = candidate;
@@ -21637,7 +21412,7 @@ static void runSculptStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
     // component under test is the one the ray hits.
     if (opening.component != component) {
         ComponentVoxelSpace hitSpace = opening.component < scene.components.size()
-                                           ? resolveComponentVoxelSpace(scene, opening.component)
+                                           ? projv::utils::componentSpace(scene, opening.component)
                                            : ComponentVoxelSpace{};
         if (!hitSpace.valid || scene.components[opening.component].materialPalette.empty()) {
             projv::core::warn("SCULPTTEST: the probe ray hits a component that cannot be sculpted; skipped");
@@ -21707,7 +21482,7 @@ static void runSculptStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
             if (!editor.sculptStrokeActive) break;
             if (keepOverride) continue;
 
-            ComponentVoxelSpace live = resolveComponentVoxelSpace(scene, component);
+            ComponentVoxelSpace live = projv::utils::componentSpace(scene, component);
             if (!live.valid) break;
             for (auto& entry : editor.sculptStrokeOriginal) {
                 controlOriginals.emplace(entry.first, entry.second);   // First sighting is the truth.
@@ -21869,7 +21644,7 @@ static void runSculptRunOffSelfTest(projv::Scene& scene, EditorState& editor) {
     }
     applyVoxelSculpt(&scene, &editor, component, slab, slabColors, true);
 
-    ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
     if (!space.valid) {
         projv::core::warn("RUNOFFTEST: the probe has no voxel space; skipped");
         deleteComponent(scene, editor, component);
@@ -21984,7 +21759,7 @@ static void runSymmetryStrokeSelfTest(projv::Scene& scene, EditorState& editor) 
     for (projv::ComponentHandle candidate = 0; candidate < scene.components.size(); candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
         if (scene.components[candidate].materialPalette.empty()) continue;
-        ComponentVoxelSpace candidateSpace = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace candidateSpace = projv::utils::componentSpace(scene, candidate);
         if (!candidateSpace.valid) continue;
         if (!componentAddressableBox(scene, candidate, boxMin, boxMax)) continue;
         component = candidate;
@@ -22070,7 +21845,7 @@ static void runSymmetryStrokeSelfTest(projv::Scene& scene, EditorState& editor) 
 
     std::vector<ivec3> frameCoords;
     std::vector<uint32_t> frameColors;
-    ComponentVoxelSpace live = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace live = projv::utils::componentSpace(scene, component);
     stampSculptDab(scene, editor, live, dabCentre, frameCoords, frameColors);
 
     size_t expected = dab.size() * group.size();
@@ -22153,7 +21928,7 @@ static void runExtrudeSelfTest(projv::Scene& scene, EditorState& editor) {
     for (projv::ComponentHandle candidate = 0;
          candidate < scene.components.size() && component == projv::INVALID_COMPONENT_HANDLE; candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
-        ComponentVoxelSpace candidateSpace = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace candidateSpace = projv::utils::componentSpace(scene, candidate);
         if (!candidateSpace.valid) continue;
 
         std::vector<projv::ChunkHandle> leaves;
@@ -22171,7 +21946,7 @@ static void runExtrudeSelfTest(projv::Scene& scene, EditorState& editor) {
                             continue;
                         }
                         ivec3 seed;
-                        if (!chunkVoxelToComponentCoord(scene, candidate, chunkHandle, ivec3(x, y, z), seed)) {
+                        if (!projv::utils::chunkVoxelToComponentVoxel(scene, candidate, chunkHandle, ivec3(x, y, z), seed)) {
                             continue;
                         }
                         vec3 probeOrigin = componentVoxelToWorld(candidateSpace, seed) -
@@ -22198,7 +21973,7 @@ static void runExtrudeSelfTest(projv::Scene& scene, EditorState& editor) {
     }
 
     ivec3 faceCoord;
-    if (!pickToComponentVoxelCoord(scene, pick, faceCoord)) {
+    if (!projv::utils::pickToComponentVoxel(scene, pick, faceCoord)) {
         projv::core::warn("EXTRUDETEST: the pick did not map into component space; skipped");
         return;
     }
@@ -22418,7 +22193,7 @@ static void runSculptOperatorSelfTest(projv::Scene& scene, EditorState& editor) 
          candidate < scene.components.size() && component == projv::INVALID_COMPONENT_HANDLE; candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
         if (scene.components[candidate].materialPalette.empty()) continue;
-        ComponentVoxelSpace probe = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace probe = projv::utils::componentSpace(scene, candidate);
         if (!probe.valid || probe.resolution < SLAB + 8) continue;
 
         std::vector<projv::ChunkHandle> leaves;
@@ -22427,7 +22202,7 @@ static void runSculptOperatorSelfTest(projv::Scene& scene, EditorState& editor) 
 
         // Any cell whose (SLAB+4)^3 box is entirely empty. Scanned coarsely; the first that fits wins.
         ivec3 cellOrigin;
-        if (!chunkVoxelToComponentCoord(scene, candidate, leaves.front(), ivec3(0), cellOrigin)) continue;
+        if (!projv::utils::chunkVoxelToComponentVoxel(scene, candidate, leaves.front(), ivec3(0), cellOrigin)) continue;
         for (int z = 2; z + SLAB + 4 < probe.resolution && component == projv::INVALID_COMPONENT_HANDLE; z += 9) {
             for (int y = 2; y + SLAB + 4 < probe.resolution && component == projv::INVALID_COMPONENT_HANDLE; y += 9) {
                 for (int x = 2; x + SLAB + 4 < probe.resolution; x += 9) {
@@ -22462,7 +22237,7 @@ static void runSculptOperatorSelfTest(projv::Scene& scene, EditorState& editor) 
     // note on ComponentVoxelSpace::grid. Holding one across the test is what made the first version of
     // this read freed memory back as geometry and report a working brush as broken.
     auto solidAt = [&](ivec3 coord) {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
         uint8_t slot = 0;
         return space.valid && queryComponentVoxel(scene, space, coord, slot);
     };
@@ -22793,7 +22568,7 @@ static void runFillSelfTest(const projv::Scene& scene, EditorState& editor) {
     for (projv::ComponentHandle component = 0; component < scene.components.size(); component++) {
         const projv::ComponentRecord& record = scene.components[component];
         if (record.kind == projv::ComponentKind::Asset || record.materialPalette.empty()) continue;
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
         if (!space.valid) continue;
 
         // Seed on the most common material, so the region under test is the largest one available --
@@ -22822,7 +22597,7 @@ static void runFillSelfTest(const projv::Scene& scene, EditorState& editor) {
                     pick.chunk = chunkHandle;
                     pick.component = component;
                     pick.voxelCoord = ivec3(x, y, z);
-                    if (pickToComponentVoxelCoord(scene, pick, slotSeeds[slot])) haveSeed[slot] = true;
+                    if (projv::utils::pickToComponentVoxel(scene, pick, slotSeeds[slot])) haveSeed[slot] = true;
                 }
         }
         int best = -1;
@@ -22942,7 +22717,7 @@ static void runPaintStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
          candidate < scene.components.size() && component == projv::INVALID_COMPONENT_HANDLE; candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
         if (scene.components[candidate].materialPalette.size() < 2) continue;
-        ComponentVoxelSpace candidateSpace = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace candidateSpace = projv::utils::componentSpace(scene, candidate);
         if (!candidateSpace.valid) continue;
 
         std::vector<projv::ChunkHandle> leaves;
@@ -22959,7 +22734,7 @@ static void runPaintStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
                                                               chunk.header.resolution, ivec3(x, y, z), slot)) {
                             continue;
                         }
-                        if (!chunkVoxelToComponentCoord(scene, candidate, chunkHandle, ivec3(x, y, z), seed)) {
+                        if (!projv::utils::chunkVoxelToComponentVoxel(scene, candidate, chunkHandle, ivec3(x, y, z), seed)) {
                             continue;
                         }
                         component = candidate;
@@ -22993,7 +22768,7 @@ static void runPaintStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
     vec3 up = std::abs(direction.y) > 0.9f ? vec3(1.0f, 0.0f, 0.0f) : vec3(0.0f, 1.0f, 0.0f);
     vec3 tangent = glm::normalize(glm::cross(direction, up));
     ivec3 startCentre(0);
-    if (!pickToComponentVoxelCoord(scene, first, startCentre)) {
+    if (!projv::utils::pickToComponentVoxel(scene, first, startCentre)) {
         projv::core::warn("PAINTSTROKE: the probe hit does not map into the component; skipped");
         return;
     }
@@ -23008,7 +22783,7 @@ static void runPaintStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
                 projv::utils::pickVoxel(scene, origin, glm::normalize(target - origin));
             ivec3 candidateCentre(0);
             if (!candidate.hit || candidate.component != component) continue;
-            if (!pickToComponentVoxelCoord(scene, candidate, candidateCentre)) continue;
+            if (!projv::utils::pickToComponentVoxel(scene, candidate, candidateCentre)) continue;
             ivec3 delta = candidateCentre - startCentre;
             int separation = std::max({ std::abs(delta.x), std::abs(delta.y), std::abs(delta.z) });
             if (separation < 4) continue;   // Too close for the gap to be worth filling.
@@ -23095,7 +22870,7 @@ static void runPaintStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
         if (!seen.insert(packVoxelKey(coord)).second) duplicates++;
     }
 
-    ComponentVoxelSpace live = resolveComponentVoxelSpace(scene, component);
+    ComponentVoxelSpace live = projv::utils::componentSpace(scene, component);
     size_t wrongAfterPaint = 0;
     for (const ivec3& coord : *painted) {
         uint8_t slot = 0;
@@ -23106,7 +22881,7 @@ static void runPaintStrokeSelfTest(projv::Scene& scene, EditorState& editor) {
     }
 
     bool undone = editor.history.undo();
-    live = resolveComponentVoxelSpace(scene, component);
+    live = projv::utils::componentSpace(scene, component);
     size_t wrongAfterUndo = 0;
     for (size_t index = 0; index < painted->size(); index++) {
         uint8_t slot = 0;
@@ -23518,7 +23293,7 @@ static void runAssemblySelfTest(projv::Scene& scene, EditorState& editor) {
         };
         auto partCentre = [&]() {
             const Part* part = findPart(editor, editor.selectedComponent);
-            ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, editor.selectedComponent);
+            ComponentVoxelSpace space = projv::utils::componentSpace(scene, editor.selectedComponent);
             const projv::ComponentRecord& record = scene.components[editor.selectedComponent];
             return record.localPosition + glm::mat3_cast(record.localRotation) *
                    ((vec3(part->contentMin) + vec3(part->contentMax) + vec3(1.0f)) * 0.5f * space.voxelSize);
@@ -24163,7 +23938,7 @@ static void runAssemblySelfTest(projv::Scene& scene, EditorState& editor) {
             // tests for -- then removed, leaving a grid holding exactly what the chunk held.
             auto growIntoGrid = [&](projv::ComponentHandle part) {
                 if (part >= scene.components.size()) return;
-                ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, part);
+                ComponentVoxelSpace space = projv::utils::componentSpace(scene, part);
                 if (!space.valid) return;
                 std::vector<ivec3> outside{ ivec3(space.resolution) };
                 applyVoxelSculpt(&scene, &editor, part, outside, { 0xFFFFFFFFu }, true);
@@ -24269,7 +24044,7 @@ static void runAssemblySelfTest(projv::Scene& scene, EditorState& editor) {
                 becameGrid = scene.components[baked].kind == projv::ComponentKind::Grid;
                 ivec3 low(0), high(0);
                 if (componentContentBounds(scene, baked, low, high)) {
-                    ComponentVoxelSpace after = resolveComponentVoxelSpace(scene, baked);
+                    ComponentVoxelSpace after = projv::utils::componentSpace(scene, baked);
                     vec3 afterCentre = (componentVoxelToWorld(after, low) +
                                         componentVoxelToWorld(after, high + ivec3(1))) * 0.5f;
                     drift = glm::length(afterCentre - beforeCentre);
@@ -24620,7 +24395,7 @@ static void runAssemblySelfTest(projv::Scene& scene, EditorState& editor) {
             const Part* record = findPart(editor, part);
             ivec3 low = record ? record->contentMin : ivec3(0);
             ivec3 high = record ? record->contentMax : ivec3(0);
-            ComponentVoxelSpace partSpace = resolveComponentVoxelSpace(scene, part);
+            ComponentVoxelSpace partSpace = projv::utils::componentSpace(scene, part);
 
             SymmetryFrame& frame = editor.symmetryFrames[part];
             frame = SymmetryFrame();
@@ -24941,7 +24716,7 @@ static void runAssemblySelfTest(projv::Scene& scene, EditorState& editor) {
                     // 8 voxels wants a 16 chunk, so a centred form starts at (16-8)/2 = 4.
                     bool centred = low == ivec3(4) && high == ivec3(11);
 
-                    ComponentVoxelSpace after = resolveComponentVoxelSpace(scene, baked);
+                    ComponentVoxelSpace after = projv::utils::componentSpace(scene, baked);
                     vec3 afterCentre = (componentVoxelToWorld(after, low) +
                                         componentVoxelToWorld(after, high + ivec3(1))) * 0.5f;
                     drift = glm::length(afterCentre - beforeCentre);
@@ -25220,13 +24995,13 @@ static void runSaveSelfTest(projv::Scene& scene, projv::GPUData& gpuData, Editor
          candidate < scene.components.size() && component == projv::INVALID_COMPONENT_HANDLE; candidate++) {
         if (scene.components[candidate].kind == projv::ComponentKind::Asset) continue;
         if (scene.components[candidate].materialPalette.empty()) continue;
-        ComponentVoxelSpace probe = resolveComponentVoxelSpace(scene, candidate);
+        ComponentVoxelSpace probe = projv::utils::componentSpace(scene, candidate);
         if (!probe.valid || probe.resolution < MARK + 8) continue;
         std::vector<projv::ChunkHandle> leaves;
         collectLeafChunks(scene, candidate, leaves);
         if (leaves.empty()) continue;
         ivec3 cellOrigin;
-        if (!chunkVoxelToComponentCoord(scene, candidate, leaves.front(), ivec3(0), cellOrigin)) continue;
+        if (!projv::utils::chunkVoxelToComponentVoxel(scene, candidate, leaves.front(), ivec3(0), cellOrigin)) continue;
 
         for (int z = 2; z + MARK + 2 < probe.resolution && component == projv::INVALID_COMPONENT_HANDLE; z += 7) {
             for (int y = 2; y + MARK + 2 < probe.resolution && component == projv::INVALID_COMPONENT_HANDLE; y += 7) {
@@ -25277,7 +25052,7 @@ static void runSaveSelfTest(projv::Scene& scene, projv::GPUData& gpuData, Editor
 
     // Present before the save, or the test proves nothing about the save.
     {
-        ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, component);
+        ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
         uint8_t slot = 0;
         check(space.valid && queryComponentVoxel(scene, space, base, slot),
               "the mark is in memory before saving");
@@ -25297,7 +25072,7 @@ static void runSaveSelfTest(projv::Scene& scene, projv::GPUData& gpuData, Editor
         size_t found = 0;
         for (projv::ComponentHandle handle = 0; handle < scene.components.size(); handle++) {
             if (scene.components[handle].kind == projv::ComponentKind::Asset) continue;
-            ComponentVoxelSpace space = resolveComponentVoxelSpace(scene, handle);
+            ComponentVoxelSpace space = projv::utils::componentSpace(scene, handle);
             if (!space.valid) continue;
             for (const ivec3& coord : marks) {
                 uint8_t slot = 0;

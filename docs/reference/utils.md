@@ -84,6 +84,20 @@ components, never interpreted by the engine.
 | `hasAttachment`, `removeAttachment(key)`, `attachRaw`, `attachmentsForSave` | By key / as JSON text |
 | `clearAttachments`, `duplicateAttachments`, `appendAttachments` | Lifecycle |
 
+## `utils/component_space.h`
+
+[`include/utils/component_space.h`](../../include/utils/component_space.h): a data component's voxels as
+one lattice, loose Chunk or Grid, defined where no block exists yet. The space the edit queue speaks.
+
+| Name | What |
+|---|---|
+| `componentSpace(scene, component)` → `ComponentSpace` | Resolve the lattice. Resolve again after `updateScene`: an edit can turn a Chunk into a Grid or grow it downward |
+| `latticeSpace(origin, rotation, voxelSize)` | A mapping-only space at a world frame (resolution 0), to resample into |
+| `componentVoxelToWorld`, `worldToComponentVoxel` | Voxel centre ↔ world point |
+| `worldDirectionToComponentAxis` | A world direction as the signed component axis nearest it |
+| `chunkVoxelToComponentVoxel`, `pickToComponentVoxel` | A chunk-local voxel, or a `VoxelPick`, → component voxel (what `queueVoxelAdd` takes) |
+| `componentVoxelToChunk`, `componentVoxel` | Component voxel → the chunk holding it; is it solid, and its slot |
+
 ## `utils/picking.h`
 
 [`include/utils/picking.h`](../../include/utils/picking.h): CPU ray casts against the voxels.
