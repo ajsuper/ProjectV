@@ -294,13 +294,6 @@ namespace projv{
         // Only meaningful for kind == Asset. A Chunk's equivalent question is Chunk::mutability.
         bool          externalSource = false;
 
-        // Whether the renderer draws this component's voxels (utils::setComponentRendered). Hidden is
-        // not gone: the voxels stay readable to picking-by-component, bounds, physics and every edit.
-        // What draws follows it -- a Chunk's membership of Scene::looseChunks, a Grid's
-        // SceneGrid::rendered -- and the paths that re-list a chunk (a block streaming in, a chunk
-        // becoming a grid) read it, so hiding outlives them. Not saved.
-        bool          rendered = true;
-
         // P1 additions: per-component edit queue and lazily-assigned data reference.
         ComponentEditQueue editQueue;
         int32_t            dataRefID = -1;   // index into Scene.dataReferences; -1 = unassigned
@@ -338,6 +331,16 @@ namespace projv{
         // Bumped each time this row is freed. A ComponentRef carries the value it was made with, so
         // a holder can tell its component from whatever later reuses the slot. See ComponentRef.
         uint32_t generation = 0;
+
+        // Whether the renderer draws this component's voxels (utils::setComponentRendered). Hidden is
+        // not gone: the voxels stay readable to picking-by-component, bounds, physics and every edit.
+        // What draws follows it -- a Chunk's membership of Scene::looseChunks, a Grid's
+        // SceneGrid::rendered -- and the paths that re-list a chunk (a block streaming in, a chunk
+        // becoming a grid) read it, so hiding outlives them. Not saved.
+        //
+        // Last, and new fields go after it: programs fill a ComponentRecord by position
+        // (examples/00-hello-voxel), and a field put in the middle shifts what they set.
+        bool rendered = true;
     };
 
     // A component named so that it can be told apart from a later occupant of its slot.
