@@ -736,3 +736,16 @@ or with only that demo (`DEMOS_ONLY=11`), it breaks 2,353 every time. A full win
 physics by the wall clock after ten other demos, and has given 1,957, 2,143 and 2,166 (2026-12-08, both support
 floods): one run in three fails. Not caused by a change in what breaks. Fix when it next bites: a lower bound with
 room (1,500), or the check run on a step count rather than the clock.
+
+## 47. A `ConstructedRenderer` gives its GPU objects back to nobody
+
+Found 2026-12-09 running `19-lifecycle` under ASan (plan [application-lifecycle.md](application-lifecycle.md),
+M5). `ConstructedRenderer` (`graphics/perform_renderer.h`) has no destructor: its shaders, programs, textures,
+framebuffers and uniforms stay in bgfx until `bgfx::shutdown`, which is why the program exits clean (bgfx frees
+them, and LeakSanitizer sees only the basic renderer's shader name, 42 bytes). A program that makes renderers
+once does not notice. One that makes them again -- a graphics menu that switches renderers, a renderer rebuilt
+on a resize -- keeps every earlier one's GPU memory until it ends; bgfx's handle limits (4096 textures) bound
+how often. Not hit by the examples: the island's Graphics menu switches between renderers it made once. Fix: a
+destructor (or a `destroy`) that releases what `constructRendererSpecification` made, guarded for after
+`bgfx::shutdown` (`RenderInstance::isRunning`), with a test that makes and drops one many times.
+

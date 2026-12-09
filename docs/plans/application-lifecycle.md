@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1-M6 built. Left: the example under ASan (M5; no ASan here), and `73-vr` moved onto the scene gpu module (it needs the `xr` build).
+Status: **done** (agreed 2026-12-08, with the proposed answers to the open questions; M1-M6 built, the example run under ASan, `73-vr` on the scene gpu module, 2026-12-09).
 
 ## What this is
 
@@ -189,9 +189,17 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   programs may have shut bgfx and GLFW down in their own `"shutdown"` by then, so the platform's
   uninstall leaves the window's callbacks alone, and the UI's finds its layers already released
   by its own Shutdown system. The rest of `world.ctx()` (the program's resources) still goes in
-  EnTT's order; `installSceneGpu` (M4) takes the GPUData out of it. ASan could not be run here
-  (no `libasan` or Clang installed); the suite ran clean under glibc's heap checks with freed
-  memory poisoned (`MALLOC_CHECK_=3`, `MALLOC_PERTURB_`).
+  EnTT's order; `installSceneGpu` (M4) takes the GPUData out of it.
+  **Under ASan** (2026-12-09; a scratch build with `-fsanitize=address` throughout): the unit suite
+  (503 cases), `19-lifecycle --headless-check` (10 rounds) and its windowed self-test (5 rounds) run
+  with no memory error. It found one, in a test: `test_ui.cpp` declared its `Application` before
+  its `RenderInstance`, so `~Application` uninstalled the UI into a destroyed instance (fixed: the
+  instance first, as programs have it). The leaks left at exit are fontconfig's, GLFW's Wayland
+  proxies and a GTK module, plus one of ours: a `ConstructedRenderer` gives nothing back
+  (known-latent-issues #47). To repeat it: configure with `-B build-asan -DCMAKE_C_FLAGS=...
+  -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer"` and the linker flag, then copy an
+  uninstrumented `bin/shaderc` over the built one -- bgfx's shaderc has a stack overflow of its own
+  that ASan stops on while compiling the engine shaders.
 
 - **M4, in part**: `graphics/scene_gpu.h`. `installSceneGpu` builds the GPUData at install and
   flushes it in Render before `"basic renderer"` (which stops flushing when the module is there);

@@ -162,8 +162,10 @@ TEST_CASE("ui: overlays run in ascending order, and in the order added within on
 }
 
 TEST_CASE("ui: installUi routes after the platform fills Input, and draws as an overlay") {
-    projv::Application app;
+    // The instance first, so it outlives the app: ~Application uninstalls the UI, which takes its overlay off
+    // the instance (found by AddressSanitizer: the other order was a use after free).
     projv::graphics::RenderInstance instance;
+    projv::Application app;
     std::vector<std::string> log;
     bool keyboardSeenByGame = false;
     // Stands in for graphics::installPlatform's system, added after the host's on purpose: the host
