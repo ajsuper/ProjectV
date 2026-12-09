@@ -212,7 +212,12 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   EnTT reuses entity ids in a different order once some have been freed. Not a defect (local-only
   bodies are not promised to be history-independent), so the crates carry NetIds, and the guide says
   so. 20 rounds with the GPU: 528 checks pass, the title's texture count and memory do not grow.
-  `--headless-check` (no window, scene gpu, UI) is `lifecycle_check` in ctest.
+  `--headless-check` (no window, scene gpu, UI) is `lifecycle_check` in ctest. The UI starts in
+  (an RmlUi title card and HUD), so U takes it out and puts it back; modules and systems are compared
+  as sets, since a reinstalled module is listed later, and texture counts from round 1, after the
+  font atlas has seen every place's text once. Found by hand: a user layer made mid-frame drew one
+  frame at 1280x720 (its RmlUi context was sized only in the next input()); it is now made at the
+  back buffer's size.
 
 ## Open questions (answered 2026-12-08)
 

@@ -1,0 +1,31 @@
+<rml>
+<head>
+    <title>Lifecycle</title>
+    <link type="text/rcss" href="../shared_ui/base.rcss"/>
+    <style>
+        body { width: 100%; height: 100%; pointer-events: none; }
+        p { filter: drop-shadow(#000000c0 0dp 1dp 4dp); }
+        .title { position: absolute; left: 0; top: 34%; width: 100%; text-align: center; }
+        .name { font-size: 64dp; font-weight: bold; }
+        .tag { font-size: 20dp; color: #d4dde6; margin-top: 6dp; }
+        .start { font-size: 22dp; margin-top: 36dp; }
+        .corner { position: absolute; left: 18dp; top: 16dp; }
+        .place { font-size: 26dp; font-weight: bold; }
+        .small { font-size: 15dp; color: #d4dde6; }
+        .keys { position: absolute; left: 0; bottom: 16dp; width: 100%; text-align: center; font-size: 15dp; }
+    </style>
+</head>
+<!-- The program binds the model "life": where it is, and the modules installed now. -->
+<body data-model="life">
+    <div class="title" data-if="atTitle">
+        <p class="name">ProjectV Lifecycle</p>
+        <p class="tag">Worlds left and entered, without a restart</p>
+        <p class="start">1: world A &#160;&#160; 2: world B</p>
+    </div>
+    <div class="corner" data-if="!atTitle">
+        <p class="place">{{place}}</p>
+        <p class="small">{{modules}}</p>
+    </div>
+    <p class="keys">T title &#160; 1 world A &#160; 2 world B &#160; H host / leave (in B) &#160; U UI out (U again: in) &#160; Esc quit</p>
+</body>
+</rml>

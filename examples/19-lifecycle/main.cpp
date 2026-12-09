@@ -10,7 +10,8 @@
 //   ui::installUi / uninstallUi         a module in and out
 //   ~Application                        modules out last-installed first, after Shutdown
 //
-// Keys: T title, 1 world A, 2 world B, H host or end a session (in world B), U the UI in or out, Esc quit.
+// Keys: T title, 1 world A, 2 world B, H host or end a session (in world B), U the UI out or in, Esc quit.
+// The UI (ui/lifecycle.rml) shows a title card at the title, and where you are and the modules elsewhere.
 //
 // LIFECYCLE_SELFTEST=1 plays the whole loop itself (LIFECYCLE_ROUNDS times, default 10) on a fixed
 // clock and checks every transition: the modules and systems installed are exactly what that place
@@ -20,6 +21,8 @@
 //
 // Plan: docs/plans/application-lifecycle.md.
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -49,6 +52,7 @@
 #include "runtime/replication.h"
 #include "runtime/scene_bridge.h"
 #include "ui/ui.h"
+#include "ui/user.h"
 #include "utils/compose_io.h"
 #include "utils/editing.h"
 #include "utils/scene_query.h"
@@ -154,6 +158,9 @@ namespace {
         Guest guest;
         int hostJoined = 0, hostLeft = 0;
         projv::graphics::RenderInstance* window = nullptr;
+        // What the UI shows (the model "life", ui/lifecycle.rml).
+        std::string placeText, modulesText;
+        bool atTitle = true;
     };
 
     Lifecycle& lifecycle(Application& app) { return app.world.ctx().get<Lifecycle>(); }
@@ -163,6 +170,10 @@ namespace {
         std::string modules;
         for (const std::string& m : app.modules()) modules += (modules.empty() ? "" : ", ") + m;
         projv::core::info("Lifecycle: {} - modules: {}", placeName(life.place), modules);
+        life.placeText = placeName(life.place);
+        life.placeText[0] = char(std::toupper(life.placeText[0]));
+        life.modulesText = "modules: " + modules;
+        life.atTitle = life.place == Place::Title;
         if (life.window) {
             const std::string title = std::string("ProjectV Lifecycle - ") + placeName(life.place) +
                                       "   (T title, 1 A, 2 B, H host, U UI)";
@@ -261,10 +272,25 @@ namespace {
         say(app);
     }
 
+    // The UI module, and what it shows: a title card at the title, where you are and the modules in a
+    // corner elsewhere. Everything here goes with uninstallUi and is made again by the next install.
+    void showUi(Application& app) {
+        Lifecycle& life = lifecycle(app);
+        projv::ui::installUi(app, *life.window);
+        const std::string dir = projv::core::executableDirectory().string();
+        projv::ui::user::loadFont(app, dir + "/shared_ui/fonts/LatoLatin-Regular.ttf");
+        projv::ui::user::loadFont(app, dir + "/shared_ui/fonts/LatoLatin-Bold.ttf");
+        projv::ui::user::model(app, "life")
+            .bind("place", &life.placeText)
+            .bind("modules", &life.modulesText)
+            .bind("atTitle", &life.atTitle);
+        projv::ui::user::open(app, "lifecycle", dir + "/ui/lifecycle.rml");
+    }
+
     void toggleUi(Application& app) {
         if (g_headless) return;
         if (app.hasModule("ui")) projv::ui::uninstallUi(app);
-        else projv::ui::installUi(app, *lifecycle(app).window);
+        else showUi(app);
         say(app);
     }
 
@@ -279,10 +305,14 @@ namespace {
 
     Snapshot snapshot(Application& app) {
         Snapshot s;
+        // As sets: the order follows install order, which a UI taken out and put back changes.
         s.modules = app.modules();
+        std::sort(s.modules.begin(), s.modules.end());
         for (projv::Stage stage : {projv::Stage::Startup, projv::Stage::PreUpdate, projv::Stage::FixedUpdate, projv::Stage::Update,
-                                   projv::Stage::PostUpdate, projv::Stage::Render, projv::Stage::Shutdown})
+                                   projv::Stage::PostUpdate, projv::Stage::Render, projv::Stage::Shutdown}) {
             s.systems.push_back(app.systemNames(stage));
+            std::sort(s.systems.back().begin(), s.systems.back().end());
+        }
         s.entities = app.world.view<projv::Entity>().size();
         const projv::Scene& scene = app.world.ctx().get<projv::Scene>();
         for (projv::ComponentHandle h = 0; h < scene.components.size(); h++) s.components += utils::isComponentAlive(scene, h);
@@ -359,13 +389,16 @@ namespace {
                 checkGpu(app, test);
                 if (!g_headless) {
                     const bgfx::Stats* stats = bgfx::getStats();
-                    if (test.round == 0) {
+                    std::printf("LIFECYCLE: round %d title: %u textures, %lld bytes\n", test.round, stats->numTextures, (long long)stats->textureMemoryUsed);
+                    // From round 1: in round 0 the UI's font textures are still growing with the glyphs
+                    // first drawn in each place.
+                    if (test.round <= 1) {
                         test.titleTextures = stats->numTextures;
                         test.titleTextureBytes = stats->textureMemoryUsed;
                     } else {
-                        check(stats->numTextures <= test.titleTextures, "more textures at the title than in round 0: " +
+                        check(stats->numTextures <= test.titleTextures, "more textures at the title than in round 1: " +
                               std::to_string(stats->numTextures) + " against " + std::to_string(test.titleTextures), test);
-                        check(stats->textureMemoryUsed <= test.titleTextureBytes, "more texture memory at the title than in round 0: " +
+                        check(stats->textureMemoryUsed <= test.titleTextureBytes, "more texture memory at the title than in round 1: " +
                               std::to_string(stats->textureMemoryUsed) + " against " + std::to_string(test.titleTextureBytes), test);
                     }
                 }
@@ -385,14 +418,14 @@ namespace {
                 test.wait = 5;
                 break;
             case 3:
-                check(g_headless || app.hasModule("ui"), "the UI did not go in", test);
-                same(app, test, "world A, with the UI");
+                check(!app.hasModule("ui"), "the UI did not go out", test);
+                same(app, test, "world A, the UI out");
                 toggleUi(app);
                 test.wait = 5;
                 break;
             case 4:
-                check(!app.hasModule("ui"), "the UI did not go out", test);
-                same(app, test, "world A again, the UI out");
+                check(g_headless || app.hasModule("ui"), "the UI did not go back in", test);
+                same(app, test, "world A, the UI in again");
                 goWorld(app, Place::WorldB);
                 test.wait = 30;
                 break;
@@ -457,6 +490,7 @@ namespace {
             graphics::installPlatform(app, window);
             graphics::installSceneGpu(app);
             graphics::installBasicRenderer(app, window);
+            showUi(app);
         }
         app.events().on<runtime::ClientJoined>([&life](const runtime::ClientJoined&) { life.hostJoined++; });
         app.events().on<runtime::ClientLeft>([&life](const runtime::ClientLeft&) { life.hostLeft++; });
