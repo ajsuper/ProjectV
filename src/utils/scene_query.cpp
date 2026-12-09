@@ -448,6 +448,7 @@ namespace projv::utils {
         {
             const ComponentRecord& src = scene.components[source];
             srcKind = src.kind;
+            component.rendered = src.rendered;
             srcChunkHandle = src.chunkHandle;
             srcGridIndex = src.gridIndex;
             srcChildren = src.children;
@@ -490,7 +491,7 @@ namespace projv::utils {
             chunk.geometryPoolIndex = forkedIdx;
 
             component.chunkHandle = allocateChunkSlot(scene, std::move(chunk));
-            scene.looseChunks.push_back(component.chunkHandle);
+            if (component.rendered) scene.looseChunks.push_back(component.chunkHandle);
             scene.looseChunkCount = static_cast<uint32_t>(scene.looseChunks.size());
         }
 
@@ -845,6 +846,46 @@ namespace projv::utils {
         };
         for (const ComponentVoxel& v : voxels) { add(v.position.x); add(v.position.y); add(v.position.z); add(v.slot); }
         return hash;
+    }
+
+    bool setComponentRendered(Scene& scene, ComponentHandle handle, bool rendered) {
+        if (handle >= scene.components.size()) return false;
+        bool changed = false;
+        std::vector<ComponentHandle> pending{handle};
+        while (!pending.empty()) {
+            const ComponentHandle current = pending.back();
+            pending.pop_back();
+            if (current >= scene.components.size()) continue;
+            ComponentRecord& record = scene.components[current];
+            if (record.rendered != rendered) {
+                record.rendered = rendered;
+                changed = true;
+            }
+            if (record.kind == ComponentKind::Chunk && record.chunkHandle < scene.chunks.size()) {
+                std::vector<ChunkHandle>& loose = scene.looseChunks;
+                const bool listed = std::find(loose.begin(), loose.end(), record.chunkHandle) != loose.end();
+                if (listed != rendered) {
+                    if (rendered) loose.push_back(record.chunkHandle);
+                    else loose.erase(std::remove(loose.begin(), loose.end(), record.chunkHandle), loose.end());
+                    scene.looseChunkCount = static_cast<uint32_t>(loose.size());
+                    changed = true;
+                }
+            } else if (record.kind == ComponentKind::Grid && record.gridIndex >= 0 &&
+                       size_t(record.gridIndex) < scene.grids.size()) {
+                // A grid's blocks are reached through cellToChunk, not the loose list: the flag is all.
+                SceneGrid& grid = scene.grids[size_t(record.gridIndex)];
+                if (grid.rendered != rendered) {
+                    grid.rendered = rendered;
+                    changed = true;
+                }
+            }
+            for (ComponentHandle child : record.children) pending.push_back(child);
+        }
+        return changed;
+    }
+
+    bool isComponentRendered(const Scene& scene, ComponentHandle handle) {
+        return handle < scene.components.size() && scene.components[handle].rendered;
     }
 
     bool hasUnloadedBlocks(const Scene& scene, ComponentHandle handle) {

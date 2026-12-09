@@ -30,7 +30,7 @@ row, and the editor switched to the framework's version where the two are the sa
 |---|---|---|---|
 | P1 | 1. Component voxel lattice | `utils/component_space.h`: `ComponentSpace`, world <-> component voxel, chunk <-> component voxel, a pick to a component voxel, a voxel read | **built**; the editor uses it |
 | P2 | 4. Content bounds | A component's and a chunk's voxel box, from the blob's cached bound; a component's blocks; its addressable box | **built**; the editor uses it |
-| P3 | 3. Component visibility | `setComponentRendered` / `isComponentRendered` | |
+| P3 | 3. Component visibility | `setComponentRendered` / `isComponentRendered`, kept as `ComponentRecord::rendered` so hiding survives a chunk becoming a grid, a block streaming in and a copy | **built**; the editor uses it |
 | P4 | 7. Dense volume window | Read a box into flat arrays with an explicit margin; write back the difference through the edit queue | |
 | P5 | 8. Volume morphology | One kernel pass over a window, decided against the pass's start; smooth, dilate and erode as its callers | |
 | P6 | 6. Geometry merge with palette remap | One component's voxels into another, slots remapped, overflow reported by name and count | |

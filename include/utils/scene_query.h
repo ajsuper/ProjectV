@@ -135,6 +135,14 @@ namespace projv::utils {
     // False for a handle out of range or one deleteComponent has removed.
     bool isComponentAlive(const Scene& scene, ComponentHandle handle);
 
+    // Stops drawing a component and everything under it, or draws it again, keeping every voxel
+    // readable: hidden is not gone (a resolved result standing in for its parts, gameplay hiding, an
+    // editor's isolate). Never done by clearing Chunk::alive or blanking a grid's cells, which every
+    // geometry read goes through. True when anything changed; the caller re-uploads, as after an edit.
+    bool setComponentRendered(Scene& scene, ComponentHandle handle, bool rendered);
+    // The component's own flag (ComponentRecord::rendered); false for a handle out of range.
+    bool isComponentRendered(const Scene& scene, ComponentHandle handle);
+
     // Whether a data component has a block on disk that is not in memory (utils/scene_loading.h):
     // a Chunk with no chunk row, or a grid cell marked CELL_NOT_LOADED. Not its children's.
     bool hasUnloadedBlocks(const Scene& scene, ComponentHandle handle);

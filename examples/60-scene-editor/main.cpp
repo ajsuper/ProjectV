@@ -10505,64 +10505,13 @@ static void snapshotToLists(const PartSnapshot& snapshot, std::vector<projv::cor
     }
 }
 
-// Takes a component's geometry out of the render without destroying it, by removing it from the
-// loose list -- which is exactly what the renderer and the ray walk (see pjvRaySceneIntersect's
-// pjvSceneLooseCount / pjvLooseListValue, and syncSceneTables, which builds that texture from this vector).
-//
-// The resolved result needs this: while the result is up, the *parts* must not be drawn, because two
-// overlapping copies of one form is worse than either alone -- but they must still be fully readable,
-// since they are what the gizmo transforms and what every later rebuild of the result reads back
-// through snapshotPart.
-//
-// **It must not clear `alive`.** That was the first attempt, and it is self-defeating:
-// utils::componentSpace refuses a dead chunk, so hiding a part made the next resolve unable to
-// see the geometry it was meant to be resolving, and the result silently came out empty. Un-listing
-// is the whole of "do not draw this"; `alive` means "this chunk exists".
-//
-// Walks the subtree, because a part can be an instantiated asset -- a folder with its own children --
-// and hiding only the node the user pointed at would leave its geometry on screen.
+// Takes a component and everything under it out of the render without destroying it: the framework's
+// utils::setComponentRendered. The resolved result needs this -- while it is up the *parts* must not be
+// drawn, because two overlapping copies of one form is worse than either alone, but they must stay
+// fully readable, since they are what the gizmo transforms and what every rebuild of the result reads.
 static void setComponentRendered(projv::Scene& scene, EditorState& editor,
                                  projv::ComponentHandle component, bool rendered) {
-    if (component >= scene.components.size()) return;
-
-    bool anyChanged = false;
-    auto walk = [&](projv::ComponentHandle current, auto& self) -> void {
-        if (current >= scene.components.size()) return;
-        const projv::ComponentRecord& record = scene.components[current];
-        if (record.kind == projv::ComponentKind::Chunk) {
-            projv::ChunkHandle chunkHandle = record.chunkHandle;
-            if (chunkHandle < scene.chunks.size()) {
-                std::vector<projv::ChunkHandle>& loose = scene.looseChunks;
-                bool listed = std::find(loose.begin(), loose.end(), chunkHandle) != loose.end();
-                if (listed != rendered) {
-                    if (rendered) {
-                        loose.push_back(chunkHandle);
-                    } else {
-                        loose.erase(std::remove(loose.begin(), loose.end(), chunkHandle), loose.end());
-                    }
-                    scene.looseChunkCount = static_cast<uint32_t>(loose.size());
-                    anyChanged = true;
-                }
-            }
-        } else if (record.kind == projv::ComponentKind::Grid) {
-            // A grid's blocks are not in the loose list -- the renderer reaches them through
-            // cellToChunk -- so un-listing has no grid equivalent and the flag is the whole of it.
-            // Blanking cellToChunk instead would be the same mistake as clearing `alive`, one level
-            // up: every geometry read for a grid goes through that map, so a hidden grid would fold
-            // to nothing and the result it was hidden behind would lose it. See SceneGrid::rendered.
-            if (record.gridIndex >= 0 && size_t(record.gridIndex) < scene.grids.size()) {
-                projv::SceneGrid& grid = scene.grids[size_t(record.gridIndex)];
-                if (grid.rendered != rendered) {
-                    grid.rendered = rendered;
-                    anyChanged = true;
-                }
-            }
-        }
-        for (projv::ComponentHandle child : record.children) self(child, self);
-    };
-    walk(component, walk);
-
-    if (!anyChanged) return;
+    if (!projv::utils::setComponentRendered(scene, component, rendered)) return;
     editor.gpuFlushNeeded = true;
     editor.cameraMovedByInterface = true;
 }

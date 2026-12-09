@@ -294,6 +294,13 @@ namespace projv{
         // Only meaningful for kind == Asset. A Chunk's equivalent question is Chunk::mutability.
         bool          externalSource = false;
 
+        // Whether the renderer draws this component's voxels (utils::setComponentRendered). Hidden is
+        // not gone: the voxels stay readable to picking-by-component, bounds, physics and every edit.
+        // What draws follows it -- a Chunk's membership of Scene::looseChunks, a Grid's
+        // SceneGrid::rendered -- and the paths that re-list a chunk (a block streaming in, a chunk
+        // becoming a grid) read it, so hiding outlives them. Not saved.
+        bool          rendered = true;
+
         // P1 additions: per-component edit queue and lazily-assigned data reference.
         ComponentEditQueue editQueue;
         int32_t            dataRefID = -1;   // index into Scene.dataReferences; -1 = unassigned

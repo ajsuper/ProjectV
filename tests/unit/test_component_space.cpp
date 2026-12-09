@@ -3,6 +3,7 @@
 
 #include "doctest/doctest.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -218,4 +219,50 @@ TEST_CASE("a loose chunk is one block at the origin, addressable over its cube")
     REQUIRE(utils::componentAddressableBox(scene, utils::componentSpace(scene, h), low, high));
     CHECK(low == ivec3(0));
     CHECK(high == ivec3(63));
+}
+
+TEST_CASE("a hidden component is not drawn or picked, and stays readable through edits") {
+    projv::Scene scene;
+    ComponentHandle folder = utils::addComponent(scene, projv::ComponentKind::Asset, "folder",
+                                                 projv::INVALID_COMPONENT_HANDLE, 16, 1.0f);
+    ComponentHandle chunk = utils::addComponent(scene, projv::ComponentKind::Chunk, "chunk", folder, 16, 1.0f);
+    ComponentHandle grid = utils::addComponent(scene, projv::ComponentKind::Chunk, "grid", folder, 16, 1.0f);
+    utils::setComponentPosition(scene, grid, vec3(100, 0, 0));
+    add(scene, chunk, {{2, 2, 2}});
+    add(scene, grid, {{2, 2, 2}, {30, 2, 2}});
+    REQUIRE(scene.components[grid].kind == projv::ComponentKind::Grid);
+    const ChunkHandle chunkHandle = scene.components[chunk].chunkHandle;
+    auto listed = [&](ChunkHandle h) {
+        return std::find(scene.looseChunks.begin(), scene.looseChunks.end(), h) != scene.looseChunks.end();
+    };
+    auto pickDown = [&](ComponentHandle h) {
+        vec3 centre = utils::componentVoxelToWorld(utils::componentSpace(scene, h), {2, 2, 2});
+        return utils::pickVoxel(scene, centre + vec3(0, 40, 0), vec3(0, -1, 0)).hit;
+    };
+    REQUIRE(pickDown(chunk));
+    REQUIRE(pickDown(grid));
+
+    CHECK(utils::setComponentRendered(scene, folder, false));
+    CHECK_FALSE(utils::setComponentRendered(scene, folder, false));   // already hidden: nothing changed
+    CHECK_FALSE(utils::isComponentRendered(scene, chunk));
+    CHECK_FALSE(listed(chunkHandle));
+    CHECK_FALSE(scene.grids[size_t(scene.components[grid].gridIndex)].rendered);
+    CHECK_FALSE(pickDown(chunk));
+    CHECK_FALSE(pickDown(grid));
+    // Hidden, not gone: the voxels read as before.
+    CHECK(utils::componentVoxel(scene, utils::componentSpace(scene, chunk), {2, 2, 2}));
+    CHECK(utils::componentVoxel(scene, utils::componentSpace(scene, grid), {30, 2, 2}));
+
+    // An edit that turns the hidden chunk into a grid keeps it hidden; so does a copy.
+    add(scene, chunk, {{40, 2, 2}});
+    REQUIRE(scene.components[chunk].kind == projv::ComponentKind::Grid);
+    CHECK_FALSE(scene.grids[size_t(scene.components[chunk].gridIndex)].rendered);
+    CHECK_FALSE(pickDown(chunk));
+    ComponentHandle copy = utils::duplicateComponent(scene, grid);
+    REQUIRE(copy != projv::INVALID_COMPONENT_HANDLE);
+    CHECK_FALSE(utils::isComponentRendered(scene, copy));
+
+    CHECK(utils::setComponentRendered(scene, folder, true));
+    CHECK(pickDown(chunk));
+    CHECK(pickDown(grid));
 }

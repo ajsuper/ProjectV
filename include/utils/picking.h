@@ -84,7 +84,7 @@ namespace projv::utils {
      * - **Only what is drawn is hit.** The set tested is the set the renderer reaches — the scene's
      *   loose list plus every grid cell — not every chunk that happens to be alive. The two differ
      *   whenever something is hidden by un-listing it (which is how a caller hides geometry that must
-     *   stay readable: see SceneEditor's setComponentRendered). Without this a ray stops on surfaces
+     *   stay readable: see utils::setComponentRendered). Without this a ray stops on surfaces
      *   that are not on screen, and a click lands on something the user cannot see.
      * - **Nearest wins, not first.** Bounding-box entry order is not voxel hit order, so a chunk
      *   whose box is entered early but whose content is far cannot claim a hit over a nearer voxel in

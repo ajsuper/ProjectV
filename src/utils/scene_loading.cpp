@@ -300,7 +300,7 @@ namespace projv::utils {
         } else {
             block.chunk = allocateChunkSlot(scene, std::move(chunk));
             rec.chunkHandle = block.chunk;
-            scene.looseChunks.push_back(block.chunk);
+            if (rec.rendered) scene.looseChunks.push_back(block.chunk);   // streamed in, still hidden
             scene.looseChunkCount = uint32_t(scene.looseChunks.size());
         }
         byChunk_[block.chunk] = id;

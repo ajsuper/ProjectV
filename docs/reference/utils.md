@@ -44,6 +44,7 @@ folders and `.data` files.
 | `addComponent(scene, kind, name, parent, resolution, voxelScale)`, `isValidChunkResolution` | Create (resolution: power of four) |
 | `duplicateComponent`, `setComponentParent`, `deleteComponent` | Copy, reparent, delete a subtree |
 | `refOf`, `resolve`, `isComponentAlive` | Holding components across frames |
+| `setComponentRendered`, `isComponentRendered` | Stop drawing a subtree, or draw it again; its voxels stay readable (`ComponentRecord::rendered`) |
 | `reserveComponentSlot`, `placeComponent`, `allocateChunkSlot`, `freeChunkSlot` | Rows for code that builds records by hand, and freeing a chunk row it made |
 | `nextLocalId`, `ensureUniqueLocalId` | Persistent ids |
 | `chunkHasGeometry` | Alive, pooled, non-empty |

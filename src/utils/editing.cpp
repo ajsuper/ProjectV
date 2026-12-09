@@ -442,6 +442,7 @@ void applyEditsToChunk(Scene& scene, Chunk& chunk,
         g.rotation  = chunk.header.rotation;
         g.dims      = core::ivec3(1);
         g.cellToChunk = {static_cast<int32_t>(comp.chunkHandle)};
+        g.rendered  = comp.rendered;   // a hidden chunk stays hidden as a grid
 
         int32_t gridIdx = static_cast<int32_t>(scene.grids.size());
         chunk.gridIndex = gridIdx;
