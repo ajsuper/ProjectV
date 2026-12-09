@@ -30,15 +30,24 @@ namespace projv::graphics {
         return this->constructedRenderer;
     }
 
-    void RenderInstance::addOverlay(int order, Overlay overlay) {
+    RenderInstance::OverlayId RenderInstance::addOverlay(int order, Overlay overlay) {
         // After every overlay of the same order or lower: equal orders run in the order added.
         auto at = std::find_if(overlays.begin(), overlays.end(),
-                               [order](const std::pair<int, Overlay>& o) { return o.first > order; });
-        overlays.insert(at, {order, std::move(overlay)});
+                               [order](const OverlayEntry& o) { return o.order > order; });
+        const OverlayId id = ++lastOverlay;
+        overlays.insert(at, {order, id, std::move(overlay)});
+        return id;
+    }
+
+    bool RenderInstance::removeOverlay(OverlayId id) {
+        auto at = std::find_if(overlays.begin(), overlays.end(), [id](const OverlayEntry& o) { return o.id == id; });
+        if (at == overlays.end()) return false;
+        overlays.erase(at);
+        return true;
     }
 
     void RenderInstance::drawOverlays(core::ivec2 backBufferSize) {
-        for (auto& overlay : overlays) overlay.second(backBufferSize);
+        for (auto& overlay : overlays) overlay.draw(backBufferSize);
     }
 
     bgfx::FrameBufferHandle RenderInstance::windowTarget(core::ivec2 size) {

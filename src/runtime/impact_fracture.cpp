@@ -52,8 +52,14 @@ namespace projv::runtime {
 
     void installImpactFracture(Application& app, const ImpactFractureConfig& config) {
         World& world = app.world;
-        if (world.ctx().contains<ImpactFracture>()) return;
+        if (app.hasModule("impact fracture") || world.ctx().contains<ImpactFracture>()) return;
         world.ctx().emplace<ImpactFracture>(ImpactFracture{config});
-        app.addSystem(Stage::FixedUpdate, "physics: impact fracture", strikeImpacts, {.after = "physics"});
+        app.addSystem(Stage::FixedUpdate, "physics: impact fracture", strikeImpacts, {.before = "", .after = "physics", .group = "impact fracture"});
+        app.addModule("impact fracture", [](Application& a) {
+            a.removeSystems("impact fracture");
+            a.world.ctx().erase<ImpactFracture>();
+        });
     }
+
+    void uninstallImpactFracture(Application& app) { app.removeModule("impact fracture"); }
 }

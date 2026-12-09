@@ -77,9 +77,12 @@ namespace projv::graphics {
      * three from world.ctx(). Emplaces a BasicRenderer, and a CameraView if there is none. Call it
      * once bgfx is up (in Startup, after RenderInstance::initialize). A Render system of the
      * program's own that must run after the frame is drawn orders itself {.after = "basic renderer"}.
+     * The module "basic renderer"; installing it again does nothing and returns true.
      * @return False (logged) when the renderer could not be created; nothing is added then.
      */
     bool installBasicRenderer(Application& app, RenderInstance& renderInstance, BasicRendererOptions options = {});
+    /** Takes it out: the system, the BasicRenderer, and the active renderer when it is still this one. The CameraView stays. */
+    void uninstallBasicRenderer(Application& app);
 }
 
 #endif

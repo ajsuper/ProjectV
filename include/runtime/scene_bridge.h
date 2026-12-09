@@ -86,8 +86,11 @@ namespace projv {
 
 namespace projv::runtime {
     // Connects the bridge's signals to the registry and adds its PostUpdate system. Call once,
-    // before linking anything. Idempotent.
+    // before linking anything. Idempotent. The module "scene bridge".
     void installSceneBridge(Application& app);
+    // Takes the bridge out: its system and signals. Links (VoxelComponent) stay, as data, and are
+    // checked again when it is installed again. Nothing when not installed.
+    void uninstallSceneBridge(Application& app);
 
     // Links `entity` to `component` and seeds its Transform from the component. Returns false, and
     // logs why, if the component is not alive, a Root link names a component that has a Scene

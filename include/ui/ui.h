@@ -102,8 +102,11 @@ namespace projv::ui {
     // Emplaces the Host, routes input every PreUpdate (after the platform system, which fills Input),
     // and draws the layers as an overlay of `renderInstance` (graphics::endFrame); installs the user
     // layer (ui/user.h), and the dev layer per `options`. Install it after graphics::installPlatform. `renderInstance` must outlive
-    // the application's loop.
+    // the application's loop. The module "ui"; installing it again returns the Host there is.
     Host& installUi(Application& app, graphics::RenderInstance& renderInstance, UiOptions options = {});
+    // Takes the UI out: its systems, its overlay, both layers (their GPU resources released, as at
+    // Shutdown) and the Host. Nothing when not installed.
+    void uninstallUi(Application& app);
 }
 
 #endif

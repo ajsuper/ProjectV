@@ -453,8 +453,12 @@ namespace projv::runtime {
     // Creates the physics world (in world.ctx()), registers RigidBody and StaticCollider with
     // entities.json, and adds the two systems: "physics" in FixedUpdate and "physics: present" in
     // PostUpdate, ordered before "scene bridge". Needs the Scene bridge for anything voxel-shaped.
-    // Idempotent.
+    // Idempotent. The module "physics" (Application::modules), its systems in group "physics".
     void installPhysics(Application& app, const PhysicsConfig& config = {});
+    // Takes physics out: impact fracture with it, the systems, the signals, every PhysicsBody,
+    // PhysicsCharacter, PhysicsJoint, PhysicsHold and Debris, and the simulation. RigidBody and the other
+    // authored components stay, as data; installing again makes their bodies. Nothing when not installed.
+    void uninstallPhysics(Application& app);
 
     // The simulation itself, for what the calls below do not cover. Mutating it directly bypasses
     // the tick ordering everything else here keeps, so a direct change lands mid-frame rather than
@@ -689,8 +693,10 @@ namespace projv::runtime {
     // with breaksOnImpact (RigidBody, StaticCollider) and a material that can break strikes it at the
     // contact, at the next step, with the collision's energy (BreakCause::Impact, so held to
     // PhysicsConfig::fracture.minImpactBreak: a crate set down on a stone floor does not chip it). Built only on impacts() and fracture(),
-    // so a game can leave it out and write its own. Needs installPhysics first. Idempotent.
+    // so a game can leave it out and write its own. Needs installPhysics first. Idempotent. The module
+    // "impact fracture"; uninstallPhysics takes it out too.
     void installImpactFracture(Application& app, const ImpactFractureConfig& config = {});
+    void uninstallImpactFracture(Application& app);
 
     // The component voxel edits to `entity` go to: the one it links when that is a chunk or a grid,
     // or the single chunk inside the asset it links (a prefab). INVALID for anything else.

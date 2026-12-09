@@ -55,14 +55,15 @@ namespace projv::ui {
     }
 
     Host& installUi(Application& app, graphics::RenderInstance& renderInstance, UiOptions options) {
+        if (app.hasModule("ui")) return app.world.ctx().get<Host>();
         Host& host = app.world.ctx().emplace<Host>();
         app.addSystem(Stage::PreUpdate, "ui: route input", [](Application& a) {
             if (Input* input = a.world.ctx().find<Input>()) a.world.ctx().get<Host>().route(*input);
-        }, {.before = "", .after = "platform"});
+        }, {.before = "", .after = "platform", .group = "ui"});
         // Looked up each frame rather than held: world.ctx() may move a small resource as it grows. The
         // Application cannot move (it is neither copyable nor movable), so it is safe to hold.
         Application* application = &app;
-        renderInstance.addOverlay(0, [application](core::ivec2 size) {
+        const graphics::RenderInstance::OverlayId overlay = renderInstance.addOverlay(0, [application](core::ivec2 size) {
             if (Host* host = application->world.ctx().find<Host>()) host->draw(size);
         });
 
@@ -81,7 +82,17 @@ namespace projv::ui {
                 h->setLayer(Level::User, nullptr);
             }
             instance->releaseFrameTexture();   // the user layer's (D18)
-        }, {.before = "shutdown", .after = ""});
+        }, {.before = "shutdown", .after = "", .group = "ui"});
+        app.addModule("ui", [instance, overlay](Application& a) {
+            a.removeSystems("ui");
+            instance->removeOverlay(overlay);
+            if (Host* h = a.world.ctx().find<Host>()) {
+                h->setLayer(Level::Dev, nullptr);
+                h->setLayer(Level::User, nullptr);
+            }
+            instance->releaseFrameTexture();
+            a.world.ctx().erase<Host>();
+        });
 
         if (options.devLayer.value_or(devByDefault || g_devUiOnCommandLine)) {
             auto devLayer = std::make_unique<dev::DevLayer>(app, &renderInstance);
@@ -96,8 +107,10 @@ namespace projv::ui {
                 auto* devLayer = h ? static_cast<dev::DevLayer*>(h->layer(Level::Dev)) : nullptr;
                 if (!input || !devLayer) return;
                 if (input->pressed(toggle)) devLayer->setShown(!devLayer->visible());
-            }, {.before = "ui: route input", .after = "platform"});
+            }, {.before = "ui: route input", .after = "platform", .group = "ui"});
         }
         return host;
     }
+
+    void uninstallUi(Application& app) { app.removeModule("ui"); }
 }

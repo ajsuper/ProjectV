@@ -139,9 +139,13 @@ namespace projv::graphics {
 
             /**
             * Adds an overlay. Overlays run in ascending `order`, and in the order added within one.
-            * Run by graphics::endFrame, which renderConstructedRenderer ends with.
+            * Run by graphics::endFrame, which renderConstructedRenderer ends with. Returns its id, for
+            * removeOverlay.
             */
-            void addOverlay(int order, Overlay overlay);
+            using OverlayId = uint64_t;
+            OverlayId addOverlay(int order, Overlay overlay);
+            /** Removes an overlay; false when there is none with that id. Not from inside an overlay. */
+            bool removeOverlay(OverlayId id);
 
             /** Runs every overlay, in order. graphics::endFrame calls this; a program that owns its frame can too. */
             void drawOverlays(core::ivec2 backBufferSize);
@@ -196,7 +200,13 @@ namespace projv::graphics {
 
             std::unordered_map<uint32_t, RendererSpecification> renderers;
             std::shared_ptr<ConstructedRenderer> constructedRenderer;
-            std::vector<std::pair<int, Overlay>> overlays;
+            struct OverlayEntry {
+                int       order;
+                OverlayId id;
+                Overlay   draw;
+            };
+            std::vector<OverlayEntry> overlays;
+            OverlayId lastOverlay = 0;
     };
 }
 

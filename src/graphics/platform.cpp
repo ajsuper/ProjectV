@@ -77,6 +77,7 @@ namespace projv::graphics {
     }
 
     void installPlatform(Application& app, RenderInstance& renderInstance) {
+        if (app.hasModule("platform")) return;
         app.world.ctx().emplace<Input>();
         renderInstance.pollEventsInRender = false;
 
@@ -132,8 +133,20 @@ namespace projv::graphics {
             if (!*firstFrame && size != *lastSize) a.events().send(WindowResized{width, height});
             *lastSize = size;
             *firstFrame = false;
+        }, {.before = "", .after = "", .group = "platform"});
+        app.addModule("platform", [instance](Application& a) {
+            a.removeSystems("platform");
+            GLFWwindow* window = instance->window;
+            glfwSetScrollCallback(window, scrollStates()[window].previous);
+            glfwSetCharCallback(window, textStates()[window].previous);
+            scrollStates().erase(window);
+            textStates().erase(window);
+            instance->pollEventsInRender = true;
+            a.world.ctx().erase<Input>();
         });
     }
+
+    void uninstallPlatform(Application& app) { app.removeModule("platform"); }
 
     void setCursorCaptured(Application& app, RenderInstance& renderInstance, bool captured) {
         glfwSetInputMode(renderInstance.window, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);

@@ -22,6 +22,7 @@ components.
 | `LinkMode` | `Root` (world transform), `Part` (in the Scene parent's space) |
 | `OnUnlink` | `Keep`, `Destroy` |
 | `installSceneBridge(app)` | Signals + the PostUpdate `"scene bridge"` system. Once, before linking. |
+| `uninstallSceneBridge(app)` | Its system and signals out; links stay as data and are rechecked on the next install |
 | `linkComponent`, `unlinkComponent`, `spawnComponent` | Make and remove links |
 | `entityFor(world, handle)` | The entity linked to a component |
 | `reseedTransforms(world)` | Read components back into entities |
@@ -66,6 +67,7 @@ components.
 |---|---|
 | `openWorld(app, folder, config)` | Open a compose folder lazily (no voxels), install the bridge, add `"world loading"` to PreUpdate. Then `spawnEntities` as usual. A world it opened is closed first. Sends `WorldOpened{folder}`. |
 | `closeWorld(app)` | Leave the world, keeping everything installed: loader dropped, every entity destroyed, the Scene emptied, `resetPhysics`, `resetNetIds`; sends `WorldClosed`. The GPUData must be replaced after it (two phases). For a hand-built Scene too |
+| `uninstallWorldLoading(app)` | The loader out (the module `openWorld` installs); what it loaded stays |
 | `WorldLoadingConfig` | `loader` (`utils::LoaderConfig`), `policy` |
 | `setLoadRule`, `setViewers`, `worldLoader`, `hasWorldLoading` | The rule, the points the world is seen from, the loader |
 | `updateWorldLoading`, `settleWorld` | One pass now; load everything the rule wants before returning |
@@ -81,6 +83,7 @@ input reaches the server. Plan: [networking](../plans/networking.md).
 | Name | What |
 |---|---|
 | `installServer(app, transport, ServerConfig)`, `installClient(app, transport, ClientConfig)` | Start a side. Policy is the game's: `spawnPlayer`, `applyInput`, `onMessage` |
+| `uninstallServer(app)`, `uninstallClient(app)` | End the session: peers disconnected, systems, handlers and state gone; the world stays |
 | `Replicated` | On a server entity: sent to every client; `omit` names components not sent |
 | `NetProxy` | A client's stand-in for anything it does not own, shown between snapshots |
 | `setLocalInput(world, move, jump)` | A client's input, each frame |
@@ -103,6 +106,7 @@ asked for, not assumed.
 | Name | What |
 |---|---|
 | `installPhysics(app, config)` | `"physics"` in FixedUpdate, `"physics: present"` in PostUpdate before the bridge. Idempotent. |
+| `uninstallPhysics(app)` | Physics out (impact fracture with it): systems, signals, the simulation and its components. Authored `RigidBody` and the rest stay; an install makes their bodies (as it does for any entity that has one before physics is installed) |
 | `PhysicsConfig` | `settings`, `collision`, `destroyBodiesThatLeaveTheWorld`, `maxPieces`, `dustVoxels`, `debris` (`DebrisConfig`), `fracture` (`FractureLimits`) |
 | `RigidBody` (`"physics.rigidbody"`) | Dynamic or kinematic; shape `Voxels`/`Sphere`/`Box`/`Capsule`, density/mass, friction, restitution, `material`, `quality`, `breaksOnImpact`, `minImpactSpeed`, `minImpactEnergy`, `senses` (sensor layer), `blockedByStatic` |
 | `StaticCollider` (`"physics.static"`) | Immovable voxels; `splits` makes unsupported pieces fall, `anchorBase`, and the same impact and sensor fields |
@@ -123,6 +127,7 @@ asked for, not assumed.
 | `impacts(world)` → `BodyImpact` | The last step's collisions: point, normal, closing speed, energy, load share, impulse |
 | `contacts(world)` → `BodyContact`, `touching(world, entity)` | Contacts began/ended; what is on a plate |
 | `installImpactFracture(app, config)` | Adds `"physics: impact fracture"`: each impact on a `breaksOnImpact` body strikes it with the collision's energy (`ImpactFractureConfig`) |
+| `uninstallImpactFracture(app)` | Its system and state out |
 | `definePhysicsMaterial`, `loadPhysicsMaterials`, `physicsMaterial`, `physicsMaterialIndex` | The material library |
 | `submitCommand(PhysicsCommand)`, `nextPhysicsTick`, `lateCommands` | Commands from elsewhere, by `NetId` and tick |
 | `physicsStateHash`, `savePhysics`, `restorePhysics` | Compare and rewind (**not** across anything that makes or removes bodies) |

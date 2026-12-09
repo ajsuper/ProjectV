@@ -130,6 +130,8 @@ namespace projv::runtime {
         }
     }
 
+    void uninstallWorldLoading(Application& app) { app.removeModule("world loading"); }
+
     void closeWorld(Application& app) {
         World& world = app.world;
         if (WorldLoading* state = stateOf(world)) {
@@ -163,8 +165,14 @@ namespace projv::runtime {
         state.loader->setRule(config.policy);
         if (!world.ctx().contains<Policy>()) world.ctx().emplace<Policy>();
         world.ctx().get<Policy>().policy = config.policy;
-        if (!installed) {
-            app.addSystem(Stage::PreUpdate, "world loading", [](Application& a) { updateWorldLoading(a.world); });
+        if (!app.hasModule("world loading")) {
+            app.addSystem(Stage::PreUpdate, "world loading", [](Application& a) { updateWorldLoading(a.world); },
+                          {.before = "", .after = "", .group = "world loading"});
+            app.addModule("world loading", [](Application& a) {
+                a.removeSystems("world loading");
+                a.world.ctx().erase<WorldLoading>();   // the loader with it, its threads joined
+                a.world.ctx().erase<Policy>();
+            });
         }
         if (!ok) core::error("openWorld: {} did not open", folder);
         if (ok)

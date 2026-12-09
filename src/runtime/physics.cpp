@@ -2811,9 +2811,41 @@ namespace projv::runtime {
         }
     }
 
+    namespace {
+        // Every registry signal physics listens to: connected by installPhysics, disconnected by its
+        // uninstall. One list, so the two cannot drift apart.
+        template <auto Fn, class Sink> void link(Sink&& sink, bool on) {
+            if (on) sink.template connect<Fn>();
+            else sink.template disconnect<Fn>();
+        }
+        void physicsSignals(World& world, bool on) {
+            link<&wantReport>(world.on_construct<ContactReports>(), on);
+            link<&wantReport>(world.on_destroy<ContactReports>(), on);
+            link<&wantRegroup>(world.on_construct<CollisionGroups>(), on);
+            link<&wantRegroup>(world.on_update<CollisionGroups>(), on);
+            link<&wantRegroup>(world.on_destroy<CollisionGroups>(), on);
+            link<&wantJoint>(world.on_construct<Joint>(), on);
+            link<&jointGone>(world.on_destroy<Joint>(), on);
+            link<&jointGone>(world.on_destroy<PhysicsJoint>(), on);
+            link<&wantCharacter>(world.on_construct<CharacterController>(), on);
+            link<&characterGone>(world.on_destroy<CharacterController>(), on);
+            link<&characterGone>(world.on_destroy<PhysicsCharacter>(), on);
+            link<&wantBody>(world.on_construct<RigidBody>(), on);
+            link<&wantBody>(world.on_construct<StaticCollider>(), on);
+            link<&wantRebuild>(world.on_update<RigidBody>(), on);
+            link<&wantRebuild>(world.on_update<StaticCollider>(), on);
+            link<&bodyGone>(world.on_destroy<RigidBody>(), on);
+            link<&bodyGone>(world.on_destroy<StaticCollider>(), on);
+            link<&bodyComponentGone>(world.on_destroy<PhysicsBody>(), on);
+            link<&wantRebuild>(world.on_construct<VoxelComponent>(), on);
+            link<&wantRebuild>(world.on_destroy<VoxelComponent>(), on);
+            link<&transformChanged>(world.on_update<Transform>(), on);
+        }
+    }
+
     void installPhysics(Application& app, const PhysicsConfig& config) {
         World& world = app.world;
-        if (world.ctx().contains<PhysicsRuntime>()) return;
+        if (app.hasModule("physics") || world.ctx().contains<PhysicsRuntime>()) return;
         PhysicsRuntime& physics = world.ctx().emplace<PhysicsRuntime>();
         physics.world = std::make_unique<PhysicsWorld>(config.settings);
         physics.settings = config.settings;
@@ -2860,32 +2892,33 @@ namespace projv::runtime {
         registerComponent<CollisionGroups>(world);
         registerComponent<ContactReports>(world);
         registerComponent<FrozenMotion>(world);
-        world.on_construct<ContactReports>().connect<&wantReport>();
-        world.on_destroy<ContactReports>().connect<&wantReport>();
-        world.on_construct<CollisionGroups>().connect<&wantRegroup>();
-        world.on_update<CollisionGroups>().connect<&wantRegroup>();
-        world.on_destroy<CollisionGroups>().connect<&wantRegroup>();
-        world.on_construct<Joint>().connect<&wantJoint>();
-        world.on_destroy<Joint>().connect<&jointGone>();
-        world.on_destroy<PhysicsJoint>().connect<&jointGone>();
-        world.on_construct<CharacterController>().connect<&wantCharacter>();
-        world.on_destroy<CharacterController>().connect<&characterGone>();
-        world.on_destroy<PhysicsCharacter>().connect<&characterGone>();
+        physicsSignals(world, true);
+        // Entities that carry a body already -- spawned before physics was installed, or kept through an
+        // uninstall -- are made at the first step, as if just added.
+        for (Entity e : world.view<RigidBody>()) wantBody(world, e);
+        for (Entity e : world.view<StaticCollider>()) wantBody(world, e);
+        for (Entity e : world.view<CharacterController>()) physics.pendingCharacters.push_back(e);
+        for (Entity e : world.view<Joint>()) physics.pendingJoints.push_back(e);
 
-        world.on_construct<RigidBody>().connect<&wantBody>();
-        world.on_construct<StaticCollider>().connect<&wantBody>();
-        world.on_update<RigidBody>().connect<&wantRebuild>();
-        world.on_update<StaticCollider>().connect<&wantRebuild>();
-        world.on_destroy<RigidBody>().connect<&bodyGone>();
-        world.on_destroy<StaticCollider>().connect<&bodyGone>();
-        world.on_destroy<PhysicsBody>().connect<&bodyComponentGone>();
-        world.on_construct<VoxelComponent>().connect<&wantRebuild>();
-        world.on_destroy<VoxelComponent>().connect<&wantRebuild>();
-        world.on_update<Transform>().connect<&transformChanged>();
-
-        app.addSystem(Stage::FixedUpdate, "physics", step);
-        app.addSystem(Stage::PostUpdate, "physics: present", present, {.before = "scene bridge"});
+        app.addSystem(Stage::FixedUpdate, "physics", step, {.before = "", .after = "", .group = "physics"});
+        app.addSystem(Stage::PostUpdate, "physics: present", present, {.before = "scene bridge", .after = "", .group = "physics"});
+        app.addModule("physics", [](Application& a) {
+            World& w = a.world;
+            a.removeModule("impact fracture");   // it steps inside physics, and goes with it
+            a.removeSystems("physics");
+            // The simulation's components while the runtime is there to take their signals, then the
+            // signals, then the runtime (Jolt with it).
+            w.clear<PhysicsBody>();
+            w.clear<PhysicsCharacter>();
+            w.clear<PhysicsJoint>();
+            w.clear<PhysicsHold>();
+            w.clear<Debris>();
+            physicsSignals(w, false);
+            w.ctx().erase<PhysicsRuntime>();
+        });
     }
+
+    void uninstallPhysics(Application& app) { app.removeModule("physics"); }
 
     bool hasPhysics(const World& world) { return world.ctx().contains<PhysicsRuntime>(); }
 
@@ -3214,8 +3247,8 @@ namespace projv::runtime {
         old = std::move(fresh);
 
         PhysicsRuntime& physics = runtimeOf(world);
-        for (Entity e : world.view<RigidBody>()) physics.pending.push_back(e);
-        for (Entity e : world.view<StaticCollider>()) physics.pending.push_back(e);
+        for (Entity e : world.view<RigidBody>()) wantBody(world, e);
+        for (Entity e : world.view<StaticCollider>()) wantBody(world, e);
         for (Entity e : world.view<CharacterController>()) physics.pendingCharacters.push_back(e);
         for (Entity e : world.view<Joint>()) physics.pendingJoints.push_back(e);
     }

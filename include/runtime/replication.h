@@ -134,9 +134,16 @@ namespace projv::runtime {
 
     // Adds "net: receive" (PreUpdate), "net: input" (FixedUpdate, before "physics", when it is
     // installed) and "net: send" (PostUpdate). Listens at once; false if the port is taken.
+    // The module "net: server".
     bool installServer(Application& app, std::unique_ptr<net::Transport> transport, ServerConfig config);
-    // Connects at once; JoinedServer or LeftServer says how it went.
+    // Connects at once; JoinedServer or LeftServer says how it went. The module "net: client".
     bool installClient(Application& app, std::unique_ptr<net::Transport> transport, ClientConfig config);
+
+    // Ends the session: every client (or the server) disconnected, the transport closed, the systems,
+    // handlers and session state gone. The world stays as it is (Replicated and NetId on its entities):
+    // closeWorld it, or keep playing alone. Nothing when not installed.
+    void uninstallServer(Application& app);
+    void uninstallClient(Application& app);
 
     // The rule every client is judged by, or one client's own (an empty rule: back to everyone's).
     void setClientLoadRule(World& world, utils::LoadPolicy policy);

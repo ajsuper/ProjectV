@@ -104,17 +104,30 @@ namespace projv::runtime {
 
     void installSceneBridge(Application& app) {
         World& world = app.world;
-        if (world.ctx().contains<BridgeState>()) return;
+        if (app.hasModule("scene bridge") || world.ctx().contains<BridgeState>()) return;
         world.ctx().emplace<BridgeState>();
-        if (Scene* scene = sceneOf(world)) world.ctx().get<BridgeState>().seenDeletions = scene->deletions;
+        // Deletions checked at the first sync: a bridge installed again finds links that went stale
+        // while it was out.
+        if (Scene* scene = sceneOf(world)) world.ctx().get<BridgeState>().seenDeletions = scene->deletions - 1;
 
         world.on_construct<VoxelComponent>().connect<&onLinked>();
         world.on_destroy<VoxelComponent>().connect<&onUnlinked>();
         world.on_construct<Transform>().connect<&markDirty>();
         world.on_update<Transform>().connect<&markDirty>();
 
-        app.addSystem(Stage::PostUpdate, "scene bridge", sync);
+        app.addSystem(Stage::PostUpdate, "scene bridge", sync, {.before = "", .after = "", .group = "scene bridge"});
+        app.addModule("scene bridge", [](Application& a) {
+            World& w = a.world;
+            a.removeSystems("scene bridge");
+            w.on_construct<VoxelComponent>().disconnect<&onLinked>();
+            w.on_destroy<VoxelComponent>().disconnect<&onUnlinked>();
+            w.on_construct<Transform>().disconnect<&markDirty>();
+            w.on_update<Transform>().disconnect<&markDirty>();
+            w.ctx().erase<BridgeState>();
+        });
     }
+
+    void uninstallSceneBridge(Application& app) { app.removeModule("scene bridge"); }
 
     Entity entityFor(const World& world, ComponentHandle component) {
         // By ref, not by handle: a link whose component was deleted, and not yet noticed by the

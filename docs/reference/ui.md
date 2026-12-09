@@ -21,6 +21,7 @@ default), which defines `PROJV_UI` for consumers. Plan: [ui.md](../plans/ui.md).
 | Name | What |
 |---|---|
 | `installUi(app, renderInstance, options)` | Emplaces the `Host`, routes input each PreUpdate after `"platform"`, draws the layers as an overlay, installs the dev layer per `options`. After `graphics::installPlatform` |
+| `uninstallUi(app)` | Its systems, overlay, both layers (GPU resources released) and the `Host` out |
 | `UiOptions` | `devLayer` (unset: on in a `PROJV_DEV_UI_DEFAULT` build, else only with `--dev-ui`), `devToggle` (F1), `devShown` (unset: `PROJV_DEV_UI_SHOWN=1`), `userReload` (unset: on with `PROJV_DEV_UI_DEFAULT`) |
 | `installUi` | Also installs the user layer (`ui/user.h`) |
 | `setCommandLine(argc, argv)`, `devUiRequested(argc, argv)` | `--dev-ui`: call `setCommandLine` from `main` |

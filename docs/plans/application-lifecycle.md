@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 built (`closeWorld`, `resetPhysics`, `resetNetIds`, `Scene::generationBase`); M3 next.
+Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 built (`closeWorld`, `resetPhysics`, `resetNetIds`, `Scene::generationBase`); M3 built (every installer a module with an uninstall); M4 next.
 
 ## What this is
 
@@ -168,6 +168,19 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   `generationBase` from a process-wide counter (steps of 65536), so a ref never crosses Scenes.
   Physics steps on in an empty world after a close, from zero; a reopened world matches the first
   bit for bit when it is opened after the same number of empty steps.
+
+- **M3**: physics, impact fracture, scene bridge, world loading, server, client, platform, UI and the
+  basic renderer are modules: idempotent on `hasModule`, their systems grouped under the module's
+  name, recorded with an uninstall. Physics' 21 registry signals are one list connected or
+  disconnected (`physicsSignals`); the server keeps its two event handlers' connections; the UI its
+  overlay's id (`RenderInstance::addOverlay` now returns one, `removeOverlay` takes it). Uninstalling
+  physics takes impact fracture with it. Leaving a session disconnects every peer and polls once so
+  the transport sends it; a client whose connect failed no longer leaves its session behind,
+  blocking another try. Found: `installPhysics` made no body for an entity that had its `RigidBody`
+  before the install (no signal fires for it) -- silently, for a first install too. It now queues
+  them, which is also what makes uninstall-then-install whole. Tests run the headless modules 50
+  rounds and a session left and rejoined from both sides; platform, UI and the renderer wait for
+  the example (M6), which has a window.
 
 ## Open questions (answered 2026-12-08)
 

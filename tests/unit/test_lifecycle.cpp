@@ -15,6 +15,8 @@
 #include "runtime/net.h"
 #include "runtime/physics.h"
 #include "runtime/physics/physics_world.h"
+#include "runtime/replication.h"
+#include "net/transport.h"
 #include "runtime/scene_bridge.h"
 #include "utils/compose_io.h"
 #include "utils/editing.h"
@@ -275,4 +277,146 @@ TEST_CASE("lifecycle: every Scene numbers its rows' generations in its own range
     CHECK(utils::resolve(one, utils::refOf(one, a)) == a);
     projv::Scene copy = one;
     CHECK(utils::resolve(copy, utils::refOf(one, a)) == a);   // a copy holds the same components
+}
+
+// ---- Installs as one contract (M3) ------------------------------------------------------------
+
+namespace {
+    size_t systemCount(const projv::Application& app) {
+        size_t n = 0;
+        for (projv::Stage s : {projv::Stage::Startup, projv::Stage::PreUpdate, projv::Stage::FixedUpdate, projv::Stage::Update,
+                               projv::Stage::PostUpdate, projv::Stage::Render, projv::Stage::Shutdown})
+            n += app.systemNames(s).size();
+        return n;
+    }
+}
+
+TEST_CASE("lifecycle: physics, the bridge and impact fracture come and go, as often as asked") {
+    Program p;   // physics installed
+    projv::Scene& scene = p.app.world.ctx().emplace<projv::Scene>();
+    const size_t base = systemCount(p.app);
+    runtime::uninstallPhysics(p.app);
+    const size_t none = systemCount(p.app);
+    CHECK(none == base - 2);
+    CHECK(p.app.modules().empty());
+
+    for (int round = 0; round < 50; round++) {
+        runtime::installSceneBridge(p.app);
+        runtime::installPhysics(p.app);
+        runtime::installImpactFracture(p.app);
+        runtime::installPhysics(p.app);   // again: nothing
+        CHECK(p.app.modules() == std::vector<std::string>{"scene bridge", "physics", "impact fracture"});
+        CHECK(systemCount(p.app) == none + 4);
+        p.frames(1);
+        runtime::uninstallPhysics(p.app);   // fracture goes with it
+        CHECK(p.app.modules() == std::vector<std::string>{"scene bridge"});
+        CHECK_FALSE(runtime::hasPhysics(p.app.world));
+        runtime::uninstallSceneBridge(p.app);
+        CHECK(p.app.modules().empty());
+        CHECK(systemCount(p.app) == none);
+    }
+
+    // Nothing listens any more: a body component on an entity is only data now.
+    ComponentHandle ball = utils::addComponent(scene, projv::ComponentKind::Chunk, "ball", INVALID_COMPONENT_HANDLE, 16, 0.25f);
+    utils::queueVoxelAdd(scene, ball, box(ivec3(0), ivec3(3)));
+    utils::updateScene(scene);
+    runtime::installSceneBridge(p.app);
+    Entity e = runtime::spawnComponent(p.app.world, ball);
+    runtime::uninstallSceneBridge(p.app);
+    p.app.world.emplace<projv::RigidBody>(e);
+    p.app.world.patch<projv::Transform>(e, [](projv::Transform& t) { t.position.y += 1.0f; });
+    p.frames(2);
+    CHECK_FALSE(p.app.world.all_of<projv::PhysicsBody>(e));
+
+    // Installed again, the authored body is made -- once.
+    runtime::installSceneBridge(p.app);
+    runtime::installPhysics(p.app);
+    p.frames(2);
+    CHECK(p.app.world.all_of<projv::PhysicsBody>(e));
+    CHECK(p.bodies() == 1);
+    runtime::uninstallPhysics(p.app);
+    CHECK_FALSE(p.app.world.all_of<projv::PhysicsBody>(e));
+    CHECK(p.app.world.all_of<projv::RigidBody>(e));
+}
+
+TEST_CASE("lifecycle: world loading can be taken out, leaving what it loaded") {
+    TempDir dir("lifecycle_loading");
+    writeWorld(dir.path, worldA());
+    Program p;
+    p.open(dir.path);
+    const size_t components = p.scene().components.size();
+    REQUIRE(components > 0);
+    CHECK(p.app.hasModule("world loading"));
+    runtime::uninstallWorldLoading(p.app);
+    CHECK_FALSE(runtime::hasWorldLoading(p.app.world));
+    CHECK_FALSE(p.app.hasModule("world loading"));
+    CHECK(p.app.systemNames(projv::Stage::PreUpdate).empty());
+    p.frames(3);
+    CHECK(p.scene().components.size() == components);
+    // And opened again: a world it did not open is not closed first, so close it by hand.
+    runtime::closeWorld(p.app);
+    p.open(dir.path);
+    CHECK(p.app.hasModule("world loading"));
+    CHECK(p.named("crate") != projv::NullEntity);
+}
+
+TEST_CASE("lifecycle: a session can be left and joined again, from either side") {
+    TempDir dir("lifecycle_session");
+    writeWorld(dir.path, worldA());
+    projv::net::LoopbackNetwork network;
+    Program server, client;
+    server.open(dir.path);
+    client.open(dir.path);
+    std::vector<runtime::ClientId> joined, left;
+    int clientJoined = 0, clientLeft = 0;
+    server.app.events().on<runtime::ClientJoined>([&](const runtime::ClientJoined& e) { joined.push_back(e.client); });
+    server.app.events().on<runtime::ClientLeft>([&](const runtime::ClientLeft& e) { left.push_back(e.client); });
+    client.app.events().on<runtime::JoinedServer>([&](const runtime::JoinedServer&) { clientJoined++; });
+    client.app.events().on<runtime::LeftServer>([&](const runtime::LeftServer&) { clientLeft++; });
+
+    auto host = [&] {
+        runtime::ServerConfig config;
+        config.sceneFolder = dir.path.string();
+        REQUIRE(runtime::installServer(server.app, network.endpoint(), config));
+    };
+    auto join = [&] {
+        runtime::ClientConfig config;
+        config.sceneFolder = dir.path.string();
+        config.name = "guest";
+        REQUIRE(runtime::installClient(client.app, network.endpoint(), config));
+    };
+    auto run = [&](double seconds) {
+        for (double t = 0; t < seconds; t += DT) {
+            network.advance(DT);
+            server.frames(1);
+            client.frames(1);
+        }
+    };
+
+    host();
+    for (int round = 0; round < 3; round++) {
+        join();
+        run(1.0);
+        CHECK(joined.size() == size_t(round + 1));
+        CHECK(clientJoined == round + 1);
+        runtime::uninstallClient(client.app);   // the guest leaves
+        CHECK_FALSE(client.app.hasModule("net: client"));
+        run(1.0);
+        CHECK(left.size() == size_t(round + 1));
+    }
+
+    // The host ends it: the guest is told.
+    join();
+    run(1.0);
+    REQUIRE(clientJoined == 4);
+    runtime::uninstallServer(server.app);
+    CHECK(server.app.modules() == std::vector<std::string>{"physics", "scene bridge", "world loading"});
+    run(1.0);
+    CHECK(clientLeft >= 1);
+    runtime::uninstallClient(client.app);
+    // ...and hosts again.
+    host();
+    join();
+    run(1.0);
+    CHECK(clientJoined == 5);
 }

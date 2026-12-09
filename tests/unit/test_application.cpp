@@ -173,7 +173,7 @@ TEST_CASE("a system can be ordered before or after another by name, whichever is
         };
         app.addSystem(projv::Stage::PostUpdate, "a", record("a"));
         if (bridgeFirst) app.addSystem(projv::Stage::PostUpdate, "bridge", record("bridge"));
-        app.addSystem(projv::Stage::PostUpdate, "present", record("present"), {.before = "bridge"});
+        app.addSystem(projv::Stage::PostUpdate, "present", record("present"), {.before = "bridge", .after = "", .group = ""});
         if (!bridgeFirst) app.addSystem(projv::Stage::PostUpdate, "bridge", record("bridge"));
         app.addSystem(projv::Stage::PostUpdate, "z", record("z"));
         app.runStartup();
@@ -186,7 +186,7 @@ TEST_CASE("a system can be ordered before or after another by name, whichever is
 
     // `after` likewise, including a system added before the one it names.
     projv::Application app;
-    app.addSystem(projv::Stage::Update, "late", [](projv::Application&) {}, {.after = "early"});
+    app.addSystem(projv::Stage::Update, "late", [](projv::Application&) {}, {.before = "", .after = "early", .group = ""});
     app.addSystem(projv::Stage::Update, "other", [](projv::Application&) {});
     app.addSystem(projv::Stage::Update, "early", [](projv::Application&) {});
     CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"early", "late", "other"});
@@ -196,7 +196,7 @@ TEST_CASE("an order that cannot hold is logged and the system appended") {
     projv::Application app;
     app.addSystem(projv::Stage::Update, "x", [](projv::Application&) {});
     app.addSystem(projv::Stage::Update, "y", [](projv::Application&) {});
-    app.addSystem(projv::Stage::Update, "bad", [](projv::Application&) {}, {.before = "x", .after = "y"});
+    app.addSystem(projv::Stage::Update, "bad", [](projv::Application&) {}, {.before = "x", .after = "y", .group = ""});
     CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"x", "y", "bad"});
 }
 
@@ -212,9 +212,9 @@ namespace {
 TEST_CASE("a group's systems leave every stage, and the rest keep their order") {
     projv::Application app;
     Log log;
-    app.addSystem(projv::Stage::PreUpdate, "physics: input", logs(log, "pi"), {.group = "physics"});
+    app.addSystem(projv::Stage::PreUpdate, "physics: input", logs(log, "pi"), {.before = "", .after = "", .group = "physics"});
     app.addSystem(projv::Stage::Update, "a", logs(log, "a"));
-    app.addSystem(projv::Stage::Update, "physics", logs(log, "p"), {.group = "physics"});
+    app.addSystem(projv::Stage::Update, "physics", logs(log, "p"), {.before = "", .after = "", .group = "physics"});
     app.addSystem(projv::Stage::Update, "b", logs(log, "b"));
     app.runStartup();
     app.runFrame();
@@ -244,7 +244,7 @@ TEST_CASE("a system removed while its stage runs never runs again, itself includ
     });
     app.addSystem(projv::Stage::Update, "stays", logs(log, "stays"));
     app.addSystem(projv::Stage::Update, "later", logs(log, "later"));
-    app.addSystem(projv::Stage::PostUpdate, "fixed-ish", logs(log, "fixed"), {.group = "fixed"});
+    app.addSystem(projv::Stage::PostUpdate, "fixed-ish", logs(log, "fixed"), {.before = "", .after = "", .group = "fixed"});
     app.runStartup();
     app.runFrame();
     CHECK(log == Log{"once", "stays"});
@@ -257,16 +257,16 @@ TEST_CASE("a system removed while its stage runs never runs again, itself includ
 TEST_CASE("a removed system can be added again, and its order holds against the others' constraints") {
     projv::Application app;
     Log log;
-    app.addSystem(projv::Stage::Update, "present", logs(log, "present"), {.before = "bridge"});
+    app.addSystem(projv::Stage::Update, "present", logs(log, "present"), {.before = "bridge", .after = "", .group = ""});
     app.addSystem(projv::Stage::Update, "bridge", logs(log, "bridge"));
-    app.addSystem(projv::Stage::Update, "physics", logs(log, "physics"), {.before = "present", .group = "physics"});
+    app.addSystem(projv::Stage::Update, "physics", logs(log, "physics"), {.before = "present", .after = "", .group = "physics"});
     CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"physics", "present", "bridge"});
     app.removeSystems("physics");
     app.removeSystem(projv::Stage::Update, "bridge");
     CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"present"});
     // "present" still wants to be before "bridge": a bridge added back lands after it.
     app.addSystem(projv::Stage::Update, "bridge", logs(log, "bridge"));
-    app.addSystem(projv::Stage::Update, "physics", logs(log, "physics"), {.before = "present", .group = "physics"});
+    app.addSystem(projv::Stage::Update, "physics", logs(log, "physics"), {.before = "present", .after = "", .group = "physics"});
     CHECK(app.systemNames(projv::Stage::Update) == std::vector<std::string>{"physics", "present", "bridge"});
     app.runStartup();
     app.runFrame();
@@ -278,7 +278,7 @@ TEST_CASE("modules are recorded in install order, once each, and removing one ru
     Log log;
     auto install = [&log](projv::Application& a, std::string name) {
         if (a.hasModule(name)) return;
-        a.addSystem(projv::Stage::Update, name, logs(log, name), {.group = name});
+        a.addSystem(projv::Stage::Update, name, logs(log, name), {.before = "", .after = "", .group = name});
         a.addModule(name, [name](projv::Application& b) { b.removeSystems(name); });
     };
     install(app, "physics");

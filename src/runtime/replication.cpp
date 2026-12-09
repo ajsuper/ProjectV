@@ -1253,7 +1253,7 @@ namespace projv::runtime {
 
     bool installServer(Application& app, std::unique_ptr<net::Transport> transport, ServerConfig config) {
         World& world = app.world;
-        if (world.ctx().contains<ServerSession>() || !transport) return false;
+        if (app.hasModule("net: server") || world.ctx().contains<ServerSession>() || !transport) return false;
         if (!transport->listen(config.port, config.maxClients)) {
             core::error("net: the server could not listen on port {}", config.port);
             return false;
@@ -1286,7 +1286,7 @@ namespace projv::runtime {
         world.on_destroy<Replicated>().connect<&replicatedGone>();
         for (auto e : world.view<Replicated>()) s.spawning.push_back(e);
         // World changes, as the physics makes them: in order, inside its step.
-        app.events().on<BodyBroken>([&world](const BodyBroken& event) {
+        const Events::Connection onBroken = app.events().on<BodyBroken>([&world](const BodyBroken& event) {
             ServerSession* s = serverOf(world);
             const NetId* id = world.valid(event.entity) ? world.try_get<NetId>(event.entity) : nullptr;
             if (!s || !id) return;
@@ -1310,7 +1310,7 @@ namespace projv::runtime {
                 for (ServerSession::Client* client : told) client->has[pieceId.value] = utils::Presence::Active;
             }
         });
-        app.events().on<VoxelsEdited>([&world](const VoxelsEdited& event) {
+        const Events::Connection onEdited = app.events().on<VoxelsEdited>([&world](const VoxelsEdited& event) {
             ServerSession* s = serverOf(world);
             const NetId* id = world.valid(event.entity) ? world.try_get<NetId>(event.entity) : nullptr;
             if (!s || !id) return;
@@ -1319,16 +1319,30 @@ namespace projv::runtime {
                 if (client.welcomed && relevant(world, *s, client, event.entity)) s->transport->send(peer, net::Channel::Reliable, message);
             s->changed.push_back(event.entity);
         });
-        app.addSystem(Stage::PreUpdate, "net: receive", serverReceive);
-        app.addSystem(Stage::FixedUpdate, "net: input", serverApplyInput, {.before = "physics", .after = ""});
-        app.addSystem(Stage::PostUpdate, "net: send", serverSend, {.before = "", .after = "physics: present"});
+        app.addSystem(Stage::PreUpdate, "net: receive", serverReceive, {.before = "", .after = "", .group = "net: server"});
+        app.addSystem(Stage::FixedUpdate, "net: input", serverApplyInput, {.before = "physics", .after = "", .group = "net: server"});
+        app.addSystem(Stage::PostUpdate, "net: send", serverSend, {.before = "", .after = "physics: present", .group = "net: server"});
+        app.addModule("net: server", [onBroken, onEdited](Application& a) {
+            World& w = a.world;
+            a.removeSystems("net: server");
+            a.events().disconnect(onBroken);
+            a.events().disconnect(onEdited);
+            w.on_construct<Replicated>().disconnect<&replicatedAdded>();
+            w.on_destroy<Replicated>().disconnect<&replicatedGone>();
+            if (ServerSession* s = serverOf(w)) {
+                for (auto& [peer, client] : s->clients) s->transport->disconnect(peer);
+                std::vector<net::NetEvent> flushed;
+                s->transport->poll(flushed);   // sends the disconnects
+            }
+            w.ctx().erase<ServerSession>();
+        });
         core::info("net: serving on port {}", s.config.port);
         return true;
     }
 
     bool installClient(Application& app, std::unique_ptr<net::Transport> transport, ClientConfig config) {
         World& world = app.world;
-        if (world.ctx().contains<ClientSession>() || !transport) return false;
+        if (app.hasModule("net: client") || world.ctx().contains<ClientSession>() || !transport) return false;
         installNetIds(world);
         installSceneBridge(app);
         ClientSession& c = world.ctx().emplace<ClientSession>();
@@ -1352,16 +1366,29 @@ namespace projv::runtime {
         c.server = c.transport->connect(c.config.host, c.config.port);
         if (c.server == net::NO_PEER) {
             core::error("net: could not start connecting to {}:{}", c.config.host, c.config.port);
+            world.ctx().erase<ClientSession>();   // nothing installed, so it can be tried again
             return false;
         }
-        app.addSystem(Stage::PreUpdate, "net: receive", clientReceive);
-        app.addSystem(Stage::FixedUpdate, "net: input", clientSendInput, {.before = "physics", .after = ""});
-        app.addSystem(Stage::FixedUpdate, "net: predicted", clientRecordPrediction, {.before = "", .after = "physics"});
-        app.addSystem(Stage::FixedUpdate, "net: world", clientApplyWorld, {.before = "physics", .after = ""});
-        app.addSystem(Stage::FixedUpdate, "net: drive", clientDrive, {.before = "physics", .after = "net: world"});
-        app.addSystem(Stage::PostUpdate, "net: present", clientPresent, {.before = "scene bridge", .after = ""});
+        app.addSystem(Stage::PreUpdate, "net: receive", clientReceive, {.before = "", .after = "", .group = "net: client"});
+        app.addSystem(Stage::FixedUpdate, "net: input", clientSendInput, {.before = "physics", .after = "", .group = "net: client"});
+        app.addSystem(Stage::FixedUpdate, "net: predicted", clientRecordPrediction, {.before = "", .after = "physics", .group = "net: client"});
+        app.addSystem(Stage::FixedUpdate, "net: world", clientApplyWorld, {.before = "physics", .after = "", .group = "net: client"});
+        app.addSystem(Stage::FixedUpdate, "net: drive", clientDrive, {.before = "physics", .after = "net: world", .group = "net: client"});
+        app.addSystem(Stage::PostUpdate, "net: present", clientPresent, {.before = "scene bridge", .after = "", .group = "net: client"});
+        app.addModule("net: client", [](Application& a) {
+            a.removeSystems("net: client");
+            if (ClientSession* c = a.world.ctx().find<ClientSession>()) {
+                if (c->server != net::NO_PEER) c->transport->disconnect(c->server);
+                std::vector<net::NetEvent> flushed;
+                c->transport->poll(flushed);
+            }
+            a.world.ctx().erase<ClientSession>();
+        });
         return true;
     }
+
+    void uninstallServer(Application& app) { app.removeModule("net: server"); }
+    void uninstallClient(Application& app) { app.removeModule("net: client"); }
 
     void setClientLoadRule(World& world, utils::LoadPolicy policy) {
         if (ServerSession* s = serverOf(world)) {

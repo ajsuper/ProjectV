@@ -78,6 +78,10 @@ namespace projv::runtime {
     // A ComponentRef from the old Scene resolves to nothing in the new one (Scene::generationBase).
     void closeWorld(Application& app);
 
+    // Takes the loader out (the module "world loading", which openWorld installs): its system and state.
+    // What it loaded stays in the Scene; nothing more comes or goes. Nothing when not installed.
+    void uninstallWorldLoading(Application& app);
+
     // Sent by closeWorld, and by openWorld once the folder is open.
     struct WorldClosed {};
     struct WorldOpened { std::string folder; };

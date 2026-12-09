@@ -25,7 +25,7 @@ bgfx, and the active renderer.
 | `window`, `shouldClose`, `pollEventsInRender` | The GLFW window; close flag; whether rendering polls events |
 | `resizable` | Set before `initialize`; false asks for exactly the size given (a tiling window manager floats it), for captures and benchmarks |
 | `resetFlags`, `setVsync(bool)` | The back buffer's bgfx reset flags, used at `initialize` and every resize (default none: no vsync); `setVsync` changes them and resets now. Frame generation needs vsync |
-| `addOverlay(order, fn)`, `drawOverlays(size)` | Drawn over the frame after the renderer's passes (the UI's layers); ascending `order` |
+| `addOverlay(order, fn)` → id, `removeOverlay(id)`, `drawOverlays(size)` | Drawn over the frame after the renderer's passes (the UI's layers); ascending `order` |
 | `wantFrameTexture(bool)`, `frameRedirected()`, `frameTexture()`, `markFrameConsumed()` | The frame as a texture (ui.md D18): while wanted, passes that write the window write an engine RGBA8 texture instead; a reader writes the window from it and says so, else `endFrame` copies it (`FRAME_COPY_VIEW`, 63). The user layer asks while a document is shown |
 | `setFrameOutput(target, mirror)`, `clearFrameOutput()` | An external output ([xr](xr.md)): while set, the passes that write the window write `target` (a headset eye's image) and `endFrame` copies `mirror` to the window. Takes precedence over the frame texture; whoever sets it clears it after `endFrame` |
 | `Config::gpuVendorId`, `Config::gpuDeviceId` | The GPU `initialize` asks bgfx for (default: bgfx chooses); `xr::prepareXr` sets the headset's |
@@ -40,6 +40,7 @@ bgfx, and the active renderer.
 | `Input` | `down` / `pressed` / `released` for `Key` and `MouseButton`; `cursor`, `cursorDelta`, `scroll`, `cursorCaptured`; `text` (this frame's typed code points); `wantCaptureKeyboard`/`Mouse` (a UI layer took it: [ui](ui.md)) |
 | `Key`, `MouseButton` | Engine key names, mapped from GLFW once |
 | `installPlatform(app, renderInstance)` | PreUpdate system: poll, fill `Input`, send `CloseRequested` / `WindowResized` |
+| `uninstallPlatform(app)` | Its system, `Input` and callbacks out (the chained ones put back); events polled in the render again |
 | `setCursorCaptured(app, renderInstance, bool)` | Mouse-look on/off |
 
 ## `graphics/disk_io.h`
@@ -83,6 +84,7 @@ sky; its shader is embedded (`basic`, below). Guide: [Draw a scene](../guides/dr
 | Name | What |
 |---|---|
 | `installBasicRenderer(app, renderInstance, options)` | Creates it, makes it active, emplaces `BasicRenderer` and a `CameraView`, and adds the Render system `"basic renderer"`: flush the `Scene` into the `GPUData`, draw from the `CameraView` (all `world.ctx()`) |
+| `uninstallBasicRenderer(app)` | Its system and `BasicRenderer` out, and the active renderer cleared when it is still this one; the `CameraView` stays |
 | `BasicRendererOptions` | The look: `sunDirection`, `sunColour`, `ambientAbove`/`Below`, `skyAbove`/`Below` (sRGB). No crosshair: that is UI ([ui](ui.md#uiuserh)) |
 | `BasicRenderer` | The `world.ctx()` resource: `renderer`, `options` (change any time) |
 | `createBasicRenderer()` | → `std::shared_ptr<ConstructedRenderer>`, or nullptr (logged); bgfx must be up |

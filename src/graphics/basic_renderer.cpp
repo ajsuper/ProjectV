@@ -63,6 +63,7 @@ namespace projv::graphics {
     }
 
     bool installBasicRenderer(Application& app, RenderInstance& renderInstance, BasicRendererOptions options) {
+        if (app.hasModule("basic renderer")) return true;
         std::shared_ptr<ConstructedRenderer> renderer = createBasicRenderer();
         if (!renderer) return false;
         renderInstance.setActiveRenderer(renderer);
@@ -81,7 +82,16 @@ namespace projv::graphics {
             if (Scene* scene = context.find<Scene>()) flushSceneUpdates(*scene, *gpuData);
             const BasicRenderer& basic = context.get<BasicRenderer>();
             drawBasicRenderer(renderInstance, basic.renderer, *gpuData, context.get<CameraView>(), basic.options);
+        }, {.before = "", .after = "", .group = "basic renderer"});
+        app.addModule("basic renderer", [&renderInstance](Application& a) {
+            a.removeSystems("basic renderer");
+            if (const BasicRenderer* basic = a.world.ctx().find<BasicRenderer>()) {
+                if (renderInstance.getActiveRenderer() == basic->renderer) renderInstance.setActiveRenderer(nullptr);
+                a.world.ctx().erase<BasicRenderer>();
+            }
         });
         return true;
     }
+
+    void uninstallBasicRenderer(Application& app) { app.removeModule("basic renderer"); }
 }
