@@ -44,6 +44,7 @@
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
 #include "graphics/perform_renderer.h"
@@ -200,7 +201,7 @@ namespace {
         projv::utils::updateScene(scene);
         projv::core::info("logo: built the wall ({} voxels) and the letters in {:.0f} ms", demo.built.wallVoxels,
                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-        app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+        projv::graphics::installSceneGpu(app);   // built now, flushed each frame before "render", released at the end
 
         // Film, for a night scene lit by its own letters: no sun, no fog or shafts; the exposure fixed (the
         // auto-exposure meters a dark frame and lifts it to grey); a clean lens -- no distortion, little
@@ -376,17 +377,20 @@ namespace {
         }
     }
 
+    // A new look recolours the letters: before "scene gpu", so it is uploaded this frame.
+    void look(projv::Application& app) {
+        Demo& demo = app.world.ctx().get<Demo>();
+        if (!demo.lookChanged) return;
+        logo::applyLook(app.world.ctx().get<projv::Scene>(), demo.built, demo.look);
+        demo.lookChanged = false;
+    }
+
     void render(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
         auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
         auto& scene = app.world.ctx().get<projv::Scene>();
         auto& gpu = app.world.ctx().get<projv::GPUData>();
         if (demo.capture.on()) captureStep(app, demo);
-        if (demo.lookChanged) {
-            logo::applyLook(scene, demo.built, demo.look);
-            demo.lookChanged = false;
-        }
-        projv::graphics::flushSceneUpdates(scene, gpu);
 
         const auto renderer = renderInstance.getActiveRenderer();
         const vec3 position = demo.camera.position, direction = demo.camera.forward();
@@ -428,10 +432,6 @@ namespace {
             demo.msSum = 0.0;
             demo.logFrames = 0;
         }
-    }
-
-    void shutdown(projv::Application& app) {
-        projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
     }
 
     // ---- --headless-check ------------------------------------------------------------------------------
@@ -569,8 +569,8 @@ int main(int argc, char** argv) {
     }
     app.addSystem(projv::Stage::Startup, "startup", startup);
     app.addSystem(projv::Stage::Update, "controls", controls);
-    app.addSystem(projv::Stage::Render, "render", render);
-    app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
+    app.addSystem(projv::Stage::Render, "look", look, {.before = "scene gpu", .after = "", .group = ""});
+    app.addSystem(projv::Stage::Render, "render", render, {.before = "", .after = "scene gpu", .group = ""});
     app.run();
     return 0;
 }

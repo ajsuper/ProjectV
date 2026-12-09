@@ -47,6 +47,7 @@
 
 #include "core/application.h"
 #include "core/log.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
 #include "graphics/perform_renderer.h"
@@ -441,7 +442,9 @@ namespace {
         }
         if (!std::getenv("ULTRA_CAPTURE")) projv::graphics::setCursorCaptured(app, renderInstance, true);
 
-        app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene, projv::VoxelMemory{demo.vram, 128ull << 20}));
+        // The scene's GPU data as the module: built now (streamed, 128 MB a frame), flushed each frame before
+        // "render", released before "shutdown".
+        projv::graphics::installSceneGpu(app, {.memory = projv::VoxelMemory{demo.vram, 128ull << 20}, .retireFrames = 3});
         projv::core::info("ultra: {} x {} x {} cells of {:.2f} m ({} can hold voxels), voxel {:.1f} mm, VRAM budget {:.1f} GB, {} worker threads",
                           demo.setup.dims.x, demo.setup.dims.y, demo.setup.dims.z, demo.setup.world.cell(), demo.setup.cells.size(),
                           voxel * 1000.0f, demo.options.vramGB, loaderConfig(0).workerThreads);
@@ -539,16 +542,27 @@ namespace {
         demo.stepMs[0] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
 
+    // How long "scene gpu" (the flush) took last frame, in ms.
+    double sceneGpuMs(const projv::Application& app) {
+        const auto names = app.systemNames(projv::Stage::Render);
+        const auto seconds = app.systemSeconds(projv::Stage::Render);
+        for (size_t i = 0; i < names.size() && i < seconds.size(); i++)
+            if (names[i] == "scene gpu") return seconds[i] * 1000.0;
+        return 0.0;
+    }
+
+    // Uploads nearest the camera first: before "scene gpu" flushes.
+    void focus(projv::Application& app) {
+        if (auto* gpu = app.world.ctx().find<projv::GPUData>())
+            projv::graphics::setVoxelStreamingFocus(*gpu, app.world.ctx().get<Demo>().camera.position);
+    }
+
     void render(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
         auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
-        auto& scene = app.world.ctx().get<projv::Scene>();
         auto& gpu = app.world.ctx().get<projv::GPUData>();
-        projv::graphics::setVoxelStreamingFocus(gpu, demo.camera.position);
-        const auto t0 = std::chrono::steady_clock::now();
-        projv::graphics::flushSceneUpdates(scene, gpu);
         const auto t1 = std::chrono::steady_clock::now();
-        demo.stepMs[1] = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        demo.stepMs[1] = sceneGpuMs(app);   // last frame's flush: "scene gpu" ran before this system
 
         const auto renderer = renderInstance.getActiveRenderer();
         const vec3 position = demo.camera.position, direction = demo.camera.forward();
@@ -745,8 +759,7 @@ namespace {
 
     void shutdown(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
-        demo.loader.reset();   // its workers first: they write the ledger
-        projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
+        demo.loader.reset();   // its workers first: they write the ledger (the GPU data went before "shutdown")
     }
 
     // ---- --bench-gen ---------------------------------------------------------------------------------
@@ -1145,7 +1158,8 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::PreUpdate, "loading", loading);
     app.addSystem(projv::Stage::Update,    "camera",  cameraSystem);
     app.addSystem(projv::Stage::Update,    "stats",   refreshStats);
-    app.addSystem(projv::Stage::Render,    "render",  render);
+    app.addSystem(projv::Stage::Render,    "focus",   focus, {.before = "scene gpu", .after = "", .group = ""});
+    app.addSystem(projv::Stage::Render,    "render",  render, {.before = "", .after = "scene gpu", .group = ""});
     app.addSystem(projv::Stage::Shutdown,  "shutdown", shutdown);
     projv::ui::dev::addPanel(app, "Ultra-res", panel);
     app.run();

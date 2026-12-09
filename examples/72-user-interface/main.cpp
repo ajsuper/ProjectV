@@ -31,6 +31,7 @@
 #include "core/log.h"
 #include "core/math.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/basic_renderer.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
@@ -117,7 +118,7 @@ namespace {
         auto& scene = app.world.ctx().emplace<projv::Scene>(buildScene());
         app.world.ctx().emplace<Camera>();
         projv::graphics::installBasicRenderer(app, renderInstance);
-        app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+        projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
 
         // The UI: a font, the model the documents read (bound before they are opened), the documents.
         const std::string dir = projv::core::executableDirectory().string();

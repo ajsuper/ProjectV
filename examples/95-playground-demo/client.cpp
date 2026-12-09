@@ -41,6 +41,7 @@
 #include "core/log.h"
 #include "core/paths.h"
 #include "game.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/disk_io.h"
 #include "graphics/engine_shaders.h"
 #include "graphics/gpu_interface.h"
@@ -600,7 +601,6 @@ namespace {
         auto& scene = world.ctx().get<projv::Scene>();
         auto& gpu = world.ctx().get<projv::GPUData>();
         Client& c = world.ctx().get<Client>();
-        projv::graphics::flushSceneUpdates(scene, gpu);
         // A blast near you shakes the picture.
         vec3 eye = c.eye;
         if (c.shake > 0.0f) {
@@ -717,12 +717,11 @@ namespace {
 
         if (options.headless) return;
         installRenderer(world, world.ctx().get<projv::graphics::RenderInstance>(), here);
-        world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+        projv::graphics::installSceneGpu(app);   // built now, flushed each frame before "render", released before "shutdown"
         installHud(app, here);
     }
 
     void shutdown(projv::Application& app) {
-        if (auto* gpu = app.world.ctx().find<projv::GPUData>()) projv::graphics::destroyGPUData(*gpu);
         if (!options.headless) {
             // Stopped here rather than at exit: bgfx's render thread still presenting while the driver's
             // memory is freed under it has crashed drivers at exit (Voxel Mayhem).
@@ -756,7 +755,7 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update,     "effects",  effects);
     app.addSystem(projv::Stage::Update,     "watch",    watch);
     app.addSystem(projv::Stage::PostUpdate, "camera",   followCamera, {.after = "physics: present"});
-    app.addSystem(projv::Stage::Render,     "render",   render);
+    app.addSystem(projv::Stage::Render,     "render",   render, {.before = "", .after = "scene gpu", .group = ""});
     app.addSystem(projv::Stage::Shutdown,   "shutdown", shutdown);
     app.run();
     return exitCode;

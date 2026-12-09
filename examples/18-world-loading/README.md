@@ -26,7 +26,7 @@ projv::runtime::openWorld(app, "terrain", config);        // the tree, no voxels
 // each frame:
 projv::runtime::setViewers(app.world, {{camera.position}});
 // ... "world loading" (PreUpdate) asks the rule, reads blocks on a worker, makes and frees chunks
-projv::graphics::flushSceneUpdates(scene, gpuData);       // as always: new chunks are uploaded
+// ... "scene gpu" (Render) uploads new chunks, as for any change to the Scene
 ```
 
 A rule is any function from a block (its bounds, component, cell, what it said last time) and the

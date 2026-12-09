@@ -87,6 +87,7 @@
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/disk_io.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
@@ -2923,7 +2924,7 @@ void startup(projv::Application& app) {
             voxel_renderer::install(world, renderInstance, here);
         }
     }
-    world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+    projv::graphics::installSceneGpu(app);   // built now, flushed each frame before "render", released before "shutdown"
 
     if (!m.map) buildWorld(world);
     if (Restir* restir = world.ctx().find<Restir>()) {   // the fog's ground, and the scene's height for the haze
@@ -2940,16 +2941,23 @@ void startup(projv::Application& app) {
     }
 }
 
+// How long "scene gpu" (the flush) took last frame, in ms.
+double sceneGpuMs(const projv::Application& app) {
+    const auto names = app.systemNames(projv::Stage::Render);
+    const auto seconds = app.systemSeconds(projv::Stage::Render);
+    for (size_t i = 0; i < names.size() && i < seconds.size(); i++)
+        if (names[i] == "scene gpu") return seconds[i] * 1000.0;
+    return 0.0;
+}
+
 void render(projv::Application& app) {
     World& world = app.world;
     auto& renderInstance = world.ctx().get<projv::graphics::RenderInstance>();
     auto& scene = world.ctx().get<projv::Scene>();
     auto& gpuData = world.ctx().get<projv::GPUData>();
     const auto& camera = world.ctx().get<Camera>();
-    const auto flushStart = BenchClock::now();
-    projv::graphics::flushSceneUpdates(scene, gpuData);
     Bench* bench = world.ctx().find<Bench>();
-    if (bench) bench->flushMs += msSince(flushStart);
+    if (bench) bench->flushMs += sceneGpuMs(app);   // last frame's: the module flushed before this system
     const auto renderStart = BenchClock::now();
     vec3 position = camera.position, direction = camera.forward();
     // The shake is drawn only: aiming and clicks use the steady camera.
@@ -3000,7 +3008,6 @@ void render(projv::Application& app) {
 }
 
 void shutdown(projv::Application& app) {
-    projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
     // Stopped here rather than left to process exit: bgfx's render thread still
     // presenting while the driver's memory is freed under it crashed the NVIDIA driver at exit.
     bgfx::shutdown();
@@ -3028,7 +3035,7 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update,      "title bar",    titleBar);
     app.addSystem(projv::Stage::PostUpdate,  "follow camera", followCamera, {.after = "physics: present"});
     app.addSystem(projv::Stage::PostUpdate,  "decorations",  presentDecorations, {.before = "scene bridge", .after = "physics: present"});
-    app.addSystem(projv::Stage::Render,      "render",       render);
+    app.addSystem(projv::Stage::Render,      "render",       render, {.before = "", .after = "scene gpu", .group = ""});
     app.addSystem(projv::Stage::Shutdown,    "shutdown",     shutdown);
     app.run();
     return 0;

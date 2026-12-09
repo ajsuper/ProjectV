@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1, M2, M3, M5 and M6 built; M4 in part (`installSceneGpu`, two-phase replacement, `generation`); its rest -- the gallery's renderers resetting histories, the examples and the island demo moved onto it -- next.
+Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1-M6 built. Left: the example under ASan (M5; no ASan here), and `73-vr` moved onto the scene gpu module (it needs the `xr` build).
 
 ## What this is
 
@@ -202,8 +202,23 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   pump after PostUpdate, and the release must come before that frame's Render. Graphics does not
   include runtime; runtime calls graphics. `GPUData::generation` is a process-wide build count.
   The release runs in Shutdown before the program's `"shutdown"`, where programs shut bgfx down.
-  Not yet: film and restir-pt resetting their histories on `generation`, the examples moved onto
-  the module, the island demo changing worlds in place.
+- **M4, the rest**: film and restir-pt start every history over -- accumulation, reservoirs, the
+  world-space probes -- when `GPUData::generation` changes (`examples/shared/scene_rebuilt.h`, asked in
+  `upload`, which already had the World; programs change nothing). Moved onto the module: the
+  basic-renderer examples (10, 15, 16, 17, 18, 70's client, 72) and the demos (80, 85, 90, 95, 96, 97,
+  98). A demo's `"render"` orders itself `.after = "scene gpu"` and no longer flushes; what has to come
+  before the flush -- the logo's recolouring, the streaming focus in 97 and 98 -- is a small Render system
+  `.before = "scene gpu"`; the benches read the flush's time from `systemSeconds`. Kept by hand, on purpose:
+  `00-hello-voxel` (it teaches the steps), the gallery, the advanced renderer, the terrain generator, the
+  mountains, Santa Fe and the scene editor (each owns its frame and its upload: renderer switching,
+  streaming budgets, the editor's own measured swap). `73-vr` not yet: it builds only in the `xr` preset.
+  **The island demo enters a world chosen on its start screen in place**; the restart (`execv`) is gone
+  (known-latent-issues #18 and #19 resolved). Its self-test passes, and a world picked on the start screen
+  (`ISLAND_START_PICK`) was entered and played without a fault.
+  Found while testing: `19-lifecycle` crashed at exit, every time, once its UI was in at the end --
+  nothing in the framework shuts bgfx down, and the driver unloaded under bgfx's render thread. The
+  example stops bgfx in its `"shutdown"`, as four demos already do; the framework fix is
+  known-latent-issues #43 (the platform module stopping bgfx last, D6).
 - **M6**: `examples/19-lifecycle`, a feature example. Title, world A (three crates toppling), UI in
   and out, world B, a session hosted over `LoopbackNetwork` with a guest `Application` in the same
   process joining and leaving, back to the title. Each checkpoint is compared with round 0's

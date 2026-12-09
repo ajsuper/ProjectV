@@ -12,8 +12,8 @@ shader to compile. The feature examples draw with it.
 ```text
  Startup                                  every frame, Render
  ─────────                                ──────────────────────────────────────────────
- installBasicRenderer ──▶ "basic renderer" system:  flushSceneUpdates(Scene, GPUData)
-                                                    draw from CameraView        (all world.ctx())
+ installSceneGpu      ──▶ "scene gpu" system:       flushSceneUpdates(Scene, GPUData)
+ installBasicRenderer ──▶ "basic renderer" system:  draw from CameraView        (all world.ctx())
 ```
 
 ## Install
@@ -27,7 +27,7 @@ void startup(Application& app) {
     graphics::installPlatform(app, window);
 
     auto& scene = app.world.ctx().emplace<Scene>(utils::loadComposeFromDisk("scene"));
-    app.world.ctx().emplace<GPUData>(graphics::createTexturesForScene(scene));
+    graphics::installSceneGpu(app);      // the Scene's GPU data: built, kept current, released at the end
     graphics::installBasicRenderer(app, window);
 }
 ```
@@ -35,7 +35,10 @@ void startup(Application& app) {
 - **After `initialize`**: it creates GPU objects, so bgfx must be up.
 - **It emplaces a `CameraView`** (if there is none) and a `graphics::BasicRenderer`, and makes the
   renderer the active one.
-- **The Scene's changes are uploaded for you** each frame. Do not also call `flushSceneUpdates`.
+- **The Scene's changes are uploaded for you** each frame, by the scene gpu module
+  ([`graphics/scene_gpu.h`](../reference/graphics.md#graphicsscene_gpuh)), which also replaces the GPU data
+  when a world closes or opens. Do not also call `flushSceneUpdates`. Without the module, the basic
+  renderer flushes a `GPUData` you made yourself.
 
 ## Point the camera
 

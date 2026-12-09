@@ -9,7 +9,7 @@
 //               openWorld opens it with no voxels loaded
 //   2. Update   the camera flies; its position is the viewer the rule judges blocks by
 //   3. PreUpdate (next frame) "world loading" asks the rule, starts reads, makes and frees chunks
-//   4. Render   flushSceneUpdates uploads the blocks that arrived and draws
+//   4. Render   "scene gpu" uploads the blocks that arrived; the basic renderer draws
 //
 //   ./world_loading                   run
 //   ./world_loading --regenerate      write the terrain again
@@ -37,6 +37,7 @@
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/disk_io.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
@@ -321,8 +322,7 @@ void startup(projv::Application& app) {
     // each frame it uploads both, then draws from the CameraView in world.ctx().
     projv::graphics::installBasicRenderer(app, renderInstance);
 
-    auto& scene = app.world.ctx().get<projv::Scene>();
-    app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+    projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
     projv::core::info("World loading: {} blocks in the world, none loaded yet", projv::runtime::worldLoader(app.world).blocks().size());
 }
 
@@ -332,10 +332,6 @@ void view(projv::Application& app) {
     view.position = camera.position;
     view.forward = {std::cos(camera.pitch) * std::cos(camera.yaw), std::sin(camera.pitch),
                     std::cos(camera.pitch) * std::sin(camera.yaw)};
-}
-
-void shutdown(projv::Application& app) {
-    projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
 }
 
 // The self-test's course with no window, GPU or Application: the loader alone, as a program that
@@ -536,7 +532,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update,   "camera",  cameraSystem);
     app.addSystem(projv::Stage::Update,   "stats",   statsSystem);
     app.addSystem(projv::Stage::Render,   "view",    view, {.before = "basic renderer"});
-    app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
     return 0;
 }

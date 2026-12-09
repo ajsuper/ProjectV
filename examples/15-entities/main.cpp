@@ -39,6 +39,7 @@
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/disk_io.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
@@ -253,7 +254,7 @@ void startup(projv::Application& app) {
     // CameraView in world.ctx().
     projv::graphics::installBasicRenderer(app, renderInstance);
 
-    app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+    projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
     projv::core::info("Entities: {} entities, {} component(s) in the scene.",
                       app.world.view<projv::VoxelComponent>().size(), scene.components.size());
 }
@@ -266,10 +267,6 @@ void view(projv::Application& app) {
                     std::cos(camera.pitch) * std::sin(camera.yaw)};
 }
 
-void shutdown(projv::Application& app) {
-    projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
-}
-
 int main(int argc, char** argv) {
     projv::ui::setCommandLine(argc, argv);
     if (argc >= 3 && std::strcmp(argv[1], "--write-scene") == 0) return writeScene(argv[2]);
@@ -280,7 +277,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update,   "spin",    spinSystem);
     app.addSystem(projv::Stage::Update,   "orbit",   orbitSystem);
     app.addSystem(projv::Stage::Render,   "view",    view, {.before = "basic renderer"});
-    app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
     return 0;
 }

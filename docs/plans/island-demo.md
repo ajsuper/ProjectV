@@ -145,11 +145,14 @@ and a crash saves nothing), and on **Save and quit** (the Esc menu) and on closi
 are written only when they changed since the last save, and then whole -- a `.data` is one file, so "only
 the edited cells" (as first planned) is not to be had -- copied out of the scene on the main thread and
 written on a worker thread, to a temporary file renamed over the old; quitting waits for it. Rubble lying about is not saved: it is what you have
-not gathered yet, and cheap debris expires anyway. **A program plays one world.** Choosing a world on the start screen restarts the program straight into
-it (`--world <folder>`; the window closes and opens again): swapping a world into the running program --
+not gathered yet, and cheap debris expires anyway. **A program plays one world.** Choosing a world on the start screen ~~restarts the program straight into
+it~~ (`--world <folder>`; the window closes and opens again): swapping a world into the running program --
 the GPU's copy of the scene destroyed and made again under a renderer that held the old one -- crashed
 the driver a few seconds in, twice; and the engine's systems (physics, the bridge) cannot be uninstalled,
-so a second world could not be entered cleanly anyway. *Why:* the user asked for it; the engine's format
+so a second world could not be entered cleanly anyway. *Revised 2026-12-09:* the world is entered in
+place. The scene gpu module (`graphics/scene_gpu.h`) replaces the GPU data in two phases, so the old and
+the new are never resident together, and the renderers start their histories over
+([application-lifecycle.md](application-lifecycle.md), M4). Save and quit is still the way out. *Why:* the user asked for it; the engine's format
 means a saved island is an ordinary scene.
 
 

@@ -34,6 +34,7 @@
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/basic_renderer.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
@@ -340,7 +341,7 @@ namespace {
         projv::graphics::installBasicRenderer(app, renderInstance);
         // The crosshair is UI: the demos' shared document (docs/plans/ui.md, D24).
         projv::ui::user::open(app, "crosshair", (projv::core::executableDirectory() / "shared_ui/crosshair.rml").string());
-        app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+        projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
     }
 
     void view(projv::Application& app) {
@@ -355,10 +356,6 @@ namespace {
         auto& view = app.world.ctx().get<projv::CameraView>();
         view.position = ownPosition(app.world) + vec3(0.0f, 1.6f, 0.0f) - direction * 7.0f;
         view.forward = direction;
-    }
-
-    void shutdown(projv::Application& app) {
-        if (auto* gpu = app.world.ctx().find<projv::GPUData>()) projv::graphics::destroyGPUData(*gpu);
     }
 
     vec3 parseWalk(const char* text) {
@@ -396,7 +393,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update,   "watch",   watchSystem);
     app.addSystem(projv::Stage::Update,   "effects", effectsSystem);
     app.addSystem(projv::Stage::Render,   "view",    view, {.before = "basic renderer"});
-    app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
     return exitCode;
 }

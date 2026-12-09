@@ -47,15 +47,10 @@
 
 #include <bgfx/bgfx.h>
 
-#ifdef _WIN32
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
-
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
 #include "graphics/perform_renderer.h"
@@ -99,10 +94,6 @@ namespace {
     };
     Options options;
     int exitCode = 0;   // what main returns: the self-test's verdict
-    // A world chosen on the start screen: main starts the program again, straight into it, once this one has
-    // shut down. A world is never swapped into a running program: the GPU's copy of the scene would have to
-    // be made again under a renderer that holds the old one, and the driver falls over (it did, twice).
-    std::string relaunchInto;
 
     struct Player {
         Entity walker = projv::NullEntity;
@@ -122,7 +113,8 @@ namespace {
     };
 
     // Which world, and whether it is being played yet (D11). Before a world is chosen the start screen is up
-    // over the sky; choosing one starts the program again in it (relaunchInto), so a program plays one world
+    // over the sky; choosing one loads it in this program -- its GPU data replaced under the renderer by the
+    // scene gpu module, in two phases (docs/plans/application-lifecycle.md, D5) -- so a program plays one world
     // and the menu's way out is Save and quit.
     struct Session {
         bool playing = false;
@@ -1201,12 +1193,9 @@ namespace {
         session.sessionStart = app.time().elapsed;
         const double tLife = lap();
 
-        // The scene changed whole: the GPU's copy is made again.
-        if (auto* gpu = world.ctx().find<projv::GPUData>()) projv::graphics::destroyGPUData(*gpu);
-        // Streamed: the world arrives over the next frames, nearest the player first, rather than in one
-        // frozen one.
-        world.ctx().insert_or_assign<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>(), kVoxelMemory));
-        projv::graphics::setVoxelStreamingFocus(world.ctx().get<projv::GPUData>(), world.ctx().get<Player>().eye);
+        // The scene changed whole: the GPU's copy is made again -- the old released now, the new built a few
+        // frames later (the scene gpu module), then streamed in nearest the player first ("focus").
+        projv::graphics::replaceSceneGpu(app);
         world.ctx().get<Drawing>().has = false;
         const double tGpu = lap();
         projv::core::info("island: entered in {:.2f} s, {:.2f} s of it on the main thread -- taken in {:.2f}, physics and world {:.2f}, "
@@ -1237,7 +1226,7 @@ namespace {
         // pixels tall make one.
         if (const bgfx::Stats* stats = bgfx::getStats(); stats && stats->height > 0)
             projv::ui::user::setDpRatio(app, float(std::max(1, int(std::lround(float(stats->height) / 450.0f)))));
-        // ISLAND_START_PICK=<folder>: the start screen picks that world at frame 60 (to test the restart into it).
+        // ISLAND_START_PICK=<folder>: the start screen picks that world at frame 60 (to test entering it in place).
         if (const char* pick = std::getenv("ISLAND_START_PICK"); pick && !session.playing && app.frameCount == 60) session.pending = pick;
         if (!session.playing && (session.pendingNew || !session.pending.empty())) {
             StartScreen& start = world.ctx().get<StartScreen>();
@@ -1260,8 +1249,12 @@ namespace {
             }
             session.pending.clear();
             session.pendingNew = false;
-            relaunchInto = folder;
-            app.closeRequested = true;
+            session.folder = session.worlds / folder;
+            if (!saving::readInfo(session.folder, session.info)) {
+                start.status = "That world could not be read.";
+                return;
+            }
+            beginWorld(app, here);
             return;
         }
         if (!session.playing) return;
@@ -1270,13 +1263,18 @@ namespace {
         if (session.saver.sinceSave >= saving::AUTOSAVE_SECONDS && !session.saver.busy) saveWorld(app, false);
     }
 
+    // Uploads nearest the player first: before "scene gpu" flushes.
+    void focus(projv::Application& app) {
+        if (!playing(app.world)) return;
+        if (auto* gpu = app.world.ctx().find<projv::GPUData>())
+            projv::graphics::setVoxelStreamingFocus(*gpu, app.world.ctx().get<Player>().eye);
+    }
+
     void render(projv::Application& app) {
         World& world = app.world;
         auto& renderInstance = world.ctx().get<projv::graphics::RenderInstance>();
         auto& scene = world.ctx().get<projv::Scene>();
         auto& gpu = world.ctx().get<projv::GPUData>();
-        if (playing(world)) projv::graphics::setVoxelStreamingFocus(gpu, world.ctx().get<Player>().eye);
-        projv::graphics::flushSceneUpdates(scene, gpu);
 
         // Before a world is chosen: the sky, turning slowly, under the start screen.
         vec3 eye(island::CENTRE, 20.0f, island::CENTRE), look(1.0f, 0.12f, 0.0f);
@@ -1611,7 +1609,9 @@ namespace {
         graphics.chosen = chosen;
         graphics.keep = keep;
         projv::ui::user::model(app, "graphics").bind("rows", &graphics.rows).bind("note", &graphics.note);
-        world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(world.ctx().get<projv::Scene>(), kVoxelMemory));
+        // The scene's GPU data: built now (the start screen's empty scene), flushed each frame before "render",
+        // replaced when a world is entered, released before "shutdown".
+        projv::graphics::installSceneGpu(app, {.memory = kVoxelMemory, .retireFrames = 3});
 
         // Captures, the self-test and --seed go straight into a world; otherwise the start screen.
         const bool capture = std::getenv("ISLAND_CAPTURE") != nullptr;
@@ -1650,7 +1650,6 @@ namespace {
         if (auto* loader = app.world.ctx().find<Loader>(); loader && loader->thread.joinable()) loader->thread.join();   // a world half made
         // Closing the window saves too (the menu's Save and quit has already, and turned this off).
         if (auto* session = app.world.ctx().find<Session>(); session && session->playing && session->saves) saveWorld(app, true);
-        if (auto* gpu = app.world.ctx().find<projv::GPUData>()) projv::graphics::destroyGPUData(*gpu);
     }
 }
 
@@ -1686,20 +1685,9 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::Update, "self-test", selfTest, {.after = "tools"});
     app.addSystem(projv::Stage::PostUpdate, "camera", camera, {.after = "physics: present"});
     app.addSystem(projv::Stage::PostUpdate, "tool look", toolLook, {.before = "scene bridge", .after = "camera"});
-    app.addSystem(projv::Stage::Render, "render", render);
+    app.addSystem(projv::Stage::Render, "focus", focus, {.before = "scene gpu", .after = "", .group = ""});
+    app.addSystem(projv::Stage::Render, "render", render, {.before = "", .after = "scene gpu", .group = ""});
     app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
-    if (!relaunchInto.empty()) {
-        // The start screen chose a world: this program has shut down; start it again, straight into it.
-        const std::string self = (projv::core::executableDirectory() / fs::path(argv[0]).filename()).string();
-        std::vector<char*> args = {const_cast<char*>(self.c_str()), const_cast<char*>("--world"), relaunchInto.data(), nullptr};
-#ifdef _WIN32
-        _execv(self.c_str(), args.data());
-#else
-        execv(self.c_str(), args.data());
-#endif
-        std::fprintf(stderr, "island: could not start again in '%s'\n", relaunchInto.c_str());
-        return 1;
-    }
     return exitCode;
 }

@@ -35,6 +35,7 @@
 #include "core/application.h"
 #include "core/math.h"
 #include "core/log.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/render_instance.h"
 #include "graphics/disk_io.h"
 #include "graphics/gpu_interface.h"
@@ -220,7 +221,6 @@ void startup(projv::Application& app) {
     glfwSetScrollCallback(renderInstance.window, speedScrollCallback);
 
     projv::Scene& scene         = app.world.ctx().emplace<projv::Scene>();
-    projv::GPUData& gpuData     = app.world.ctx().emplace<projv::GPUData>();
     CameraFraming& framing      = app.world.ctx().emplace<CameraFraming>();
 
     projv::core::info("Loading scene: {}", g_scenePath);
@@ -234,7 +234,7 @@ void startup(projv::Application& app) {
     projv::graphics::installBasicRenderer(app, renderInstance);
     // Per-view GPU timestamps are only collected with the profiler on.
     if (g_bench.frames > 0) bgfx::setDebug(BGFX_DEBUG_PROFILER);
-    gpuData = projv::graphics::createTexturesForScene(scene);
+    projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
 }
 
 // Update: frame timing profiler.

@@ -53,6 +53,7 @@
 #include "core/application.h"
 #include "core/log.h"
 #include "core/paths.h"
+#include "graphics/scene_gpu.h"
 #include "graphics/disk_io.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
@@ -737,7 +738,7 @@ void startup(projv::Application& app) {
     projv::graphics::installBasicRenderer(app, renderInstance);
     // The crosshair is UI: the demos' shared document (docs/plans/ui.md, D24).
     projv::ui::user::open(app, "crosshair", (projv::core::executableDirectory() / "shared_ui/crosshair.rml").string());
-    world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(scene));
+    projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
 
     projv::core::info("Sandbox: {} spawner(s) found in the arena. Left click throws, right click pops.",
                       world.view<Spawner>().size());
@@ -760,10 +761,6 @@ void view(projv::Application& app) {
     auto& view = app.world.ctx().get<projv::CameraView>();
     view.position = camera.position;
     view.forward = camera.forward();
-}
-
-void shutdown(projv::Application& app) {
-    projv::graphics::destroyGPUData(app.world.ctx().get<projv::GPUData>());
 }
 
 // =========================================================================================
@@ -914,7 +911,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::PostUpdate,  "follow walker", followWalker, {.after = "physics: present"});
     app.addSystem(projv::Stage::Update,      "self-test", selfTestSystem);
     app.addSystem(projv::Stage::Render,      "view",      view, {.before = "basic renderer"});
-    app.addSystem(projv::Stage::Shutdown,    "shutdown",  shutdown);
     app.run();
     return 0;
 }

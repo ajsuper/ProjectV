@@ -321,6 +321,12 @@ each frame (and the engine says replacing it is supported), or the engine says p
 made once per renderer. Reproduce: the island demo before commit `f3dd8d6`, a world chosen on its start
 screen.
 
+**Resolved** (2026-12-09, [application-lifecycle.md](application-lifecycle.md) M4). `graphics::installSceneGpu`
+replaces the GPU data in two phases: the old destroyed and an empty scene's drawn for three frames, while
+bgfx frees the old textures, then the new built -- never both resident. Film and restir-pt start their
+histories over on `GPUData::generation`. The island demo enters a world chosen on its start screen in place,
+without restarting.
+
 ## 19. Systems cannot be uninstalled
 
 Plan: [application-lifecycle.md](application-lifecycle.md) (D1-D4).
@@ -331,6 +337,10 @@ So a program cannot leave one world and enter another -- a "back to the title sc
 restarting; the island demo restarts itself (#18 is the other half of why). Fix: an uninstall per
 install (or a way to reset the physics world and the bridge for a new scene), and a way to remove a
 system by name.
+
+**Resolved** (2026-12-08, [application-lifecycle.md](application-lifecycle.md) M1-M3): `removeSystems`,
+`removeSystem`, a module record with an uninstall per install, `closeWorld`. `examples/19-lifecycle` goes
+between worlds, sessions and the UI without restarting.
 
 ## 20. Cheap debris does not say which voxels it took
 
@@ -653,3 +663,18 @@ turned and displaced. The editor's own `latticeAtNode` normalises the basis firs
 its `parentWorldRotation` (snapping) does not, so a quarter-turn snap under a scaled asset is likely off too. Not
 hit by the demos (their assets are at scale 1). `createComponentFromVoxelSet` normalises its own. Fix: divide the
 basis by its column length before `quat_cast` in `getComponentWorldRotation`, and a test with a scaled parent.
+
+## 43. Nothing in the framework shuts bgfx down
+
+Plan: [application-lifecycle.md](application-lifecycle.md) (D6).
+
+`RenderInstance::initialize` starts bgfx and GLFW; nothing in the framework stops them. A program that does not
+call `bgfx::shutdown()` itself leaves it to process exit, where the NVIDIA driver's libraries are unloaded while
+bgfx's render thread may still be submitting -- a segfault in `libnvidia-glcore` from `BufferVK::create` on the
+render thread, the main thread in `_dl_fini`. Voxel Mayhem, the explosion, party and playground demos and the
+scene editor found it one by one and each stops bgfx in its own `"shutdown"`; the feature examples do not, and
+exit cleanly only by luck. `19-lifecycle` lost every time (2026-12-09) once its UI was in at the end, and now
+stops bgfx itself. Fix: the platform module (or `RenderInstance`) stops bgfx and GLFW at the very end --
+a Shutdown system after `"shutdown"`, or in its uninstall when `tearingDown()` -- and the programs' own
+`bgfx::shutdown` calls go; every module's GPU objects are already released in Shutdown before `"shutdown"`
+(scene gpu, UI), and `ConstructedRenderer` frees nothing on destruction.
