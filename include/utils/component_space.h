@@ -2,6 +2,7 @@
 #define PROJECTV_COMPONENT_SPACE_H
 
 #include <cstdint>
+#include <vector>
 
 #include "core/math.h"
 #include "data_structures/scene.h"
@@ -77,6 +78,31 @@ namespace projv::utils {
     // Whether a component voxel is solid, and its palette slot. False for empty or not held.
     bool componentVoxel(const Scene& scene, const ComponentSpace& space, core::ivec3 coord,
                         uint8_t* slot = nullptr);
+
+    // One block of a data component in memory: the chunk, and where its voxel (0,0,0) sits in the
+    // component's space. A loose Chunk is one block at the origin.
+    struct ComponentBlock {
+        ChunkHandle chunk = INVALID_CHUNK_HANDLE;
+        core::ivec3 origin{0};
+    };
+    // The component's blocks in memory, a grid's in cell order: what a pass over its voxels walks, at a
+    // cost set by its geometry rather than by its grid's box (a voxelised world is mostly empty cells).
+    // Skips cells with no block, not loaded, or dead. Empty for anything but a Chunk or a Grid.
+    std::vector<ComponentBlock> componentBlocks(const Scene& scene, ComponentHandle component);
+
+    // Content bounds: the box the voxels actually occupy, inclusive, as distinct from the chunk's cube
+    // or the grid's extent. Read from each blob's cached bound (blobContentBounds), so a call costs a
+    // walk only the first time after an edit. False when there are no voxels.
+    //
+    // A chunk's, in its own voxel coordinates.
+    bool chunkContentBounds(const Scene& scene, ChunkHandle chunk, core::ivec3& minimum, core::ivec3& maximum);
+    // A component's, in its voxel space: the union of its blocks' (blocks not in memory are not counted).
+    bool componentContentBounds(const Scene& scene, ComponentHandle component, core::ivec3& minimum,
+                                core::ivec3& maximum);
+    // What a component can address without growing: a loose chunk's cube, a grid's cell extent times its
+    // block resolution. False for a space with no resolution.
+    bool componentAddressableBox(const Scene& scene, const ComponentSpace& space, core::ivec3& minimum,
+                                 core::ivec3& maximum);
 }
 
 #endif

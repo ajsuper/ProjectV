@@ -167,3 +167,55 @@ TEST_CASE("a turned space names the axis a world direction points along") {
     CHECK_FALSE(utils::componentVoxel(scene, space, {0, 0, 0}));
     CHECK_FALSE(utils::latticeSpace(vec3(0), quat(1, 0, 0, 0), 0.0f).valid);
 }
+
+TEST_CASE("content bounds are the voxels' box, a grid's across its blocks, and follow edits") {
+    projv::Scene scene;
+    ComponentHandle h = chunkComponent(scene, 16, 1.0f);
+    ivec3 low, high;
+    CHECK_FALSE(utils::componentContentBounds(scene, h, low, high));   // nothing yet
+
+    add(scene, h, {{3, 4, 5}, {7, 2, 9}});
+    REQUIRE(utils::componentContentBounds(scene, h, low, high));
+    CHECK(low == ivec3(3, 2, 5));
+    CHECK(high == ivec3(7, 4, 9));
+    REQUIRE(utils::chunkContentBounds(scene, scene.components[h].chunkHandle, low, high));
+    CHECK(low == ivec3(3, 2, 5));
+
+    // Grown into a grid both ways: the box spans blocks, in the component's space.
+    add(scene, h, {{-20, 0, 1}, {40, 33, 2}});
+    REQUIRE(scene.components[h].kind == projv::ComponentKind::Grid);
+    REQUIRE(utils::componentContentBounds(scene, h, low, high));
+    CHECK(low == ivec3(-20, 0, 1));
+    CHECK(high == ivec3(40, 33, 9));
+    CHECK(utils::componentBlocks(scene, h).size() == 3);   // the first block, one below it, one above
+
+    // An edit that removes the extremes shrinks it: the cached bound does not go stale.
+    std::vector<projv::PendingVoxelOp> remove = {{false, {-20, 0, 1}, 0}, {false, {40, 33, 2}, 0}};
+    REQUIRE(utils::queueVoxelRemove(scene, h, remove));
+    utils::updateScene(scene);
+    REQUIRE(utils::componentContentBounds(scene, h, low, high));
+    CHECK(low == ivec3(3, 2, 5));
+    CHECK(high == ivec3(7, 4, 9));
+
+    // The addressable box is the grid's whole extent, which holds the content box.
+    utils::ComponentSpace space = utils::componentSpace(scene, h);
+    ivec3 boxLow, boxHigh;
+    REQUIRE(utils::componentAddressableBox(scene, space, boxLow, boxHigh));
+    CHECK(boxLow.x <= -20);
+    CHECK(boxHigh.x >= 40);
+    CHECK((boxHigh - boxLow + ivec3(1)) % 16 == ivec3(0));
+}
+
+TEST_CASE("a loose chunk is one block at the origin, addressable over its cube") {
+    projv::Scene scene;
+    ComponentHandle h = chunkComponent(scene, 64, 0.1f);
+    add(scene, h, {{1, 1, 1}});
+    std::vector<utils::ComponentBlock> blocks = utils::componentBlocks(scene, h);
+    REQUIRE(blocks.size() == 1);
+    CHECK(blocks[0].chunk == scene.components[h].chunkHandle);
+    CHECK(blocks[0].origin == ivec3(0));
+    ivec3 low, high;
+    REQUIRE(utils::componentAddressableBox(scene, utils::componentSpace(scene, h), low, high));
+    CHECK(low == ivec3(0));
+    CHECK(high == ivec3(63));
+}

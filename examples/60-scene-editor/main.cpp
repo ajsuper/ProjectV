@@ -10360,51 +10360,16 @@ static void centrePrimitiveInChunk(std::vector<projv::core::ivec3>& coords, cons
     for (projv::core::ivec3& coord : coords) coord += offset;
 }
 
-// One populated block of a Grid: the chunk holding it, and where its (0,0,0) sits in the *component's*
-// continuous voxel space.
-//
-// That space is the one every other voxel helper here speaks -- utils::componentSpace defines it
-// for a Grid exactly as for a Chunk, anchored on the component's world position -- so a block's own
-// coordinates need only this offset added to join it. It is utils::chunkVoxelToComponentVoxel's mapping with
-// the local coordinate left out, which is where the arithmetic below comes from.
-struct GridBlock {
-    projv::ChunkHandle chunk = 0;
-    projv::core::ivec3 origin = projv::core::ivec3(0);
-};
+// One populated block of a Grid, and where its (0,0,0) sits in the component's voxel space: the
+// framework's utils::componentBlocks. Here only a Grid's: empty for every other kind, which is what
+// lets the callers below write "grid path, else single-leaf path" without asking the kind twice.
+using GridBlock = projv::utils::ComponentBlock;
 
-// The populated blocks of a Grid, in cell order. Empty for every other kind, which is what lets the
-// callers below write "grid path, else single-leaf path" without asking the kind twice.
-//
-// Iterating the populated cells rather than the grid's box is the whole reason a grid can be folded
-// at all: a voxelised world is mostly empty cells, and its bounding box is orders of magnitude larger
-// than its geometry. Cost here is the geometry.
 static std::vector<GridBlock> gridBlocksOf(const projv::Scene& scene,
                                            projv::ComponentHandle component) {
-    using projv::core::ivec3;
-    std::vector<GridBlock> blocks;
-    if (component >= scene.components.size()) return blocks;
-    const projv::ComponentRecord& record = scene.components[component];
-    if (record.kind != projv::ComponentKind::Grid) return blocks;
-    if (record.gridIndex < 0 || size_t(record.gridIndex) >= scene.grids.size()) return blocks;
-
-    const projv::SceneGrid& grid = scene.grids[size_t(record.gridIndex)];
-    if (grid.dims.x <= 0 || grid.dims.y <= 0 || grid.dims.z <= 0) return blocks;
-    size_t stride = size_t(grid.dims.x), slice = stride * size_t(grid.dims.y);
-
-    for (size_t linear = 0; linear < grid.cellToChunk.size(); linear++) {
-        int32_t chunkIndex = grid.cellToChunk[linear];
-        if (chunkIndex < 0 || size_t(chunkIndex) >= scene.chunks.size()) continue;
-        const projv::Chunk& chunk = scene.chunks[size_t(chunkIndex)];
-        if (!chunk.alive) continue;
-        int32_t resolution = int32_t(chunk.header.resolution);
-        if (resolution <= 0) continue;
-
-        ivec3 cell(int(linear % stride), int((linear / stride) % size_t(grid.dims.y)),
-                   int(linear / slice));
-        blocks.push_back({ projv::ChunkHandle(chunkIndex),
-                           (grid.originCellCoord + cell) * resolution });
-    }
-    return blocks;
+    if (component >= scene.components.size()) return {};
+    if (scene.components[component].kind != projv::ComponentKind::Grid) return {};
+    return projv::utils::componentBlocks(scene, component);
 }
 
 // A part's geometry, read back out of the scene into a dense box: one occupancy byte and one colour
@@ -11023,12 +10988,10 @@ static uint32_t currentToolColor(const projv::Scene& scene, const EditorState& e
 // signed axis permutation and every lattice cell in the box maps to exactly one source cell -- so one
 // code path serves both modes.
 
-// Defined with the sync code below: they walk the tree64, which the fold needs for an imported
-// asset's leaves and for a grid's blocks, and the loader needs for the same reason.
-static bool componentContentBounds(const projv::Scene& scene, projv::ComponentHandle component,
-                                   projv::core::ivec3& minimum, projv::core::ivec3& maximum);
-static bool chunkContentBounds(const projv::Scene& scene, projv::ChunkHandle chunkHandle,
-                               projv::core::ivec3& minimum, projv::core::ivec3& maximum);
+// Content bounds, which the fold needs for an imported asset's leaves and for a grid's blocks: the
+// framework's, read from each blob's cached bound.
+using projv::utils::chunkContentBounds;
+using projv::utils::componentContentBounds;
 
 struct PartCells {
     bool valid = false;
@@ -11652,59 +11615,7 @@ static void rebuildResult(projv::Scene& scene, EditorState& editor, Resolve& res
 
 static std::string uniqueComponentName(const projv::Scene& scene, const std::string& base);
 
-// The box one chunk's voxels actually occupy, in that chunk's own coordinates.
-//
-// The engine's blobContentBounds: measured once from the blob's voxels, then cached on it.
-//
-// Returns false when there is nothing in it.
-static bool chunkContentBounds(const projv::Scene& scene, projv::ChunkHandle chunkHandle,
-                               projv::core::ivec3& minimum, projv::core::ivec3& maximum) {
-    using projv::core::ivec3;
-    if (chunkHandle >= scene.chunks.size()) return false;
-
-    const projv::Chunk& chunk = scene.chunks[chunkHandle];
-    int32_t poolIndex = chunk.geometryPoolIndex;
-    if (poolIndex < 0 || size_t(poolIndex) >= scene.geometryPool.size()) return false;
-    return projv::utils::blobContentBounds(scene.geometryPool[poolIndex], minimum, maximum);
-}
-
-// The box a component's voxels actually occupy, in the component's own continuous voxel space.
-//
-// For a Chunk that is one tree walk. For a Grid it is one per populated block, unioned -- and the
-// blocks' own coordinates are lifted into the component's space on the way, which is the only reason
-// a Grid can stand where a Chunk stands anywhere downstream of here. Returning false for a Grid, as
-// this used to, is what left ensurePart giving every grid an empty content box: the fold then read a
-// single cell at the origin, found nothing, and dropped the row without a word.
-//
-// Returns false when there is nothing in it.
-static bool componentContentBounds(const projv::Scene& scene, projv::ComponentHandle component,
-                                   projv::core::ivec3& minimum, projv::core::ivec3& maximum) {
-    using projv::core::ivec3;
-    if (component >= scene.components.size()) return false;
-    const projv::ComponentRecord& record = scene.components[component];
-
-    if (record.kind == projv::ComponentKind::Chunk) {
-        return chunkContentBounds(scene, record.chunkHandle, minimum, maximum);
-    }
-    if (record.kind != projv::ComponentKind::Grid) return false;
-
-    bool any = false;
-    for (const GridBlock& block : gridBlocksOf(scene, component)) {
-        ivec3 low(0), high(0);
-        if (!chunkContentBounds(scene, block.chunk, low, high)) continue;
-        low += block.origin;
-        high += block.origin;
-        if (!any) {
-            minimum = low;
-            maximum = high;
-            any = true;
-        } else {
-            minimum = projv::core::min(minimum, low);
-            maximum = projv::core::max(maximum, high);
-        }
-    }
-    return any;
-}
+// Content bounds are the framework's: utils::chunkContentBounds and utils::componentContentBounds.
 
 // Gives a component the editor-side cache every item of an asset's contents has, if it has not got
 // one already. Everything a ComponentRecord already carries -- name, transform, op, parent -- is
@@ -12996,22 +12907,11 @@ static void regeneratePart(projv::Scene& scene, EditorState& editor, projv::Comp
 // fourth combination, resolve to voxels as an object of my own, was the one thing you could not ask
 // for, and it is the one this whole flow is made of.
 
-// The addressable voxel box of a component: what an Intersect written into it has to walk. A Chunk
-// is its resolution cube; a Grid is its cell extent times the resolution of one cell.
+// The addressable voxel box of a component: what an Intersect written into it has to walk.
 static bool componentAddressableBox(const projv::Scene& scene, projv::ComponentHandle component,
                                     projv::core::ivec3& minimum, projv::core::ivec3& maximum) {
-    ComponentVoxelSpace space = projv::utils::componentSpace(scene, component);
-    if (!space.valid || space.resolution <= 0) return false;
-    if (!space.isGrid) {
-        minimum = projv::core::ivec3(0);
-        maximum = projv::core::ivec3(space.resolution - 1);
-        return true;
-    }
-    if (space.gridIndex < 0 || size_t(space.gridIndex) >= scene.grids.size()) return false;
-    minimum = space.coordOrigin;
-    maximum = space.coordOrigin + scene.grids[size_t(space.gridIndex)].dims * space.resolution -
-              projv::core::ivec3(1);
-    return true;
+    return projv::utils::componentAddressableBox(scene, projv::utils::componentSpace(scene, component),
+                                                 minimum, maximum);
 }
 
 // --- Symmetry frames -------------------------------------------------------------------------

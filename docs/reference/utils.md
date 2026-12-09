@@ -97,6 +97,9 @@ one lattice, loose Chunk or Grid, defined where no block exists yet. The space t
 | `worldDirectionToComponentAxis` | A world direction as the signed component axis nearest it |
 | `chunkVoxelToComponentVoxel`, `pickToComponentVoxel` | A chunk-local voxel, or a `VoxelPick`, → component voxel (what `queueVoxelAdd` takes) |
 | `componentVoxelToChunk`, `componentVoxel` | Component voxel → the chunk holding it; is it solid, and its slot |
+| `componentBlocks(scene, component)` → `ComponentBlock`s | The blocks in memory, each with its origin in the component's space |
+| `chunkContentBounds`, `componentContentBounds` | The box the voxels occupy (from each blob's cached bound) |
+| `componentAddressableBox(scene, space, min, max)` | What a component can address without growing: the cube, or the grid's extent |
 
 ## `utils/picking.h`
 

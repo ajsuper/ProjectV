@@ -4,6 +4,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include "utils/loose_bvh.h"
 #include "utils/voxel_math.h"
 
 namespace projv::utils {
@@ -168,6 +169,70 @@ namespace projv::utils {
             return false;
         }
         if (slot) *slot = found;
+        return true;
+    }
+
+    std::vector<ComponentBlock> componentBlocks(const Scene& scene, ComponentHandle component) {
+        std::vector<ComponentBlock> blocks;
+        if (component >= scene.components.size()) return blocks;
+        const ComponentRecord& record = scene.components[component];
+        if (record.kind == ComponentKind::Chunk) {
+            if (record.chunkHandle < scene.chunks.size() && scene.chunks[record.chunkHandle].alive) {
+                blocks.push_back({record.chunkHandle, core::ivec3(0)});
+            }
+            return blocks;
+        }
+        if (record.kind != ComponentKind::Grid) return blocks;
+        if (record.gridIndex < 0 || size_t(record.gridIndex) >= scene.grids.size()) return blocks;
+        const SceneGrid& grid = scene.grids[size_t(record.gridIndex)];
+        if (grid.dims.x <= 0 || grid.dims.y <= 0 || grid.dims.z <= 0) return blocks;
+        const size_t stride = size_t(grid.dims.x), slice = stride * size_t(grid.dims.y);
+        for (size_t linear = 0; linear < grid.cellToChunk.size(); linear++) {
+            const int32_t chunkIndex = grid.cellToChunk[linear];
+            if (chunkIndex < 0 || size_t(chunkIndex) >= scene.chunks.size()) continue;
+            const Chunk& chunk = scene.chunks[size_t(chunkIndex)];
+            if (!chunk.alive || chunk.header.resolution == 0) continue;
+            const core::ivec3 cell(int(linear % stride), int((linear / stride) % size_t(grid.dims.y)), int(linear / slice));
+            blocks.push_back({ChunkHandle(chunkIndex), (grid.originCellCoord + cell) * int32_t(chunk.header.resolution)});
+        }
+        return blocks;
+    }
+
+    bool chunkContentBounds(const Scene& scene, ChunkHandle chunkHandle, core::ivec3& minimum, core::ivec3& maximum) {
+        if (chunkHandle >= scene.chunks.size()) return false;
+        const Chunk& chunk = scene.chunks[chunkHandle];
+        if (!chunk.alive) return false;
+        const int32_t pool = chunk.geometryPoolIndex;
+        if (pool < 0 || size_t(pool) >= scene.geometryPool.size()) return false;
+        return blobContentBounds(scene.geometryPool[size_t(pool)], minimum, maximum);
+    }
+
+    bool componentContentBounds(const Scene& scene, ComponentHandle component, core::ivec3& minimum,
+                                core::ivec3& maximum) {
+        bool any = false;
+        for (const ComponentBlock& block : componentBlocks(scene, component)) {
+            core::ivec3 low(0), high(0);
+            if (!chunkContentBounds(scene, block.chunk, low, high)) continue;
+            low += block.origin;
+            high += block.origin;
+            minimum = any ? core::min(minimum, low) : low;
+            maximum = any ? core::max(maximum, high) : high;
+            any = true;
+        }
+        return any;
+    }
+
+    bool componentAddressableBox(const Scene& scene, const ComponentSpace& space, core::ivec3& minimum,
+                                 core::ivec3& maximum) {
+        if (!space.valid || space.resolution <= 0) return false;
+        if (!space.isGrid) {
+            minimum = core::ivec3(0);
+            maximum = core::ivec3(space.resolution - 1);
+            return true;
+        }
+        if (space.gridIndex < 0 || size_t(space.gridIndex) >= scene.grids.size()) return false;
+        minimum = space.coordOrigin;
+        maximum = space.coordOrigin + scene.grids[size_t(space.gridIndex)].dims * space.resolution - core::ivec3(1);
         return true;
     }
 }

@@ -20,7 +20,7 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 | [`unit/test_scene_delete.cpp`](unit/test_scene_delete.cpp) | `deleteComponent`: chunks, grids and asset subtrees removed, geometry released, records tombstoned. |
 | [`unit/test_slot_reuse.cpp`](unit/test_slot_reuse.cpp) | Slot reuse: freed rows reused, `ComponentRef` noticing the new occupant, recycling off, tables bounded over long spawn/destroy runs, the root index. |
 | [`unit/test_voxel_edits.cpp`](unit/test_voxel_edits.cpp) | Edits that remove nothing change nothing; a chunk carved to nothing uploads as empty. |
-| [`unit/test_component_space.cpp`](unit/test_component_space.cpp) | The component lattice: loose chunks and grids grown both ways read back, world and chunk mappings agree with the blocks' headers, a pick lands on the voxel the edit queue writes. |
+| [`unit/test_component_space.cpp`](unit/test_component_space.cpp) | The component lattice: loose chunks and grids grown both ways read back, world and chunk mappings agree with the blocks' headers, a pick lands on the voxel the edit queue writes; content bounds across blocks, after edits. |
 | [`unit/test_loose_bvh.cpp`](unit/test_loose_bvh.cpp) | The loose-chunk BVH against brute force: content bounds, world bounds, ray traversal, overlaps. |
 | [`unit/test_collision_geometry.cpp`](unit/test_collision_geometry.cpp) | Collision pieces cover the voxels exactly, deterministically, with the budget fallback and content stamps. |
 | [`unit/test_scene_bridge.cpp`](unit/test_scene_bridge.cpp) | The Scene bridge: links seed and sync Transforms, Root/Part modes, refused links, deleted components. |
