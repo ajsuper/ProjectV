@@ -300,3 +300,34 @@ TEST_CASE("modules are recorded in install order, once each, and removing one ru
     CHECK(app.addModule("nothing to undo", {}));
     CHECK(app.removeModule("nothing to undo"));
 }
+
+TEST_CASE("the end: Shutdown systems, then, with the Application, modules in reverse install order") {
+    Log log;
+    {
+        projv::Application app;
+        for (std::string name : {"platform", "physics", "ui"})
+            app.addModule(name, [&log, name](projv::Application& a) {
+                log.push_back((a.tearingDown() ? "out at end: " : "out: ") + name);
+            });
+        app.addSystem(projv::Stage::Shutdown, "shutdown", logs(log, "program shutdown"));
+        app.runStartup();
+        app.runFrame();
+        app.runShutdown();
+        CHECK(log == Log{"program shutdown"});
+        CHECK(app.modules().size() == 3);   // still there to be read after run() returns
+        CHECK_FALSE(app.tearingDown());
+    }
+    CHECK(log == Log{"program shutdown", "out at end: ui", "out at end: physics", "out at end: platform"});
+
+    log.clear();
+    {
+        projv::Application app;   // stepped by hand; runShutdown never runs
+        app.addModule("a", [&log](projv::Application& a) { log.push_back(a.tearingDown() ? "a at end" : "a"); });
+        app.addModule("b", [&log](projv::Application& a) { log.push_back(a.tearingDown() ? "b at end" : "b"); });
+        app.addSystem(projv::Stage::Shutdown, "never", logs(log, "never"));
+        app.runStartup();
+        app.runFrame();
+        app.removeModule("a");
+    }
+    CHECK(log == Log{"a", "b at end"});
+}

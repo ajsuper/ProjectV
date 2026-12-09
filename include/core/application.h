@@ -112,7 +112,19 @@ namespace projv {
         bool removeModule(const std::string& name);
         const std::vector<std::string>& modules() const { return moduleNames; }
 
+        // True while the destructor takes the modules out. The program's Shutdown systems have usually
+        // run by then (run() ends with them) and may have
+        // shut bgfx and GLFW down, so an uninstall skips what would touch them (the window's callbacks)
+        // and keeps to its own state.
+        bool tearingDown() const { return teardown; }
+
         // Startup, the loop until closeRequested, then Shutdown. Returns once Shutdown has run.
+        //
+        // The end, in this order (docs/plans/application-lifecycle.md, D6): the Shutdown stage (the
+        // program's systems, and any a module added there, by their SystemOrder); then, when the
+        // Application is destroyed, every module still installed, uninstalled in reverse install
+        // order; then the systems, and last `world` with what is left in world.ctx(). Between run()
+        // returning and the destructor everything is still there to be read (a test's results).
         void run();
 
         // Runs exactly one frame of the loop: advance Time, PreUpdate, FixedUpdate as many times as
@@ -158,6 +170,8 @@ namespace projv {
         Events* eventsResource = nullptr;
         bool    startupRan = false;
         bool    shutdownRan = false;
+        bool    teardown = false;
+        void    removeAllModules();
         int     runningStages = 0;   // nesting depth of runStage: removal is deferred while above 0
         bool    anyRemoved = false;
 

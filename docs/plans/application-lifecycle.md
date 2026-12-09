@@ -1,6 +1,6 @@
 # Application lifecycle: leaving a world and entering another
 
-Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 built (`closeWorld`, `resetPhysics`, `resetNetIds`, `Scene::generationBase`); M3 built (every installer a module with an uninstall); M4 next.
+Status: **in progress** (agreed 2026-12-08, with the proposed answers to the open questions). M1 built (system groups, removal, the module record); M2 built (`closeWorld`, `resetPhysics`, `resetNetIds`, `Scene::generationBase`); M3 built (every installer a module with an uninstall); M5 built (teardown order); M4 (needs the GPU) and M6 next.
 
 ## What this is
 
@@ -181,6 +181,17 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   them, which is also what makes uninstall-then-install whole. Tests run the headless modules 50
   rounds and a session left and rejoined from both sides; platform, UI and the renderer wait for
   the example (M6), which has a window.
+
+- **M5**: the end is the Shutdown stage, then -- in `~Application` -- every module uninstalled in
+  reverse install order, then the systems, then `world`. Not at the end of `runShutdown`, as first
+  built: a program reads its results after `run()` returns (the install consumer reads a body's
+  pose), so the modules stay until the Application goes. `tearingDown()` is true while they go;
+  programs may have shut bgfx and GLFW down in their own `"shutdown"` by then, so the platform's
+  uninstall leaves the window's callbacks alone, and the UI's finds its layers already released
+  by its own Shutdown system. The rest of `world.ctx()` (the program's resources) still goes in
+  EnTT's order; `installSceneGpu` (M4) takes the GPUData out of it. ASan could not be run here
+  (no `libasan` or Clang installed); the suite ran clean under glibc's heap checks with freed
+  memory poisoned (`MALLOC_CHECK_=3`, `MALLOC_PERTURB_`).
 
 ## Open questions (answered 2026-12-08)
 

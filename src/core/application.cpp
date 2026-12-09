@@ -36,8 +36,14 @@ namespace projv {
     }
 
     // `world` is the first member, so it is destroyed last: systems -- which may hold references
-    // into its resources -- are gone before the resources are.
-    Application::~Application() = default;
+    // into its resources -- are gone before the resources are. The modules go first of all, in
+    // reverse install order, while everything they reach into is still there.
+    Application::~Application() { removeAllModules(); }
+
+    void Application::removeAllModules() {
+        teardown = true;
+        while (!moduleNames.empty()) removeModule(moduleNames.back());
+    }
 
     void Application::addSystem(Stage stage, std::string name, System system, SystemOrder order) {
         size_t index = static_cast<size_t>(stage);

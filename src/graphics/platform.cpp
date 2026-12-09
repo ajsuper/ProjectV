@@ -137,11 +137,14 @@ namespace projv::graphics {
         app.addModule("platform", [instance](Application& a) {
             a.removeSystems("platform");
             GLFWwindow* window = instance->window;
-            glfwSetScrollCallback(window, scrollStates()[window].previous);
-            glfwSetCharCallback(window, textStates()[window].previous);
+            // At the end the program may have terminated GLFW already, and the window goes anyway.
+            if (!a.tearingDown()) {
+                glfwSetScrollCallback(window, scrollStates()[window].previous);
+                glfwSetCharCallback(window, textStates()[window].previous);
+                instance->pollEventsInRender = true;
+            }
             scrollStates().erase(window);
             textStates().erase(window);
-            instance->pollEventsInRender = true;
             a.world.ctx().erase<Input>();
         });
     }

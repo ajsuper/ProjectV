@@ -46,6 +46,9 @@ app.addSystem(Stage::Update, "spin", [](Application& app) {
   the stage ends. Installs group their systems under their own name, and record themselves with
   `app.addModule(name, uninstall)`: `app.modules()` is what is installed, in order, and
   `app.removeModule(name)` uninstalls one (plan: `docs/plans/application-lifecycle.md`).
+- **The end**: `run()` ends with the Shutdown stage. Everything is still there to read until the
+  Application is destroyed; its destructor uninstalls the modules still installed, last installed
+  first (`app.tearingDown()` is true meanwhile), then the systems go, then the world.
 
 ## Resources: `world.ctx()`
 
