@@ -604,7 +604,7 @@ Not triggered by the editor or the demos (their rays are never exactly axis-alig
 ray by 1e-4 instead. Fix: treat a zero direction component as its own case in `intersectBox` (inside the slab: the
 whole ray; outside: no hit), and a test with a ray along each axis from a chunk's face.
 
-## 40. A submodule build's install cannot be consumed: ENet and RmlUi are not in it
+## 40. A submodule build's install cannot be consumed: ENet and RmlUi are not in it — **resolved**
 
 Found 2026-12-04, checking the xr module's install rules with a consumer project (`find_package(ProjectV)`, link
 `ProjectV::projectV`) against a `dev`-style install (submodules, not vcpkg); on `main` too, not the xr branch's.
@@ -621,6 +621,15 @@ A vcpkg build has neither (every dependency is a package). With `PROJV_BUILD_UI=
 module's included, holds. Fix: install ENet as the other vendored dependencies are (a target in an export set and
 an `unofficial-enetConfig.cmake` for it), and the same, or a `find_dependency`, for RmlUi; then a ctest that
 installs to a temporary prefix and builds a consumer, so it stays fixed.
+
+**Resolved** (2026-12-08). A third cause sat under both: the private links were written `$<LINK_ONLY:name>`, and
+the export copies a name inside that verbatim, so it recorded the build tree's names (`enet`, `bimg_decode`, the
+alias `RmlUi::Core`) rather than exported ones. `projv_link_only()` (top-level `CMakeLists.txt`) writes them
+through `$<TARGET_NAME:>` with the alias resolved, and the export now checks them. Vendored ENet, RmlUi and
+FreeType install into ProjectV's own export (`ProjectV::enet`, `ProjectV::rmlui_core`, `ProjectV::freetype`);
+found as packages instead, `ProjectVConfig.cmake` finds them again (`unofficial-enet`, `RmlUi`, or `Freetype` for a
+system FreeType under a vendored RmlUi). The `install_consumer` ctest (`tests/install/`) installs the build to a
+fresh prefix and builds, links and runs a program against it (on Windows, builds and links only).
 
 ## 41. The VR window stretches the left eye to the window's shape
 

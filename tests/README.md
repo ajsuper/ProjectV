@@ -56,12 +56,13 @@ cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 | [`unit/test_ui.cpp`](unit/test_ui.cpp) | The UI host: input offered dev layer first, hidden layers, what a layer takes, draw order, overlays, `installUi`, dev panels, `--dev-ui`. |
 | [`unit/test_ui_user.cpp`](unit/test_ui_user.cpp) | The user layer (RmlUi): documents shown and hidden, bound values and controls, `UiAction`s, mouse and modal capture, reload on change, fades, list models. |
 
-Three ctests are not compiled:
+Four ctests are not compiled into the suite:
 
 | Test | What it checks |
 |---|---|
 | `layering` ([`unit/check_layering.cmake`](unit/check_layering.cmake)) | `utils/`, `data_structures/` and `net/` never include EnTT or the runtime; only `src/runtime/physics/` includes Jolt; only `src/net/transport_enet.cpp` includes ENet; nothing beneath `ui/` includes it, ImGui only in the dev layer, RmlUi only in the user layer. |
 | `shader_library` ([`unit/check_shader_library.cmake`](unit/check_shader_library.cmake)) | Each file of `shaders/include/` compiles alone and together on every profile, and declares no uniform and no unprefixed symbol. |
+| `install_consumer` ([`install/check_install.cmake`](install/check_install.cmake)) | The install as a user's project sees it: installed to a fresh prefix, [`install/consumer`](install/consumer/) is found with `find_package(ProjectV)`, built, linked (ENet and RmlUi too) and run. |
 | `docs` ([`tools/docs/check_links.py`](../tools/docs/check_links.py)) | Every docs link and anchor resolves, every page is reachable from `docs/README.md`, every header is named in its module page. |
 
 What the suite should cover, by subsystem and with confirmed failure modes:

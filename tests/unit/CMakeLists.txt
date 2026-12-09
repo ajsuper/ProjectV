@@ -127,6 +127,19 @@ if(TARGET logo_demo)
     set_tests_properties(logo_demo_check PROPERTIES TIMEOUT 60)
 endif()
 
+# The install as a user's project sees it: installed to a fresh prefix, a program outside the tree found
+# it with find_package, built, linked and ran (known-latent-issues #40). See tests/install/.
+if(PROJV_INSTALL)
+    add_test(NAME install_consumer
+             COMMAND ${CMAKE_COMMAND}
+                     -DBUILD_DIR=${CMAKE_BINARY_DIR}
+                     -DSOURCE=${PROJECT_SOURCE_DIR}/tests/install/consumer
+                     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_consumer
+                     -DCONFIG=$<CONFIG>
+                     -P ${PROJECT_SOURCE_DIR}/tests/install/check_install.cmake)
+    set_tests_properties(install_consumer PROPERTIES TIMEOUT 600)
+endif()
+
 # Not a compile: a scan of the voxel layer's includes. See check_layering.cmake.
 add_test(NAME layering
          COMMAND ${CMAKE_COMMAND} -DPROJV_ROOT=${PROJECT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_layering.cmake)

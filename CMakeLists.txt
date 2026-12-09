@@ -9,6 +9,19 @@ endif()
 # Assimp's bundled zlib, and Lua, which the SceneEditor's brush system embeds.
 project(ProjectV VERSION 0.1.0 LANGUAGES C CXX)
 
+# Links `dep` to `target` for linking only: none of its compile flags, defines or include paths reach
+# the target's sources (one file each includes Jolt, ENet and RmlUi; see projv_physics). The name goes
+# through $<TARGET_NAME:> with any alias resolved, because an install export copies a name inside
+# $<LINK_ONLY:> verbatim otherwise: a vendored `enet` reached consumers as a bare `-lenet`, and the
+# alias `RmlUi::Core` as a target no package defines (known-latent-issues #40).
+function(projv_link_only target dep)
+    get_target_property(real ${dep} ALIASED_TARGET)
+    if(NOT real)
+        set(real ${dep})
+    endif()
+    target_link_libraries(${target} PRIVATE "$<LINK_ONLY:$<TARGET_NAME:${real}>>")
+endfunction()
+
 # ProjectV builds as one static library, `projectV`, exported as `ProjectV::projectV`.
 #
 # Every dependency is resolved the same way: look for an installed config package first
@@ -369,12 +382,13 @@ else()
                             "`git submodule update --init external/enet`, or install ENet.")
     endif()
     add_subdirectory(external/enet EXCLUDE_FROM_ALL)
-    target_include_directories(enet INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/external/enet/include)
+    target_include_directories(enet INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/external/enet/include>)
     set_target_properties(enet PROPERTIES POSITION_INDEPENDENT_CODE ON)
     if(WIN32)
         target_link_libraries(enet INTERFACE ws2_32 winmm)
     endif()
     set(PROJV_ENET_TARGET enet)
+    set(PROJV_VENDORED_ENET ON)
     set(PROJV_VENDORED_DEPS ON)
 endif()
 
@@ -400,6 +414,7 @@ if(PROJV_BUILD_UI)
         set_target_properties(freetype PROPERTIES POSITION_INDEPENDENT_CODE ON)
         target_compile_options(freetype PRIVATE $<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>)
         add_library(Freetype::Freetype ALIAS freetype)
+        set(PROJV_VENDORED_FREETYPE ON)
         set(PROJV_VENDORED_DEPS ON)
     endif()
 
@@ -418,8 +433,10 @@ if(PROJV_BUILD_UI)
         set(BUILD_SHARED_LIBS OFF)
         add_subdirectory(external/RmlUi EXCLUDE_FROM_ALL)
         set(BUILD_SHARED_LIBS ${PROJV_SAVED_SHARED})
-        set_target_properties(rmlui_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        # Installed into ProjectV's own export (below) as ProjectV::rmlui_core, not RmlUi's "Core".
+        set_target_properties(rmlui_core PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME rmlui_core)
         set(PROJV_RMLUI_TARGET RmlUi::Core)
+        set(PROJV_VENDORED_RMLUI ON)
         set(PROJV_VENDORED_DEPS ON)
     endif()
 endif()
@@ -588,7 +605,7 @@ target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_physics>)
 set_source_files_properties(src/runtime/physics.cpp src/runtime/fracture.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-ffp-contract=off>")
 # Link only: Jolt's compile flags and defines stay on projv_physics.
-target_link_libraries(projectV PRIVATE $<LINK_ONLY:Jolt::Jolt>)
+projv_link_only(projectV Jolt::Jolt)
 
 # OpenXR (xr/, PROJV_XR): VR through a headset runtime, on the Vulkan backend. Compiled apart, as the
 # UI is, so OpenXR's and Vulkan's headers reach src/xr/ and no other file. The Khronos SDK (headers
@@ -695,7 +712,8 @@ if(PROJV_BUILD_UI)
         ${PROJV_RMLUI_TARGET} ${PROJV_BIMG_DECODE_TARGET} bgfx::bgfx bgfx::bimg bgfx::bx ${PROJV_GLFW_TARGET}
         ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_ui_user>)
-    target_link_libraries(projectV PRIVATE $<LINK_ONLY:${PROJV_RMLUI_TARGET}> $<LINK_ONLY:${PROJV_BIMG_DECODE_TARGET}>)
+    projv_link_only(projectV ${PROJV_RMLUI_TARGET})
+    projv_link_only(projectV ${PROJV_BIMG_DECODE_TARGET})
     # ui/dev.h includes imgui.h: a panel is ImGui code.
     target_include_directories(projectV PUBLIC
         $<BUILD_INTERFACE:${PROJV_IMGUI_DIR}>
@@ -704,7 +722,7 @@ endif()
 
 # ENet, likewise reached from one file only.
 target_sources(projectV PRIVATE src/net/transport_enet.cpp)
-target_link_libraries(projectV PRIVATE $<LINK_ONLY:${PROJV_ENET_TARGET}>)
+projv_link_only(projectV ${PROJV_ENET_TARGET})
 set_source_files_properties(src/net/transport_enet.cpp PROPERTIES
     INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:${PROJV_ENET_TARGET},INTERFACE_INCLUDE_DIRECTORIES>")
 
@@ -808,6 +826,29 @@ if(PROJV_INSTALL)
             "${CMAKE_CURRENT_BINARY_DIR}/EnTTConfig.cmake" @ONLY)
         install(FILES "${CMAKE_CURRENT_BINARY_DIR}/EnTTConfig.cmake"
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/EnTT)
+    endif()
+
+    # Vendored libraries linked privately, whose own install rules do not run (their subdirectories are
+    # EXCLUDE_FROM_ALL; RmlUi's skip their export when not the top project): a static ProjectV still needs
+    # them at link time, so they install into ProjectV's export, as ProjectV::enet, ProjectV::rmlui_core
+    # and ProjectV::freetype. Found as packages instead, ProjectVConfig finds them again.
+    set(projv_private_vendored)
+    if(PROJV_VENDORED_ENET)
+        list(APPEND projv_private_vendored enet)
+    endif()
+    if(PROJV_BUILD_UI AND PROJV_VENDORED_RMLUI)
+        list(APPEND projv_private_vendored rmlui_core)
+        if(PROJV_VENDORED_FREETYPE)
+            list(APPEND projv_private_vendored freetype)
+        endif()
+    endif()
+    if(projv_private_vendored)
+        install(TARGETS ${projv_private_vendored}
+            EXPORT ProjectVTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
     endif()
 
     install(EXPORT ProjectVTargets

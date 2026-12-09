@@ -152,6 +152,9 @@ projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
 - **A submodule build installs the vendored dependencies too.** Give it a prefix of its own, not one
   that already has bgfx or glm.
 - A `vcpkg` build installs only ProjectV.
+- The `install_consumer` ctest does exactly this: installs the build to a fresh prefix, then builds and
+  runs [`tests/install/consumer`](../../tests/install/consumer/) against it, with nothing but
+  `find_package(ProjectV)`.
 
 ## Patched submodules
 

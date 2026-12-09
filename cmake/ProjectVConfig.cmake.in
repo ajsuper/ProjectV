@@ -15,7 +15,20 @@ find_dependency(glfw3 CONFIG)
 # Linked privately (only the physics sources include it), but a static library's consumers still
 # link it.
 find_dependency(Jolt CONFIG)
-find_dependency(unofficial-enet CONFIG)   # net::makeEnetTransport (linked privately; needed to link)
+# Linked privately but needed to link: ENet (net::makeEnetTransport), and RmlUi (the UI's user layer) when
+# ProjectV was built with it. Vendored copies (external/) are in ProjectV's own export instead.
+set(PROJV_VENDORED_ENET @PROJV_VENDORED_ENET@)
+if(NOT PROJV_VENDORED_ENET)
+    find_dependency(unofficial-enet CONFIG)
+endif()
+set(PROJV_UI_BUILT @PROJV_BUILD_UI@)
+set(PROJV_VENDORED_RMLUI @PROJV_VENDORED_RMLUI@)
+set(PROJV_VENDORED_FREETYPE @PROJV_VENDORED_FREETYPE@)
+if(PROJV_UI_BUILT AND NOT PROJV_VENDORED_RMLUI)
+    find_dependency(RmlUi CONFIG)
+elseif(PROJV_UI_BUILT AND NOT PROJV_VENDORED_FREETYPE)
+    find_dependency(Freetype)   # a vendored RmlUi's font engine, found on the system (FindFreetype)
+endif()
 # The xr module, when it was built in (PROJV_XR): its OpenXR loader and Vulkan, linked privately, needed to link.
 set(PROJV_XR_BUILT @PROJV_XR@)
 if(PROJV_XR_BUILT)
