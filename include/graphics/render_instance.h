@@ -53,6 +53,7 @@ namespace projv::graphics {
             * PreUpdate, where Input is filled.
             */
             bool pollEventsInRender = true;
+            bool running = false;   ///< isRunning: set by initialize, cleared by shutdown
 
             /**
             * Whether the window may be resized, read by initialize. True by default. False asks the
@@ -90,6 +91,17 @@ namespace projv::graphics {
             * @param name The name of the window.
             */
             void initialize(int width, int height, std::string name);
+
+            /**
+            * Stops bgfx (its render thread joined, every GPU object freed) and GLFW (the window closed).
+            * Once: nothing before initialize or after it has run. installPlatform's module calls it as
+            * the application ends, after the modules installed later -- scene gpu, UI, renderers --
+            * have released theirs. A process left to exit with bgfx running unloads the GPU driver
+            * under bgfx's render thread, which crashes in the driver (known-latent-issues #43).
+            */
+            void shutdown();
+            /** Whether initialize has run and shutdown has not. */
+            bool isRunning() const { return running; }
 
             /**
             * Gets the resolution of the glfw window.

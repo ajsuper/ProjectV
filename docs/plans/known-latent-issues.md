@@ -679,6 +679,11 @@ a Shutdown system after `"shutdown"`, or in its uninstall when `tearingDown()` -
 `bgfx::shutdown` calls go; every module's GPU objects are already released in Shutdown before `"shutdown"`
 (scene gpu, UI), and `ConstructedRenderer` frees nothing on destruction.
 
+**Resolved** (2026-12-09). `RenderInstance::shutdown()` stops bgfx and GLFW once; the platform module's
+uninstall calls it at the end (`tearingDown()`), after the modules installed later have gone. Voxel Mayhem,
+the explosion, party and playground demos and `19-lifecycle` no longer stop bgfx themselves; the scene
+editor, which does not install the platform, still does.
+
 ## 44. Film's `gi_sample` binds ten inputs, one more than fit below the scene's stages
 
 Found 2026-12-06 from the terraformer demo's log; every program that draws with film logs it once at start-up

@@ -117,6 +117,16 @@ namespace projv::graphics {
         return this->renderers.at(rendererID);
     }
 
+    void RenderInstance::shutdown() {
+        if (!running) return;
+        running = false;
+        constructedRenderer.reset();
+        bgfx::shutdown();
+        if (window) glfwDestroyWindow(window);
+        window = nullptr;
+        glfwTerminate();
+    }
+
     void RenderInstance::initialize(int width, int height, std::string name) {
 #if defined(__linux__)
     #if defined(PROJV_USE_X11)
@@ -178,6 +188,7 @@ namespace projv::graphics {
         bgfx::init(bgfxInit);
         core::info("bgfx: {} initialised in {:.0f} ms", bgfx::getRendererName(bgfx::getRendererType()),
                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - initStart).count());
+        running = true;
 
         static PosTexVertex vertexQuadVertices[] = {  
             {-1.0f,  1.0f, 0.0f, 0.0f, 0.0f},  // top-left: UV (0,0)  

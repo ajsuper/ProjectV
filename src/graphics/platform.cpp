@@ -146,6 +146,10 @@ namespace projv::graphics {
             scrollStates().erase(window);
             textStates().erase(window);
             a.world.ctx().erase<Input>();
+            // The application's end: bgfx and GLFW stop here, last of the modules that drew -- those
+            // installed after the platform (scene gpu, UI, renderers) have released theirs already.
+            // A program that stopped them itself in its "shutdown" finds nothing left to stop.
+            if (a.tearingDown()) instance->shutdown();
         });
     }
 

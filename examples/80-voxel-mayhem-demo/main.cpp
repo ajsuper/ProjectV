@@ -3008,11 +3008,11 @@ void render(projv::Application& app) {
 }
 
 void shutdown(projv::Application& app) {
-    // Stopped here rather than left to process exit: bgfx's render thread still
-    // presenting while the driver's memory is freed under it crashed the NVIDIA driver at exit.
-    bgfx::shutdown();
-    glfwTerminate();
-    if (const SelfTest* test = app.world.ctx().find<SelfTest>(); test && !test->pass) std::exit(1);
+    // bgfx stops at the end, with the platform module. A failed self-test exits before that: stopped first.
+    if (const SelfTest* test = app.world.ctx().find<SelfTest>(); test && !test->pass) {
+        app.world.ctx().get<projv::graphics::RenderInstance>().shutdown();
+        std::exit(1);
+    }
 }
 
 }  // namespace

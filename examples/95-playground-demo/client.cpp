@@ -721,15 +721,8 @@ namespace {
         installHud(app, here);
     }
 
-    void shutdown(projv::Application& app) {
-        if (!options.headless) {
-            // Stopped here rather than at exit: bgfx's render thread still presenting while the driver's
-            // memory is freed under it has crashed drivers at exit (Voxel Mayhem).
-            bgfx::shutdown();
-            glfwTerminate();
-        }
-        hosted.reset();
-    }
+    // bgfx stops at the end, with the platform module.
+    void shutdown(projv::Application&) { hosted.reset(); }
 }
 
 int main(int argc, char** argv) {

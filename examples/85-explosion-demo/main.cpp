@@ -1392,13 +1392,6 @@ void render(projv::Application& app) {
     if (renderInstance.shouldClose) app.closeRequested = true;
 }
 
-void shutdown(projv::Application& app) {
-    // Stopped here rather than left to process exit (Voxel Mayhem found the NVIDIA driver crashing with bgfx's
-    // render thread still presenting while memory was freed under it).
-    bgfx::shutdown();
-    glfwTerminate();
-}
-
 // --name value, or --name=value: the value, or null when argv[i] is not --name.
 const char* option(int argc, char** argv, int& i, const char* name) {
     const std::string arg = argv[i], flag = std::string("--") + name;
@@ -1442,7 +1435,6 @@ int main(int argc, char** argv) {
     app.addSystem(projv::Stage::PostUpdate,  "cloud",         presentCloud, {.before = "scene bridge", .after = "physics: present"});
     app.addSystem(projv::Stage::PostUpdate,  "cloud grid",    buildCloudGrid, {.after = "cloud"});
     app.addSystem(projv::Stage::Render,      "render",        render, {.before = "", .after = "scene gpu", .group = ""});
-    app.addSystem(projv::Stage::Shutdown,    "shutdown",      shutdown);
     app.run();
     return 0;
 }

@@ -222,6 +222,9 @@ M1-M3 and M5 are CPU only. M4 and M6 need the GPU.
   nothing in the framework shuts bgfx down, and the driver unloaded under bgfx's render thread. The
   example stops bgfx in its `"shutdown"`, as four demos already do; the framework fix is
   known-latent-issues #43 (the platform module stopping bgfx last, D6).
+- **#43, after M4**: the platform module stops bgfx and GLFW at the end (`RenderInstance::shutdown`, in
+  its uninstall when `tearingDown()`), the last of the drawing modules to go; the programs' own
+  `bgfx::shutdown` calls are gone (the scene editor, without the platform, keeps its own).
 - **M6**: `examples/19-lifecycle`, a feature example. Title, world A (three crates toppling), UI in
   and out, world B, a session hosted over `LoopbackNetwork` with a guest `Application` in the same
   process joining and leaving, back to the title. Each checkpoint is compared with round 0's

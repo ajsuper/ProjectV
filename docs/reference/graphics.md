@@ -19,6 +19,7 @@ bgfx, and the active renderer.
 | Name | What |
 |---|---|
 | `RenderInstance::initialize(w, h, name)` | Open the window, start bgfx |
+| `shutdown()`, `isRunning()` | Stop bgfx and GLFW, once (nothing before `initialize` or the second time). The platform module calls it at the application's end; a program without it calls it in its `"shutdown"` |
 | `getWindowResolution()` | |
 | `addRendererSpecification(id, spec)`, `getRendererSpecification(id)`, `removeRendererSpecification(id)` | Keep renderer descriptions by id |
 | `setActiveRenderer(constructed)`, `getActiveRenderer()` | The one `ConstructedRenderer` in use |
@@ -40,7 +41,7 @@ bgfx, and the active renderer.
 | `Input` | `down` / `pressed` / `released` for `Key` and `MouseButton`; `cursor`, `cursorDelta`, `scroll`, `cursorCaptured`; `text` (this frame's typed code points); `wantCaptureKeyboard`/`Mouse` (a UI layer took it: [ui](ui.md)) |
 | `Key`, `MouseButton` | Engine key names, mapped from GLFW once |
 | `installPlatform(app, renderInstance)` | PreUpdate system: poll, fill `Input`, send `CloseRequested` / `WindowResized` |
-| `uninstallPlatform(app)` | Its system, `Input` and callbacks out (the chained ones put back); events polled in the render again |
+| `uninstallPlatform(app)` | Its system, `Input` and callbacks out (the chained ones put back); events polled in the render again. At the application's end (`tearingDown()`), after the modules installed later have released their GPU objects, it stops bgfx and GLFW (`RenderInstance::shutdown`) |
 | `setCursorCaptured(app, renderInstance, bool)` | Mouse-look on/off |
 
 ## `graphics/disk_io.h`
