@@ -2,6 +2,24 @@
 
 Six modules in one library, with strict rules about which may see which.
 
+## Framework, and what sits above it
+
+ProjectV is a **framework**: it provides mechanisms, and a program puts them together. The rule for
+what belongs in it:
+
+| Belongs in the framework | Belongs above it (an engine layer, or the program) |
+|---|---|
+| A mechanism more than one kind of program needs: storage, editing, loading, physics, fracture, networking, the ECS, UI and XR hosts, renderer folders | A choice of look, feel, tuning or game rule: a renderer's look, quality tiers, physics presets, a player and camera, gathering and building |
+| A default only where any choice would serve every program equally | A default that picks a side |
+| Behaviour a program asks for (`breaksOnImpact`, `restitution`, `PhysicsConfig::debris` are off until set) | Behaviour that is assumed |
+
+The test is the one [engine-promotion-candidates](../plans/engine-promotion-candidates.md) applies: a
+piece is promoted only if *vastly different* uses are served by the same machinery. Failing it, it
+stays with the program (`examples/`, `examples/shared/`). Neutral does not mean bare: the basic
+renderer draws `00-hello-voxel` with no configuration. The layer above, which collects the showcase
+renderers and presets for programs that want them, is planned in
+[framework-reframe](../plans/framework-reframe.md).
+
 ## Modules
 
 ```text
@@ -51,7 +69,7 @@ The compiler can't enforce them because EnTT is linked `PUBLIC`.
 
 ## Two worlds, linked
 
-The engine keeps **what things are made of** apart from **what they are doing**:
+The framework keeps **what things are made of** apart from **what they are doing**:
 
 | | The `Scene` | The `World` |
 |---|---|---|
@@ -67,7 +85,7 @@ The `Scene` usually lives in `world.ctx()`.
 
 - **Handles are rows, and freed rows are reused**: hold a `ComponentRef` across frames. See
   [The scene](scene.md#handles-refs-and-slot-reuse).
-- **Create through the engine**: `utils::addComponent`, `reserveComponentSlot`/`placeComponent`,
+- **Create through the framework**: `utils::addComponent`, `reserveComponentSlot`/`placeComponent`,
   `allocateChunkSlot`, never `push_back`, so freed rows are reused.
 - **What crosses machines is a `NetId`**, never an `Entity`, a handle or a body id. See
   [Entities](entities.md#netid-the-name-that-crosses-machines).

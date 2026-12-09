@@ -1,6 +1,7 @@
 # Framework reframe: ProjectV as a voxel framework, with an engine layer above it
 
-Status: **proposal**, 2026-12-08. Not agreed; nothing built.
+Status: **in progress**, R1 built (2026-12-08). Agreed when R1 was started; the engine layer's name
+(open question 1) is still open.
 
 Asked for: should ProjectV call itself a voxel *framework* rather than a voxel *engine*, so that a later
 **ProjectV Engine** can carry the policies, presets and opinionated capabilities, built on the framework,
@@ -89,7 +90,7 @@ question again.
 | | What | Done when |
 |---|---|---|
 | R0 | This plan agreed; the engine layer's name chosen (open question 1) | This page's status is approved |
-| R1 | Wording: README, `docs/README.md`, `architecture.md`, Goals, `AGENTS.md`. The boundary rule (D2) written into `architecture.md` and `CONTRIBUTING.md` | `ctest --preset dev -R docs` passes |
+| R1 | **Built.** Wording: README, `docs/README.md`, `architecture.md`, Goals, `AGENTS.md`. The boundary rule (D2) written into `architecture.md` and `CONTRIBUTING.md` | `ctest --preset dev -R docs` passes |
 | R2 | `engine/` and `projv_engine` exist, with the layering check; the `examples/shared/` renderers move in; demos link it | Every demo builds and draws as before; `MAYHEM_SELFTEST=1`, `ISLAND_SELFTEST=1` pass |
 | R3 | Quality and physics presets in the engine; demos use them in place of their own | No demo carries its own copy of a tier table |
 | R4 | Player and camera shared by two demos, in the engine | Island and party demos use them |
@@ -97,6 +98,16 @@ question again.
 
 The other ~800 uses of "engine" in the docs and comments mostly mean "this library". They change
 when the page or file is next touched, not in one sweep.
+
+## As built
+
+**R1.** The rule (D2) is the section *Framework, and what sits above it* in
+[architecture](../concepts/architecture.md#framework-and-what-sits-above-it), a short form in `CONTRIBUTING.md`
+(with a checklist line) and the first convention in `AGENTS.md`. Beyond the files listed, the site
+description (`mkdocs.yml`) and the Doxygen brief say "framework" too. Where "the engine" meant the
+library in those files it now says "the framework" or "ProjectV"; "game engine" in the README's Goals
+(the complex engines ProjectV is an alternative to) stays. The upper layer is called "the engine layer"
+until open question 1 is settled.
 
 ## Open questions
 

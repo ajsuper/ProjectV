@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="examples/96-logo-demo/README.md"><img src="docs/images/logo/projectv-logo-1280.png" width="100%" alt="ProjectV: each letter a pastel light on a plaster wall, rendered by the engine" /></a>
+  <a href="examples/96-logo-demo/README.md"><img src="docs/images/logo/projectv-logo-1280.png" width="100%" alt="ProjectV: each letter a pastel light on a plaster wall, rendered by ProjectV" /></a>
 </p>
 
 <p align="center">
@@ -24,7 +24,9 @@ ProjectV is under very early development, data structures and functionalities wi
 
 # ProjectV
 
-'ProjectV' is a game engine that simplifies the process of making voxel games and allows for complex and effecient rendering.
+ProjectV is a voxel framework: the parts for making voxel games and tools -- storage, editing, rendering, physics,
+networking -- with neutral defaults, put together by your program. Choices of look, feel and game rules are
+left to the program, or to an engine layer built on top of it ([plan](/docs/plans/framework-reframe.md)).
 
 # Contents
 
@@ -49,7 +51,7 @@ Everything is in [docs/](/docs/README.md): plain Markdown, readable with `cat` a
 | | |
 |---|---|
 | [Getting started](/docs/getting-started/README.md) | Build, run the examples, write a first program |
-| [Concepts](/docs/concepts/README.md) | How the engine works |
+| [Concepts](/docs/concepts/README.md) | How the framework works |
 | [Guides](/docs/guides/README.md) | One task each |
 | [Reference](/docs/reference/README.md) | Per-module API map, file formats, glossary |
 | [Showcase](/docs/showcase.md) | Screenshots and clips from the examples, with the commands that made them |
@@ -67,7 +69,7 @@ Voxels have unique properties that make them ideal for advanced rendering while 
 - Allow inexperienced programmers to experiment with rendering beautiful scenes without being reliant on a complex or high level game engine.
 - Allow experienced programmers to leverage the provided functionalities to achieve performant and graphically impressive scenes. 
 - Simplify the process of rendering 3D scenes.
-- Create an open source voxel engine to allow for people to test their ideas.
+- Create an open source voxel framework to allow people to test their ideas.
 
 ### Compatibility
 
@@ -82,7 +84,7 @@ Voxels have unique properties that make them ideal for advanced rendering while 
 
 Linux and Windows draw with Vulkan, macOS with Metal. Physics is deterministic across them: the same
 session replays bit for bit on GCC and MSVC (`tests/unit/data/physics_golden.rec`). VR is the
-optional `xr` module (`cmake --preset xr`): each eye drawn by the engine's renderers, the left eye
+optional `xr` module (`cmake --preset xr`): each eye drawn by ProjectV's renderers, the left eye
 mirrored in the window.
 
 ### Installation
@@ -110,15 +112,15 @@ The first build compiles bgfx, bx, bimg and shaderc from source, so it takes a w
 builds do not.
 
 Examples land in `build/examples/<name>/` with their renderer folders and scenes staged beside the
-binary. Run them from there — the engine resolves relative paths against the working directory:
+binary. Run them from there — ProjectV resolves relative paths against the working directory:
 
 ```bash
 cd build/examples/hello_voxel && ./hello_voxel
 ```
 
 The examples are numbered in reading order. Feature examples (`00`–`72`) each teach one part of the
-engine: `00-hello-voxel` is the smallest thing that draws a voxel, and `60-scene-editor` is a complete tool.
-Demos (`80` and up, named `_demo`) put many features together to show what the engine can do. See
+framework: `00-hello-voxel` is the smallest thing that draws a voxel, and `60-scene-editor` is a complete tool.
+Demos (`80` and up, named `_demo`) put many features together to show what the framework can do. See
 [examples/README.md](/examples/README.md).
 
 #### Build options
@@ -215,7 +217,7 @@ find_package(ProjectV CONFIG REQUIRED)
 add_executable(my_game src/main.cpp)
 target_link_libraries(my_game PRIVATE ProjectV::projectV)
 
-# Compiles this renderer's .sc/.frag shaders with bgfx's shaderc, against the engine's own
+# Compiles this renderer's .sc/.frag shaders with bgfx's shaderc, against ProjectV's own
 # shader library so pjv_utils_DDA.sc resolves.
 projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
 ```
@@ -258,7 +260,7 @@ registry's context (`app.world.ctx()`), and entities are ordinary EnTT entities.
 voxel components, use the Scene bridge (`runtime/scene_bridge.h`); `examples/15-entities` shows it
 end to end.
 
-Assets are ordinary paths. The engine's load functions open what they are given, resolving a
+Assets are ordinary paths. ProjectV's load functions open what they are given, resolving a
 relative path against the working directory, so an application whose assets sit beside its binary
 composes them from `projv::core::executableDirectory()`:
 
@@ -268,7 +270,7 @@ scene = projv::utils::loadComposeFromDisk((assets / "scenes/Castle").string());
 ```
 
 For worked examples, see [examples/README.md](/examples/README.md): thirteen feature examples, ordered so
-that reading them in sequence teaches the engine, and five demos.
+that reading them in sequence teaches the framework, and five demos.
 
 ### Contributing
 
@@ -276,6 +278,6 @@ This is my first time open sourcing any project, and my first project on this sc
 
 #### Citations
 
-Contributors must cite sources that require it in our [SOURCES.md](/SOURCES.md). You are not required to cite ProjectV when using it; however, it is highly recommended as the credit is appreciated and it helps people find out about the engine!
+Contributors must cite sources that require it in our [SOURCES.md](/SOURCES.md). You are not required to cite ProjectV when using it; however, it is highly recommended as the credit is appreciated and it helps people find out about the project!
 
 Thank you for using ProjectV!!

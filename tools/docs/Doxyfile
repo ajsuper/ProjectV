@@ -8,7 +8,7 @@
 # The headers' plain // comments are read as documentation by doxygen_filter.py.
 
 PROJECT_NAME           = ProjectV
-PROJECT_BRIEF          = "Voxel game engine: API reference"
+PROJECT_BRIEF          = "Voxel framework: API reference"
 OUTPUT_DIRECTORY       = $(PROJV_DOXYGEN_OUT)
 CREATE_SUBDIRS         = NO
 

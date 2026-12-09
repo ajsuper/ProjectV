@@ -22,7 +22,7 @@ cmake --build build --target projectV -j$(nproc)
 ```
 
 Examples land in `build/examples/<name>/`, with their renderer folders and scenes staged beside
-the binary. Run them from there -- the engine resolves relative paths against the working
+the binary. Run them from there -- ProjectV resolves relative paths against the working
 directory, and renderer folders name their shaders relative to it in `resources.json`:
 
 ```bash
@@ -53,8 +53,8 @@ cd build/examples/ultra_res_demo    && ./ultra_res_demo     # a 1 mm diorama, al
 ```
 
 Examples live in `examples/`, numbered in reading order (`00-hello-voxel` .. `98-ultra-res-demo`).
-Two kinds: **feature examples** (`00`-`73`) teach one part of the engine and draw with
-the engine's basic renderer (one pass: albedo under a fixed sun; `graphics::installBasicRenderer`, `graphics/basic_renderer.h`), unless
+Two kinds: **feature examples** (`00`-`73`) teach one part of the framework and draw with
+the framework's basic renderer (one pass: albedo under a fixed sun; `graphics::installBasicRenderer`, `graphics/basic_renderer.h`), unless
 rendering is what they teach (`30-renderers`, `40-advanced-renderer`, the scene editor's viewport), or the
 look is the point (`50-terrain-generator` draws with the gallery's restir-pt, its uniforms in
 `shared/restir_pt.h`; `55-mountains` and `56-santa-fe` draw with their own `renderer/`; `73-vr` draws each eye with
@@ -120,6 +120,12 @@ cd tests/manual && make && ./exit_path a && ./exit_path b
 
 ## Codebase Conventions
 
+- **ProjectV is a framework: mechanisms, not policy.** Anything in `include/`/`src/` must serve more than
+  one kind of program, with defaults that pick no side; behaviour is asked for, not assumed (`breaksOnImpact`,
+  `restitution`, `PhysicsConfig::debris` are off until set). A look, a feel, a tuning or a game rule goes
+  in the program (`examples/`, `examples/shared/`) or, later, the engine layer above
+  (`docs/plans/framework-reframe.md`). Rule: `docs/concepts/architecture.md`. Ask before promoting
+  something across the line.
 - **Never name a C++ variable, member, parameter or lambda `near` or `far`.** Windows headers define both as
   *empty macros*, so `FarField far;` reaches MSVC as `FarField ;` and `auto near = ...` as `auto = ...`.
   GCC and Clang build it, so it only fails in the Windows CI, and it has broken CI repeatedly (55-mountains,
@@ -137,7 +143,7 @@ cd tests/manual && make && ./exit_path a && ./exit_path b
   (`Scene::slots`), so a bare `ComponentHandle` is only good within a frame: anything held across
   frames keeps a `ComponentRef` and checks it with `utils::resolve`. `utils::isComponentAlive` is the
   liveness check for a handle. The scene editor turns recycling off (it still keeps bare handles).
-- Create rows through the engine (`addComponent`, `reserveComponentSlot`/`placeComponent`,
+- Create rows through the framework (`addComponent`, `reserveComponentSlot`/`placeComponent`,
   `allocateChunkSlot`), not `push_back`, so freed rows are reused; the top-level components are
   `utils::rootComponents`.
 - **Physics is Jolt, and only `src/runtime/physics/` includes it** (the `layering` ctest enforces
@@ -167,7 +173,7 @@ cd tests/manual && make && ./exit_path a && ./exit_path b
 - **Physics input is checked, never asserted on.** Jolt asserts (and so stops a dev build) on input
   it cannot take -- a velocity over a body's limit, a degenerate shape. Everything that reaches Jolt
   goes through `PhysicsWorld`, which refuses, clamps or logs first; keep it that way when adding calls.
-- **Where data goes.** Engine-read data: a `ComponentRecord` field. Data *about the voxel structure*
+- **Where data goes.** Framework-read data: a `ComponentRecord` field. Data *about the voxel structure*
   written by tools (editor boolean ops, primitive parameters): an attachment (`utils/attachments.h`),
   saved in compose.json. What a running program *does* (physics, spawners, gameplay): ECS components
   on authored entities, saved as themselves in `entities.json` beside compose.json
@@ -238,8 +244,8 @@ Full version: `CONTRIBUTING.md`.
 
 | Path | What |
 |---|---|
-| `include/` `src/` | The engine. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`, `xr/` (`PROJV_XR`; only `src/xr/xr.cpp` includes OpenXR and Vulkan). |
-| `shaders/` | The engine's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
+| `include/` `src/` | The framework. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`, `xr/` (`PROJV_XR`; only `src/xr/xr.cpp` includes OpenXR and Vulkan). |
+| `shaders/` | The framework's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
 | `cmake/` | `ProjectVConfig.cmake.in`, plus the `projv_compile_shaders()` and `projv_add_example()` helpers. |
 | `examples/` | Sixteen feature examples and seven `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
 | `tests/unit/` | The automated suite (doctest, ctest). CPU only. |
@@ -249,7 +255,7 @@ Full version: `CONTRIBUTING.md`.
 | `tools/` | `shader_sizes.py` (every compiled shader's size, or the change since a saved table), `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance) and `voxel_report/` (`projv_voxel_report`: what a scene's voxels cost in the data textures, per level). |
 | `docs/plans/` | Design notes, delivery logs, and `known-latent-issues.md` / `test-suite-notes.md`. Plans live here, in the repo -- never outside it -- and are kept current as work lands. |
 
-Two documents worth reading before changing engine behaviour:
+Two documents worth reading before changing framework behaviour:
 
 - `docs/plans/known-latent-issues.md` — real defects that are not currently triggered, and the
   bundled assets that no longer load.

@@ -28,6 +28,13 @@ plan (docs/plans/)  ──▶  build in milestones  ──▶  tests + a demo  �
 - **Defects found along the way** that are out of scope go in
   [`known-latent-issues.md`](docs/plans/known-latent-issues.md), not into an unrelated commit.
 
+## What belongs in ProjectV
+
+ProjectV is a framework: mechanisms with neutral defaults, put together by a program. A choice of
+look, feel, tuning or game rule belongs in the program, or in the engine layer above the framework,
+not in `include/` and `src/`. Behaviour is asked for, not assumed. The full rule, with examples:
+[Architecture](docs/concepts/architecture.md#framework-and-what-sits-above-it).
+
 ## Before you commit
 
 - [ ] `ctest --preset dev` passes: the unit suite, the `layering` check and the `docs` link check
@@ -41,6 +48,8 @@ plan (docs/plans/)  ──▶  build in milestones  ──▶  tests + a demo  �
       `TRANSPARENT`, `ABSOLUTE`, `RELATIVE`, `IN`, `OUT`): Windows headers define them as macros,
       `near` and `far` as nothing, so `FarField far;` reaches MSVC as `FarField ;`. Linux builds it and
       the Windows CI fails -- this has broken CI more than once. Shaders are not affected.
+- [ ] Nothing new in `include/` or `src/` picks a look, a feel or a game rule for the program
+      ([what belongs](#what-belongs-in-projectv))
 - [ ] Docs that describe the behaviour are updated; a new public header has a row in its
       [reference page](docs/reference/README.md) (the `docs` test enforces it)
 - [ ] The plan you worked from says what was built

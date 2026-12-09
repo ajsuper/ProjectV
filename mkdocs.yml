@@ -8,7 +8,7 @@
 # The `docs` ctest fails on a page nothing links to.
 
 site_name: ProjectV
-site_description: A voxel game engine
+site_description: A voxel framework
 site_url: https://ajsuper.github.io/ProjectV/
 repo_url: https://github.com/ajsuper/Projectv
 repo_name: ajsuper/ProjectV
