@@ -250,6 +250,18 @@ every flush. `PROJV_LOOSE_BVH=0` turns it off.
 | `blobContentBounds`, `looseChunkWorldBounds` | Tight bounds (cached per blob) |
 | `rayBoxInterval`, `looseBVHEnabled` | Helpers |
 
+## `utils/voxel_window.h`
+
+[`include/utils/voxel_window.h`](../../include/utils/voxel_window.h): a box of a component's voxels in
+flat arrays, for passes that read neighbourhoods, written back as the difference.
+
+| Name | What |
+|---|---|
+| `readVoxelWindow(scene, component, low, high, margin, window)` | Read `[low - margin, high + margin]`, block by block → `WindowStatus` (`Ok`, `Invalid`, `TooLarge`) |
+| `VoxelWindow` | `solid`, `slot`; `solidAt(coord, outside)` (the caller says what outside reads as), `set`, `contains`, `inCore` |
+| `writeVoxelWindow(scene, window, coreOnly)` | Queue what changed since the read (adds name the slot); then `updateScene` |
+| `forEachWindowVoxel(window, visit)` | Every solid cell |
+
 ## `utils/voxel_islands.h`
 
 [`include/utils/voxel_islands.h`](../../include/utils/voxel_islands.h)

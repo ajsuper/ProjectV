@@ -74,6 +74,7 @@
 #include "utils/component_space.h"
 #include "utils/picking.h"
 #include "utils/scene_query.h"
+#include "utils/voxel_window.h"
 #include "utils/voxel_math.h"
 
 #include <glm/gtc/quaternion.hpp>
@@ -9242,21 +9243,22 @@ static void snapshotSculptScratch(const projv::Scene& scene, projv::ComponentHan
                                   int boxRadius, SculptScratch& scratch) {
     using projv::core::ivec3;
 
+    (void)space;
     scratch.side = 2 * boxRadius + 1;
     scratch.origin = centre - ivec3(boxRadius);
     size_t cells = size_t(scratch.side) * size_t(scratch.side) * size_t(scratch.side);
     scratch.solid.assign(cells, 0);
     scratch.color.assign(cells, 0);
 
-    size_t at = 0;
-    for (int z = 0; z < scratch.side; z++) {
-        for (int y = 0; y < scratch.side; y++) {
-            for (int x = 0; x < scratch.side; x++, at++) {
-                uint8_t slot = 0;
-                if (!queryComponentVoxel(scene, space, scratch.origin + ivec3(x, y, z), slot)) continue;
-                scratch.solid[at] = 1;
-                scratch.color[at] = componentVoxelColor(scene, component, slot);
-            }
+    // The framework's dense window reads the box block by block; the scratch keeps colours, which is
+    // what the sculpt's writes and its undo speak.
+    static projv::utils::VoxelWindow window;
+    if (projv::utils::readVoxelWindow(scene, component, scratch.origin, scratch.origin + ivec3(scratch.side - 1), 0,
+                                      window) == projv::utils::WindowStatus::Ok) {
+        for (size_t at = 0; at < cells; at++) {
+            if (!window.solid[at]) continue;
+            scratch.solid[at] = 1;
+            scratch.color[at] = componentVoxelColor(scene, component, window.slot[at]);
         }
     }
     scratch.initialSolid = scratch.solid;
@@ -10430,7 +10432,13 @@ static PartSnapshot snapshotComponentBox(const projv::Scene& scene, projv::Compo
         return snapshot;
     }
 
-    std::vector<uint8_t> occupied(cells, 0);
+    // The framework's dense window reads the scan box block by block.
+    projv::utils::VoxelWindow window;
+    if (projv::utils::readVoxelWindow(scene, component, scanMin, scanMax, 0, window, PART_MAX_SOURCE_CELLS) !=
+        projv::utils::WindowStatus::Ok) {
+        return snapshot;
+    }
+    std::vector<uint8_t>& occupied = window.solid;
     std::vector<uint32_t> colors(cells, 0);
 
     // The tight box is found in the same pass that reads the contents: the scan box is an upper
@@ -10443,10 +10451,8 @@ static PartSnapshot snapshotComponentBox(const projv::Scene& scene, projv::Compo
     for (int z = scanMin.z; z <= scanMax.z; z++) {
         for (int y = scanMin.y; y <= scanMax.y; y++) {
             for (int x = scanMin.x; x <= scanMax.x; x++, cursor++) {
-                uint8_t slot = 0;
-                if (!queryComponentVoxel(scene, space, ivec3(x, y, z), slot)) continue;
-                occupied[cursor] = 1;
-                colors[cursor] = componentVoxelColor(scene, component, slot);
+                if (!occupied[cursor]) continue;
+                colors[cursor] = componentVoxelColor(scene, component, window.slot[cursor]);
                 tightMin = projv::core::min(tightMin, ivec3(x, y, z));
                 tightMax = projv::core::max(tightMax, ivec3(x, y, z));
                 count++;
@@ -17275,17 +17281,14 @@ static void snapshotBrushField(const projv::Scene& scene, const ComponentVoxelSp
     int r = brush.creviceRadius;
     field.creviceDivisor = float((2 * r + 1) * (2 * r + 1) * (2 * r + 1));
 
-    size_t at = 0;
-    for (int z = 0; z < field.side; z++) {
-        for (int y = 0; y < field.side; y++) {
-            for (int x = 0; x < field.side; x++, at++) {
-                uint8_t slot = 0;
-                if (!queryComponentVoxel(scene, space, field.origin + ivec3(x, y, z), slot)) continue;
-                field.solid[at] = 1;
-                field.slot[at] = slot;
-            }
-        }
+    // The framework's dense window: the box read block by block, solids and slots as they are.
+    static projv::utils::VoxelWindow window;
+    if (projv::utils::readVoxelWindow(scene, space.component, field.origin, field.origin + ivec3(field.side - 1), 0,
+                                      window) == projv::utils::WindowStatus::Ok) {
+        field.solid = window.solid;
+        field.slot = window.slot;
     }
+    size_t at = 0;
 
     if (!wantsDepth) {
         field.depth.clear();
