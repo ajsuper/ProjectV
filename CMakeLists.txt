@@ -481,6 +481,7 @@ add_library(projectV STATIC
     src/graphics/perform_renderer.cpp
     src/graphics/platform.cpp
     src/graphics/render_instance.cpp
+    src/graphics/scene_gpu.cpp
     src/graphics/type_mapping.cpp
 
     src/runtime/entities.cpp

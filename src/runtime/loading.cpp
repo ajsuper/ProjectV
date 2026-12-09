@@ -6,6 +6,7 @@
 #include <unordered_map>
 
 #include "core/log.h"
+#include "graphics/scene_gpu.h"
 #include "runtime/net.h"
 #include "runtime/physics.h"
 #include "runtime/scene_bridge.h"
@@ -147,6 +148,7 @@ namespace projv::runtime {
         }
         resetPhysics(world);
         resetNetIds(world);
+        graphics::replaceSceneGpu(app);   // when installed: the old scene's textures go now, the new come later
         if (Events* events = world.ctx().find<Events>()) events->send(WorldClosed{});
     }
 
@@ -175,8 +177,10 @@ namespace projv::runtime {
             });
         }
         if (!ok) core::error("openWorld: {} did not open", folder);
-        if (ok)
+        if (ok) {
+            graphics::replaceSceneGpu(app);
             if (Events* events = world.ctx().find<Events>()) events->send(WorldOpened{folder});
+        }
         return ok;
     }
 

@@ -121,6 +121,11 @@ namespace projv {
     };
 
     struct GPUData {
+        // Which build this is: createTexturesForScene gives every GPUData it makes a number no other
+        // has had in this process (0: never built). A renderer that keeps something of the scene across
+        // frames -- a history, reservoirs -- starts again when it changes (graphics/scene_gpu.h).
+        uint64_t generation = 0;
+
         // The voxel pool's banks (see GPU_POOL_BANKS): [GPU_POOL_GEOMETRY], [GPU_POOL_MATERIALS].
         bgfx::TextureHandle voxelBanks[GPU_POOL_BANKS] = {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
         uint32_t bankPages[GPU_POOL_BANKS] = {0, 0};

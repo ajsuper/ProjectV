@@ -75,6 +75,27 @@ view.forward = direction;           // need not be unit length
 graphics::setCamera(*renderer, view);
 ```
 
+## `graphics/scene_gpu.h`
+
+[`include/graphics/scene_gpu.h`](../../include/graphics/scene_gpu.h): the Scene's GPU data as a
+module. Built from `world.ctx()`'s `Scene`, flushed each frame, replaced when the Scene is, destroyed
+before bgfx goes -- what programs wrote by hand. Plan: [application lifecycle](../plans/application-lifecycle.md) (D5).
+
+| Name | What |
+|---|---|
+| `installSceneGpu(app, options)` | The module `"scene gpu"`: builds the `GPUData` into `world.ctx()` (a `Scene` too, if there is none), adds the Render system `"scene gpu"` (before `"basic renderer"`: the flush, and a replacement's end) and the Shutdown system `"scene gpu: release"` (before `"shutdown"`). Call once bgfx is up |
+| `uninstallSceneGpu(app)` | Destroys the `GPUData` (unless Shutdown did) and takes the module out |
+| `replaceSceneGpu(app)` | Two phases: the old data destroyed now and an empty scene's put in its place, the new built `retireFrames` frames later, when bgfx has freed the old. `closeWorld` and `openWorld` call it. False when not installed |
+| `sceneGpuReplacing(world)` | Whether the stand-in is being drawn |
+| `SceneGpuOptions` | `memory` (`createTexturesForScene`'s `VoxelMemory`), `retireFrames` (3) |
+| `GPUData::generation` | Which build: new for every `createTexturesForScene`. A renderer with a history starts it again when it changes |
+
+```cpp
+graphics::installSceneGpu(app);              // in Startup, after bgfx
+graphics::installBasicRenderer(app, window); // draws it; the module flushes it
+runtime::openWorld(app, "worlds/b");         // the GPU data follows, a few frames later
+```
+
 ## `graphics/basic_renderer.h`
 
 [`include/graphics/basic_renderer.h`](../../include/graphics/basic_renderer.h): the engine's basic
@@ -83,7 +104,7 @@ sky; its shader is embedded (`basic`, below). Guide: [Draw a scene](../guides/dr
 
 | Name | What |
 |---|---|
-| `installBasicRenderer(app, renderInstance, options)` | Creates it, makes it active, emplaces `BasicRenderer` and a `CameraView`, and adds the Render system `"basic renderer"`: flush the `Scene` into the `GPUData`, draw from the `CameraView` (all `world.ctx()`) |
+| `installBasicRenderer(app, renderInstance, options)` | Creates it, makes it active, emplaces `BasicRenderer` and a `CameraView`, and adds the Render system `"basic renderer"`: flush the `Scene` into the `GPUData` (unless [`scene gpu`](#graphicsscene_gpuh) is installed: it flushes), draw from the `CameraView` (all `world.ctx()`) |
 | `uninstallBasicRenderer(app)` | Its system and `BasicRenderer` out, and the active renderer cleared when it is still this one; the `CameraView` stays |
 | `BasicRendererOptions` | The look: `sunDirection`, `sunColour`, `ambientAbove`/`Below`, `skyAbove`/`Below` (sRGB). No crosshair: that is UI ([ui](ui.md#uiuserh)) |
 | `BasicRenderer` | The `world.ctx()` resource: `renderer`, `options` (change any time) |

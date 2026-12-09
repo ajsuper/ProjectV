@@ -79,7 +79,9 @@ namespace projv::graphics {
                 warned = true;
                 return;
             }
-            if (Scene* scene = context.find<Scene>()) flushSceneUpdates(*scene, *gpuData);
+            // The scene gpu module flushes (and must not be bypassed while it replaces the data).
+            if (!app.hasModule("scene gpu"))
+                if (Scene* scene = context.find<Scene>()) flushSceneUpdates(*scene, *gpuData);
             const BasicRenderer& basic = context.get<BasicRenderer>();
             drawBasicRenderer(renderInstance, basic.renderer, *gpuData, context.get<CameraView>(), basic.options);
         }, {.before = "", .after = "", .group = "basic renderer"});

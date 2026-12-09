@@ -2070,6 +2070,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                      scene.chunks.size(), scene.grids.size(), scene.geometryPool.size());
 
         GPUData gpuData;
+        static std::atomic<uint64_t> builds{0};
+        gpuData.generation = ++builds;
         gpuData.memory = memory;
 
         // Single-model: fold any chunk still owning geometry (legacy loaders) into the refcounted pool

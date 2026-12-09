@@ -73,8 +73,9 @@ namespace projv::runtime {
     // Systems keep running, on the empty world. Sends WorldClosed. openWorld on a world it opened
     // closes it first. For a Scene built without openWorld it is the same.
     //
-    // A GPUData made from the Scene now describes a scene that is gone: replace it, releasing the old
-    // one and letting a few frames pass before building (docs/plans/application-lifecycle.md, D5).
+    // With graphics::installSceneGpu, the GPUData is replaced for it (and by openWorld). A GPUData made
+    // by hand now describes a scene that is gone: replace it, releasing the old one and letting a few
+    // frames pass before building (docs/plans/application-lifecycle.md, D5).
     // A ComponentRef from the old Scene resolves to nothing in the new one (Scene::generationBase).
     void closeWorld(Application& app);
 
