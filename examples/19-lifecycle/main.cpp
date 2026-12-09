@@ -513,6 +513,16 @@ namespace {
         if (input->pressed(Key::Escape)) app.closeRequested = true;
     }
 
+    // bgfx and GLFW stopped here rather than left to process exit: the driver's libraries unloaded under
+    // bgfx's render thread still at work crash in the driver (every time, here, with the UI in). The
+    // modules' own Shutdown systems -- "scene gpu: release", "ui: shutdown" -- run before this one, and
+    // their uninstalls after it (in ~Application) touch nothing on the GPU.
+    void shutdown(Application& app) {
+        if (!lifecycle(app).window) return;
+        bgfx::shutdown();
+        glfwTerminate();
+    }
+
     // The guest's frame, and the network's.
     void stepGuest(Application& app) {
         Lifecycle& life = lifecycle(app);
@@ -533,6 +543,7 @@ int main(int argc, char** argv) {
         app.addSystem(projv::Stage::Update, "keys", keys);
         app.addSystem(projv::Stage::Update, "self-test", selfTest);
         app.addSystem(projv::Stage::Update, "guest", stepGuest);
+        app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
         app.run();
         // The Application goes here: its modules out, last-installed first, then the world.
     }
