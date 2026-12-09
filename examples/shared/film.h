@@ -28,6 +28,7 @@
 #include "graphics/manage_resources.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
+#include "scene_rebuilt.h"
 #include "voxel_renderer.h"
 #include "film_emitters.h"
 #include "film_flood.h"
@@ -580,8 +581,11 @@ namespace film {
         }
     };
 
-    inline void upload(std::shared_ptr<projv::ConstructedRenderer> renderer, const Frame& frame, const SceneScale& scene,
+    inline void upload(std::shared_ptr<projv::ConstructedRenderer> renderer, const Frame& given, const SceneScale& scene,
                        const Settings& s, projv::World* world) {
+        // A new build of the scene's GPU data (another world): the histories and probes hold the old one.
+        Frame frame = given;
+        frame.first = given.first || projv_examples::sceneRebuilt(renderer.get(), world);
         using projv::graphics::setUniformToValue;
         auto set = [&](const char* name, vec4 value) { setUniformToValue(renderer, name, value); };   // takes a reference
         // The bloom's chain is skipped when nothing reads it; the halation reads its first two levels.

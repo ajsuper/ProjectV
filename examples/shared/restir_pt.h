@@ -25,6 +25,7 @@
 #include "graphics/manage_resources.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
+#include "scene_rebuilt.h"
 #include "voxel_renderer.h"
 
 namespace restir_pt {
@@ -188,6 +189,8 @@ namespace restir_pt {
         for (const char* pass : {"surface", "sample", "spatial", "gi_accumulate", "atrous1", "atrous2", "atrous4", "atrous8"})
             projv::graphics::setPassEnabled(*renderer, pass, !s.simpleLighting);   // the paths, and their denoiser
         Frame scaled = frame;
+        // A new build of the scene's GPU data (another world): the reservoirs and histories hold the old one.
+        scaled.first = frame.first || projv_examples::sceneRebuilt(renderer.get(), world);
         scaled.window = projv::core::vec2(projv::graphics::renderTargetSize(projv::core::ivec2(frame.window), s.renderScale));
         uploadUniforms(renderer, scaled, scene, s, world);
     }
