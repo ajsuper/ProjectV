@@ -439,7 +439,7 @@ namespace projv::utils {
                                                               (core::vec3(low - lattice.coordOrigin) * lattice.voxelSize);
         const core::mat4 toParent = glm::inverse(parentWorld);
         // The parent's rotation from its basis with the scale taken out: quat_cast of a scaled matrix is
-        // not a rotation (getComponentWorldRotation does that; known-latent-issues #42).
+        // not a rotation (as getComponentWorldRotation now does too; known-latent-issues #42).
         const core::quat parentRotation = glm::normalize(glm::quat_cast(core::mat3(parentWorld) / parentScale));
         setComponentTransform(scene, made, core::vec3(toParent * core::vec4(corner, 1.0f)),
                               glm::normalize(glm::inverse(parentRotation) * lattice.rotation), 1.0f);

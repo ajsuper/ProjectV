@@ -230,8 +230,20 @@ namespace projv::utils {
     }
 
     core::quat getComponentWorldRotation(const Scene& scene, ComponentHandle h) {
-        core::mat3 rotMat(getComponentWorldMatrix(scene, h));
-        return glm::quat_cast(rotMat);
+        // The world matrix carries every ancestor's (uniform) scale: divided out, or quat_cast of it is
+        // neither unit length nor the rotation (known-latent-issues #42).
+        // Untouched at scale 1, so the result is bit for bit what it was: physics reads it, and its golden
+        // recording replays on two compilers (no glm length or normalize of a quat: MSVC sums those in
+        // another order).
+        core::mat3 basis(getComponentWorldMatrix(scene, h));
+        // The scale the chain multiplies in, from the components themselves: exactly 1 when every
+        // localScale is 1 (a length of the basis could be off in the last bit).
+        float scale = 1.0f;
+        for (ComponentHandle c = h; c != INVALID_COMPONENT_HANDLE && c < scene.components.size();
+             c = scene.components[c].parent)
+            scale *= scene.components[c].localScale;
+        if (scale > 0.0f && scale != 1.0f) basis /= scale;
+        return glm::quat_cast(basis);
     }
 
     void setComponentPosition(Scene& scene, ComponentHandle h, const core::vec3& localPos) {

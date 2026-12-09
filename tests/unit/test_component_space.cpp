@@ -266,3 +266,22 @@ TEST_CASE("a hidden component is not drawn or picked, and stays readable through
     CHECK(pickDown(chunk));
     CHECK(pickDown(grid));
 }
+
+TEST_CASE("a world rotation under a scaled parent is the rotation, without the scale") {
+    projv::Scene scene;
+    namespace utils = projv::utils;
+    const projv::ComponentHandle folder =
+        utils::addComponent(scene, projv::ComponentKind::Asset, "folder", projv::INVALID_COMPONENT_HANDLE, 64, 1.0f);
+    const projv::ComponentHandle child = utils::addComponent(scene, projv::ComponentKind::Asset, "child", folder, 64, 1.0f);
+    const projv::core::quat parentTurn = glm::angleAxis(glm::radians(30.0f), projv::core::vec3(0.0f, 1.0f, 0.0f));
+    const projv::core::quat childTurn = glm::angleAxis(glm::radians(90.0f), projv::core::vec3(1.0f, 0.0f, 0.0f));
+    utils::setComponentTransform(scene, folder, projv::core::vec3(3.0f, 0.0f, 0.0f), parentTurn, 2.5f);
+    utils::setComponentTransform(scene, child, projv::core::vec3(0.0f, 1.0f, 0.0f), childTurn, 0.5f);
+
+    const projv::core::quat world = utils::getComponentWorldRotation(scene, child);
+    const projv::core::quat expected = parentTurn * childTurn;
+    CHECK(glm::length(world) == doctest::Approx(1.0f).epsilon(1e-5));
+    CHECK(std::abs(glm::dot(world, expected)) == doctest::Approx(1.0f).epsilon(1e-5));   // q and -q: the same turn
+    const projv::core::quat parent = utils::getComponentWorldRotation(scene, folder);
+    CHECK(std::abs(glm::dot(parent, parentTurn)) == doctest::Approx(1.0f).epsilon(1e-5));
+}

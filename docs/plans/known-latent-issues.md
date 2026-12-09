@@ -664,6 +664,10 @@ its `parentWorldRotation` (snapping) does not, so a quarter-turn snap under a sc
 hit by the demos (their assets are at scale 1). `createComponentFromVoxelSet` normalises its own. Fix: divide the
 basis by its column length before `quat_cast` in `getComponentWorldRotation`, and a test with a scaled parent.
 
+**Resolved** (2026-12-09). `getComponentWorldRotation` divides the basis by the scale the chain multiplies in
+-- the ancestors' `localScale`, so at scale 1 it is untouched and physics' results stay bit for bit (the golden
+recordings and the soak pass) -- and a test turns a child under a parent at scale 2.5.
+
 ## 43. Nothing in the framework shuts bgfx down
 
 Plan: [application-lifecycle.md](application-lifecycle.md) (D6).
