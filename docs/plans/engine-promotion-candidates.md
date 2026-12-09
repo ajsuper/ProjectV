@@ -1,7 +1,7 @@
 # Engine promotion candidates, from the SceneEditor
 
-Status: **in progress.** Items 1-8 have been ruled on; 9-20 have not been discussed yet. Items 1-4
-and 6-8 are being built, in the order of [Delivery](#delivery) (item 5 stays deferred).
+Status: **items 1-4 and 6-8 built** (P1-P7 in [Delivery](#delivery)); item 5 stays deferred; 9-20 have
+not been discussed yet.
 
 ## What this is
 
@@ -34,7 +34,7 @@ row, and the editor switched to the framework's version where the two are the sa
 | P4 | 7. Dense volume window | `utils/voxel_window.h`: read a box into flat arrays with an explicit margin, block by block; write back the difference through the edit queue | **built**; the editor's part snapshot, sculpt scratch and brush field read through it |
 | P5 | 8. Volume morphology | `applyKernelPass` over a window, decided against the pass's start; `smoothVoxels`, `dilateVoxels`, `erodeVoxels` as its callers | **built**; the editor's Smooth and Bump brushes run on it |
 | P6 | 6. Geometry merge with palette remap | `utils/voxel_set.h`: `VoxelSet` (cells with whole palette entries), `resampleIntoLattice` (the pull, from item 2), `writeVoxelSet` with the palette merged and overflow refused by name and count, `mergeComponentInto`, `createComponentFromVoxelSet` | **built**; the editor's fold pulls its parts through it |
-| P7 | 2. The fold, reframed (below) | Union / subtract / intersect of voxel sets (`combineVoxelSets`), and the editor's fold and bake written on them | |
+| P7 | 2. The fold, reframed (below) | Union / subtract / intersect of voxel sets (`combineVoxelSets`; intersect scans the smaller side); `VoxelSet` made the editor's open-addressed accumulator (16 bytes a slot, no allocation per cell) | **built**; the editor's parts cache `VoxelSet`s and its fold is `combineVoxelSets`, its `FoldAccumulator` gone. The live cache, settle timer, budgets and undo stay in the editor |
 
 **Item 2, reframed.** Its ruling rested on the framework *storing* `BooleanOp` without being able to
 evaluate it. That stopped being true when [component-attachments](component-attachments.md) moved the

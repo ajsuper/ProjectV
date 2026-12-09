@@ -999,7 +999,7 @@ static const char* RegionSelectorHint(RegionSelector selector) {
 // Ceilings, in voxels, on the things one fold can be asked to do at once.
 //
 // **Every number here is derived from a measurement, and they were raised once the measurement
-// stopped being embarrassing.** On this machine, after FoldAccumulator stopped being a node-per-voxel
+// stopped being embarrassing.** On this machine, after the fold's accumulator (now utils::VoxelSet) stopped being a node-per-voxel
 // `unordered_map` and the pull (now utils::resampleIntoLattice) stopped rebuilding three rotation matrices per cell:
 //
 //   * a walked cell (the snapshot read plus the pull) costs about 22 ns and allocates nothing;
@@ -1358,11 +1358,11 @@ struct Part {
 
     // --- Resolved cell set, cached ---
     //
-    // The cells this part covers in the asset's lattice, and the colour each carries. Keyed on the
-    // transform they were computed for, so nudging one part in a stack of ten re-walks one part
-    // rather than ten -- which is what keeps the settle-gated rebuild affordable as a stack grows.
-    std::vector<projv::core::ivec3> cells;
-    std::vector<uint32_t> cellColors;
+    // The cells this part covers in the asset's lattice, and the material each carries (a
+    // utils::VoxelSet, which is also what the fold combines). Keyed on the transform they were
+    // computed for, so nudging one part in a stack of ten re-walks one part rather than ten -- which
+    // is what keeps the settle-gated rebuild affordable as a stack grows.
+    projv::utils::VoxelSet cells;
     bool cacheValid = false;
     bool cacheOverBudget = false;
     projv::core::vec3 cachePosition = projv::core::vec3(0.0f);
@@ -10777,15 +10777,13 @@ struct PartCells {
     bool valid = false;
     bool overBudget = false;
     size_t walkCells = 0;
-    std::vector<projv::core::ivec3> coords;   // In the resolve's lattice.
-    std::vector<uint32_t> colors;
+    projv::utils::VoxelSet set;   // In the resolve's lattice.
 };
 
 // A part's cells on the resolve's lattice: the framework's utils::resampleIntoLattice, a pull over each
 // block's content box turned onto the lattice. It walks an Asset part's whole subtree -- an imported
 // compose folder is the union of its leaves, Grids included -- and a Grid one populated block at a time
-// (a grid's box is mostly empty cells). The cells come back with their whole palette entries; the fold
-// here speaks colours.
+// (a grid's box is mostly empty cells). The cells come back with their whole palette entries.
 //
 // Past the budget is a refusal, not an empty answer: read as empty, the row would contribute nothing and
 // the stack fold to nothing with no stated cause. `overBudget` names the limit and a way around it.
@@ -10793,17 +10791,14 @@ static PartCells pullPartIntoLattice(const projv::Scene& scene, const Part& part
                                      const ComponentVoxelSpace& lattice, size_t budget) {
     PartCells cells;
     if (part.component >= scene.components.size() || !lattice.valid) return cells;
-    projv::utils::VoxelSet set;
-    projv::utils::ResampleReport report = projv::utils::resampleIntoLattice(scene, part.component, lattice, set, budget);
+    projv::utils::ResampleReport report =
+        projv::utils::resampleIntoLattice(scene, part.component, lattice, cells.set, budget);
     cells.walkCells = report.walked;
     if (report.overBudget) {
         cells.overBudget = true;
         return cells;
     }
     cells.valid = report.ok;
-    cells.coords = std::move(set.coords);
-    cells.colors.reserve(set.materials.size());
-    for (uint16_t material : set.materials) cells.colors.push_back(set.palette[material].packedColor);
     return cells;
 }
 
@@ -10822,8 +10817,7 @@ static bool cachedPartCells(const projv::Scene& scene, Part& part,
     }
 
     PartCells pulled = pullPartIntoLattice(scene, part, lattice, budget);
-    part.cells = std::move(pulled.coords);
-    part.cellColors = std::move(pulled.colors);
+    part.cells = std::move(pulled.set);
     part.cacheValid = true;
     part.cacheOverBudget = pulled.overBudget || !pulled.valid;
     part.cachePosition = record.localPosition;
@@ -10831,131 +10825,6 @@ static bool cachedPartCells(const projv::Scene& scene, Part& part,
     part.cachePaletteVersion = record.paletteVersion;
     return !part.cacheOverBudget;
 }
-
-// The fold's accumulator: one entry per voxel of the result so far, keyed by packed coordinate.
-//
-// **Open addressing in one flat array, and this is what the budgets in this file are really made
-// of.** It used to be an `unordered_map<uint64_t, pair<ivec3, uint32_t>>`, which costs a separate
-// heap node per voxel: measured at about 80 ns and 58 bytes for every cell of the result, against
-// roughly 22 ns for the walk that produces one. A ceiling on "how big a form may the editor fold"
-// was therefore mostly a ceiling on how many mallocs it was willing to make, and every number in the
-// budget block near the top of this file had been set low enough to keep that hidden.
-//
-// One allocation for the whole table, the coordinate recovered from the key rather than stored
-// (unpackVoxelKey), and the colour a bare uint32: sixteen bytes a slot against fifty-eight a node,
-// and no allocator traffic in the inner loop at all.
-//
-// Key, colour and state live in **one** struct rather than three parallel arrays, and that is worth
-// as much as dropping the allocator was. A probe is a random index into a table far larger than any
-// cache; parallel arrays make it three misses instead of one, and the first attempt at this class
-// paid exactly that. Sixteen bytes also means four slots to a cache line, so a probe chain that does
-// step usually stays inside the line it started in.
-//
-// Deletion is by tombstone, and revivable -- a Subtract clears a slot's live flag and leaves the key,
-// so a Union later in the same stack re-uses it in place. Probing therefore stops only at a slot that
-// has never held anything, which is what keeps a tombstoned key findable.
-class FoldAccumulator {
-public:
-    void reserveFor(size_t elements) { growTo(capacityFor(elements)); }
-
-    size_t size() const { return liveCount; }
-
-    void set(uint64_t key, uint32_t color) {
-        if ((occupiedCount + 1) * 10 >= slots.size() * 7) growTo(capacityFor(liveCount + 1));
-        Slot& slot = slots[probe(key)];
-        if (slot.state == Live) { slot.color = color; return; }
-        if (slot.state == Empty) occupiedCount++;   // A tombstone was already counted.
-        slot.key = key;
-        slot.color = color;
-        slot.state = Live;
-        liveCount++;
-    }
-
-    void erase(uint64_t key) {
-        if (slots.empty()) return;
-        Slot& slot = slots[probe(key)];
-        if (slot.state != Live) return;
-        slot.state = Tombstone;
-        liveCount--;
-    }
-
-    // The colour stored at `key`, or null when nothing live is there. A pointer rather than a
-    // contains/lookup pair so that "is it in there, and what colour" is one probe.
-    const uint32_t* find(uint64_t key) const {
-        if (slots.empty()) return nullptr;
-        const Slot& slot = slots[probe(key)];
-        return slot.state == Live ? &slot.color : nullptr;
-    }
-
-    // Every live entry, as the coordinate its key encodes and the colour beside it. Walks the table
-    // in place -- there is no iterator to invalidate and no order to promise.
-    void drainInto(std::vector<projv::core::ivec3>& coords, std::vector<uint32_t>& out) const {
-        coords.reserve(coords.size() + liveCount);
-        out.reserve(out.size() + liveCount);
-        for (const Slot& slot : slots) {
-            if (slot.state != Live) continue;
-            coords.push_back(unpackVoxelKey(slot.key));
-            out.push_back(slot.color);
-        }
-    }
-
-private:
-    enum State : uint8_t { Empty = 0, Live = 1, Tombstone = 2 };
-
-    struct Slot {
-        uint64_t key = 0;       // A packed voxel key, which can be 0 -- hence a state byte.
-        uint32_t color = 0;
-        uint8_t state = Empty;
-    };
-
-    // splitmix64's finalizer. The keys are packed coordinates, so their low bits are one axis and
-    // neighbouring voxels differ in exactly one field -- masking such a key straight into a slot
-    // index would pile a whole row of the result into one probe chain.
-    static uint64_t mix(uint64_t key) {
-        key ^= key >> 30; key *= 0xBF58476D1CE4E5B9ull;
-        key ^= key >> 27; key *= 0x94D049BB133111EBull;
-        return key ^ (key >> 31);
-    }
-
-    static size_t capacityFor(size_t elements) {
-        size_t wanted = 16;
-        while (wanted * 7 < (elements + 1) * 10) wanted *= 2;   // Load factor stays under 0.7.
-        return wanted;
-    }
-
-    // The slot `key` lives in, or the one an insert of it should take. Linear probing: at this load
-    // factor the chains are short, and a step is the next slot rather than a pointer chase.
-    size_t probe(uint64_t key) const {
-        size_t mask = slots.size() - 1;
-        size_t index = size_t(mix(key)) & mask;
-        size_t firstDead = slots.size();
-        while (slots[index].state != Empty) {
-            if (slots[index].state == Live && slots[index].key == key) return index;
-            if (slots[index].state == Tombstone && firstDead == slots.size()) firstDead = index;
-            index = (index + 1) & mask;
-        }
-        // Not present. A tombstone passed on the way is where an insert belongs, so a chain does not
-        // grow past the dead entries a Subtract left in it.
-        return firstDead == slots.size() ? index : firstDead;
-    }
-
-    void growTo(size_t capacity) {
-        if (capacity <= slots.size()) return;
-        std::vector<Slot> previous = std::move(slots);
-        slots.assign(capacity, Slot());
-        liveCount = 0;
-        occupiedCount = 0;
-        // Tombstones are dropped rather than carried, which is the other half of why a stack that
-        // subtracts heavily does not degrade: the rehash is where its dead slots go.
-        for (const Slot& slot : previous) {
-            if (slot.state == Live) set(slot.key, slot.color);
-        }
-    }
-
-    std::vector<Slot> slots;    // Always a power of two, or empty.
-    size_t liveCount = 0;
-    size_t occupiedCount = 0;   // Live plus tombstones: what the load factor is measured against.
-};
 
 // What an asset's contents currently resolve to.
 struct Fold {
@@ -11006,7 +10875,9 @@ static Fold foldChildren(const projv::Scene& scene, EditorState& editor, Resolve
     ComponentVoxelSpace lattice = resolveLattice(scene, resolve);
     if (!lattice.valid) return fold;
 
-    FoldAccumulator accumulator;
+    // A utils::VoxelSet: one flat open-addressed table, 16 bytes a slot and no allocation per voxel
+    // (a node-per-voxel map here once cost 58 bytes and 80 ns a cell; see the budgets near the top).
+    projv::utils::VoxelSet accumulator;
     bool seeded = false;
 
     for (projv::ComponentHandle child : children) {
@@ -11038,46 +10909,16 @@ static Fold foldChildren(const projv::Scene& scene, EditorState& editor, Resolve
         fold.partCount++;
 
         if (!seeded) {
-            accumulator.reserveFor(part.cells.size());
-            for (size_t index = 0; index < part.cells.size(); index++) {
-                accumulator.set(packVoxelKey(part.cells[index]), part.cellColors[index]);
-            }
+            accumulator = part.cells;
             seeded = true;
             continue;
         }
-
-        switch (op) {
-            case BooleanOp::Union:
-                accumulator.reserveFor(accumulator.size() + part.cells.size());
-                for (size_t index = 0; index < part.cells.size(); index++) {
-                    accumulator.set(packVoxelKey(part.cells[index]), part.cellColors[index]);
-                }
-                break;
-
-            case BooleanOp::Subtract:
-                for (const ivec3& cell : part.cells) accumulator.erase(packVoxelKey(cell));
-                break;
-
-            case BooleanOp::Intersect: {
-                // The accumulator's colours survive, so this filters rather than rebuilds: the part
-                // says which cells stay, and what is already stored says what colour they are.
-                //
-                // Rebuilt into a second table rather than filtered in place, because "keep only the
-                // keys this part names" is a scan of the *part* against the accumulator, and the part
-                // is the side whose size is known. Every survivor moves once.
-                FoldAccumulator kept;
-                kept.reserveFor(std::min(part.cells.size(), accumulator.size()));
-                for (const ivec3& cell : part.cells) {
-                    uint64_t key = packVoxelKey(cell);
-                    if (const uint32_t* color = accumulator.find(key)) kept.set(key, *color);
-                }
-                accumulator = std::move(kept);
-                break;
-            }
-
-            case BooleanOp::None:
-                break;   // Filtered out above.
-        }
+        // Union: the part's material wins where both hold a cell. Intersect: the cells both hold, in the
+        // accumulator's own materials -- a filter, not a rebuild.
+        projv::utils::combineVoxelSets(accumulator, part.cells,
+                                       op == BooleanOp::Subtract    ? projv::utils::SetOp::Subtract
+                                       : op == BooleanOp::Intersect ? projv::utils::SetOp::Intersect
+                                                                    : projv::utils::SetOp::Union);
 
         if (accumulator.size() > resultBudget) {
             fold.overBudget = true;
@@ -11087,7 +10928,12 @@ static Fold foldChildren(const projv::Scene& scene, EditorState& editor, Resolve
     }
 
     fold.valid = true;
-    accumulator.drainInto(fold.coords, fold.colors);
+    fold.coords.reserve(accumulator.size());
+    fold.colors.reserve(accumulator.size());
+    accumulator.forEach([&](projv::core::ivec3 coord, uint16_t material) {
+        fold.coords.push_back(coord);
+        fold.colors.push_back(accumulator.palette[material].packedColor);
+    });
     return fold;
 }
 
@@ -11448,15 +11294,10 @@ static projv::ComponentHandle bakeImportedSubtree(projv::Scene& scene, EditorSta
         editor.statusMessage = "That asset is past the bake budget - import it as a Copy instead.";
         return projv::INVALID_COMPONENT_HANDLE;
     }
-    if (!cells.valid || cells.coords.empty()) {
+    ivec3 minimum(0), maximum(0);
+    if (!cells.valid || !cells.set.bounds(minimum, maximum)) {
         editor.statusMessage = "That asset has no geometry to bake.";
         return projv::INVALID_COMPONENT_HANDLE;
-    }
-
-    ivec3 minimum = cells.coords[0], maximum = cells.coords[0];
-    for (const ivec3& coord : cells.coords) {
-        minimum = projv::core::min(minimum, coord);
-        maximum = projv::core::max(maximum, coord);
     }
     ivec3 extent = maximum - minimum + ivec3(1);
     int longest = std::max({extent.x, extent.y, extent.z});
@@ -11474,9 +11315,14 @@ static projv::ComponentHandle bakeImportedSubtree(projv::Scene& scene, EditorSta
     if (baked == projv::INVALID_COMPONENT_HANDLE) return baked;
 
     std::vector<ivec3> local;
-    local.reserve(cells.coords.size());
-    for (const ivec3& coord : cells.coords) local.push_back(coord - minimum + placement.offset);
-    applyVoxelSculpt(&scene, &editor, baked, local, cells.colors, true);
+    std::vector<uint32_t> colors;
+    local.reserve(cells.set.size());
+    colors.reserve(cells.set.size());
+    cells.set.forEach([&](ivec3 coord, uint16_t material) {
+        local.push_back(coord - minimum + placement.offset);
+        colors.push_back(cells.set.palette[material].packedColor);
+    });
+    applyVoxelSculpt(&scene, &editor, baked, local, colors, true);
 
     // Centred, and the origin steps back by the same offset so the import does not move. See
     // centreBakeInChunk.

@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "core/math.h"
@@ -29,31 +28,64 @@ namespace projv::utils {
     // The name is how an editor labels an entry, not what it is, and is not compared.
     bool sameMaterial(const Material& a, const Material& b);
 
+    // A set of cells, each with a material from the set's own palette.
+    //
+    // One flat open-addressed table: a 16-byte slot per cell (the coordinate is recovered from the key,
+    // not stored), so a set of N cells is one allocation of about 23 to 46 bytes a cell, and inserting
+    // allocates nothing until the table doubles. A node per cell (`unordered_map`) measured at 58 bytes
+    // and 80 ns a cell in the scene editor's fold, which is what this replaced there. Erasing leaves a
+    // tombstone a later `set` of the same cell revives, and a rehash drops.
+    //
+    // Iteration order is the table's: deterministic for the same sequence of edits, but not sorted.
     struct VoxelSet {
-        std::vector<core::ivec3> coords;
-        std::vector<uint16_t>    materials;   // index into `palette`, one per coord
-        std::vector<Material>    palette;     // distinct entries (sameMaterial)
+        std::vector<Material> palette;   // distinct entries (sameMaterial)
 
-        size_t size() const { return coords.size(); }
-        bool   empty() const { return coords.empty(); }
-        void   clear() { coords.clear(); materials.clear(); palette.clear(); index.clear(); }
+        size_t size() const { return live; }
+        bool   empty() const { return live == 0; }
+        void   clear();
+        void   reserve(size_t cells);
         // The palette index for an entry, added if new.
         uint16_t internMaterial(const Material& material);
         // Sets a cell: replaces its material if the cell is already in the set.
         void set(core::ivec3 coord, uint16_t material);
         void erase(core::ivec3 coord);
-        bool contains(core::ivec3 coord) const { return index.count(key(coord)) != 0; }
+        bool contains(core::ivec3 coord) const { return find(coord) >= 0; }
         // The cell's material index, or -1.
         int  find(core::ivec3 coord) const;
         // The box the cells occupy, inclusive. False when empty.
         bool bounds(core::ivec3& low, core::ivec3& high) const;
+        // Every cell, as fn(ivec3 coord, uint16_t material). Do not change the set inside.
+        template <class Fn> void forEach(Fn&& fn) const {
+            for (const Slot& slot : slots)
+                if (slot.state == Live) fn(unpack(slot.key), slot.material);
+        }
+        // Erases every cell pred(coord, material) is true of, in place.
+        template <class Pred> void eraseIf(Pred&& pred) {
+            for (Slot& slot : slots)
+                if (slot.state == Live && pred(unpack(slot.key), slot.material)) {
+                    slot.state = Tombstone;
+                    live--;
+                }
+        }
+        // The cells and their materials as two arrays, appended.
+        void cells(std::vector<core::ivec3>& coords, std::vector<uint16_t>& materials) const;
 
-        // A cell as one integer: 21 bits per axis, signed, exact within +/-1,048,575.
+        // A cell as one integer: 21 bits per axis, signed, exact within +/-1,048,575; and back.
         static uint64_t key(core::ivec3 coord);
-        struct KeyHash {
-            size_t operator()(uint64_t k) const;   // splitmix64: raw keys put a whole row in one chain
+        static core::ivec3 unpack(uint64_t key);
+
+    private:
+        enum State : uint8_t { Empty = 0, Live = 1, Tombstone = 2 };
+        struct Slot {
+            uint64_t key = 0;
+            uint16_t material = 0;
+            uint8_t  state = Empty;
         };
-        std::unordered_map<uint64_t, uint32_t, KeyHash> index;   // key -> position in coords
+        size_t probe(uint64_t key) const;
+        void   grow(size_t capacity);
+        std::vector<Slot> slots;   // a power of two, or empty
+        size_t live = 0;
+        size_t occupied = 0;       // live and tombstones: what the load factor counts
     };
 
     struct ResampleReport {

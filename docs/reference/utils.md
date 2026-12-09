@@ -257,7 +257,7 @@ lattice, each with its whole palette entry, combined and written back.
 
 | Name | What |
 |---|---|
-| `VoxelSet` | Cells, and a material per cell from the set's own palette (`internMaterial`, `set`, `erase`, `find`, `bounds`) |
+| `VoxelSet` | Cells, and a material per cell from the set's own palette (`internMaterial`, `set`, `erase`, `find`, `bounds`, `forEach`, `eraseIf`, `cells`): one flat open-addressed table, 16 bytes a slot |
 | `resampleIntoLattice(scene, root, lattice, set, maxWalk)` → `ResampleReport` | A subtree's voxels onto a lattice by pulling each cell, so turned surfaces stay closed; the walk is budgeted and an overrun names the component |
 | `combineVoxelSets(into, other, SetOp)` | `Union` (the added material wins), `Subtract`, `Intersect` |
 | `writeVoxelSet(scene, set, lattice, target, op, settings)` → `WriteReport` | Into a component: palette merged (`sameMaterial`), a union that would overflow it refused by name and count; `recordPrevious` for undo |

@@ -4,6 +4,8 @@
 #include "doctest/doctest.h"
 
 #include <cmath>
+#include <map>
+#include <random>
 #include <set>
 #include <tuple>
 #include <vector>
@@ -78,6 +80,53 @@ TEST_CASE("set booleans: union takes the added material, subtract and intersect 
     utils::combineVoxelSets(i, b, utils::SetOp::Intersect);
     REQUIRE(i.size() == 1);
     CHECK(i.palette[size_t(i.find({2, 0, 0}))].packedColor == RED);
+}
+
+TEST_CASE("a voxel set agrees with a map through churn: tombstones revived, rehashes, negative cells") {
+    utils::VoxelSet set;
+    std::map<std::tuple<int, int, int>, uint16_t> truth;
+    std::mt19937 random(7);
+    std::uniform_int_distribution<int> axis(-40, 40), what(0, 9);
+    for (int step = 0; step < 200000; step++) {
+        const ivec3 c(axis(random), axis(random), axis(random) * 1000);   // far apart on z: the key's range
+        const auto k = std::make_tuple(c.x, c.y, c.z);
+        if (what(random) < 6) {
+            const uint16_t m = uint16_t(step % 5);
+            set.set(c, m);
+            truth[k] = m;
+        } else {
+            set.erase(c);
+            truth.erase(k);
+        }
+    }
+    REQUIRE(set.size() == truth.size());
+    size_t agreed = 0;
+    set.forEach([&](ivec3 c, uint16_t m) {
+        auto it = truth.find(std::make_tuple(c.x, c.y, c.z));
+        agreed += it != truth.end() && it->second == m;
+    });
+    CHECK(agreed == truth.size());
+    for (const auto& [k, m] : truth) CHECK(set.find(ivec3(std::get<0>(k), std::get<1>(k), std::get<2>(k))) == int(m));
+}
+
+TEST_CASE("intersect gives one answer whichever side is smaller") {
+    projv::Material red, green;
+    red.packedColor = RED;
+    green.packedColor = GREEN;
+    utils::VoxelSet big, small;
+    const uint16_t r = big.internMaterial(red), g = small.internMaterial(green);
+    for (ivec3 c : box({0, 0, 0}, {9, 9, 9})) big.set(c, r);
+    for (ivec3 c : box({8, 8, 8}, {11, 11, 11})) small.set(c, g);
+    utils::VoxelSet a = big, b = small;
+    utils::combineVoxelSets(a, small, utils::SetOp::Intersect);   // scans `small`
+    utils::combineVoxelSets(b, big, utils::SetOp::Intersect);     // scans `b`
+    CHECK(a.size() == 8);
+    CHECK(b.size() == 8);
+    a.forEach([&](ivec3 c, uint16_t m) {
+        CHECK(a.palette[m].packedColor == RED);
+        CHECK(b.contains(c));
+    });
+    b.forEach([&](ivec3, uint16_t m) { CHECK(b.palette[m].packedColor == GREEN); });
 }
 
 TEST_CASE("resampling is a pull: every lattice cell whose centre is in a source voxel, and no other") {

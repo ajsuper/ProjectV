@@ -21,7 +21,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 |---|---|---|
 | [known-latent-issues.md](known-latent-issues.md) | living | Real defects not currently triggered, and bundled assets that no longer load |
 | [test-suite-notes.md](test-suite-notes.md) | living | What a test suite should cover, with the confirmed failure mode for each entry |
-| [engine-promotion-candidates.md](engine-promotion-candidates.md) | in progress | Which scene-editor pieces should move into the engine; items 1–8 ruled on, 9–20 not |
+| [engine-promotion-candidates.md](engine-promotion-candidates.md) | in progress | Which scene-editor pieces should move into the engine; items 1–4, 6–8 built (P1–P7), 9–20 not discussed |
 
 ## Runtime and physics
 

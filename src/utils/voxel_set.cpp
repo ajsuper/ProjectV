@@ -25,12 +25,37 @@ namespace projv::utils {
                uint64_t(uint32_t(c.z) & 0x1FFFFFu);
     }
 
-    size_t VoxelSet::KeyHash::operator()(uint64_t k) const {
-        k += 0x9E3779B97F4A7C15ull;
-        k = (k ^ (k >> 30)) * 0xBF58476D1CE4E5B9ull;
-        k = (k ^ (k >> 27)) * 0x94D049BB133111EBull;
-        return size_t(k ^ (k >> 31));
+    core::ivec3 VoxelSet::unpack(uint64_t k) {
+        auto field = [](uint64_t bits) {
+            const int32_t value = int32_t(uint32_t(bits) & 0x1FFFFFu);
+            return value >= 0x100000 ? value - 0x200000 : value;
+        };
+        return {field(k >> 42), field(k >> 21), field(k)};
     }
+
+    namespace {
+        // splitmix64's finalizer: a raw key's low bits are one axis, so neighbours would share a chain.
+        uint64_t mix(uint64_t k) {
+            k ^= k >> 30;
+            k *= 0xBF58476D1CE4E5B9ull;
+            k ^= k >> 27;
+            k *= 0x94D049BB133111EBull;
+            return k ^ (k >> 31);
+        }
+        size_t capacityFor(size_t cells) {
+            size_t wanted = 16;
+            while (wanted * 7 < (cells + 1) * 10) wanted *= 2;   // load factor under 0.7
+            return wanted;
+        }
+    }
+
+    void VoxelSet::clear() {
+        palette.clear();
+        slots.clear();
+        live = occupied = 0;
+    }
+
+    void VoxelSet::reserve(size_t cells) { grow(capacityFor(cells)); }
 
     uint16_t VoxelSet::internMaterial(const Material& material) {
         for (size_t i = 0; i < palette.size(); i++)
@@ -39,42 +64,78 @@ namespace projv::utils {
         return uint16_t(palette.size() - 1);
     }
 
-    void VoxelSet::set(core::ivec3 coord, uint16_t material) {
-        auto [it, inserted] = index.emplace(key(coord), uint32_t(coords.size()));
-        if (inserted) {
-            coords.push_back(coord);
-            materials.push_back(material);
-        } else {
-            materials[it->second] = material;
+    // The slot holding `k`, or where an insert of it belongs (the first tombstone passed, else the
+    // empty slot that ended the chain). Linear probing.
+    size_t VoxelSet::probe(uint64_t k) const {
+        const size_t mask = slots.size() - 1, none = slots.size();
+        size_t i = size_t(mix(k)) & mask, firstDead = none;
+        while (slots[i].state != Empty) {
+            if (slots[i].key == k) {
+                if (slots[i].state == Live) return i;
+                if (firstDead == none) firstDead = i;
+            } else if (slots[i].state == Tombstone && firstDead == none) {
+                firstDead = i;
+            }
+            i = (i + 1) & mask;
         }
+        return firstDead == none ? i : firstDead;
+    }
+
+    void VoxelSet::grow(size_t capacity) {
+        if (capacity <= slots.size()) return;
+        std::vector<Slot> previous = std::move(slots);
+        slots.assign(capacity, Slot());
+        live = occupied = 0;
+        for (const Slot& slot : previous)
+            if (slot.state == Live) set(unpack(slot.key), slot.material);
+    }
+
+    void VoxelSet::set(core::ivec3 coord, uint16_t material) {
+        if ((occupied + 1) * 10 >= slots.size() * 7) grow(capacityFor(live + 1));
+        const uint64_t k = key(coord);
+        Slot& slot = slots[probe(k)];
+        if (slot.state == Live) {
+            slot.material = material;
+            return;
+        }
+        if (slot.state == Empty) occupied++;
+        slot.key = k;
+        slot.material = material;
+        slot.state = Live;
+        live++;
     }
 
     void VoxelSet::erase(core::ivec3 coord) {
-        auto it = index.find(key(coord));
-        if (it == index.end()) return;
-        const uint32_t at = it->second, last = uint32_t(coords.size() - 1);
-        index.erase(it);
-        if (at != last) {
-            coords[at] = coords[last];
-            materials[at] = materials[last];
-            index[key(coords[at])] = at;
-        }
-        coords.pop_back();
-        materials.pop_back();
+        if (slots.empty()) return;
+        Slot& slot = slots[probe(key(coord))];
+        if (slot.state != Live) return;
+        slot.state = Tombstone;
+        live--;
     }
 
     int VoxelSet::find(core::ivec3 coord) const {
-        auto it = index.find(key(coord));
-        return it == index.end() ? -1 : int(materials[it->second]);
+        if (slots.empty()) return -1;
+        const Slot& slot = slots[probe(key(coord))];
+        return slot.state == Live ? int(slot.material) : -1;
+    }
+
+    void VoxelSet::cells(std::vector<core::ivec3>& coords, std::vector<uint16_t>& materials) const {
+        coords.reserve(coords.size() + live);
+        materials.reserve(materials.size() + live);
+        forEach([&](core::ivec3 c, uint16_t m) {
+            coords.push_back(c);
+            materials.push_back(m);
+        });
     }
 
     bool VoxelSet::bounds(core::ivec3& low, core::ivec3& high) const {
-        if (coords.empty()) return false;
-        low = high = coords[0];
-        for (const core::ivec3& c : coords) {
-            low = core::min(low, c);
-            high = core::max(high, c);
-        }
+        if (live == 0) return false;
+        bool first = true;
+        forEach([&](core::ivec3 c, uint16_t) {
+            low = first ? c : core::min(low, c);
+            high = first ? c : core::max(high, c);
+            first = false;
+        });
         return true;
     }
 
@@ -182,17 +243,23 @@ namespace projv::utils {
         if (op == SetOp::Union) {
             std::vector<uint16_t> remap(other.palette.size());
             for (size_t i = 0; i < other.palette.size(); i++) remap[i] = into.internMaterial(other.palette[i]);
-            for (size_t i = 0; i < other.coords.size(); i++) into.set(other.coords[i], remap[other.materials[i]]);
-            return;
+            into.reserve(into.size() + other.size());
+            other.forEach([&](core::ivec3 c, uint16_t m) { into.set(c, remap[m]); });
+        } else if (op == SetOp::Subtract) {
+            other.forEach([&](core::ivec3 c, uint16_t) { into.erase(c); });
+        } else if (other.size() < into.size()) {
+            // Scan the smaller side: the other set's cells that `into` holds, in `into`'s materials.
+            VoxelSet kept;
+            kept.palette = into.palette;
+            kept.reserve(other.size());
+            other.forEach([&](core::ivec3 c, uint16_t) {
+                const int m = into.find(c);
+                if (m >= 0) kept.set(c, uint16_t(m));
+            });
+            into = std::move(kept);
+        } else {
+            into.eraseIf([&](core::ivec3 c, uint16_t) { return !other.contains(c); });
         }
-        if (op == SetOp::Subtract) {
-            for (const core::ivec3& c : other.coords) into.erase(c);
-            return;
-        }
-        std::vector<core::ivec3> outside;
-        for (const core::ivec3& c : into.coords)
-            if (!other.contains(c)) outside.push_back(c);
-        for (const core::ivec3& c : outside) into.erase(c);
     }
 
     // ---- Writing -------------------------------------------------------------------------------
@@ -221,17 +288,16 @@ namespace projv::utils {
         }
 
         // The set's cells in the target's voxel space.
-        VoxelSet mapped;
-        if (sameLattice(setLattice, space)) {
-            mapped.coords = set.coords;
-            mapped.materials = set.materials;
-        } else {
-            mapped.coords.reserve(set.size());
-            for (size_t i = 0; i < set.size(); i++)
-                mapped.set(worldToComponentVoxel(space, componentVoxelToWorld(setLattice, set.coords[i])), set.materials[i]);
+        // The set's cells in the target's voxel space: the set itself when the lattices agree.
+        VoxelSet carried;
+        const bool same = sameLattice(setLattice, space);
+        if (!same) {
+            carried.reserve(set.size());
+            set.forEach([&](core::ivec3 c, uint16_t m) {
+                carried.set(worldToComponentVoxel(space, componentVoxelToWorld(setLattice, c)), m);
+            });
         }
-        if (mapped.index.empty() && op == SetOp::Intersect)
-            for (size_t i = 0; i < mapped.coords.size(); i++) mapped.index.emplace(VoxelSet::key(mapped.coords[i]), uint32_t(i));
+        const VoxelSet& mapped = same ? set : carried;
 
         std::vector<PendingVoxelOp> adds, removes;
         auto previous = [&](core::ivec3 coord, bool solid, uint8_t slot) {
@@ -249,7 +315,7 @@ namespace projv::utils {
             // could only place some of its materials is refused before anything is written.
             ComponentRecord& record = scene.components[target];
             std::vector<bool> used(set.palette.size(), false);
-            for (uint16_t m : mapped.materials) used[m] = true;
+            mapped.forEach([&](core::ivec3, uint16_t m) { used[m] = true; });
             std::vector<uint8_t> toSlot(set.palette.size(), INVALID_MATERIAL);
             std::vector<size_t> appended;
             for (size_t m = 0; m < set.palette.size(); m++) {
@@ -276,24 +342,24 @@ namespace projv::utils {
                 record.paletteVersion++;
                 report.paletteAdded = uint32_t(appended.size());
             }
-            for (size_t i = 0; i < mapped.coords.size(); i++) {
-                const core::ivec3 c = mapped.coords[i];
-                const uint8_t slot = toSlot[mapped.materials[i]];
+            adds.reserve(mapped.size());
+            mapped.forEach([&](core::ivec3 c, uint16_t m) {
+                const uint8_t slot = toSlot[m];
                 uint8_t was = 0;
                 const bool solid = componentVoxel(scene, space, c, &was);
-                if (solid && was == slot) continue;
+                if (solid && was == slot) return;
                 previous(c, solid, was);
                 PendingVoxelOp add{true, c, 0u};
                 add.slot = slot;
                 adds.push_back(add);
-            }
+            });
         } else if (op == SetOp::Subtract) {
-            for (const core::ivec3& c : mapped.coords) {
+            mapped.forEach([&](core::ivec3 c, uint16_t) {
                 uint8_t was = 0;
-                if (!componentVoxel(scene, space, c, &was)) continue;
+                if (!componentVoxel(scene, space, c, &was)) return;
                 previous(c, true, was);
                 removes.push_back({false, c, 0u});
-            }
+            });
         } else {
             // Everything the component holds that the set does not: its whole content, block by block.
             uint64_t visited = 0;
@@ -380,9 +446,8 @@ namespace projv::utils {
 
         VoxelSet shifted;
         shifted.palette = set.palette;
-        shifted.coords.reserve(set.size());
-        shifted.materials = set.materials;
-        for (const core::ivec3& c : set.coords) shifted.coords.push_back(c - low);
+        shifted.reserve(set.size());
+        set.forEach([&](core::ivec3 c, uint16_t m) { shifted.set(c - low, m); });
         report = writeVoxelSet(scene, shifted, componentSpace(scene, made), made, SetOp::Union);
         report.component = made;
         return report;
