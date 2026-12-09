@@ -40,13 +40,18 @@ namespace terra {
         c.debris.seconds = 600.0f;   // baked back once at rest, long before (D13): never dropped with its voxels
         c.maxPieces = 300;
         c.fracture.minImpactBreak = 2.0f;
+        // What may fall whole (support-detection.md S4): 64M voxels, a ball of ~12 m at 5 cm. TERRA_FALL_MAX=n: n voxels.
+        c.fracture.localSupportVoxels = 1u << 26;
+        c.fracture.localSupportNodes = 1u << 24;   // a 10 m cap's surface is 1.2M voxel steps
+        c.fracture.blocksInEvents = true;   // a fallen cap's 16^3 blocks are cut back as blocks (settleCuts)
+        if (const char* most = std::getenv("TERRA_FALL_MAX")) c.fracture.localSupportVoxels = uint32_t(std::strtoul(most, nullptr, 10));
         return c;
     }
 
     // The ground's collider: what an edit leaves standing on nothing falls; the lowest row of cells (6.4 m, granite
     // placeholders under every column, which Lower never reaches) holds it up (anchorBase). The ground itself does not
-    // break where something lands on it (a cap's landing struck it into 200k-voxel passes); what falls does
-    // (GroundPhysics gives the pieces breaksOnImpact).
+    // break where something lands on it (a cap's landing struck it into 200k-voxel passes); what falls does, up to a
+    // size (GroundPhysics gives the pieces breaksOnImpact).
     inline projv::StaticCollider groundCollider() {
         projv::StaticCollider c;
         c.splits = true;
@@ -277,14 +282,32 @@ namespace terra {
                 numbers_.dustVoxels += e.dust.size();
                 return;
             }
-            for (projv::Entity p : e.pieces)
-                if (projv::RigidBody* rb = app_.world.try_get<projv::RigidBody>(p)) rb->breaksOnImpact = true;
+            // A piece breaks where it lands -- up to TERRA_BREAK_MAX voxels (1M: the 3 m cap's 605k shatter); a bigger
+            // one lands whole (support-detection.md S4: its island pass on every hit was seconds), and moves discretely.
+            static const size_t breakMax = std::getenv("TERRA_BREAK_MAX") ? size_t(std::strtoull(std::getenv("TERRA_BREAK_MAX"), nullptr, 10))
+                                                                          : size_t(1) << 20;
+            for (size_t i = 0; i < e.pieces.size(); i++) {
+                size_t voxels = i < e.pieceVoxels.size() ? e.pieceVoxels[i].size() : 0;
+                if (i < e.pieceBlocks.size())
+                    for (const projv::utils::VoxelBlock& b : e.pieceBlocks[i]) voxels += b.cells ? b.count : 4096;
+                if (projv::RigidBody* rb = app_.world.try_get<projv::RigidBody>(e.pieces[i])) {
+                    rb->breaksOnImpact = voxels <= breakMax;
+                    // Metres thick, it cannot pass through the ground in a step: no sweep, which for a cap of
+                    // thousands of cells was most of a step (every cell cast against the ground).
+                    if (voxels > breakMax) rb->quality = projv::RigidBody::Quality::Discrete;
+                }
+            }
             numbers_.falls++;
             auto take = [&](const std::vector<ivec3>& voxels) {
                 numbers_.fallenVoxels += voxels.size();
                 cut_.insert(cut_.end(), voxels.begin(), voxels.end());
             };
             for (const auto& v : e.pieceVoxels) take(v);
+            for (const auto& blocks : e.pieceBlocks)
+                for (const projv::utils::VoxelBlock& b : blocks) {
+                    numbers_.fallenVoxels += b.cells ? b.count : 4096;
+                    cutBlocks_.push_back(b);
+                }
             for (const auto& v : e.debrisVoxels) take(v);
             take(e.dust);
         }
@@ -292,7 +315,7 @@ namespace terra {
         // The ground cut by physics: still empty where a tick's install wrote the cell back (cut again), and the
         // heightmap's tops come down to the voxels (D9). The settle looks at the columns round them.
         void settleCuts(projv::Scene& scene) {
-            if (cut_.empty()) return;
+            if (cut_.empty() && cutBlocks_.empty()) return;
             const auto t0 = std::chrono::steady_clock::now();
             std::map<size_t, std::vector<projv::utils::TileEdit>> byCell;
             std::set<uint32_t> columns;
@@ -305,15 +328,41 @@ namespace terra {
                     byCell[cell].push_back({ivec3(v.x % CELL, v.y % CELL, v.z % CELL), false, 0});
             }
             cut_.clear();
+            // By block: a whole one cleared without being decoded, the cells a piece took of another.
+            std::map<size_t, std::vector<projv::utils::TileBlockOp>> blocksByCell;
+            std::map<std::pair<size_t, int>, const std::array<uint16_t, 4096>*> partOf;   // (cell, block index): its cells
+            for (const projv::utils::VoxelBlock& vb : cutBlocks_) {
+                const ivec3 b = vb.corner;
+                if (b.x < 0 || b.z < 0 || b.y < 0 || b.x >= t_.nx || b.z >= t_.nz || b.y >= HEIGHT) continue;
+                for (int z = 0; z < 16; z++)
+                    for (int x = 0; x < 16; x++)
+                        if (b.x + x < t_.nx && b.z + z < t_.nz) columns.insert(uint32_t(t_.column(b.x + x, b.z + z)));
+                projv::utils::TileBlockOp op;
+                op.block = ivec3(b.x % CELL, b.y % CELL, b.z % CELL) / 16;
+                op.kind = vb.cells ? projv::utils::TileBlockOp::Cells : projv::utils::TileBlockOp::Clear;
+                const size_t cell = ws_.cellIndex(b.x / CELL, b.y / CELL, b.z / CELL);
+                blocksByCell[cell].push_back(op);
+                if (vb.cells) partOf[{cell, op.block.x + 8 * (op.block.y + 8 * op.block.z)}] = vb.cells.get();
+                byCell[ws_.cellIndex(b.x / CELL, b.y / CELL, b.z / CELL)];   // visited below
+            }
             for (auto& [cell, edits] : byCell) {
                 const int32_t h = scene.grids[size_t(ws_.groundGrid)].cellToChunk[cell];
                 if (h < 0) continue;
                 const int32_t pool = scene.chunks[size_t(h)].geometryPoolIndex;
                 if (pool < 0 || pool == ws_.placeholderBlob) continue;
-                projv::utils::applyTileEdits(projv::utils::editBlobTiles(scene.geometryPool[size_t(pool)], CELL), edits);
+                projv::utils::TileTable& tiles = projv::utils::editBlobTiles(scene.geometryPool[size_t(pool)], CELL);
+                if (!edits.empty()) projv::utils::applyTileEdits(tiles, edits);
+                if (auto it = blocksByCell.find(cell); it != blocksByCell.end())
+                    numbers_.recut += projv::utils::editTileBlocks(tiles, it->second, [&, c = cell](ivec3 blk, projv::utils::TileBlockCells& cells) {
+                        auto named = partOf.find({c, blk.x + 8 * (blk.y + 8 * blk.z)});
+                        if (named == partOf.end()) return;
+                        for (size_t i = 0; i < 4096; i++)
+                            if ((*named->second)[i]) cells[i] = 0;
+                    });
                 scene.geometryPool[size_t(pool)].dirty = true;
                 numbers_.recut += edits.size();
             }
+            cutBlocks_.clear();
             lowerTops(scene, columns);
             touched_ = true;
             numbers_.cutMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -326,10 +375,24 @@ namespace terra {
 
         void lowerTops(const projv::Scene& scene, const std::set<uint32_t>& columns) {
             std::unique_lock lock(sculptor_.heightLock());
+            // Each column's highest solid voxel at or under its top, a cell at a time, its empty 16^3 blocks skipped (a
+            // fallen cap's 53k columns, walked voxel by voxel, were 450 ms).
+            std::unordered_map<size_t, std::shared_ptr<const projv::utils::TileTable>> tilesOf;
+            auto tilesAt = [&](size_t cell) -> const projv::utils::TileTable* {
+                auto [it, made] = tilesOf.try_emplace(cell);
+                if (made) it->second = cellTiles(scene, ws_.groundGrid, cell);
+                return it->second.get();
+            };
             for (uint32_t c : columns) {
                 const int x = int(c % uint32_t(t_.nx)), z = int(c / uint32_t(t_.nx));
-                int h = t_.height[c];
-                while (h > 0 && !solidAt(scene, x, h - 1, z)) h--;
+                int h = 0;
+                for (int below = int(t_.height[c]) - 1; below >= 0 && h == 0;) {
+                    const int cy = below / CELL;
+                    if (const projv::utils::TileTable* tiles = tilesAt(ws_.cellIndex(x / CELL, cy, z / CELL)))
+                        projv::utils::forEachTileVoxelIn(*tiles, ivec3(x % CELL, 0, z % CELL), ivec3(x % CELL, below - cy * CELL, z % CELL),
+                                                         [&](ivec3 v, uint8_t) { h = std::max(h, cy * CELL + v.y + 1); });
+                    below = cy * CELL - 1;
+                }
                 if (h != t_.height[c]) { t_.height[c] = uint16_t(h); sculptor_.activate(c); }
             }
         }
@@ -367,9 +430,22 @@ namespace terra {
             std::unordered_map<std::string, uint8_t> groundSlot;
             const auto& palette = scene.components[ws_.ground].materialPalette;
             for (size_t i = 0; i < palette.size(); i++) groundSlot.emplace(palette[i].name, uint8_t(i));
-            std::map<size_t, std::vector<projv::utils::TileEdit>> byCell;
-            std::set<uint32_t> columns;
-            std::vector<std::pair<uint32_t, int>> tops;
+            // What lands where, by the ground's 16^3 block (slot + 1 a voxel), and each column's new top: dense, so
+            // a 6.5M-voxel cap bakes without a list of its voxels (support-detection.md S4).
+            std::unordered_map<uint64_t, std::unique_ptr<std::array<uint16_t, 4096>>> byBlock;
+            auto blockKey = [](ivec3 b) { return (uint64_t(uint32_t(b.y)) << 42) | (uint64_t(uint32_t(b.z)) << 21) | uint64_t(uint32_t(b.x)); };
+            std::unordered_map<uint32_t, int> top;
+            // A chunk of a piece to bake: its voxels, where they go, and what it gathered (on a worker).
+            struct Job {
+                std::shared_ptr<const projv::utils::TileTable> tiles;
+                vec3 origin{0.0f};
+                glm::mat3 axes{1.0f};
+                std::array<uint8_t, 256> slotOf{};
+                std::vector<std::pair<uint64_t, std::unique_ptr<std::array<uint16_t, 4096>>>> blocks;
+                std::vector<std::pair<uint32_t, int>> tops;
+                uint64_t voxels = 0;
+            };
+            std::vector<Job> jobs;
             for (projv::Entity e : ready) {
                 const projv::VoxelComponent* link = app_.world.try_get<projv::VoxelComponent>(e);
                 if (link && projv::utils::isComponentAlive(scene, link->ref())) {
@@ -379,32 +455,88 @@ namespace terra {
                     if (rec.kind == projv::ComponentKind::Chunk && rec.chunkHandle < scene.chunks.size()) pieceChunks.push_back(rec.chunkHandle);
                     else if (rec.kind == projv::ComponentKind::Grid && rec.gridIndex >= 0)
                         for (int32_t c : scene.grids[size_t(rec.gridIndex)].cellToChunk) if (c >= 0) pieceChunks.push_back(projv::ChunkHandle(c));
+                    // The piece's slots as the ground's, once.
+                    std::array<uint8_t, 256> slotOf;
+                    slotOf.fill(ws_.slot[size_t(Soil)]);
+                    const auto& own = scene.components[link->handle].materialPalette;
+                    for (size_t i = 0; i < own.size() && i < 256; i++)
+                        if (auto it = groundSlot.find(own[i].name); it != groundSlot.end()) slotOf[i] = it->second;
                     for (projv::ChunkHandle ch : pieceChunks) {
                         const projv::Chunk& chunk = scene.chunks[ch];
-                        if (chunk.alive && chunk.geometryPoolIndex >= 0) {
-                            const float vs = chunk.header.scale / float(std::max(chunk.header.resolution, 1u));
-                            const auto& own = scene.components[link->handle].materialPalette;
-                            const projv::utils::TileTable& tiles = projv::utils::blobTiles(scene.geometryPool[size_t(chunk.geometryPoolIndex)]);
-                            const int res = int(tiles.resolution);
-                            projv::utils::forEachTileVoxelIn(tiles, ivec3(0), ivec3(res - 1), [&](ivec3 v, uint8_t s) {
-                                const vec3 w = chunk.header.position + chunk.header.rotation * ((vec3(v) + vec3(0.5f)) * vs);
-                                const ivec3 g(int(std::floor(w.x / VOXEL)), int(std::floor(w.y / VOXEL)), int(std::floor(w.z / VOXEL)));
-                                if (g.x < 0 || g.z < 0 || g.y < 0 || g.x >= t_.nx || g.z >= t_.nz || g.y >= HEIGHT) return;
-                                uint8_t slot = ws_.slot[size_t(Soil)];
-                                if (s < own.size())
-                                    if (auto it = groundSlot.find(own[s].name); it != groundSlot.end()) slot = it->second;
-                                byCell[ws_.cellIndex(g.x / CELL, g.y / CELL, g.z / CELL)].push_back({ivec3(g.x % CELL, g.y % CELL, g.z % CELL), true, slot});
-                                tops.push_back({uint32_t(t_.column(g.x, g.z)), g.y + 1});
-                                numbers_.bakedVoxels++;
-                            });
-                        }
+                        if (!chunk.alive || chunk.geometryPoolIndex < 0) continue;
+                        Job& job = jobs.emplace_back();
+                        job.tiles = projv::utils::shareBlobTiles(scene.geometryPool[size_t(chunk.geometryPoolIndex)]);   // here: it may derive
+                        const float vs = chunk.header.scale / float(std::max(chunk.header.resolution, 1u));
+                        job.origin = chunk.header.position / VOXEL;   // in ground voxels
+                        job.axes = glm::mat3_cast(chunk.header.rotation) * (vs / VOXEL);
+                        job.slotOf = slotOf;
                     }
                 }
                 numbers_.baked++;
                 asleep_.erase(e);
                 app_.world.destroy(e);
             }
-            for (auto& [cell, edits] : byCell) {
+            // Each chunk's voxels into the ground's blocks and columns its corners can reach (dense), on the workers.
+            workers_.forEach(jobs.size(), [&](size_t j) {
+                Job& job = jobs[j];
+                if (!job.tiles) return;
+                const int res = int(job.tiles->resolution);
+                ivec3 gLo(std::numeric_limits<int>::max()), gHi(std::numeric_limits<int>::min());
+                for (int i = 0; i < 8; i++) {
+                    const vec3 w = job.origin + job.axes * vec3(float(i & 1), float((i >> 1) & 1), float(i >> 2)) * float(res);
+                    gLo = glm::min(gLo, ivec3(glm::floor(w)) - 1);
+                    gHi = glm::max(gHi, ivec3(glm::floor(w)) + 1);
+                }
+                gLo = glm::max(gLo, ivec3(0));
+                gHi = glm::min(gHi, ivec3(t_.nx - 1, HEIGHT - 1, t_.nz - 1));
+                if (glm::any(glm::greaterThan(gLo, gHi))) return;
+                const ivec3 bLo = gLo / 16, bDims = gHi / 16 - bLo + 1;
+                std::vector<std::unique_ptr<std::array<uint16_t, 4096>>> near(size_t(bDims.x) * size_t(bDims.y) * size_t(bDims.z));
+                const int colsX = gHi.x - gLo.x + 1;
+                std::vector<int> colTop(size_t(colsX) * size_t(gHi.z - gLo.z + 1), 0);
+                projv::utils::forEachTileVoxelIn(*job.tiles, ivec3(0), ivec3(res - 1), [&](ivec3 v, uint8_t s) {
+                    const vec3 w = job.origin + job.axes * (vec3(v) + vec3(0.5f));
+                    const ivec3 g(int(std::floor(w.x)), int(std::floor(w.y)), int(std::floor(w.z)));
+                    if (glm::any(glm::lessThan(g, gLo)) || glm::any(glm::greaterThan(g, gHi))) return;
+                    const ivec3 b = g / 16 - bLo;
+                    auto& cells = near[size_t(b.x + bDims.x * (b.y + bDims.y * b.z))];
+                    if (!cells) cells = std::make_unique<std::array<uint16_t, 4096>>();
+                    const ivec3 l = g % 16;
+                    (*cells)[size_t(l.x + 16 * (l.y + 16 * l.z))] = uint16_t(job.slotOf[s] + 1);
+                    int& t = colTop[size_t((g.x - gLo.x) + colsX * (g.z - gLo.z))];
+                    t = std::max(t, g.y + 1);
+                    job.voxels++;
+                });
+                for (int z = 0; z < bDims.z; z++)
+                    for (int y = 0; y < bDims.y; y++)
+                        for (int x = 0; x < bDims.x; x++)
+                            if (auto& cells = near[size_t(x + bDims.x * (y + bDims.y * z))])
+                                job.blocks.push_back({blockKey(bLo + ivec3(x, y, z)), std::move(cells)});
+                for (int z = gLo.z; z <= gHi.z; z++)
+                    for (int x = gLo.x; x <= gHi.x; x++)
+                        if (const int t = colTop[size_t((x - gLo.x) + colsX * (z - gLo.z))]) job.tops.push_back({uint32_t(t_.column(x, z)), t});
+            });
+            // Merged in order: where two chunks name one ground voxel, the later's, as one at a time had it.
+            for (Job& job : jobs) {
+                numbers_.bakedVoxels += job.voxels;
+                for (auto& [k, cells] : job.blocks) {
+                    auto& into = byBlock[k];
+                    if (!into) { into = std::move(cells); continue; }
+                    for (size_t i = 0; i < 4096; i++)
+                        if ((*cells)[i]) (*into)[i] = (*cells)[i];
+                }
+                for (auto [c, t] : job.tops) {
+                    int& was = top.try_emplace(c, 0).first->second;
+                    was = std::max(was, t);
+                }
+            }
+            // By ground cell: its blocks, each written where the bake names a voxel.
+            std::map<size_t, std::vector<std::pair<ivec3, const std::array<uint16_t, 4096>*>>> byCell;
+            for (const auto& [k, cells] : byBlock) {
+                const ivec3 b(int(k & 0x1FFFFF), int(k >> 42), int((k >> 21) & 0x1FFFFF));
+                byCell[ws_.cellIndex(b.x * 16 / CELL, b.y * 16 / CELL, b.z * 16 / CELL)].push_back({b % (CELL / 16), cells.get()});
+            }
+            for (auto& [cell, blocks] : byCell) {
                 const int cx = int(cell % size_t(ws_.cellsX)), cy = int((cell / size_t(ws_.cellsX)) % CELLS_Y),
                           cz = int(cell / (size_t(ws_.cellsX) * CELLS_Y));
                 int32_t h = scene.grids[size_t(ws_.groundGrid)].cellToChunk[cell];
@@ -416,15 +548,34 @@ namespace terra {
                 }
                 const int32_t pool = scene.chunks[size_t(h)].geometryPoolIndex;
                 if (pool < 0) continue;
-                projv::utils::applyTileEdits(projv::utils::editBlobTiles(scene.geometryPool[size_t(pool)], CELL), edits);
+                std::sort(blocks.begin(), blocks.end(), [](const auto& a, const auto& b) {
+                    return std::make_tuple(a.first.z, a.first.y, a.first.x) < std::make_tuple(b.first.z, b.first.y, b.first.x);
+                });
+                std::vector<projv::utils::TileBlockOp> ops;
+                for (const auto& [b, cells] : blocks) {
+                    projv::utils::TileBlockOp op;
+                    op.block = b;
+                    ops.push_back(op);
+                }
+                projv::utils::editTileBlocks(projv::utils::editBlobTiles(scene.geometryPool[size_t(pool)], CELL), ops,
+                                             [&](ivec3 b, projv::utils::TileBlockCells& cells) {
+                                                 auto it = std::lower_bound(blocks.begin(), blocks.end(), b, [](const auto& e, ivec3 q) {
+                                                     return std::make_tuple(e.first.z, e.first.y, e.first.x) < std::make_tuple(q.z, q.y, q.x);
+                                                 });
+                                                 if (it == blocks.end() || it->first != b) return;
+                                                 for (size_t i = 0; i < 4096; i++)
+                                                     if (const uint16_t c = (*it->second)[i]) cells[i] = c;
+                                             });
                 scene.geometryPool[size_t(pool)].dirty = true;
             }
             {
                 std::unique_lock lock(sculptor_.heightLock());
-                for (auto [c, top] : tops)
-                    if (top > t_.height[c]) t_.height[c] = uint16_t(top);
+                for (auto [c, h] : top)
+                    if (h > t_.height[c]) t_.height[c] = uint16_t(h);
             }
-            for (auto [c, top] : tops) columns.insert(c);
+            std::vector<uint32_t> columns;
+            for (auto [c, h] : top) columns.push_back(c);
+            std::sort(columns.begin(), columns.end());
             for (uint32_t c : columns) sculptor_.activate(c);
             touched_ = true;
             numbers_.bakeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -446,6 +597,7 @@ namespace terra {
         uint32_t idBits_ = 32;
         std::vector<CarveBox> seeds_;              // where the next install looks at support again
         std::vector<ivec3> cut_;                   // ground voxels physics cut since they were last settled
+        std::vector<projv::utils::VoxelBlock> cutBlocks_;   // ... and by 16^3 block
         std::vector<projv::Entity> early_;
         std::map<projv::Entity, float> asleep_;
         PhysicsNumbers numbers_;

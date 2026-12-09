@@ -129,7 +129,8 @@ asked for, not assumed.
 
 Events (`core::Events`): `PhysicsBodyRefused`, `BodyLeftWorld`, `BodyBroken` (`cause`: `Edit`,
 `Support`, `Strike`, `Impact`, `Replicated`; delivered **inside the step**, before the pieces' bodies
-exist, so a handler can shape them), `PiecesCleared`, `ContactBegan`, `ContactEnded`, `BodyEmptied`,
+exist, so a handler can shape them; with `FractureLimits::blocksInEvents` a piece's voxels come by 16^3 block in
+`pieceBlocks`, not all in `pieceVoxels`), `PiecesCleared`, `ContactBegan`, `ContactEnded`, `BodyEmptied`,
 `VoxelsEdited`, `JointBroke`, `SimulationSlow`. A break's pieces carry `Piece`.
 
 Concepts: [Physics](../concepts/physics.md). Plans: [cheap-debris](../plans/cheap-debris.md),

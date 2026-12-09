@@ -1796,3 +1796,96 @@ TEST_CASE("support by levels finds what the voxel flood does: the same pieces, o
     CHECK(voxels.size() > 5);
     }
 }
+
+TEST_CASE("support: a piece 128 voxels across comes away by block, the same piece by levels or voxel by voxel, listed or by block") {
+    // support-detection.md S4. A slab 151 voxels across with a rough top, on a neck; the neck cut. Searched voxel by
+    // voxel, by levels, and by levels with BodyBroken::pieceBlocks: one piece, the same voxels, the same centre of
+    // mass to the bit; its cells 64^3; the event's voxels, listed or by block, the same.
+    struct Run {
+        uint64_t voxels = 0;
+        vec3 centre{0.0f};
+        uint32_t cellResolution = 0;
+        bool grid = false;
+        std::vector<ivec3> listed;     // the event's: pieceVoxels and pieceBlocks' voxels
+        size_t blocks = 0, partial = 0;
+        std::vector<ivec3> split;      // voxelSplitOf's
+    };
+    auto sorted = [](std::vector<ivec3> v) {
+        std::sort(v.begin(), v.end(), [](ivec3 a, ivec3 b) { return std::make_tuple(a.x, a.y, a.z) < std::make_tuple(b.x, b.y, b.z); });
+        return v;
+    };
+    auto run = [&](bool byLevels, bool blocksInEvents) {
+        runtime::PhysicsConfig::FractureLimits limits;
+        limits.supportByLevels = byLevels;
+        limits.blocksInEvents = blocksInEvents;
+        limits.localSupportVoxels = 1u << 24;
+        limits.localSupportNodes = 1u << 24;
+        Fixture f(-1, 3000, std::nullopt, limits);
+        ComponentHandle level = utils::addComponent(f.scene, projv::ComponentKind::Chunk, "level", INVALID_COMPONENT_HANDLE, 64, 0.25f);
+        utils::queueVoxelAdd(f.scene, level, fill({0, 0, 0}, {191, 65, 191}, GREY));
+        utils::queueVoxelAdd(f.scene, level, fill({90, 66, 90}, {93, 69, 93}, GREY));      // the neck
+        utils::queueVoxelAdd(f.scene, level, fill({21, 70, 21}, {171, 109, 171}, GREY));   // the slab: 151 across
+        uint32_t seed = 4242;
+        auto next = [&](int n) {
+            seed = seed * 1664525u + 1013904223u;
+            return int((seed >> 8) % uint32_t(n));
+        };
+        for (int i = 0; i < 60; i++) {   // its rough top: partly filled blocks, of two materials
+            const ivec3 low(21 + next(140), 110, 21 + next(140));
+            utils::queueVoxelAdd(f.scene, level, fill(low, low + ivec3(next(9), next(9), next(9)), next(3) == 0 ? RED : GREY));
+        }
+        utils::queueVoxelAdd(f.scene, level, fill({5000, 0, 5000}, {5000, 0, 5000}, GREY));   // too big to look over whole
+        utils::updateScene(f.scene);
+        REQUIRE(utils::setMaterialPhysics(f.scene, level, slotOf(f.scene, level, GREY), "stone"));
+        Entity e = runtime::spawnComponent(f.app.world, level);
+        projv::StaticCollider collider;
+        collider.splits = true;
+        collider.anchorBase = true;
+        f.app.world.emplace<projv::StaticCollider>(e, collider);
+        f.frames(2);
+        f.splits.clear();
+        runtime::editVoxels(f.app.world, e, slot({90, 66, 90}, {93, 67, 93}));
+        f.frames(1);
+        Run out;
+        REQUIRE(f.splits.size() == 1);
+        const projv::BodyBroken& b = f.splits[0];
+        REQUIRE(b.pieces.size() == 1);
+        const ComponentHandle piece = f.app.world.get<projv::VoxelComponent>(b.pieces[0]).handle;
+        out.voxels = countOf(f.scene, piece).voxels;
+        out.centre = runtime::bodyPose(f.app.world, b.pieces[0]).centerOfMass;
+        out.grid = f.scene.components[piece].kind == projv::ComponentKind::Grid;
+        if (out.grid) {
+            const projv::SceneGrid& g = f.scene.grids[size_t(f.scene.components[piece].gridIndex)];
+            for (int32_t c : g.cellToChunk)
+                if (c >= 0) { out.cellResolution = f.scene.chunks[size_t(c)].header.resolution; break; }
+        }
+        REQUIRE(b.pieceVoxels.size() == 1);
+        REQUIRE(b.pieceBlocks.size() == 1);
+        out.listed = b.pieceVoxels[0];
+        for (const utils::VoxelBlock& vb : b.pieceBlocks[0]) {
+            (vb.cells ? out.partial : out.blocks)++;
+            utils::forEachBlockVoxel(vb, [&](ivec3 v, uint8_t) { out.listed.push_back(v); });
+        }
+        out.listed = sorted(out.listed);
+        const auto split = runtime::voxelSplitOf(f.app.world, b);
+        REQUIRE(split.pieces.size() == 1);
+        out.split = sorted(split.pieces[0].voxels);
+        return out;
+    };
+    const Run voxels = run(false, false), levels = run(true, false), blocked = run(true, true);
+    CHECK(voxels.voxels > 151ull * 40 * 151 + 4 * 4 * 2);   // the slab, the neck's top and the top's boxes
+    for (const Run* r : {&levels, &blocked}) {
+        CHECK(r->voxels == voxels.voxels);
+        CHECK(r->centre == voxels.centre);
+        CHECK(r->grid);
+        CHECK(r->cellResolution == 64);
+        CHECK(r->listed == voxels.listed);
+        CHECK(r->split == voxels.split);
+    }
+    CHECK(voxels.cellResolution == 64);
+    CHECK(voxels.listed.size() == voxels.voxels);
+    CHECK(voxels.blocks + voxels.partial == 0);   // pieceBlocks off: every voxel listed
+    CHECK(levels.blocks + levels.partial == 0);
+    CHECK(blocked.blocks == 64);                  // on: the slab's 8 x 1 x 8 solid blocks whole, its edges and top partly
+    CHECK(blocked.partial > 10);
+}

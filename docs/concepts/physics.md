@@ -239,7 +239,12 @@ bodies exist, so a handler can shape them in the step that made them.
   with no limit, and finds what a pass over the whole body would; a level's search stops at
   `FractureLimits::localSupportNodes` and counts as held. The search walks the tile table's levels
   (`supportByLevels`): a 64^3 region of solid blocks, a solid block or a solid brick is one step, and
-  only partly filled bricks go voxel by voxel; off, it goes voxel by voxel to `localSupportVoxels`. A boulder's hit is dozens of strikes on
+  only partly filled bricks go voxel by voxel; off, it goes voxel by voxel to `localSupportVoxels`, which bounds
+  the piece either way (1024 .. 256M). What it cuts loose moves by 16^3 block, whole blocks never decoded: a 30M-voxel
+  piece is cut and made in ~100 ms. A piece 128 voxels or more across is a grid of 64^3 cells, its corner on the
+  16-voxel lattice (a smaller one's cells are 16^3, its corner its lowest voxel), made the same whether its
+  voxels came listed (a client's `applyVoxelSplit`) or by block. `FractureLimits::blocksInEvents` gives
+  `BodyBroken` its voxels by block (`pieceBlocks`); off, every voxel is listed in `pieceVoxels`. A boulder's hit is dozens of strikes on
   one wall in a step, and a whole pass for each was a stall of most of a second.
   The flood starts beside what `editVoxels` removed; voxels a program changed directly (a whole chunk
   installed with `replaceChunkTiles`) start one only where it names them: voxels with `recheckSupport`, or the

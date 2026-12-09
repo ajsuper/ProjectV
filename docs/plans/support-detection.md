@@ -1,6 +1,6 @@
 # Fast collapse: support, collider and cut at the tile table's levels
 
-Status: **approved** (2026-12-07). **M0 and S0-S3 built** (below); S1b next. Asked for after a session on the Terraformer
+Status: **approved** (2026-12-07). **M0, S0-S3 and S4 built** (below; S4's D37 part open); S1b next. Asked for after a session on the Terraformer
 ([terraformer.md](terraformer.md), T3): "support worked, but the scale was very limited ... edits slower under
 the support system. Perhaps we need to look into a better support detection algorithm." The user's idea for
 the search: start at the voxel, search its neighbours, then go to the highest level and look at whether the
@@ -330,6 +330,55 @@ the piece 69, the removal 40). Left open: a big piece is a grid of 16^3 cells (3
 one; bigger cells for big pieces would make it cheaper, but change how they collide and bake back. The landing's
 breaks (~220 ms a step, the falling piece's whole island pass) are S1b's.
 
+## S4, as built
+
+Asked for after S3: "We really need to raise that cap ... My goal is for the large objects to be able to fall in
+this demo. I am not as interested in the fracture when they fall." Measured with `--bench-case bigfall` (a ball
+of `TERRA_BIGFALL_R` m, 6 by default, a sphere of it carved away under it; 512 m, seed 7, 16 threads):
+
+| | 6 m ball (6.6 M voxels), before | 6 m now | 10 m (30.5 M voxels) now |
+|---|---|---|---|
+| The step that cut it loose | 2273 ms (cut 1347, floods 797) | ~440 ms | ~1000 ms (the search 560-700, describe 114, the cut 90) |
+| Frames while it falls and rolls | 134 ms (it shattered: ~1850 pieces and debris) | ~3 ms | ~6 ms |
+| Its bake back (the demo's) | 1366 ms | ~215 ms | ~400 ms |
+| The 3 m cap (`--bench-case physics`) | 253 ms (S3) | 170 ms | -- |
+
+Engine:
+
+- **By block, not by voxel, past the search.** The level flood's island is its whole 16^3 blocks and the cells it
+  holds of the rest (`utils::VoxelBlock`, a 4096-cell array each); the cut (`removeVoxelsNow(..., blocks)`) and
+  the piece (`placeVoxelsNow(..., blocks)`) take them, a whole block never decoded. The voxel flood's islands are
+  listed as before.
+- **`BodyBroken::pieceBlocks`**, with `FractureLimits::blocksInEvents` (off: every voxel in `pieceVoxels`, as
+  before, so no program changes). `voxelSplitOf` lists the blocks' voxels: the wire is unchanged.
+- **A piece 128 voxels or more across is a grid of 64^3 cells**, its corner on the 16-voxel lattice (smaller ones
+  as before: 16^3 cells, the corner the lowest voxel). The 10 m ball was 8864 chunks to make, describe and collide;
+  pieceOf 380 -> 57 ms. Bounds and centre are summed in integers, so the piece is the same to the bit whether its
+  voxels came listed or by block (the voxel flood, the level flood, a client's `applyVoxelSplit`).
+- **Voxel against voxel, many boxes against many** (`VoxelVoxelQueries::collide`): over 4096 pairs, the other's
+  boxes are bucketed by 16 voxels and each box looks only at those near it, in index order, so the contacts are
+  the same and in the same order. The 64^3 cells on the ground: 21.8 -> 6.3 ms a frame.
+- **The flood's queue keys** are the atom's corner packed (y, z, x) in one number (a corner is one atom's, so the
+  order is (y, z, x, level)'s); `LevelFlood` refuses parts past +-2^20 voxels (the voxel flood takes them). Its
+  last region and block are cached, and `div` by a power of two is a shift.
+- `localSupportVoxels` may be up to 256M (was 64M).
+
+The Terraformer (terraformer.md D38): its search may reach 67M voxels and 16M steps; a piece over 1M voxels does
+not break where it lands and moves discretely (its sweep against the ground, every cell cast, was 40-160 ms a
+step); the cut and the bake back go by block (settleCuts, and the bake on the workers into dense blocks and
+columns), and the ground's tops are found a cell at a time, empty blocks skipped (450 -> 58 ms).
+
+Checks: `removeVoxelsNow`/`placeVoxelsNow` with blocks, whole, partly named and beside listed voxels, leave what
+listing their voxels leaves, table for table; a slab 151 voxels across cut loose by the voxel flood, the level flood
+and the level flood with `pieceBlocks`: one piece, the same voxels, the same centre of mass to the bit, 64^3 cells,
+the same voxels in the event and in `voxelSplitOf`. The golden recordings are unchanged. `ctest --preset dev`,
+`soak`, `DEMOS_SELFTEST=1 ./physics`. On the GPU (`TERRA_PHYSICS=1 TERRA_AUTOEDIT=cap TERRA_BIGFALL_R=10`): the
+10 m ball fell, landed whole, rolled to rest and baked back 15 s after the dig; the user: "It looked great!"
+
+Left open: the search over a big piece's surface (1.2M voxel steps for the 10 m ball: its partly filled bricks,
+voxel by voxel) is most of the step now -- each brick's joined voxels as one step (open question 2) would roughly
+halve it. D37's hold-back is not yet looked at again (on the GPU, with the user).
+
 ## Out of scope
 
 - **Strength.** Connected to an anchor is held: a 2 m neck holds a 100 m overhang. A load rule belongs with the
@@ -348,7 +397,7 @@ breaks (~220 ms a step, the falling piece's whole island pass) are S1b's.
 | **S1b** | A moving body's whole island pass (`splitIslands`, Rest::Largest) over the same levels | unit: the `islands:` and `support:` tests; the randomised comparison on a moving body; bench: the cap's landing breaks against 237 / 205 ms |
 | **S2** (built) | Seeds from every carved surface (D12) in the Terraformer | headless: a piece held only at its side falls after a carve beside it; the same hashes twice |
 | **S3** (built) | The cut by nodes (D13) | unit: a cut by nodes equals the cut by voxels (both tables, voxel for voxel); bench: the 3 m cap's step against 313 ms |
-| **S4** | The budget raised to what S1-S3 afford; D37's hold-back retired or shortened | headless: a 20 m cap undercut falls whole, its step measured. GPU: the D37 tables, physics on against off; the user's feel of a big collapse |
+| **S4** (built; D37 open) | The budget raised to what S1-S3 afford; D37's hold-back retired or shortened | headless: a 20 m cap undercut falls whole, its step measured. GPU: the D37 tables, physics on against off; the user's feel of a big collapse |
 
 ## Open questions
 
@@ -356,5 +405,5 @@ breaks (~220 ms a step, the falling piece's whole island pass) are S1b's.
    in a few nodes)?
 2. **Each partial block's own pieces cached by `contentStamp`**, so a partial block is one or a few nodes too.
    Only if S1 shows the surface's partial bricks dominate.
-3. **Does a collapse of S4's size feel right** (a 20 m cap's landing and breaks: debris, bodies, the bake)?
-   The user, on the GPU.
+3. ~~**Does a collapse of S4's size feel right**~~ A 20 m ball landing whole, rolling and baked back: "It looked
+   great!" (2026-12-09). Breaking where it lands is not wanted in the Terraformer.

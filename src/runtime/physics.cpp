@@ -899,22 +899,58 @@ namespace projv::runtime {
         // A new top-level component holding `members` of `voxels` with their palette entries (the
         // body's palette, copied), placed where they were: its corner at the lowest of them, through
         // `toWorld`. One chunk of the least resolution that holds them when `oneChunk` (shards, which
-        // fit by construction); otherwise a 16-voxel chunk that becomes a grid as it outgrows it.
+        // fit by construction); otherwise a 16-voxel chunk that becomes a grid as it outgrows it -- or,
+        // for a piece 128 voxels or more across, a 64-voxel one with its corner on the 16-voxel lattice
+        // at or below the lowest voxel. The same piece whether its voxels came listed or by block.
         // Its edits are queued, not applied. `centre`: the voxels' middle, in the world.
+        // `blocks`: voxels by 16^3 block besides, placed a block at a time (whole ones as tiles); the piece's
+        // corner is then on the 16-voxel lattice so they stay blocks.
         ComponentHandle pieceOf(Scene& scene, const std::vector<Material>& palette, const std::vector<FractureVoxel>& voxels,
-                                const std::vector<size_t>& members, const core::mat4& toWorld, core::quat rotation, float scale,
+                                const std::vector<size_t>& members, const std::vector<utils::VoxelBlock>& blocks,
+                                const core::mat4& toWorld, core::quat rotation, float scale,
                                 float voxel, const std::string& name, bool oneChunk, core::vec3& centre) {
+            // Bounds and the voxels' sum, exact (integers): the same piece whether its voxels came listed or by
+            // block (a server's split and a client's, the voxel flood's and the level flood's).
             core::ivec3 lo(std::numeric_limits<int>::max()), hi(std::numeric_limits<int>::min());
-            core::vec3 sum(0.0f);
+            int64_t sum[3] = {0, 0, 0};
+            uint64_t n = 0;
+            auto add = [&](core::ivec3 p, int64_t times) {
+                sum[0] += int64_t(p.x) * times;
+                sum[1] += int64_t(p.y) * times;
+                sum[2] += int64_t(p.z) * times;
+            };
             for (size_t i : members) {
                 lo = glm::min(lo, voxels[i].position);
                 hi = glm::max(hi, voxels[i].position);
-                sum += core::vec3(voxels[i].position) + 0.5f;
+                add(voxels[i].position, 1);
             }
+            n += members.size();
+            for (const utils::VoxelBlock& b : blocks) {
+                if (!b.cells) {
+                    lo = glm::min(lo, b.corner);
+                    hi = glm::max(hi, b.corner + core::ivec3(15));
+                    add(b.corner, 4096);
+                    add(core::ivec3(120 * 256), 1);   // its cells' offsets: 0..15 on each axis, 256 times each
+                    n += 4096;
+                    continue;
+                }
+                utils::forEachBlockVoxel(b, [&](core::ivec3 p, uint8_t) {
+                    lo = glm::min(lo, p);
+                    hi = glm::max(hi, p);
+                    add(p, 1);
+                    n++;
+                });
+            }
+            if (n == 0) return INVALID_COMPONENT_HANDLE;
             const core::ivec3 size = hi - lo + core::ivec3(1);
             const int extent = std::max(size.x, std::max(size.y, size.z));
-            uint32_t resolution = oneChunk ? 4 : 16;
+            // A big piece's cells are 64^3 (S4): a 10 m cap in 16^3 ones was 8864 chunks to make, describe and collide.
+            uint32_t resolution = oneChunk ? 4 : extent >= 128 ? 64 : 16;
             while (oneChunk && int(resolution) < extent) resolution *= 4;
+            // A big piece's corner on the 16-voxel lattice, so blocks go in whole; a smaller one's at its lowest
+            // voxel, its blocks placed voxel by voxel.
+            const bool aligned = !oneChunk && extent >= 128;
+            if (aligned) lo = core::ivec3(utils::floorDiv(lo.x, 16), utils::floorDiv(lo.y, 16), utils::floorDiv(lo.z, 16)) * 16;
             ComponentHandle piece = utils::addComponent(scene, ComponentKind::Chunk, name, INVALID_COMPONENT_HANDLE, resolution, voxel);
             if (piece == INVALID_COMPONENT_HANDLE) return piece;
             scene.components[piece].materialPalette = palette;
@@ -930,8 +966,20 @@ namespace projv::runtime {
                 at.push_back(voxels[i].position - lo);
                 slots.push_back(voxels[i].slot);
             }
-            utils::placeVoxelsNow(scene, piece, at, slots);
-            centre = core::vec3(toWorld * core::vec4(sum / float(members.size()) * voxel, 1.0f));
+            std::vector<utils::VoxelBlock> moved;
+            if (aligned) {
+                moved = blocks;
+                for (utils::VoxelBlock& b : moved) b.corner -= lo;
+            } else {
+                for (const utils::VoxelBlock& b : blocks)
+                    utils::forEachBlockVoxel(b, [&](core::ivec3 p, uint8_t s) {
+                        at.push_back(p - lo);
+                        slots.push_back(s);
+                    });
+            }
+            utils::placeVoxelsNow(scene, piece, at, slots, moved);
+            const core::dvec3 middle = core::dvec3(double(sum[0]), double(sum[1]), double(sum[2])) / double(n) + 0.5;
+            centre = core::vec3(toWorld * core::vec4(core::vec3(middle) * voxel, 1.0f));
             return piece;
         }
 
@@ -1131,6 +1179,15 @@ namespace projv::runtime {
         // An island to cut away (cutIslands).
         struct Cut {
             std::vector<size_t>                    members;   // indices into the voxels
+            // Voxels by 16^3 block besides, in voxel order of their corners (the level flood's islands), and
+            // then the first voxel of all.
+            std::vector<utils::VoxelBlock>         blocks;
+            std::optional<core::ivec3>             first;
+            size_t count() const {
+                size_t n = members.size();
+                for (const utils::VoxelBlock& b : blocks) n += b.cells ? b.count : 4096;
+                return n;
+            }
             bool                                   shard = false;
             std::optional<NetId>                   netId;     // given (a server's), or assigned as usual
             std::optional<PhysicsRuntime::Motion>  motion;    // given, or the body's at its centre
@@ -1145,7 +1202,7 @@ namespace projv::runtime {
                         uint64_t total, const BodyState& state, const PhysicsRuntime::Break* strike, BreakCause cause,
                         const std::vector<size_t>& dustOnly = {}) {
             StageTimer timer(stageTimes.cut);
-            for (const Cut& cut : cuts) stageTimes.cutVoxels += cut.members.size();
+            for (const Cut& cut : cuts) stageTimes.cutVoxels += cut.count();
             const RigidBody* rigid = world.try_get<RigidBody>(entity);
             const StaticCollider* fixed = rigid ? nullptr : world.try_get<StaticCollider>(entity);
             const VoxelComponent* link = world.try_get<VoxelComponent>(entity);
@@ -1178,25 +1235,32 @@ namespace projv::runtime {
             struct Made { ComponentHandle component; core::vec3 centre; size_t voxels; bool shard; const Cut* cut; };
             std::vector<Made> made;
             std::vector<core::ivec3> cut;
+            std::vector<utils::VoxelBlock> cutBlocks;
             uint64_t gone = 0, broken = 0, dust = 0;
             std::vector<core::ivec3> dustVoxels;
+            auto expand = [](const std::vector<utils::VoxelBlock>& blocks, std::vector<core::ivec3>& out) {
+                for (const utils::VoxelBlock& b : blocks) utils::forEachBlockVoxel(b, [&](core::ivec3 p, uint8_t) { out.push_back(p); });
+            };
             for (const Cut& island : cuts) {
+                const size_t count = island.count();
                 for (size_t i : island.members) cut.push_back(voxels[i].position);
-                gone += island.members.size();
-                if (island.shard) broken += island.members.size();
+                cutBlocks.insert(cutBlocks.end(), island.blocks.begin(), island.blocks.end());
+                gone += count;
+                if (island.shard) broken += count;
                 // Dust: what the island pass judged too small to be a body. Pieces sent by a server
                 // (a NetId given) are made whatever their size: it made them.
-                if (!island.netId && island.members.size() <= physics.dustVoxels) {
+                if (!island.netId && count <= physics.dustVoxels) {
                     dust++;
                     for (size_t i : island.members) dustVoxels.push_back(voxels[i].position);
+                    expand(island.blocks, dustVoxels);
                     continue;
                 }
-                if (island.members.empty()) continue;
+                if (count == 0) continue;
                 core::vec3 centre;
-                ComponentHandle piece = pieceOf(scene, palette, voxels, island.members, toWorld, rotation, scale, source.voxel,
-                                                name + (island.shard ? " shard" : " piece"), island.shard, centre);
+                ComponentHandle piece = pieceOf(scene, palette, voxels, island.members, island.blocks, toWorld, rotation, scale,
+                                                source.voxel, name + (island.shard ? " shard" : " piece"), island.shard, centre);
                 if (piece == INVALID_COMPONENT_HANDLE) continue;
-                made.push_back({piece, centre, island.members.size(), island.shard, &island});
+                made.push_back({piece, centre, count, island.shard, &island});
             }
             for (size_t i : dustOnly) {
                 cut.push_back(voxels[i].position);
@@ -1204,7 +1268,7 @@ namespace projv::runtime {
                 gone++;
             }
             // By block where a block goes whole (support-detection.md S3).
-            utils::removeVoxelsNow(scene, h, cut);
+            utils::removeVoxelsNow(scene, h, cut, cutBlocks);
             utils::updateScene(scene);
 
             BodyBroken event;
@@ -1257,6 +1321,8 @@ namespace projv::runtime {
                         lo = glm::min(lo, voxels[i].position);
                         hi = glm::max(hi, voxels[i].position);
                     }
+                    for (const utils::VoxelBlock& b : m.cut->blocks)
+                        utils::forEachBlockVoxel(b, [&](core::ivec3 p, uint8_t) { lo = glm::min(lo, p); hi = glm::max(hi, p); });
                     const core::ivec3 size = hi - lo + core::ivec3(1);
                     d.radius = 0.5f * float(std::min({size.x, size.y, size.z})) * source.voxel * scale;
                     // Thrown debris tumbles: half its speed over its radius (at most 15 rad/s), about an axis of its own
@@ -1280,6 +1346,7 @@ namespace projv::runtime {
                     event.debris.push_back(e);
                     std::vector<core::ivec3>& placed = event.debrisVoxels.emplace_back();
                     for (size_t i : m.cut->members) placed.push_back(voxels[i].position);
+                    expand(m.cut->blocks, placed);
                     continue;
                 }
                 physics.carried[e] = motion;
@@ -1296,7 +1363,12 @@ namespace projv::runtime {
                 event.pieces.push_back(e);
                 event.pieceMotion.push_back({motion.linear, motion.angular});
                 std::vector<core::ivec3>& placed = event.pieceVoxels.emplace_back();
+                std::vector<utils::VoxelBlock>& placedBlocks = event.pieceBlocks.emplace_back();
                 for (size_t i : m.cut->members) placed.push_back(voxels[i].position);
+                if (physics.fractureLimits.blocksInEvents)
+                    placedBlocks = m.cut->blocks;
+                else
+                    expand(m.cut->blocks, placed);
                 if (m.shard) event.shards++;
             }
             if (parentMass > 0.0f) {
@@ -1466,6 +1538,9 @@ namespace projv::runtime {
                 regions_ = res_ % 64 == 0;
                 for (const VoxelSource::Part& part : source.parts) {
                     if (int(part.resolution) != res_) usable_ = false;
+                    // Inside +-2^20 voxels less a region, so an atom's corner packs into a key (keyOf).
+                    for (int a = 0; a < 3; a++)
+                        if (std::abs(part.offset[a]) > (1 << 20) - 64 - res_) usable_ = false;
                     for (int a = 0; a < 3; a++) {
                         if (part.offset[a] % 16 != 0) usable_ = false;
                         if (part.offset[a] % 64 != 0) regions_ = false;
@@ -1484,6 +1559,11 @@ namespace projv::runtime {
                 }
             }
             bool usable() const { return usable_; }
+            // An atom's low corner as one number in (y, z, x) order, the flood's: corners are unique (a voxel
+            // is in one atom), so this orders atoms as (y, z, x, level) does. Usable() says it fits.
+            static uint64_t keyOf(core::ivec3 p) {
+                return (uint64_t(p.y + (1 << 20)) << 42) | (uint64_t(p.z + (1 << 20)) << 21) | uint64_t(p.x + (1 << 20));
+            }
             size_t blocksRead() const { return blocks_.size(); }
 
             // The atom holding voxel p, if it is solid.
@@ -1599,6 +1679,18 @@ namespace projv::runtime {
                         }
             }
             // An atom's voxels and their slots.
+            // An atom that is whole one-slot 16^3 blocks (a region's, a block): each by low corner and slot. False
+            // for a brick or a voxel.
+            template <typename Fn>
+            bool blocksOf(const Atom& atom, Fn&& fn) {
+                if (atom.level == Region) {
+                    const RegionData& R = region(div(atom.lo, 64));
+                    for (int i = 0; i < 64; i++) fn(atom.lo + core::ivec3(i % 4, i / 4 % 4, i / 16) * 16, R.slots[size_t(i)]);
+                    return true;
+                }
+                if (atom.level == Block) { fn(atom.lo, block(div(atom.lo, 16)).slot); return true; }
+                return false;
+            }
             template <typename Fn>
             void voxelsOf(const Atom& atom, Fn&& fn) {
                 const int e = edgeOf(atom.level);
@@ -1653,6 +1745,10 @@ namespace projv::runtime {
 
             static Key key(core::ivec3 p) { return Key{p.x, p.y, p.z}; }
             static core::ivec3 div(core::ivec3 p, int n) {
+                if (std::has_single_bit(unsigned(n))) {   // 4, 16, 64: a shift (arithmetic: floor for negatives)
+                    const int shift = std::countr_zero(unsigned(n));
+                    return core::ivec3(p.x >> shift, p.y >> shift, p.z >> shift);
+                }
                 return core::ivec3(utils::floorDiv(p.x, n), utils::floorDiv(p.y, n), utils::floorDiv(p.z, n));
             }
             static size_t cellIndex(core::ivec3 l) { return size_t(l.x) + 16 * (size_t(l.y) + 16 * size_t(l.z)); }
@@ -1769,8 +1865,11 @@ namespace projv::runtime {
             }
 
             RegionData& region(core::ivec3 r) {
+                if (lastRegion_ && r == lastRegionAt_) return *lastRegion_;   // a flood's neighbours are mostly in one
                 auto [it, made] = regionData_.try_emplace(key(r));
                 RegionData& R = it->second;
+                lastRegion_ = &R;   // a node's: kept through rehashing
+                lastRegionAt_ = r;
                 if (!made || goneRegions_.count(key(r))) return R;
                 core::ivec3 offset;
                 const utils::TileLayout* L = nullptr;
@@ -1793,8 +1892,11 @@ namespace projv::runtime {
             }
 
             BlockData& block(core::ivec3 b) {
+                if (lastBlock_ && b == lastBlockAt_) return *lastBlock_;
                 auto [it, made] = blocks_.try_emplace(key(b));
                 BlockData& B = it->second;
+                lastBlock_ = &B;
+                lastBlockAt_ = b;
                 if (!made) return B;
                 core::ivec3 offset;
                 const utils::TileLayout* L = nullptr;
@@ -1953,6 +2055,9 @@ namespace projv::runtime {
             std::vector<uint16_t> parent_;
             std::unordered_set<Key, Hash> seededFull_, seededPartial_;
             core::ivec3 lastCell_{std::numeric_limits<int>::min()}, lastOffset_{0};
+            RegionData* lastRegion_ = nullptr;
+            BlockData* lastBlock_ = nullptr;
+            core::ivec3 lastRegionAt_{0}, lastBlockAt_{0};
             const utils::TileTable* lastTable_ = nullptr;
             const utils::TileLayout* lastLayout_ = nullptr;
         };
@@ -2139,8 +2244,8 @@ namespace projv::runtime {
                 for (core::ivec3 seed : seeds) {
                     const std::optional<Atom> start = levels->atomAt(seed);
                     if (!start || *start->mark != 0) continue;
-                    // The flood, lowest piece first: (y, z, x, level) of its low corner, then its index.
-                    using Item = std::tuple<int, int, int, int, uint32_t>;
+                    // The flood, lowest piece first: (y, z, x) of its low corner (LevelFlood::keyOf), then its index.
+                    using Item = std::pair<uint64_t, uint32_t>;
                     std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
                     std::vector<Atom> reached;
                     uint64_t reachedVoxels = 0;   // what they hold: the voxel limit holds too, until S4
@@ -2148,13 +2253,13 @@ namespace projv::runtime {
                         const uint64_t e = uint64_t(LevelFlood::edgeOf(a.level));
                         reachedVoxels += e * e * e;
                         *a.mark = 1;
-                        open.push({a.lo.y, a.lo.z, a.lo.x, a.level, uint32_t(reached.size())});
+                        open.push({LevelFlood::keyOf(a.lo), uint32_t(reached.size())});
                         reached.push_back(a);
                     };
                     reach(*start);
                     bool held = start->anchored;
                     while (!open.empty() && !held) {
-                        const uint32_t index = std::get<4>(open.top());
+                        const uint32_t index = open.top().second;
                         open.pop();
                         const Atom a = reached[index];
                         levels->around(a, [&](const Atom& n) {
@@ -2173,13 +2278,45 @@ namespace projv::runtime {
                     }
                     islands++;
                     Cut cut;
-                    const size_t first = voxels.size();
+                    // By block (S4: a 6.5M-voxel island listed voxel by voxel was most of its cut): whole ones, and
+                    // the cells it holds of the rest.
+                    // Partly taken blocks by corner (sorted with the rest below).
+                    std::unordered_map<uint64_t, std::pair<core::ivec3, std::shared_ptr<std::array<uint16_t, 4096>>>> part;
+                    uint64_t lastKey = ~0ull;
+                    std::array<uint16_t, 4096>* last = nullptr;
                     for (const Atom& a : reached) {
                         *a.mark = 3;
-                        levels->voxelsOf(a, [&](core::ivec3 p, uint8_t s) { voxels.push_back(FractureVoxel{p, s}); });
+                        if (levels->blocksOf(a, [&](core::ivec3 b, uint8_t s) { cut.blocks.push_back(utils::VoxelBlock{b, s, 4096, nullptr}); }))
+                            continue;
+                        const core::ivec3 b = core::ivec3(a.lo.x >> 4, a.lo.y >> 4, a.lo.z >> 4) * 16;
+                        if (const uint64_t k = LevelFlood::keyOf(b); k != lastKey) {
+                            auto& [corner, cells] = part[k];
+                            if (!cells) { corner = b; cells = std::make_shared<std::array<uint16_t, 4096>>(); }
+                            last = cells.get();
+                            lastKey = k;
+                        }
+                        levels->voxelsOf(a, [&](core::ivec3 p, uint8_t s) {
+                            const core::ivec3 l = p - b;
+                            (*last)[size_t(l.x + 16 * (l.y + 16 * l.z))] = uint16_t(s + 1);
+                        });
                     }
-                    sortByVoxel(voxels, first);
-                    for (size_t i = first; i < voxels.size(); i++) cut.members.push_back(i);
+                    for (auto& [k, entry] : part) {
+                        auto& [corner, cells] = entry;
+                        utils::VoxelBlock vb;
+                        vb.corner = corner;
+                        vb.count = uint16_t(4096 - std::count(cells->begin(), cells->end(), uint16_t(0)));
+                        vb.cells = std::move(cells);
+                        cut.blocks.push_back(std::move(vb));
+                    }
+                    std::sort(cut.blocks.begin(), cut.blocks.end(), [](const utils::VoxelBlock& a, const utils::VoxelBlock& b) {
+                        return std::make_tuple(a.corner.z, a.corner.y, a.corner.x) < std::make_tuple(b.corner.z, b.corner.y, b.corner.x);
+                    });
+                    for (const utils::VoxelBlock& vb : cut.blocks) {   // its first voxel, (z, y, x)
+                        size_t i = 0;
+                        if (vb.cells) while (i < 4096 && !(*vb.cells)[i]) i++;
+                        const core::ivec3 p = vb.corner + core::ivec3(int(i & 15), int((i >> 4) & 15), int(i >> 8));
+                        if (!cut.first || std::make_tuple(p.z, p.y, p.x) < std::make_tuple(cut.first->z, cut.first->y, cut.first->x)) cut.first = p;
+                    }
                     cuts.push_back(std::move(cut));
                 }
             }
@@ -2233,10 +2370,13 @@ namespace projv::runtime {
             }
             floodTimer.reset();
             // The islands in voxel order (their members are), as the whole pass has them.
-            std::sort(cuts.begin() + std::ptrdiff_t(shardCuts), cuts.end(), [&](const Cut& a, const Cut& b) {
-                const core::ivec3 p = voxels[a.members.front()].position, q = voxels[b.members.front()].position;
-                return std::make_tuple(p.z, p.y, p.x) < std::make_tuple(q.z, q.y, q.x);
-            });
+            auto front = [&](const Cut& c) {   // its first voxel: its first listed one's, or its first block's corner
+                std::tuple<int, int, int> f{std::numeric_limits<int>::max(), 0, 0};
+                if (!c.members.empty()) { const core::ivec3 p = voxels[c.members.front()].position; f = {p.z, p.y, p.x}; }
+                if (c.first) f = std::min(f, std::make_tuple(c.first->z, c.first->y, c.first->x));
+                return f;
+            };
+            std::sort(cuts.begin() + std::ptrdiff_t(shardCuts), cuts.end(), [&](const Cut& a, const Cut& b) { return front(a) < front(b); });
             core::trace("physics: entity {}: local support pass from {} voxels gone and {} asked about: {} islands, {} 16^3 blocks decoded{}",
                         static_cast<uint32_t>(entity), gone.size(), recheck.voxels.size() + recheck.boxes.size(), islands, blocks.size(),
                         byLevels ? fmt::format(" ({} read by levels)", levels->blocksRead()) : std::string());
@@ -2489,7 +2629,7 @@ namespace projv::runtime {
             // A strike's shards first, then the rest's islands, each in voxel order.
             std::stable_partition(islands.begin(), islands.end(), [](const Island& i) { return i.group != 0; });
             std::vector<Cut> cuts;
-            for (Island& island : islands) cuts.push_back({std::move(island.members), island.group != 0, {}, {}});
+            for (Island& island : islands) cuts.push_back({std::move(island.members), {}, {}, island.group != 0, {}, {}});
             cutIslands(world, physics, scene, entity, h, source, voxels, std::move(cuts), total, state, strike,
                        strike ? strike->s.cause : fixed ? BreakCause::Support : BreakCause::Edit);
         }
@@ -3764,9 +3904,10 @@ namespace projv::runtime {
             got.maxShards = std::clamp<uint32_t>(want.maxShards, 1, 4096);
             got.maxIslands = std::clamp<uint32_t>(want.maxIslands, 1, 4096);
             got.minImpactBreak = std::clamp(finiteOr(want.minImpactBreak, 1.0f), 0.5f, 16.0f);
-            got.localSupportVoxels = std::clamp<uint32_t>(want.localSupportVoxels, 1024, 1u << 24);
+            got.localSupportVoxels = std::clamp<uint32_t>(want.localSupportVoxels, 1024, 1u << 28);
             got.localSupportNodes = std::clamp<uint32_t>(want.localSupportNodes, 1024, 1u << 26);
             got.supportByLevels = want.supportByLevels;
+            got.blocksInEvents = want.blocksInEvents;
             if (const char* levels = std::getenv("PROJV_SUPPORT_LEVELS"); levels && levels[0] == '0') got.supportByLevels = false;
             if (got.searchVoxels != want.searchVoxels || got.maxReachVoxels != want.maxReachVoxels ||
                 got.maxShards != want.maxShards || got.maxIslands != want.maxIslands || got.minImpactBreak != want.minImpactBreak)
@@ -3947,6 +4088,9 @@ namespace projv::runtime {
         for (size_t i = 0; i < event.pieces.size() && i < event.pieceVoxels.size(); i++) {
             VoxelSplit::Piece piece;
             piece.voxels = event.pieceVoxels[i];
+            if (i < event.pieceBlocks.size())   // listed: a client is sent every voxel
+                for (const utils::VoxelBlock& b : event.pieceBlocks[i])
+                    utils::forEachBlockVoxel(b, [&](core::ivec3 p, uint8_t) { piece.voxels.push_back(p); });
             if (world.valid(event.pieces[i]))
                 if (const NetId* id = world.try_get<NetId>(event.pieces[i])) piece.netId = *id;
             piece.shard = i < event.shards;

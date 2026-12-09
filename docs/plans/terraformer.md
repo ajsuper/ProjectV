@@ -612,6 +612,16 @@ drag at 4 m/s):
 Open for the user: whether the one-second pace (D37) and the 300 ms frame of a big fall feel right; the fall's
 step is the cut of 605k voxels and the piece's body, in the engine (D14's third cost) -- a cap of 3 m, not 6.
 
+**D38. Big things fall, and land whole.** (support-detection.md S4.) The search may reach 67 M voxels
+(`TERRA_FALL_MAX`) and 16 M steps: a ball ~13 m in radius. A piece over 1 M voxels (`TERRA_BREAK_MAX`: the
+3 m cap's 605k still shatter) does not get `breaksOnImpact` and moves discretely: shattering a 6.5 M-voxel ball
+made ~1850 bodies and debris (134 ms frames), and its sweep against the ground, every cell cast, was 40-160 ms a
+step. `pieceBlocks` (`blocksInEvents`) carries what fell by block, and settleCuts clears it by block; the bake
+gathers each of the piece's chunks on the workers into dense blocks and columns; `lowerTops` finds a column's top
+a cell at a time, skipping empty blocks. `--bench-case bigfall` (`TERRA_BIGFALL_R`, 6 m) and `TERRA_AUTOEDIT=cap
+TERRA_BIGFALL_R=m` show it: a 10 m ball (30.5 M voxels) cut loose in ~1 s, ~6 ms frames while it rolls, baked back
+in ~0.4 s.
+
 ## What the engine may need
 
 Flagged honestly; each is decided in its milestone with numbers, gets its own commit with tests, and its

@@ -13,6 +13,7 @@
 #include "runtime/net.h"
 #include "runtime/physics/physics_world.h"
 #include "runtime/scene_bridge.h"
+#include "utils/editing.h"
 
 // Physics for entities: rigid bodies made from the voxels an entity links, stepped in FixedUpdate.
 //
@@ -337,6 +338,10 @@ namespace projv {
         // voxels, in the broken component's voxel space, and the motion it was given; and the voxels
         // cut as dust, with nothing made of them.
         std::vector<std::vector<core::ivec3>>            pieceVoxels;
+        // With FractureLimits::blocksInEvents: each piece's voxels by 16^3 block (whole, or the cells it
+        // took of a block), in the same voxel space, not in pieceVoxels. Else empty lists. voxelSplitOf
+        // lists their voxels.
+        std::vector<std::vector<utils::VoxelBlock>>      pieceBlocks;
         std::vector<std::pair<core::vec3, core::vec3>>   pieceMotion;   // linear, angular
         std::vector<core::ivec3>                         dust;
         // The pieces made cheap debris (PhysicsConfig::debris): Debris, not bodies. Not in `pieces`,
@@ -446,7 +451,7 @@ namespace projv::runtime {
             float    minImpactBreak = 1.0f;
             // A static collider that splits but is too big to look over whole (a level's world): what
             // a change cut loose is searched for from the change outward instead, and a search that
-            // reaches more than this many voxels (1024 .. 16M) without closing off counts as held.
+            // reaches more than this many voxels (1024 .. 256M) without closing off counts as held.
             // The most a falling piece of it can be. (A struck collider of any size is searched from
             // the strike outward too, with no limit.)
             uint32_t localSupportVoxels = 1u << 21;
@@ -458,6 +463,10 @@ namespace projv::runtime {
             // finds the same pieces within its limits.
             bool     supportByLevels = true;
             uint32_t localSupportNodes = 1u << 20;   // 1024 .. 64M
+            // A piece's voxels by 16^3 block in BodyBroken::pieceBlocks, not listed one by one in
+            // pieceVoxels (support-detection.md S4: a 6.5M-voxel piece's list was most of its break).
+            // Off: every voxel in pieceVoxels, as a program that reads them expects.
+            bool     blocksInEvents = false;
         } fracture;
     };
 

@@ -101,6 +101,95 @@ namespace {
     }
 }
 
+TEST_CASE("removeVoxelsNow and placeVoxelsNow take blocks: whole or partly named, what listing their voxels does") {
+    // support-detection.md S4: a big piece's voxels moved by 16^3 block. A level of random boxes; voxels named
+    // as a list on one copy and, block by block, as VoxelBlocks (a whole one, a partly named one, one named
+    // beside listed voxels) on the other; then a piece placed both ways.
+    uint32_t seed = 7;
+    auto next = [&](int n) {
+        seed = seed * 1664525u + 1013904223u;
+        return int((seed >> 8) % uint32_t(n));
+    };
+    const uint32_t colours[3] = {0x20080200u, 0x3FF00000u, 0x000FFC00u};
+    projv::Scene listed, blocked;
+    ComponentHandle a = utils::addComponent(listed, projv::ComponentKind::Chunk, "a", projv::INVALID_COMPONENT_HANDLE, 64, 0.5f);
+    ComponentHandle b = utils::addComponent(blocked, projv::ComponentKind::Chunk, "b", projv::INVALID_COMPONENT_HANDLE, 64, 0.5f);
+    for (int i = 0; i < 30; i++) {
+        const ivec3 low(next(55), next(55), next(55));
+        std::vector<projv::PendingVoxelOp> ops = box(low, glm::min(low + ivec3(next(24), next(24), next(24)), ivec3(63)), true);
+        const uint32_t colour = colours[next(3)];
+        for (auto& o : ops) o.packedColor = colour;
+        utils::queueVoxelAdd(listed, a, ops);
+        utils::queueVoxelAdd(blocked, b, ops);
+    }
+    utils::updateScene(listed);
+    utils::updateScene(blocked);
+    REQUIRE(voxelsOf(listed, a).voxels == voxelsOf(blocked, b).voxels);
+
+    // Removed: the whole block at (16, 16, 16); half the block at (32, 0, 0), as cells; random voxels in the
+    // block at (0, 32, 32), as cells, with a few of them listed too.
+    std::vector<ivec3> gone, rest;
+    std::vector<utils::VoxelBlock> blocks;
+    blocks.push_back(utils::VoxelBlock{ivec3(16), 0, 4096, nullptr});
+    for (int i = 0; i < 4096; i++) gone.push_back(ivec3(16) + ivec3(i & 15, (i >> 4) & 15, i >> 8));
+    auto half = std::make_shared<std::array<uint16_t, 4096>>();
+    auto some = std::make_shared<std::array<uint16_t, 4096>>();
+    for (int i = 0; i < 4096; i++) {
+        if ((i & 15) < 8) { (*half)[size_t(i)] = 1; gone.push_back(ivec3(32, 0, 0) + ivec3(i & 15, (i >> 4) & 15, i >> 8)); }
+        if (next(3) == 0) { (*some)[size_t(i)] = 1; gone.push_back(ivec3(0, 32, 32) + ivec3(i & 15, (i >> 4) & 15, i >> 8)); }
+    }
+    blocks.push_back(utils::VoxelBlock{ivec3(32, 0, 0), 0, uint16_t(std::count(half->begin(), half->end(), 1)), half});
+    blocks.push_back(utils::VoxelBlock{ivec3(0, 32, 32), 0, uint16_t(std::count(some->begin(), some->end(), 1)), some});
+    for (int i = 0; i < 200; i++) rest.push_back(ivec3(next(16), 32 + next(16), 32 + next(16)));
+    for (int i = 0; i < 3000; i++) rest.push_back(ivec3(next(64), next(64), next(64)));
+    gone.insert(gone.end(), rest.begin(), rest.end());
+    utils::removeVoxelsNow(listed, a, gone);
+    utils::updateScene(listed);
+    utils::removeVoxelsNow(blocked, b, rest, blocks);
+    utils::updateScene(blocked);
+    const Voxels la = voxelsOf(listed, a), bb = voxelsOf(blocked, b);
+    CHECK(la.voxels == bb.voxels);
+    CHECK(la.texels == bb.texels);
+
+    // Placed in a new piece (a grid as it grows): a whole one-slot block, a partly filled block of two slots,
+    // listed voxels, one of them inside the partial block with another slot (the list's wins: it goes last).
+    ComponentHandle pa = utils::addComponent(listed, projv::ComponentKind::Chunk, "pa", projv::INVALID_COMPONENT_HANDLE, 16, 0.5f);
+    ComponentHandle pb = utils::addComponent(blocked, projv::ComponentKind::Chunk, "pb", projv::INVALID_COMPONENT_HANDLE, 16, 0.5f);
+    listed.components[pa].materialPalette = listed.components[a].materialPalette;
+    blocked.components[pb].materialPalette = blocked.components[b].materialPalette;
+    const size_t slots = listed.components[a].materialPalette.size();
+    REQUIRE(slots >= 3);
+    std::vector<ivec3> at, extra;
+    std::vector<uint8_t> slotOf, extraSlots;
+    std::vector<utils::VoxelBlock> placed;
+    placed.push_back(utils::VoxelBlock{ivec3(32, 0, 16), 2, 4096, nullptr});
+    for (int i = 0; i < 4096; i++) { at.push_back(ivec3(32, 0, 16) + ivec3(i & 15, (i >> 4) & 15, i >> 8)); slotOf.push_back(2); }
+    auto mixed = std::make_shared<std::array<uint16_t, 4096>>();
+    for (int i = 0; i < 4096; i++)
+        if (next(2)) {
+            const uint8_t sl = uint8_t(next(2));
+            (*mixed)[size_t(i)] = uint16_t(sl + 1);
+            at.push_back(ivec3(0, 16, 48) + ivec3(i & 15, (i >> 4) & 15, i >> 8));
+            slotOf.push_back(sl);
+        }
+    placed.push_back(utils::VoxelBlock{ivec3(0, 16, 48), 0, uint16_t(4096 - std::count(mixed->begin(), mixed->end(), 0)), mixed});
+    for (int i = 0; i < 2000; i++) {
+        extra.push_back(i < 50 ? ivec3(0, 16, 48) + ivec3(next(16), next(16), next(16)) : ivec3(next(70), next(40), next(70)));
+        extraSlots.push_back(uint8_t(next(int(slots))));
+    }
+    at.insert(at.end(), extra.begin(), extra.end());
+    slotOf.insert(slotOf.end(), extraSlots.begin(), extraSlots.end());
+    utils::placeVoxelsNow(listed, pa, at, slotOf);
+    utils::updateScene(listed);
+    utils::placeVoxelsNow(blocked, pb, extra, extraSlots, placed);
+    utils::updateScene(blocked);
+    REQUIRE(listed.components[pa].kind == blocked.components[pb].kind);
+    const Voxels lp = voxelsOf(listed, pa), bp = voxelsOf(blocked, pb);
+    CHECK(lp.voxels.size() > 6000);
+    CHECK(lp.voxels == bp.voxels);
+    CHECK(lp.texels == bp.texels);
+}
+
 TEST_CASE("removeVoxelsNow and placeVoxelsNow leave what the queue leaves, voxel for voxel and table for table") {
     // A grid of 16^3 cells and one 64^3 chunk, of random boxes in three colours; random voxels and whole blocks
     // removed, the queue's way and at once; then a piece made of what was removed, both ways.

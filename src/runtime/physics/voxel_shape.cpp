@@ -421,6 +421,37 @@ namespace projv::runtime {
             std::vector<JPH::AABox> nearBounds;
             nearBounds.reserve(nearby.size());
             for (const utils::TileBox& n : nearby) nearBounds.push_back(own(n, *b, scale2));
+            // Many against many (a big piece's 64^3 cells on the ground, support-detection.md S4): b's boxes
+            // bucketed by 16 voxels of b, so each of a's looks only at those near it -- in index order still,
+            // so the contacts are the same and come in the same order.
+            const bool bucketed = boxes.size() * nearby.size() > 4096;
+            core::ivec3 gridLow(0), gridDims(0);
+            std::vector<uint32_t> bucketStart, bucketItems, candidates;
+            auto bucketOf = [&](const utils::TileBox& n) { return std::make_pair(n.low >> 4, n.high >> 4); };
+            if (bucketed) {
+                core::ivec3 lo(std::numeric_limits<int>::max()), hi(std::numeric_limits<int>::min());
+                for (const utils::TileBox& n : nearby) {
+                    const auto [l, h] = bucketOf(n);
+                    lo = glm::min(lo, l);
+                    hi = glm::max(hi, h);
+                }
+                gridLow = lo;
+                gridDims = hi - lo + 1;
+                const size_t cells = size_t(gridDims.x) * size_t(gridDims.y) * size_t(gridDims.z);
+                bucketStart.assign(cells + 1, 0);
+                auto each = [&](const utils::TileBox& n, auto&& fn) {
+                    const auto [l, h] = bucketOf(n);
+                    for (int z = l.z; z <= h.z; z++)
+                        for (int y = l.y; y <= h.y; y++)
+                            for (int x = l.x; x <= h.x; x++)
+                                fn(size_t((x - gridLow.x) + gridDims.x * ((y - gridLow.y) + gridDims.y * (z - gridLow.z))));
+                };
+                for (const utils::TileBox& n : nearby) each(n, [&](size_t c) { bucketStart[c + 1]++; });
+                for (size_t c = 0; c < cells; c++) bucketStart[c + 1] += bucketStart[c];
+                bucketItems.resize(bucketStart[cells]);
+                std::vector<uint32_t> fill(bucketStart.begin(), bucketStart.end() - 1);
+                for (uint32_t k = 0; k < nearby.size(); k++) each(nearby[k], [&](size_t c) { bucketItems[fill[c]++] = k; });
+            }
             for (const utils::TileBox& box : boxes) {
                 if (collector.ShouldEarlyOut()) break;
                 CellBox cellA(box, a->materials[box.slot].GetPtr());
@@ -428,7 +459,26 @@ namespace projv::runtime {
                 inB.ExpandBy(JPH::Vec3::sReplicate(margin));
                 const JPH::Mat44 boxTransform = transform1 * JPH::Mat44::sTranslation(scale1 * (cellA.centre - a->centre));
                 const JPH::SubShapeIDCreator idA = a->cellId(creator1, box.low);
-                for (size_t k = 0; k < nearby.size(); k++) {
+                candidates.clear();
+                if (bucketed) {
+                    // inB in b's voxels, a voxel wider each way for rounding, then in buckets.
+                    JPH::AABox v = inB;
+                    v.Translate(scale2 * b->centre);
+                    core::ivec3 vl, vh;
+                    voxelRange(v, scale2, vl, vh);
+                    const core::ivec3 l = glm::max((vl - 1) >> 4, gridLow), h = glm::min((vh + 1) >> 4, gridLow + gridDims - 1);
+                    for (int z = l.z; z <= h.z; z++)
+                        for (int y = l.y; y <= h.y; y++)
+                            for (int x = l.x; x <= h.x; x++) {
+                                const size_t c = size_t((x - gridLow.x) + gridDims.x * ((y - gridLow.y) + gridDims.y * (z - gridLow.z)));
+                                candidates.insert(candidates.end(), bucketItems.begin() + bucketStart[c], bucketItems.begin() + bucketStart[c + 1]);
+                            }
+                    std::sort(candidates.begin(), candidates.end());
+                    candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+                }
+                const size_t count = bucketed ? candidates.size() : nearby.size();
+                for (size_t j = 0; j < count; j++) {
+                    const size_t k = bucketed ? candidates[j] : j;
                     if (!inB.Overlaps(nearBounds[k])) continue;
                     CellBox cellB(nearby[k], b->materials[nearby[k].slot].GetPtr());
                     JPH::CollisionDispatch::sCollideShapeVsShape(&cellA.shape, &cellB.shape, scale1, scale2, boxTransform,

@@ -11,6 +11,8 @@
 //                                       their hashes twice; prints TERRATEST lines, exits 0 or 1
 //   ./terraformer_demo --bench          no window: generation of the whole world, its memory, and voxels a
 //                                       second per brush and radius; prints TERRABENCH lines
+//                                       (--bench-case physics: physics' cases; bigfall: a ball of TERRA_BIGFALL_R m,
+//                                       6 by default, undercut, its fall timed)
 //
 // Controls: the orbit camera -- middle drag turns, the wheel zooms, W/A/S/D pan, Q/E turn; F flies (W/A/S/D,
 // R/E up and down, Shift fast, middle drag looks; F again: back to the orbit). Tools (the bar at the bottom, or
@@ -30,6 +32,9 @@
 //                                     (carve-drag, mountain-drag: held 3 s while the cursor crosses the ground at 4 m/s)
 //   TERRA_PHYSICS=1                   start with physics on (P toggles it; D34). TERRA_AUTOEDIT=cap: a sandstone ball
 //                                     set on the ground and excavated under; logs its fall and bake, then exits
+//                                     (TERRA_BIGFALL_R=m: a ball of m metres, the ground under it carved away)
+//   TERRA_FALL_MAX=n                  the most voxels a piece cut loose may be (default 67M)
+//   TERRA_BREAK_MAX=n                 pieces of more voxels land whole, not breaking (default 1M)
 //   TERRA_LATENCY=1                   log every brush tick's latency, part by part (D31), when sculpting by hand
 //   TERRA_TICK=20|free                start with the 20 Hz tick clock on, or off (the default; T toggles it)
 //   TERRA_GPU_PROFILE=1               a slow frame's report names the GPU views that took the time
@@ -710,7 +715,7 @@ namespace {
         // costs (the user's hand session: settle-only ticks of 55-60 ms after a carve).
         // Physics on the ground (D14, D34): turning it on (bounds, shapes, the body's step), a 20 m carve's step, and a
         // sandstone cap excavated under -- its fall, its pieces, the bake -- each timed, at 512 m.
-        if (o.benchCase == "physics") {
+        if (o.benchCase == "physics" || o.benchCase == "bigfall") {
             const vec2 at = meadow(a, mid, mid);
             projv::Application app;
             double now = 0.0;
@@ -758,14 +763,22 @@ namespace {
             const double carveMs = frame();
             std::printf("TERRABENCH: physics: a 20 m carve (%zu cells, %.1f M voxels): the step after it %.0f ms, %zu falls\n", ts.cells,
                         (ts.added + ts.removed) / 1e6, carveMs, n.falls);
+            // bigfall: a ball of TERRA_BIGFALL_R m (6) instead, the ground under it carved away.
+            const bool big = o.benchCase == "bigfall";
+            const float capR = big ? (std::getenv("TERRA_BIGFALL_R") ? float(std::atof(std::getenv("TERRA_BIGFALL_R"))) : 6.0f) : 3.0f;
             terra::Stroke cap;
             cap.kind = terra::BrushKind::SphereAdd;
-            cap.x = at.x; cap.z = at.y; cap.y = ground + 2.9f; cap.radius = 3.0f; cap.material = terra::Sandstone2;
+            cap.x = at.x; cap.z = at.y; cap.y = ground + capR - 0.1f; cap.radius = capR; cap.material = terra::Sandstone2;
             tickOf(cap);
             const double capMs = frame();
             terra::Stroke dig;
             dig.kind = terra::BrushKind::Excavate;
             dig.x = at.x; dig.z = at.y; dig.y = ground; dig.radius = 3.0f;
+            if (big) {   // a ball as big as the cap, its centre half of it under the ground: the ground around its foot gone
+                dig.kind = terra::BrushKind::SphereRemove;
+                dig.y = ground - 0.5f * capR;
+                dig.radius = capR;
+            }
             tickOf(dig);
             worst = 0.0;
             const double fallMs = frame();
@@ -777,9 +790,9 @@ namespace {
                 count++;
                 most = std::max(most, gp.livePieces() + gp.liveDebris());
             }
-            std::printf("TERRABENCH: physics: a 3 m sandstone cap added (step %.0f ms) and excavated under: the step that cut it loose %.0f ms "
+            std::printf("TERRABENCH: physics: a %.0f m sandstone cap added (step %.0f ms) and excavated under: the step that cut it loose %.0f ms "
                         "(%zu voxels); then %d frames (%.1f s) to rest and baked, %.1f ms a frame, worst %.0f; %zu pieces and debris at most, "
-                        "%zu baked; bakes %.0f ms, cuts %.0f ms in all\n", capMs, fallMs, n.fallenVoxels, count, count / 60.0,
+                        "%zu baked; bakes %.0f ms, cuts %.0f ms in all\n", capR, capMs, fallMs, n.fallenVoxels, count, count / 60.0,
                         count ? sum / count : 0.0, worst, most, n.baked, n.bakeMs, n.cutMs);
             return 0;
         }
@@ -1614,13 +1627,16 @@ namespace {
                 if (d.physics && d.physicsAtStart && !d.physics->on()) d.autoEditAt = 0.0;   // the collider first
                 if (d.autoEditAt < 1.0) d.capGround = groundAt(d, d.camera.target.x, d.camera.target.z);
                 const bool add = d.autoEditAt > 1.0 && d.autoEditAt < 1.1, dig = d.autoEditAt > 2.5 && d.autoEditAt < 2.6;
-                kind = dig ? terra::BrushKind::Excavate : terra::BrushKind::SphereAdd;
+                // TERRA_BIGFALL_R=m: a ball of that radius, a sphere of it carved away under it (as --bench-case bigfall).
+                static const float bigR = std::getenv("TERRA_BIGFALL_R") ? float(std::atof(std::getenv("TERRA_BIGFALL_R"))) : 0.0f;
+                const float capR = bigR > 0.0f ? bigR : 3.0f;
+                kind = dig ? (bigR > 0.0f ? terra::BrushKind::SphereRemove : terra::BrushKind::Excavate) : terra::BrushKind::SphereAdd;
                 applying = add || dig;
                 inverse = false;
                 d.brush = kind;
                 d.materialIndex = 2;   // sandstone
-                d.radius = 3.0f;
-                d.cursorPoint = vec3(d.camera.target.x, d.capGround + (add ? 2.9f : 0.0f), d.camera.target.z);
+                d.radius = capR;
+                d.cursorPoint = vec3(d.camera.target.x, d.capGround + (add ? capR - 0.1f : bigR > 0.0f ? -0.5f * capR : 0.0f), d.camera.target.z);
                 d.cursorHit = true;
                 const size_t live = d.physics ? d.physics->livePieces() + d.physics->liveDebris() : 0;
                 if (d.autoEditAt > 4.0 && live == 0 && d.edits.empty() && !d.sculptor->busy() && (d.sculptor->activeColumns() == 0 || d.autoEditAt > 40.0)) {
