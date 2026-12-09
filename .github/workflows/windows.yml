@@ -61,7 +61,9 @@ jobs:
 
       - name: Build
         # -k 0: keep going past a failed file, so one run lists every error rather than the first.
-        run: cmake --build --preset windows --target projv_unit_tests -- -k 0
+        # Everything, not just the tests: install_consumer installs the tree, and the install carries
+        # libraries no test links (bgfx's export set has bimg_encode), which must exist to be installed.
+        run: cmake --build --preset windows -- -k 0
 
       # No vcpkg bin/ on PATH: the build copies glfw3.dll beside the test (cmake/ProjectVRuntimeDlls.cmake), as a local
       # build needs it to.
