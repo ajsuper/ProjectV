@@ -13,6 +13,7 @@ Status: **proposal** / **draft** (not agreed) · **approved** (not started) · *
 | Plan | Status | What |
 |---|---|---|
 | [direction.md](direction.md) | proposal | Where the engine goes next: lean into fine-detail destructible voxels, let one flagship game drive the work, then audio, scripting, rigid-part animation, navigation |
+| [framework-reframe.md](framework-reframe.md) | proposal | ProjectV as a voxel framework: mechanisms with neutral defaults, and an engine layer above it (renderers, presets, player, editor), first as a second target in this repo |
 
 ## Living documents
 
