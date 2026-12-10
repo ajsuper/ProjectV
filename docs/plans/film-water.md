@@ -84,8 +84,9 @@ conditions"; film cannot see a cell's velocity, and the conditions are a program
 |---|---|---|
 | **W1** | D1: the waves' switch; the falling-sand demo's key | Captures, on and off; the island's river unchanged with it on |
 | **W2** | D2-D6: the peel, `gBehind`, the blend; in the falling-sand demo | The pool's bottom and the sand under water show; GPU ms by pass at 2560x1440 with a screen of water, and with none (no cost) |
-| **W3** | White water (D7) in the falling-sand demo; the other water: the island's river, Mayhem's maps; tuning `waterAbsorb`; `waterClear` on by default (Q1) | The user's look in each |
+| **W3** | White water (D7) in the falling-sand demo; the other water: the island's sea, the Terraformer's, the ultra-res river (Mayhem draws with restir-pt, not film); tuning `waterAbsorb`; `waterClear` on by default (Q1) | The user's look in each |
 | **W4** | Steam and glass through the same peel (Q3): any see-through material that is not water, with its own fade | The user's look |
+| **W5** | Speed: the peel crosses a solid tile of one see-through material whole, not voxel by voxel | GPU ms at 2560x1440 on the island's shore |
 
 ## Open questions
 
@@ -127,4 +128,13 @@ either: no new uniform. The falling-sand demo's V switches it.
   15 cm stream 90% clear. The user: "it looks good".
 - **`waterAbsorb`** (1.4, 0.45, 0.35): the first (0.45, 0.09, 0.06) was "a little too clear".
 - **Per-voxel waves (D1b)**, on by default.
+- **On by default** (Q1): `waterClear = true`.
+- **The island's sea is film's water**: it was only glossy (no waves, opaque). Its palette's water is now
+  transparency 0.6, glossiness 0.95, ior 1.33, and `island::applyWater` gives worlds saved before it the same as
+  they load (as `applyTransmission` does for leaves). The user: "that water looks great, but the transparency
+  rendering is just too slow at full res" -- accepted for now.
+- **Why it is slow**: the in-march peel consumes water a voxel at a time, also inside a solid tile of one material
+  (`pjv_scene.sc`'s tile march steps a solid block's leaf voxel by voxel). A ray through 3 m of water at 5 cm is
+  ~60 steps, more at the island's finer voxels. W5: step over a solid see-through tile whole.
+- Not yet looked at: the Terraformer's water and the ultra-res river, with it on.
 

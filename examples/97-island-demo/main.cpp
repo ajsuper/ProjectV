@@ -562,11 +562,13 @@ namespace {
             projv::core::error("island: '{}' has no island in it", island.folder.string());
             return false;
         }
-        // Light through leaves, petals and blades (island::transmissionOf), in worlds saved before it too.
+        // Light through leaves, petals and blades (island::transmissionOf), and the sea as film's water
+        // (island::applyWater), in worlds saved before them too.
         projv::Scene& own = world.ctx().get<projv::Scene>();
         for (projv::ComponentHandle c : {island.component, island.plants})
             if (c != projv::INVALID_COMPONENT_HANDLE && size_t(c) < own.components.size()) {
                 island::applyTransmission(own.components[size_t(c)].materialPalette);
+                if (c == island.component) island::applyWater(own.components[size_t(c)].materialPalette);
                 own.components[size_t(c)].paletteVersion++;
             }
         return true;

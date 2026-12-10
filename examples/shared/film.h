@@ -173,7 +173,7 @@ namespace film {
         // through, faded by the length in water (waterAbsorb per world unit, red first, for water of transparency
         // 0.6: clearer water less, cloudier more) up to waterReach world units of it (past that: deep, the water's
         // own colour). Off: water is opaque, as it was.
-        bool  waterClear = false;
+        bool  waterClear = true;   // on by default (film-water Q1); a program that wants water opaque turns it off
         vec3  waterAbsorb{1.4f, 0.45f, 0.35f};   // the user's "a little too clear" at (0.45, 0.09, 0.06)
         float waterReach = 3.0f;
         float softness = SOFTNESS;

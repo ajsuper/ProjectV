@@ -1014,13 +1014,19 @@ namespace island {
         }
     }
 
+    // The sea as film's water (docs/plans/film-water.md: see-through, polished, waves on its upward faces): in worlds
+    // saved before it too, which had it only glossy.
+    inline void applyWater(std::vector<projv::Material>& palette) {
+        if (Water < int(palette.size())) palette[size_t(Water)].packedSurface = projv::packSurfaceWord(0.95f, 0.0f, 0.6f, 1.33f);
+    }
+
     inline std::string paletteJson() {
         std::string out;
         for (int i = 0; i < SLOTS; i++) {
             const Shade& s = PALETTE[i];
             out += std::string(i ? ",\n" : "") + "        { \"name\": \"" + s.name + "\", \"color\": [" + std::to_string(s.r) + ", " +
                    std::to_string(s.g) + ", " + std::to_string(s.b) + "], \"physics\": \"" + s.physics + "\"" +
-                   (i == Water ? ", \"glossiness\": 0.9" : "") +
+                   (i == Water ? ", \"glossiness\": 0.95, \"transparency\": 0.6, \"ior\": 1.33" : "") +
                    (i == GlowCap ? ", \"emission\": [300, 900, 1023], \"emissiveStrength\": 2.5" : "") +
                    (transmissionOf(i) > 0.0f ? ", \"transmission\": " + std::to_string(transmissionOf(i)) : std::string()) + " }";
         }
