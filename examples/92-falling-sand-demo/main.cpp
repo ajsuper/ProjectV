@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -106,6 +107,67 @@ namespace {
         std::snprintf(line, sizeof line, "%d grains pile into a cone: %d high, %.1f across, slope %.2f", grains,
                       height, 2.0 * radius, height / std::max(radius, 1.0));
         check(height >= 4 && radius >= 4.0 && height / radius > 0.3 && height / radius < 2.0, line);
+    }
+
+    // Water poured into a basin from above, as the window's spout does, comes to rest flat: no holes or bumps left
+    // in its surface by the splashes and wanders (a little water may come or go for it, a settled surface's).
+    void checkPouredPool() {
+        Automaton world = makeWorld(ivec3(3, 3, 3));
+        for (int y = 1; y < 40; ++y)   // a 40 x 40 basin: walls at x, z = 40
+            for (int i = 0; i <= 40; ++i) {
+                world.set(ivec3(40, y, i), mat::Stone);
+                world.set(ivec3(i, y, 40), mat::Stone);
+            }
+        int poured = 0;
+        for (int t = 0; t < 900; ++t) {
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const ivec3 q(20 + dx, 44, 20 + dz);
+                    if (world.cell(q).material == mat::Air) {
+                        world.set(q, mat::Water, ivec3(0, -512, 0));
+                        ++poured;
+                    }
+                }
+            run(world, 1);
+        }
+        const int took = runUntilStill(world, 8000);
+        std::map<int, int> depths;
+        std::vector<int> depth(40 * 40, 0);
+        for (int z = 0; z < 40; ++z)
+            for (int x = 0; x < 40; ++x) {
+                for (int y = 1; y < 40; ++y) depth[z * 40 + x] += world.cell(ivec3(x, y, z)).material == mat::Water;
+                ++depths[depth[z * 40 + x]];
+            }
+        int level = 0, most = 0;
+        for (auto [d, n] : depths)
+            if (n > most) most = n, level = d;
+        // Smooth: the water a whole number of layers deep but for one tidy patch -- counted as the edges between
+        // neighbouring columns of different depths (a patch's outline; each hole or bump on its own adds four).
+        int edges = 0;
+        for (int z = 0; z < 40; ++z)
+            for (int x = 0; x < 40; ++x) {
+                if (x + 1 < 40) edges += depth[z * 40 + x] != depth[z * 40 + x + 1];
+                if (z + 1 < 40) edges += depth[z * 40 + x] != depth[(z + 1) * 40 + x];
+            }
+        const long kept = long(world.counts()[mat::Water]);
+        char line[220];
+        std::snprintf(line, sizeof line, "a poured pool comes to rest smooth (%d edges between columns of different depths, level %d; at "
+                      "rest %d ticks after the pour; %ld of %d poured kept)", edges, level, took, kept, poured);
+        check(took >= 0 && edges <= 120 && kept <= poured && (poured - kept) * 20 <= poured, line);
+        // Sand poured into the settled pool sinks through it and lifts the water; the water comes to rest again
+        // with what it had, not more (a hole filling rule that grew layers filled the whole scene).
+        for (int t = 0; t < 600; ++t) {
+            const ivec3 q(12 + (t % 7), 44, 26 - (t % 5));
+            if (world.cell(q).material == mat::Air) world.set(q, falling_sand::sandAt(q), ivec3(0, -256, 0));
+            run(world, 1);
+        }
+        const int again = runUntilStill(world, 8000);
+        const long after = long(world.counts()[mat::Water]);
+        // Never more (a rule that made water once filled the whole scene); a little less is the settled surface's
+        // lone cells evaporating, which the user accepted.
+        check(again >= 0 && after <= kept && (kept - after) * 20 <= kept,
+              "sand poured into it: the water comes to rest again, never with more (" + std::to_string(after) + " of " +
+                  std::to_string(kept) + ", at rest " + std::to_string(again) + " ticks after)");
     }
 
     // Water dumped in a corner of a basin levels out.
@@ -280,6 +342,7 @@ namespace {
     int headlessCheck() {
         checkCone();
         checkWaterLevels();
+        checkPouredPool();
         checkLayers();
         checkGases();
         checkSplash();

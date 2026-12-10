@@ -349,17 +349,35 @@ namespace falling_sand {
         // refilled when it falls or finds a drop -- so a pool that has found its level comes to rest. A gas glides
         // along the smooth field when it points somewhere open.
         if (m.kind == Kind::Liquid) {
-            // A liquid wanders a cell a tick, the way it last went for as long as that is open (Cell::spare keeps it),
-            // so a surface's cells drift along rather than jittering; a new way, by hash, only when that one shuts.
+            // A liquid wanders a cell a tick, and it groups: a cell with five or more of its eight sides its own liquid
+            // stays (one leaving the middle of a layer left a pinhole -- which the surface rule then filled with new
+            // water); one with two to four steps to the open side where it would have the most of them, so scattered
+            // cells drift together into patches rather than jittering. Otherwise -- and always for a lone cell, which
+            // drawn back to a patch left a pool a cell higher where it was poured -- the way it last went for as long
+            // as that is open (Cell::spare keeps it), until a drop is in reach.
+            auto likeAround = [&](core::ivec3 q) {
+                int n = 0;
+                for (const auto& h : kHorizontal) n += cell(q + core::ivec3(h[0], 0, h[1])).material == c.material;
+                return n;
+            };
+            const int here = likeAround(p);
+            if (here >= 5) return false;
             const int restless = c.state & kLife;
             if (restless == 0) return false;
             if ((random(p, 61) & 3) == 0)   // one wander in four is paid for: ~500 before it rests
                 c.state = uint8_t((c.state & kParity) | (restless - 1));
-            int dir = open;
+            int dir = open, best = here;
             if (c.spare > 0) {
                 const int last = c.spare - 1;
                 const core::ivec3 next = p + core::ivec3(kHorizontal[last][0], 0, kHorizontal[last][1]);
                 if (canEnter(c, next) && cohesive(c, p, next)) dir = last;
+            }
+            for (int i = 0; i < (here >= 2 ? 8 : 0); ++i) {   // from a start by hash, so ties go no one way; a lone cell goes straight on
+                const int d = int((start + i) & 7);
+                const core::ivec3 next = p + core::ivec3(kHorizontal[d][0], 0, kHorizontal[d][1]);
+                if (!canEnter(c, next)) continue;
+                const int there = likeAround(next) - 1;   // not counting itself, which it leaves
+                if (there > best) best = there, dir = d;
             }
             c.spare = uint8_t(dir + 1);
             return move(p, p + core::ivec3(kHorizontal[dir][0], 0, kHorizontal[dir][1]));
@@ -449,7 +467,30 @@ namespace falling_sand {
         }
 
         if (moveAlongVelocity(p)) return;
-        if (supported) settle(p);   // the classic rules only for a cell at rest on something
+        if (supported && !settle(p) && m.kind == Kind::Liquid) evaporateLone(p);
+    }
+
+    // Surface tension for a settled liquid (out of restlessness, not moving): a lone cell standing on the surface --
+    // its own liquid under it, at most one of its eight sides -- evaporates, the leftovers of a surface that has
+    // levelled (the user's call that a little water may go for it). Nothing here makes water: a rule that filled
+    // holes grew a half-covered layer over the whole scene, layer on layer, and even pinholes alone made more than
+    // it took. Moving water is untouched, so a flow keeps exactly what it has.
+    void Automaton::evaporateLone(core::ivec3 p) {
+        Cell& c = *at(p);
+        if ((c.state & kLife) != 0 || c.velocity[0] != 0 || c.velocity[1] != 0 || c.velocity[2] != 0) return;
+        auto likeAround = [&](core::ivec3 q) {
+            int n = 0;
+            for (const auto& h : kHorizontal) n += cell(q + core::ivec3(h[0], 0, h[1])).material == c.material;
+            return n;
+        };
+        const uint8_t parity = uint8_t(tick_ & 1);
+        if (cell(p + core::ivec3(0, 1, 0)).material == 0 && cell(p - core::ivec3(0, 1, 0)).material == c.material &&
+            likeAround(p) <= 1) {
+            c = Cell{};
+            c.state = uint8_t(parity << 7);
+            touched(blockIndex(p), true);
+            working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 
     void Automaton::sweepBlock(core::ivec3 block) {

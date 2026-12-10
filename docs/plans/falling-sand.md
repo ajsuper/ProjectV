@@ -216,4 +216,17 @@ stalls bgfx on Vulkan.
   - **The user's look**: "motion is great"; flames sway together, with little parts licking off the main flame.
 - **Lighting**: the probe grid (L) was tried here and the user found film's own indirect light much better in
   this scene; it is the default.
+- **Settled surfaces** (2026-12-09). The user: a settled pool was "a noisy unsmooth surface with many holes" --
+  fine for sand, not for water -- and "okay with some of the voxels going away/some appearing". As built, for every
+  liquid (water, oil, lava), each against its own material:
+  - **Grouping**: a resting cell with five or more of its eight sides its own liquid stays; one with two to four
+    steps where it would have the most; a lone cell wanders straight on (`Cell::spare`) until a drop is in reach
+    (drawn back to a patch, it left the pool a cell higher where it was poured).
+  - **Lone cells evaporate** once settled (at most one side its liquid, its liquid under it).
+  - **Nothing makes liquid.** Filling holes beside a settled cell (five of eight sides) grew a half-covered layer
+    over the whole scene, layer on layer, set off by sand sinking ("the entire scene gets filled instantly"); even
+    pinholes (seven of eight) made more than evaporation took.
+  - Checks: a pool poured from above settles with every column one depth (was 100 of 1,600 off), 1.2% evaporated;
+    sand poured into it, the water comes to rest again flat and never with more (2.4% less).
+  - The user's look: "looks great".
 

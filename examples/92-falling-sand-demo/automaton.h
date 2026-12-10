@@ -135,6 +135,7 @@ namespace falling_sand {
         bool move(core::ivec3& p, core::ivec3 target);
         bool moveAlongVelocity(core::ivec3& p);
         bool settle(core::ivec3& p);
+        void evaporateLone(core::ivec3 p);
         uint64_t random(core::ivec3 p, uint32_t salt) const;
         core::ivec3 drift(core::ivec3 p) const;
         void share(Cell& c, core::ivec3 p);
