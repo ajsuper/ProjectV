@@ -29,6 +29,7 @@ namespace falling_sand {
         std::vector<projv::ChunkHandle> chunkOf;          // per chunk cell, x fastest
         std::array<uint8_t, 256> slotOf{};               // automaton material -> palette slot
         std::array<uint8_t, 256> rushOf{};               // ... while rushing (white water; 0: as slotOf)
+        std::array<uint8_t, 256 * kMaxShades> shadeOf{};  // ... its shades (fire, burning wood: by age)
     };
 
     // What each material looks like (D2): albedo, and film's surface (water: see-through, polished; lava and fire:
@@ -59,6 +60,26 @@ namespace falling_sand {
         default: return {1.0f, 0.0f, 1.0f};
         }
     }
+    // Fire and burning wood in shades, by age (Automaton::shade): fire new from the fuel yellow-white, then orange,
+    // its tips deep red; burning wood bright orange, dulling to embers before the ash.
+    inline Look shadeLook(uint8_t m, int k) {
+        if (m == mat::Fire) {
+            static const Look fire[5] = {
+                {1.00f, 0.86f, 0.50f, 0.0f, 0.3f, 1.0f, 13.0f, 1.00f, 0.82f, 0.40f},
+                {1.00f, 0.68f, 0.22f, 0.0f, 0.3f, 1.0f, 11.0f, 1.00f, 0.62f, 0.16f},
+                {1.00f, 0.52f, 0.12f, 0.0f, 0.3f, 1.0f, 9.0f, 1.00f, 0.46f, 0.08f},
+                {0.95f, 0.36f, 0.06f, 0.0f, 0.3f, 1.0f, 7.0f, 1.00f, 0.30f, 0.04f},
+                {0.80f, 0.20f, 0.04f, 0.0f, 0.3f, 1.0f, 4.5f, 0.90f, 0.15f, 0.02f}};
+            return fire[std::clamp(k, 0, 4)];
+        }
+        static const Look burning[4] = {
+            {0.24f, 0.08f, 0.02f, 0.0f, 0.0f, 1.0f, 6.0f, 1.00f, 0.50f, 0.12f},
+            {0.22f, 0.07f, 0.02f, 0.0f, 0.0f, 1.0f, 4.5f, 1.00f, 0.36f, 0.07f},
+            {0.18f, 0.06f, 0.02f, 0.0f, 0.0f, 1.0f, 3.0f, 0.95f, 0.26f, 0.04f},
+            {0.14f, 0.05f, 0.02f, 0.0f, 0.0f, 1.0f, 1.8f, 0.80f, 0.16f, 0.02f}};
+        return burning[std::clamp(k, 0, 3)];
+    }
+
     // Rushing water -- a stream, a splash (Automaton::rushing): white water, film-water D7. Still water to film
     // (transparency over 0.3, polished), but cloudy: film fades water of transparency 0.35 about 36 times as fast as
     // the still water's 0.6, to this whiter colour.
@@ -107,6 +128,16 @@ namespace falling_sand {
             projv::utils::setMaterialProperties(scene, s.component, slot, projv::packRGB10(l.er, l.eg, l.eb),
                                                 projv::packSurfaceWord(l.glossiness, 0.0f, l.transparency, l.ior),
                                                 projv::packExtraWord(l.glow, 0.0f, 0u));
+            for (int k = 0; k < std::min<int>(materials[m].shades, kMaxShades) && materials[m].shades > 1; ++k) {
+                const Look h = shadeLook(uint8_t(m), k);
+                const uint8_t shade = projv::utils::internMaterial(scene, scene.components[s.component],
+                                                                   materials[m].name + std::to_string(m) + " shade " + std::to_string(k),
+                                                                   projv::packRGB10(h.r, h.g, h.b), "");
+                projv::utils::setMaterialProperties(scene, s.component, shade, projv::packRGB10(h.er, h.eg, h.eb),
+                                                    projv::packSurfaceWord(h.glossiness, 0.0f, h.transparency, h.ior),
+                                                    projv::packExtraWord(h.glow, 0.0f, 0u));
+                s.shadeOf[m * kMaxShades + size_t(k)] = shade;
+            }
         }
 
         // The chunks, each from its 8^3 blocks.
@@ -120,7 +151,7 @@ namespace falling_sand {
                             for (int bx = 0; bx < kBlocksPerChunk; ++bx) {
                                 const core::ivec3 b = core::ivec3(cx, cy, cz) * kBlocksPerChunk + core::ivec3(bx, by, bz);
                                 const core::ivec3 n = world.blocks();
-                                world.blockMaterials(uint32_t(b.x + n.x * (b.y + n.y * b.z)), s.slotOf.data(), s.rushOf.data(), cells.data());
+                                world.blockMaterials(uint32_t(b.x + n.x * (b.y + n.y * b.z)), s.slotOf.data(), s.rushOf.data(), s.shadeOf.data(), cells.data());
                                 builder.add(core::ivec3(bx, by, bz), cells);
                             }
                     projv::ChunkHeader hdr;
@@ -173,7 +204,7 @@ namespace falling_sand {
             const core::ivec3 n = world.blocks();
             projv::utils::editTileBlocks(table, byChunk[lin], [&](core::ivec3 local, projv::utils::TileBlockCells& cells) {
                 const core::ivec3 b = base + local;
-                world.blockMaterials(uint32_t(b.x + n.x * (b.y + n.y * b.z)), s.slotOf.data(), s.rushOf.data(), cells.data());
+                world.blockMaterials(uint32_t(b.x + n.x * (b.y + n.y * b.z)), s.slotOf.data(), s.rushOf.data(), s.shadeOf.data(), cells.data());
             });
             blob.dirty = true;
             chunk.headerDirty = true;

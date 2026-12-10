@@ -124,14 +124,31 @@ namespace falling_sand {
                std::abs(c.velocity[0]) + std::abs(c.velocity[1]) + std::abs(c.velocity[2]) >= kRush;
     }
 
-    void Automaton::blockMaterials(uint32_t index, const uint8_t* slotOf, const uint8_t* rushOf, uint16_t* out) const {
+    void Automaton::blockMaterials(uint32_t index, const uint8_t* slotOf, const uint8_t* rushOf, const uint8_t* shadeOf,
+                                   uint16_t* out) const {
         const WorkingBlock& w = *working_[index];
+        const core::ivec3 origin = blockCoord(index) * kBlock;
         for (int i = 0; i < kBlockCells; ++i) {
             const Cell& c = w.cells[size_t(i)];
             if (c.material == mat::Air) { out[i] = 0; continue; }
+            if (materials_[c.material].shades > 1) {
+                const core::ivec3 p = origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock));
+                out[i] = uint16_t(shadeOf[size_t(c.material) * kMaxShades + size_t(shade(c, p))] + 1);
+                continue;
+            }
             const uint8_t rush = rushOf[c.material];
             out[i] = uint16_t((rush != 0 && rushing(c) ? rush : slotOf[c.material]) + 1);
         }
+    }
+
+    int Automaton::shade(const Cell& c, core::ivec3 p) const {
+        const MaterialProps& m = materials_[c.material];
+        const int n = std::min<int>(m.shades, kMaxShades);
+        if (n <= 1) return 0;
+        const int jitter = int(mix(positionKey(p) ^ 0x7a3du) % 3) - 1;
+        if (m.lifeMax == 0) return std::clamp(n / 2 + jitter, 0, n - 1);
+        const int most = std::max(1, int(m.lifeMax) / kLifeTicks), life = std::min<int>(c.state & kLife, most);
+        return std::clamp((most - life) * n / most + jitter, 0, n - 1);
     }
 
     bool Automaton::canEnter(const Cell& mover, core::ivec3 target) const {
@@ -424,7 +441,9 @@ namespace falling_sand {
                 bool same = now.material == before.material && !((now.state ^ before.state) & kLife);
                 for (int i = 0; i < 3; ++i)
                     same = same && now.velocity[i] == before.velocity[i] && now.fraction[i] == before.fraction[i];
-                if (!same) a.touched(a.blockIndex(p), now.material != before.material || a.rushing(now) != a.rushing(before));
+                if (!same)
+                    a.touched(a.blockIndex(p), now.material != before.material || a.rushing(now) != a.rushing(before) ||
+                                                   a.shade(now, p) != a.shade(before, p));
             }
         } still{*this, p, before};
 
@@ -661,7 +680,7 @@ namespace falling_sand {
             {Oil, Fire, 48, Fire, Fire},      // and catching from it (oil is swept every tick; a flame rises away)
             {Fire, Wood, 128, Fire, Burning}, // wood catches (half the time: a flame passes in a tick or two),
             {Burning, Water, 48, Wood, Steam},    // is put out by water,
-            {Burning, Wood, 3, Burning, Burning}, // spreads to the wood beside it,
+            {Burning, Wood, 1, Burning, Burning}, // spreads to the wood beside it (slowly: a side 1 tick in 256),
             {Burning, Oil, 32, Burning, Fire},    // lights oil,
             {Burning, Air, 10, Burning, Fire},    // and sends up flames, burning where it stands until it is ash
             {Fire, Water, 64, Air, Steam},    // put out
@@ -689,12 +708,12 @@ namespace falling_sand {
         m[mat::Steam] = {.name = "steam", .kind = Kind::Gas, .density = 0, .spread = 4, .drag = 40, .cohesion = 96,
                          .drift = 10, .lifeMin = 240, .lifeMax = 480, .expiresAs = mat::Water, .expiresChance = 64};
         m[mat::Fire] = {.name = "fire", .kind = Kind::Gas, .density = 0, .spread = 1, .drag = 20, .cohesion = 64,
-                        .drift = 20, .lifeMin = 30, .lifeMax = 90, .emissive = true};
+                        .drift = 20, .lifeMin = 30, .lifeMax = 90, .emissive = true, .shades = 5};
         m[mat::Wood] = {.name = "wood", .kind = Kind::Static, .density = 100};
         m[mat::Glass] = {.name = "glass", .kind = Kind::Static, .density = 100};
         // Burning wood: still, glowing, 4-8 s; then mostly ash (light enough to float on water).
         m[mat::Burning] = {.name = "burning", .kind = Kind::Static, .density = 100, .lifeMin = 240, .lifeMax = 480,
-                           .expiresAs = mat::Ash, .expiresChance = 160, .emissive = true};
+                           .expiresAs = mat::Ash, .expiresChance = 160, .emissive = true, .shades = 4};
         m[mat::Ash] = {.name = "ash", .kind = Kind::Powder, .density = 8, .impactSideways = 20, .drag = 120, .cohesion = 64};
         return m;
     }

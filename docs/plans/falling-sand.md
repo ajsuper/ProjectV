@@ -295,3 +295,10 @@ stalls bgfx on Vulkan.
   (its life, its reactions; it never moves); one with neither still costs nothing. Fire lights wood half the times
   it touches it (was 1/40). On the bar as 0. Check: a 12 x 6 x 12 wooden block lit by a match at one corner burns
   through (808 cells burning at once at most), leaving 556 ash.
+- **Slower fires, textured flames, rarer white water** (2026-12-10). The user: "the wood fires spread too
+  quickly", "the fire needs more texture (varying colors of orange)", and "the threshold for water becoming white
+  is too low". Burning wood lights a wooden side 1 tick in 256 (was 3): at most 436 cells burn at once in the check
+  (was 808). `MaterialProps::shades`: fire is drawn in five colours and burning wood in four, by age
+  (`Automaton::shade`: fire new from the fuel yellow-white, then orange, its tips deep red; burning wood bright
+  orange dulling to embers), a step either way by position so neighbours differ; a change of shade is a visible
+  change. White water from 2.25 cells a tick (6.75 m/s, a fall of about 2 m; was 0.75).
