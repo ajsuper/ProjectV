@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 
 namespace falling_sand {
@@ -163,19 +164,98 @@ namespace falling_sand {
         return true;
     }
 
+    // A smooth field of sideways pushes, in [-256, 256] an axis: value noise over 8-cell lattices, changing over 16
+    // ticks, interpolated in space and time -- so neighbouring cells get nearly the same push, and it turns slowly
+    // (D3: still a hash of the cell and the tick, but of coarse ones).
+    core::ivec3 Automaton::drift(core::ivec3 p) const {
+        const int cell = 8, period = 16;
+        const core::ivec3 g = p / cell, f = p % cell;
+        const int64_t t0 = int64_t(tick_ / period), ft = int64_t(tick_ % period);
+        int out[2] = {0, 0};
+        for (int corner = 0; corner < 16; ++corner) {
+            const core::ivec3 o((corner & 1), (corner >> 1) & 1, (corner >> 2) & 1);
+            const int64_t dt = corner >> 3;
+            const int64_t w = int64_t(o.x ? f.x : cell - f.x) * (o.y ? f.y : cell - f.y) * (o.z ? f.z : cell - f.z) *
+                              (dt ? ft : period - ft);   // of cell^3 * period
+            if (w == 0) continue;
+            const uint64_t h = mix(positionKey(g + o) ^ mix(uint64_t(t0 + dt) * 0x9e3779b97f4a7c15ull + 0x77));
+            out[0] += int(w * (int64_t(h & 0x1ff) - 256) / (cell * cell * cell * period));
+            out[1] += int(w * (int64_t((h >> 9) & 0x1ff) - 256) / (cell * cell * cell * period));
+        }
+        return core::ivec3(out[0], 0, out[1]);
+    }
+
+    // Cohesion: the cell's velocity goes some of the way to the mean of its like neighbours' (the same material; any
+    // shade of a powder), so a stream, a sheet or a plume moves as one body.
+    void Automaton::share(Cell& c, core::ivec3 p) {
+        const MaterialProps& m = materials_[c.material];
+        if (m.cohesion == 0) return;
+        static const core::ivec3 sides[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        int sum[3] = {0, 0, 0}, n = 0;
+        for (const core::ivec3& s : sides) {
+            const Cell& o = cell(p + s);
+            const bool like = o.material == c.material ||
+                              (m.kind == Kind::Powder && materials_[o.material].kind == Kind::Powder);
+            if (!like || !inside(p + s)) continue;
+            for (int i = 0; i < 3; ++i) sum[i] += o.velocity[i];
+            ++n;
+        }
+        if (n == 0) return;
+        for (int i = 0; i < 3; ++i) {
+            const int mean = sum[i] / n;
+            c.velocity[i] = int16_t(c.velocity[i] + (mean - c.velocity[i]) * int(m.cohesion) / 256);
+        }
+    }
+
+    // Surface tension: a liquid moving sideways at rest stays touching its own liquid -- something of it round or
+    // under the cell it goes to, other than where it comes from -- unless liquid above it pushes it on (deeper water
+    // spreads; a film one cell thick beads up). Other kinds always may.
+    bool Automaton::cohesive(const Cell& c, core::ivec3 from, core::ivec3 target) const {
+        if (materials_[c.material].kind != Kind::Liquid) return true;
+        if (cell(from + core::ivec3(0, 1, 0)).material == c.material) return true;
+        if (cell(target + core::ivec3(0, -1, 0)).material == c.material) return true;
+        for (const auto& h : kHorizontal) {
+            const core::ivec3 q = target + core::ivec3(h[0], 0, h[1]);
+            if (q != from && cell(q).material == c.material) return true;
+        }
+        return false;
+    }
+
+    // A landing: `speed` of a fall turned sideways -- along the cell's own sideways motion if it has one, else the
+    // smooth field's, so neighbours splash the same way.
+    void Automaton::splash(Cell& c, core::ivec3 p, int speed) {
+        const MaterialProps& m = materials_[c.material];
+        const int side = speed * m.impactSideways / 256;
+        if (side <= 0) return;
+        int dx = c.velocity[0], dz = c.velocity[2];
+        if (std::abs(dx) + std::abs(dz) < 16) {
+            const core::ivec3 f = drift(p);
+            dx = f.x;
+            dz = f.z;
+        }
+        const int length = std::max(1, int(std::sqrt(double(dx) * dx + double(dz) * dz)));
+        c.velocity[0] = int16_t(clampSpeed(c.velocity[0] + side * dx / length, kMaxSpeed));
+        c.velocity[2] = int16_t(clampSpeed(c.velocity[2] + side * dz / length, kMaxSpeed));
+    }
+
     // D4: the cell moves along its velocity, a cell a step, until something stops it; what stops it turns the
-    // velocity into something else (a splash, a bounce, a stop).
+    // velocity into something else (a splash, a bounce, a stop). Where in its cell it is carries over, so a slow
+    // cell moves every few ticks, on the same ticks as its neighbours moving alike.
     bool Automaton::moveAlongVelocity(core::ivec3& p) {
         Cell* c = at(p);
         const MaterialProps& m = materials_[c->material];
         core::ivec3 d(0);
+        uint8_t fraction[3];
         for (int i = 0; i < 3; ++i) {
-            const int v = c->velocity[i];
-            const int whole = v / kVelocityOne, rest = std::abs(v) % kVelocityOne;
-            d[i] = whole + ((rest > 0 && int(random(p, 11 + i) & 0xff) < rest) ? (v > 0 ? 1 : -1) : 0);
+            const int acc = int(c->fraction[i]) + c->velocity[i];
+            d[i] = acc >= 0 ? acc / kVelocityOne : -((kVelocityOne - 1 - acc) / kVelocityOne);
+            fraction[i] = uint8_t(acc - d[i] * kVelocityOne);
         }
         const int steps = std::max({std::abs(d.x), std::abs(d.y), std::abs(d.z)});
-        if (steps == 0) return false;
+        if (steps == 0) {
+            for (int i = 0; i < 3; ++i) c->fraction[i] = fraction[i];
+            return false;
+        }
 
         const core::ivec3 start = p;
         bool moved = false;
@@ -211,29 +291,25 @@ namespace falling_sand {
                 // A cell ahead that is itself falling (or rising) the same way and not yet swept this tick is not
                 // ground: wait behind it rather than landing on it.
                 if (restsOn(*c, p + core::ivec3(0, step.y, 0), step.y)) {
-                    // Landing: the fall becomes sideways speed, in a direction by hash.
                     const int speed = std::abs(c->velocity[1]);
                     c->velocity[1] = 0;
-                    const int side = speed * m.impactSideways / 256;
-                    if (side > 0) {
-                        const auto& h = kHorizontal[random(p, 21) & 7];
-                        const int share = (h[0] != 0 && h[1] != 0) ? side * 181 / 256 : side;
-                        c->velocity[0] = int16_t(clampSpeed(c->velocity[0] + h[0] * share, kMaxSpeed));
-                        c->velocity[2] = int16_t(clampSpeed(c->velocity[2] + h[1] * share, kMaxSpeed));
-                    }
+                    splash(*c, p, speed);
                 }
             }
             for (int i : {0, 2})
                 if (blocked[i]) c->velocity[i] = int16_t(-c->velocity[i] * m.bounce / 256);
+            for (int i = 0; i < 3; ++i) fraction[i] = blocked[i] ? 128 : fraction[i];
             break;
         }
+        for (int i = 0; i < 3; ++i) c->fraction[i] = fraction[i];
         return moved;
     }
 
-    // Classic falling sand for a cell its velocity did not move: powders roll off diagonally, liquids also
-    // spread sideways looking for somewhere lower, gases the same upside down.
+    // Classic falling sand for a cell its velocity did not move: powders roll off diagonally; liquids and gases also
+    // glide sideways -- toward a drop if there is one in reach, else along an open side -- with a velocity, so a
+    // glide goes on one way until something stops it or drag does, rather than a new direction each tick.
     bool Automaton::settle(core::ivec3& p) {
-        const Cell& c = cell(p);
+        Cell& c = *at(p);
         const MaterialProps& m = materials_[c.material];
         const int down = m.kind == Kind::Gas ? 1 : -1;
 
@@ -245,36 +321,61 @@ namespace falling_sand {
             if (canEnter(c, target)) return move(p, target);
         }
         if (m.kind == Kind::Powder || m.spread == 0) return false;
+        if (std::abs(c.velocity[0]) + std::abs(c.velocity[2]) >= kGlide / 2) return false;   // gliding already
 
-        // Sideways: one cell a tick at most (3 m/s; anything faster is the velocity's), toward a drop if one is
-        // within `spread` cells (at most 8: D7's reach) in some direction. With none, a step to an open side: a
-        // surface finds its level by these wanders, which a liquid pays for from its restlessness (the life
-        // bits), refilled when it falls or finds a drop -- so a pool that has found its level comes to rest.
+        // Toward a drop within `spread` cells (at most 8: D7's reach): a step there now, and a glide on.
         const int reach = std::min<int>(m.spread, 8);
         const uint32_t start = uint32_t(random(p, 41) & 7);
         int open = -1;
         for (int i = 0; i < 8; ++i) {
             const int d = int((start + i) & 7);
             const auto& h = kHorizontal[d];
+            const core::ivec3 next = p + core::ivec3(h[0], 0, h[1]);
+            if (!canEnter(c, next) || !cohesive(c, p, next)) continue;
+            if (open < 0) open = d;
             for (int s = 1; s <= reach; ++s) {
                 const core::ivec3 target = p + core::ivec3(h[0] * s, 0, h[1] * s);
                 if (!canEnter(c, target)) break;
-                if (s == 1 && open < 0) open = d;
                 if (canEnter(c, target + core::ivec3(0, down, 0))) {
-                    if (m.kind == Kind::Liquid) at(p)->state |= kLife;
-                    return move(p, p + core::ivec3(h[0], 0, h[1]));
+                    if (m.kind == Kind::Liquid) c.state |= kLife;
+                    c.velocity[0] = int16_t(h[0] * kGlide);
+                    c.velocity[2] = int16_t(h[1] * kGlide);
+                    return move(p, next);
                 }
             }
         }
         if (open < 0) return false;
+        // No drop: a glide along an open side, which a liquid pays for from its restlessness (the life bits),
+        // refilled when it falls or finds a drop -- so a pool that has found its level comes to rest. A gas glides
+        // along the smooth field when it points somewhere open.
         if (m.kind == Kind::Liquid) {
-            Cell* self = at(p);
-            const int restless = self->state & kLife;
+            // A liquid wanders a cell a tick, the way it last went for as long as that is open (Cell::spare keeps it),
+            // so a surface's cells drift along rather than jittering; a new way, by hash, only when that one shuts.
+            const int restless = c.state & kLife;
             if (restless == 0) return false;
             if ((random(p, 61) & 3) == 0)   // one wander in four is paid for: ~500 before it rests
-                self->state = uint8_t((self->state & kParity) | (restless - 1));
+                c.state = uint8_t((c.state & kParity) | (restless - 1));
+            int dir = open;
+            if (c.spare > 0) {
+                const int last = c.spare - 1;
+                const core::ivec3 next = p + core::ivec3(kHorizontal[last][0], 0, kHorizontal[last][1]);
+                if (canEnter(c, next) && cohesive(c, p, next)) dir = last;
+            }
+            c.spare = uint8_t(dir + 1);
+            return move(p, p + core::ivec3(kHorizontal[dir][0], 0, kHorizontal[dir][1]));
         }
-        return move(p, p + core::ivec3(kHorizontal[open][0], 0, kHorizontal[open][1]));
+        // A gas glides along the smooth field, when that points somewhere open.
+        const core::ivec3 f = drift(p);
+        int best = -1, bestDot = 0;
+        for (int d = 0; d < 8; ++d) {
+            const core::ivec3 next = p + core::ivec3(kHorizontal[d][0], 0, kHorizontal[d][1]);
+            const int dot = kHorizontal[d][0] * f.x + kHorizontal[d][1] * f.z;
+            if (dot > bestDot && canEnter(c, next)) best = d, bestDot = dot;
+        }
+        if (best < 0) return false;
+        c.velocity[0] = int16_t(kHorizontal[best][0] * kGlide);
+        c.velocity[2] = int16_t(kHorizontal[best][1] * kGlide);
+        return false;   // the glide moves it, from the next tick
     }
 
     void Automaton::update(core::ivec3 p) {
@@ -284,7 +385,8 @@ namespace falling_sand {
         c->state = uint8_t((c->state & kLife) | (parity << 7));
         const MaterialProps& m = materials_[c->material];
         if (m.kind == Kind::Empty || m.kind == Kind::Static) return;
-        // Whether it changed without moving (its velocity, its life): that keeps its block awake too.
+        // Whether it changed without moving (its velocity, its life, where in its cell it is): that keeps its
+        // block awake too.
         const Cell before = *c;
         struct Still {
             Automaton& a;
@@ -292,10 +394,10 @@ namespace falling_sand {
             const Cell& before;
             ~Still() {
                 const Cell& now = a.cell(p);
-                if (now.material != before.material || ((now.state ^ before.state) & kLife) ||
-                    now.velocity[0] != before.velocity[0] || now.velocity[1] != before.velocity[1] ||
-                    now.velocity[2] != before.velocity[2])
-                    a.touched(a.blockIndex(p), now.material != before.material);
+                bool same = now.material == before.material && !((now.state ^ before.state) & kLife);
+                for (int i = 0; i < 3; ++i)
+                    same = same && now.velocity[i] == before.velocity[i] && now.fraction[i] == before.fraction[i];
+                if (!same) a.touched(a.blockIndex(p), now.material != before.material);
             }
         } still{*this, p, before};
 
@@ -317,33 +419,34 @@ namespace falling_sand {
         const core::ivec3 next = p + core::ivec3(0, up, 0);
         const bool supported = restsOn(*c, next, up);
 
+        share(*c, p);
         if (supported) {
             // Resting on something (a gas: under a ceiling). A fall that ends here becomes sideways speed;
             // sideways speed is worn down by what it rests on.
             const int into = c->velocity[1] * up;   // > 0: moving into what supports it
-            if (into > 0) {
-                const int side = into * m.impactSideways / 256;
-                if (side > 0) {
-                    const auto& h = kHorizontal[random(p, 21) & 7];
-                    const int share = (h[0] != 0 && h[1] != 0) ? side * 181 / 256 : side;
-                    c->velocity[0] = int16_t(clampSpeed(c->velocity[0] + h[0] * share, kMaxSpeed));
-                    c->velocity[2] = int16_t(clampSpeed(c->velocity[2] + h[1] * share, kMaxSpeed));
-                }
-            }
             c->velocity[1] = 0;
+            if (into > 0) splash(*c, p, into);
             for (int i : {0, 2}) c->velocity[i] = int16_t(c->velocity[i] * (256 - m.drag) / 256);
+            // A creep this slow stops, and a liquid out of restlessness takes no sideways speed at all (not even its
+            // neighbours', through cohesion): what is at rest stays at rest, and its place in the cell resets.
+            const bool spent = m.kind == Kind::Liquid && (c->state & kLife) == 0;
+            if (spent || std::abs(c->velocity[0]) + std::abs(c->velocity[2]) < kGlide / 8) {
+                c->velocity[0] = c->velocity[2] = 0;
+                c->fraction[0] = c->fraction[2] = 128;
+            }
         } else {
             if (m.kind == Kind::Liquid) c->state |= kLife;   // falling: restless again
             const int limit = gas ? kGasMaxSpeed : kMaxSpeed;
             c->velocity[1] = int16_t(clampSpeed(c->velocity[1] + up * (gas ? kBuoyancy : kGravity), limit));
         }
-        if (c->material == mat::Fire) {   // flicker: a small push sideways each tick
-            const auto& h = kHorizontal[random(p, 51) & 7];
-            c->velocity[0] = int16_t(clampSpeed(c->velocity[0] + h[0] * 48, kGasMaxSpeed));
-            c->velocity[2] = int16_t(clampSpeed(c->velocity[2] + h[1] * 48, kGasMaxSpeed));
+        if (gas) {
+            // The smooth field pushes it sideways: a plume sways and curls rather than fizzing.
+            const core::ivec3 f = drift(p);
+            for (int i : {0, 2}) {
+                const int push = (i == 0 ? f.x : f.z) * int(m.drift) / 256;
+                c->velocity[i] = int16_t(clampSpeed(c->velocity[i] + push - c->velocity[i] * int(m.drag) / 512, kGasMaxSpeed));
+            }
         }
-        if (gas)
-            for (int i : {0, 2}) c->velocity[i] = int16_t(clampSpeed(c->velocity[i], kGasMaxSpeed));
 
         if (moveAlongVelocity(p)) return;
         if (supported) settle(p);   // the classic rules only for a cell at rest on something
@@ -440,6 +543,8 @@ namespace falling_sand {
                     add(c.material);
                     add(c.state & kLife);
                     for (int16_t v : c.velocity) add(uint16_t(v));
+                    for (uint8_t f : c.fraction) add(f);
+                    add(c.spare);
                 }
         return h;
     }
@@ -456,17 +561,18 @@ namespace falling_sand {
         m[mat::Air] = {.name = "air", .kind = Kind::Empty, .density = 1};
         m[mat::Stone] = {.name = "stone", .kind = Kind::Static, .density = 100};
         for (int i = 0; i < mat::SandShades; ++i)
-            m[mat::Sand + i] = {.name = "sand", .kind = Kind::Powder, .density = 16, .impactSideways = 40, .drag = 90};
+            m[mat::Sand + i] = {.name = "sand", .kind = Kind::Powder, .density = 16, .impactSideways = 40, .drag = 90,
+                                .cohesion = 48};
         m[mat::Water] = {.name = "water", .kind = Kind::Liquid, .density = 10, .spread = 6, .impactSideways = 200,
-                         .bounce = 128, .drag = 12};
+                         .bounce = 128, .drag = 30, .cohesion = 96};
         m[mat::Oil] = {.name = "oil", .kind = Kind::Liquid, .density = 8, .spread = 4, .impactSideways = 170,
-                       .bounce = 96, .drag = 26};
+                       .bounce = 96, .drag = 26, .cohesion = 128};
         m[mat::Lava] = {.name = "lava", .kind = Kind::Liquid, .density = 25, .spread = 1, .impactSideways = 60,
-                        .bounce = 30, .drag = 150, .moveEvery = 3, .emissive = true};
-        m[mat::Steam] = {.name = "steam", .kind = Kind::Gas, .density = 0, .spread = 4, .drag = 40, .lifeMin = 240,
-                         .lifeMax = 480};
-        m[mat::Fire] = {.name = "fire", .kind = Kind::Gas, .density = 0, .spread = 1, .drag = 20, .lifeMin = 30,
-                        .lifeMax = 90, .emissive = true};
+                        .bounce = 30, .drag = 150, .moveEvery = 3, .cohesion = 192, .emissive = true};
+        m[mat::Steam] = {.name = "steam", .kind = Kind::Gas, .density = 0, .spread = 4, .drag = 40, .cohesion = 96,
+                         .drift = 10, .lifeMin = 240, .lifeMax = 480};
+        m[mat::Fire] = {.name = "fire", .kind = Kind::Gas, .density = 0, .spread = 1, .drag = 20, .cohesion = 64,
+                        .drift = 20, .lifeMin = 30, .lifeMax = 90, .emissive = true};
         return m;
     }
 

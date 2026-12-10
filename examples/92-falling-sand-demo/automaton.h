@@ -31,19 +31,24 @@ namespace falling_sand {
         uint16_t bounce = 0;          // /256: the share of a blocked sideways move kept, reversed (sloshing)
         uint16_t drag = 0;            // /256: sideways speed lost each tick while resting on something
         uint8_t moveEvery = 1;        // runs one tick in this many (lava: 3)
+        uint16_t cohesion = 0;        // /256: how much of the way its velocity goes to its like neighbours' each tick
+        uint16_t drift = 0;           // gases: the smooth noise's push sideways, /256 of a cell a tick
         uint16_t lifeMin = 0;         // gases: ticks before it is gone (0: forever), drawn between min and max
         uint16_t lifeMax = 0;
         bool emissive = false;        // drawn as light (F3)
     };
 
-    // A cell (D6): 8 bytes.
+    // A cell (D6): 12 bytes.
     struct Cell {
         uint8_t material = 0;          // an index into the material table; 0 is air
         uint8_t state = 0;             // bit 7: the parity of the tick it was last swept; bits 0-6: life (gases),
-                                       // restlessness (liquids: the sideways wanders left before it rests)
+                                       // restlessness (liquids: the glides left before it rests)
         int16_t velocity[3] = {0, 0, 0};  // in 1/256 of a cell a tick, y up
+        uint8_t fraction[3] = {128, 128, 128};  // where in its cell it is, 1/256 a step: a velocity under a cell a
+                                                // tick moves it every so many ticks, the same ones for cells alike
+        uint8_t spare = 0;             // liquids: the way it last wandered, + 1 (0: none yet)
     };
-    static_assert(sizeof(Cell) == 8);
+    static_assert(sizeof(Cell) == 12);
 
     constexpr int kBlock = 16;                       // a block is 16^3 cells, a tile-table block
     constexpr int kBlockCells = kBlock * kBlock * kBlock;
@@ -52,6 +57,7 @@ namespace falling_sand {
     constexpr int kGravity = 14;                     // 9.8 m/s^2 at 5 cm cells and 60 ticks a second
     constexpr int kBuoyancy = 6;                     // gases' upward pull
     constexpr int kLifeTicks = 4;                    // a gas's life counts down one every four ticks (127 * 4 = 8.5 s)
+    constexpr int kGlide = 80;                       // a resting liquid's or gas's sideways glide: 0.3 cells a tick, 1 m/s
 
     constexpr int kAwakeTicks = 6;                   // a block runs this many ticks after it, or a neighbour, changed
 
@@ -130,6 +136,10 @@ namespace falling_sand {
         bool moveAlongVelocity(core::ivec3& p);
         bool settle(core::ivec3& p);
         uint64_t random(core::ivec3 p, uint32_t salt) const;
+        core::ivec3 drift(core::ivec3 p) const;
+        void share(Cell& c, core::ivec3 p);
+        bool cohesive(const Cell& c, core::ivec3 from, core::ivec3 target) const;
+        void splash(Cell& c, core::ivec3 p, int speed);
 
         core::ivec3 blocks_;
         core::ivec3 size_;

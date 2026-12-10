@@ -3,10 +3,10 @@
 //
 // Controls: right or middle drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the
 // spout; 1-6 its material (sand, water, oil, lava, steam, fire); [ and ] its speed. P pauses, Backspace starts the
-// scene over. Arrows move the sun. C prints the camera.
+// scene over. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
-//   SAND_SPOUT=1                 the spout on from the start
+//   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
 //   SAND_RUN_SECONDS=n           close after n seconds (an unattended run); SAND_SIZE=WxH the window's size
 #include <algorithm>
 #include <chrono>
@@ -125,6 +125,18 @@ namespace {
         s.filmScene.radius = 12.0f;
         s.filmScene.ground = 0.0f;
         s.filmScene.height = float(fs::kSceneY) * fs::kVoxel;
+        // The indirect light: film's own (ReSTIR GI and DI) -- the user's choice over the probe grid, which L turns on
+        // (docs/plans/probe-lighting.md: 20 cm apart, as the ultra-res demo has it). SAND_PROBES=1 starts with it.
+        {
+            film::ProbeVolume& probes = s.filmSettings.probeGrid;
+            probes.on = std::getenv("SAND_PROBES") && std::string(std::getenv("SAND_PROBES")) == "1";
+            probes.spacing = 0.2f;
+            probes.origin = vec3(0.0f);
+            const vec3 size = vec3(float(fs::kSceneX), float(fs::kSceneY), float(fs::kSceneZ)) * fs::kVoxel;
+            for (int k = 0; k < 3; ++k) probes.dims[k] = int(std::ceil(size[k] / probes.spacing)) + 1;
+            probes.reach = 6.0f;
+            if (!probes.fits()) probes.on = false;
+        }
         if (const char* look = std::getenv("SAND_LOOK")) {
             float v[6];
             if (std::sscanf(look, "%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6) {
@@ -157,6 +169,11 @@ namespace {
         if (input.pressed(projv::Key::LeftBracket)) s.spoutSpeed = std::max(0, s.spoutSpeed - 1);
         if (input.pressed(projv::Key::RightBracket)) s.spoutSpeed = std::min(8, s.spoutSpeed + 1);
         if (input.pressed(projv::Key::P)) s.paused = !s.paused;
+        if (input.pressed(projv::Key::L)) {
+            s.filmSettings.probeGrid.on = !s.filmSettings.probeGrid.on && s.filmSettings.probeGrid.fits();
+            projv::core::info("falling sand: indirect light from {}",
+                              s.filmSettings.probeGrid.on ? "the probe grid" : "film's ReSTIR GI and DI");
+        }
         if (input.pressed(projv::Key::Backspace)) {
             s.world = freshWorld(*s.workers);
             s.world->markAllChanged();
@@ -249,9 +266,10 @@ namespace {
             char title[256];
             std::snprintf(title, sizeof title,
                           "ProjectV Falling Sand  |  %d fps  |  tick %.1f ms (worst %.1f), %zu blocks awake  |  spout %s: %s, "
-                          "%d cells/tick  |  %s",
+                          "%d cells/tick  |  %s  |  %s",
                           s.frames, tick, s.tickWorst, s.world->awakeBlocks(), s.spout ? "on" : "off",
-                          kSpout[s.spoutChoice].name, s.spoutSpeed, s.paused ? "paused" : "Space spout, 1-6 material");
+                          kSpout[s.spoutChoice].name, s.spoutSpeed, s.filmSettings.probeGrid.on ? "probes (L)" : "ReSTIR (L)",
+                          s.paused ? "paused" : "Space spout, 1-6 material");
             glfwSetWindowTitle(renderInstance.window, title);
             projv::core::info("falling sand: {} fps, {} ticks, {:.2f} ms a tick (worst {:.2f}), {} blocks awake, {} written back "
                               "({:.2f} ms a frame), {} waiting",

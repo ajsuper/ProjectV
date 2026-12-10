@@ -85,5 +85,9 @@ the profiler on: probe_update 5.9 ms, the frame 22.5 ms, against 24.2 ms for fil
 3.2, gi_spatial 1.8, di_sample 0.7, ...). Knobs for measuring: `ULTRA_PROBES=0`, `ULTRA_PROBE_SPACING`,
 `ULTRA_PROBE_RAYS`, `ULTRA_PROBE_REACH`, `ULTRA_PASS_MS=1` (GPU ms by pass in the log).
 
+Tried in the falling-sand demo (2026-12-09; 20 cm over a 13 x 6 x 13 m basin, L there): the user found film's own
+indirect light "much better" -- the probes stay off by default there, and M2 should find out why before probes
+are tried as film's default anywhere else.
+
 Not yet seen by the user: the light while flying, and the crystals' light on the rock round them (a cluster
 smaller than a spacing lights the probes near it, softly).

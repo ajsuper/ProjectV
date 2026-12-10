@@ -196,6 +196,24 @@ stalls bgfx on Vulkan.
   - Measured in the window, 1600 x 900: 70-80 fps and 60 ticks a second with the spout on (~1,250 blocks awake,
     6 ms a tick, write-back 2 ms a frame); ~115 fps with it off.
   - **The user's look** (2026-12-09): "pretty good", but too messy and noisy: a falling stream has no cohesion,
-    gases are very noisy, "as if the sim is too fast". Next: coherent motion (see the user's notes in the plan's
-    open questions once agreed).
+    gases are very noisy, "as if the sim is too fast". The user's reading: two issues, no surface cohesion, and
+    the noisy random walk of a cell that cannot go down.
+- **Coherent motion** (2026-12-09), D4 and D6 revised. Every random choice had been fresh per cell per tick; now:
+  - **A cell's place in its cell** (`Cell::fraction`, so a cell is 12 bytes): a velocity under a cell a tick
+    moves it every so many ticks, on the same ticks for cells moving alike, not by a coin flip each tick.
+  - **Cohesion** (`MaterialProps::cohesion`): a cell's velocity goes part of the way to its like neighbours'
+    mean each tick (lava 192/256, oil 128, water and steam 96, fire 64, sand 48) -- streams fall as one body.
+  - **Splashes** go along the cell's own sideways motion, else a smooth field (`drift`: value noise over 8-cell
+    lattices changing over 16 ticks, interpolated), so neighbours splash the same way.
+  - **A liquid wanders the way it last went** (`Cell::spare`) a cell a tick until that shuts, and only to stay
+    touching its own liquid unless liquid above pushes it on (a film one cell thick beads up). A *glide* with
+    velocity is kept for a step toward a drop; one on a flat surface only moved holes about for ever and kept
+    the pool awake. A liquid out of restlessness takes no sideways speed (not even through cohesion), and a creep
+    under 10/256 stops. The levelling check now ends flat to the cell (0 of 1,024 columns off) and at rest 30
+    ticks later; before, it allowed 2% off.
+  - **Gases** drift on the smooth field, with no kick each tick; flames sway together and tongues lick off them.
+  - Cost: 4-8 ms a tick on 12 threads in the test scene (was 3); the window 130 fps.
+  - **The user's look**: "motion is great"; flames sway together, with little parts licking off the main flame.
+- **Lighting**: the probe grid (L) was tried here and the user found film's own indirect light much better in
+  this scene; it is the default.
 
