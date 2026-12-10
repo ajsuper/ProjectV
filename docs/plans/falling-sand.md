@@ -1,0 +1,160 @@
+# Falling sand: a 3D cellular sandbox
+
+Status: **approved** (2026-12-09), not started. In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
+scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
+their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
+**the automaton in the demo first**, a framework candidate once proven -- then, on review: **the tile table is
+the record, dense cells only where something moves** (D1), and **cells carry a velocity** (D4).
+
+Folder `examples/92-falling-sand-demo`, target `falling_sand_demo` (a `_demo`: a full renderer, many features
+at once), drawn with film ([`examples/shared/film.h`](../../examples/shared/film.h)). The number is free and
+sits among the game-like demos (Q3).
+
+```text
+ tools (pour, dig, place)  ──▶  blocks they touch woken (decoded from the tiles)
+                                    │
+ fixed tick, 60 Hz                  ▼
+ workers: awake 16^3 blocks, 8 phases ──▶ cells moved by their velocity         pure, deterministic
+                                    │  awake blocks that changed this tick
+                                    ▼
+ workers: those blocks encoded back to tile-table blocks; still ones encoded and freed (asleep)
+                                    │
+ main thread: installed (replaceChunkTiles) ──▶ flushSceneUpdates ──▶ film (water, emitters)
+```
+
+| Needs | From | Framework change? |
+|---|---|---|
+| a block's voxels as a dense 16^3 array, and back | `editTileBlocks` / `TileBlockCells` ([voxel-storage-tiles](voxel-storage-tiles.md)) | write: no; read: perhaps (Q4) |
+| a stroke's blocks built on workers and installed whole | the Terraformer's pipeline ([terraformer](terraformer.md) D10) | no |
+| water drawn as water, lava and fire as light | film's water material and emitters (`filmIsWaterMaterial`, film D13) | no |
+| the automaton | this demo (D1-D10) | no: a candidate later (D11) |
+| the scene's GPU data | the scene gpu module ([application-lifecycle](application-lifecycle.md) M4) | no |
+
+## Decisions
+
+**D1. The tile table is the record; dense cells exist only for awake blocks.** The world is a scene's tile
+tables, as everywhere else. A 16^3 block that is awake (D5) is decoded to a dense working block: 4,096 cells
+of 8 bytes (D6), 32 KB. The automaton reads and writes only working blocks. A block that goes still is encoded
+back and its working block freed. *Why not run on the tiles:* a tile-table read is a walk (region mask, block
+mask, a rank, a tile or a leaf) and a write re-encodes the block, since materials and leaves are stored in
+rank order -- a falling grain is two of each, a moving pile thousands a block a tick; and the table has no
+room for a cell's state (D6). *Why not a dense grid of the whole scene:* memory would follow the volume
+(17 MB here, ~30 GB for the Terraformer's 512 m); this way it follows what moves, still parts cost what the
+tiles cost, and the automaton can later run in any tile-table world. A still cell loses nothing by being
+encoded: a sleeping block has no velocity by definition, gases never sleep while alive, and the parity bit
+means nothing between ticks.
+
+**D2. A material is a palette entry; its behaviour is a kind.** Each palette material names a kind and its
+properties in a table the demo owns:
+
+| Kind | Materials | Moves | Density | Properties |
+|---|---|---|---|---|
+| static | stone | never | -- | -- |
+| powder | sand (four shades) | falls; on impact, sideways a little; piles at its angle of repose | 16 | friction 0.6 |
+| liquid | water | falls; on impact, sideways (splash); else spreads | 10 | spread 6 cells, damping 0.1 |
+| liquid | oil | as water | 8 | spread 4, damping 0.2 (floats on water) |
+| liquid | lava | as water, every third tick | 25 | spread 1, damping 0.6; emissive |
+| gas | steam | rises; else spreads | 0 | spread 4; lifetime 4-8 s |
+| gas | fire | rises, flickering (a random sideways push) | 0 | lifetime 0.5-1.5 s; emissive |
+| empty | air | -- | 1 | -- |
+
+A cell moves into a neighbour that is air, or that is a powder/liquid/gas **lighter** than it is (they swap):
+sand sinks through water and oil, water through oil, gases rise through air, and lava (25) lies under all of
+them -- sand floats on it. *Why:* density alone gives layering, sinking and floating without a rule between
+two named materials -- which is what reactions will be (D12). Shades are separate palette entries of one
+kind, picked by hash when a grain is made, so a moving grain keeps its colour and piles look grainy.
+The numbers are first guesses, tuned in F3-F4 by eye.
+
+**D3. Deterministic: integers, and "random" is a hash of (cell, tick).** Which diagonal, which way to spread,
+a flicker, a lifetime, a velocity's fractional step (D4): all from a hash of the cell's position and the tick,
+never `rand()` or a thread's order; velocities are fixed point, no floats. *Why:* the same pour gives the
+same pile on any thread count and either compiler, so a headless check compares hashes (as the Terraformer
+and physics do), a script repeats a session, and networking stays possible.
+
+**D4. Cells carry a velocity.** Three 16-bit components in 1/256 of a cell per tick. Each tick: gravity adds
+to it (9.8 m/s^2 at 5 cm and 60 Hz is 14 units a tick^2; gases get a buoyancy upward instead), then the cell
+moves along it cell by cell (the whole part, plus one more with the fraction as the hash's chance) until it
+is blocked. On a block, the kind turns what it had into something else: a **powder** keeps a fraction of it
+sideways (friction) and stops; a **liquid** turns the downward part sideways, less its damping (a splash, and
+a level that sloshes before it settles); a **gas** spreads along the ceiling. Speed is capped at **8 cells a
+tick** (24 m/s). *Why:* falls accelerate, pours arc, impacts splash and avalanches run out -- the "much more
+interesting results" asked for -- where without it everything falls at one speed and every pour lands the
+same. The cap keeps D7's phases safe. Not in it: **pressure** (water rising up the far side of a U-tube), a
+separate rule if it is wanted (Q5); and **flung free particles** for explosions (Q6).
+
+**D5. Only awake blocks run.** A block is awake while a cell in it moved in the last tick, or something moved
+into it, or a tool touched it. A block whose cells all stayed put for a tick (velocities zero) is encoded and
+put to sleep. *Why:* a settled pile or a still pool is most of a scene most of the time; this is what keeps
+falling-sand games fast, and with D1 what keeps memory small. Waking a sleeping neighbour before a phase that
+might write into it is the bookkeeping D1 costs: before each phase, the awake blocks' neighbours within reach
+are decoded (on the main thread, or the workers between phases).
+
+**D6. A cell is 8 bytes:** the material (a palette slot), a state byte, and the velocity (D4). State bit 7: the
+parity of the tick the cell last moved, so a cell moved into a not-yet-swept cell is not moved again in the
+same tick; bits 0-6: a lifetime (gases) or a slow kind's countdown (lava). *Why:* without the parity bit a
+grain falls through a whole column in one downward sweep.
+
+**D7. Parallel by phases, the same result on any thread count.** Awake blocks run in 8 phases, by the parity
+of their block coordinates. Two blocks of one phase are a block apart, and a move reaches at most 8 cells --
+half a block -- so they never write the same cell: they run on any thread in any order. Within a block, cells
+are swept bottom up (gases top down), the x/z order flipped each tick. *Why:* free parallelism on 32 threads
+without locks, and D3's hash the same on 1 thread as on 32 (a check).
+
+**D8. Write-back by block, through the Terraformer's path.** Each tick, the awake blocks that changed are
+encoded on the workers and installed by the main thread (`replaceChunkTiles`, `markBlobContentChanged`); the
+scene gpu module flushes them. This is also how a block goes to sleep (D1), so sleep costs nothing more. At
+most N blocks are installed a frame (Q2), the rest the next: what is drawn may trail the cells by a frame in
+a big pour, never the reverse. *Why:* [known-latent-issues](known-latent-issues.md) #45: one huge upload in a
+frame stalled for seconds; the budget keeps a frame a frame.
+
+**D9. The test scene.** 256 x 128 x 256 voxels at 5 cm (12.8 x 6.4 x 12.8 m), 2 x 1 x 2 chunks of 128^3: a
+stone basin about 10 m across with a ledge, a dune of sand on the ledge, a pool of water below, a pocket of oil,
+a lava pit to one side, and a **spout** that pours water from above on a key (for judging D4 before the tools).
+Generated in code from a fixed layout, no assets. Orbit camera and lighting as the Terraformer's (its camera
+code copied, or moved to `shared/` if it fits as is).
+
+**D10. Ticks run beside the frame.** The tick runs on the workers while the main thread draws the last one's
+blocks; a tick that takes longer than 16.6 ms slows the sand, never the frame. *Why:* film needs most of a
+frame at 1440p; a slow tick should read as slow motion, not a stutter.
+
+**D11. The automaton stays in the demo.** `examples/92-falling-sand-demo/automaton.h/.cpp`: working blocks,
+the kinds, the tick, the write-back. No framework change beyond Q4's block read. *Why:* asked for; and the kinds table is policy (a
+game's materials) while working blocks, phases, velocity and write-back are mechanism -- that split is the
+promotion question once it works ([framework-reframe](framework-reframe.md)), asked then.
+
+**D12. Reactions later, by rule table.** Not in this plan's milestones: fire burning oil, lava and water to
+stone and steam, steam condensing. When they come they are a table of (material, neighbour) → (material,
+material, chance), run in the same sweep; the kinds are built so that table drops in.
+
+## Milestones
+
+| | What | Check |
+|---|---|---|
+| F1 | Working blocks and the kinds (D2), the tick with velocity (D4, D6), D3's hash; every block awake, one thread | headless: a column of sand piles into a cone; water levels out; oil floats on water; sand sinks through both; steam and fire rise and expire; a dropped ball of water spreads wider than one set down; the material count is unchanged but for expiring gases; two runs, the same hash |
+| F2 | Sleep and waking, decode and encode against the tile table (D1, D5), phases on the workers (D7) | headless: the same hash on 1 thread and 32, and with sleep on and off; a settled scene has no awake block and no working memory; `--bench`: ms a tick with 100 k and 1 M cells moving, and working memory |
+| F3 | Write-back (D8), the window: film, the test scene and its spout (D9), ticks beside the frame (D10) | windowed: the scene settles as drawn; frame time while the dune slumps into the pool; how falls, splashes and sloshing look (the user judges) |
+| F4 | Tools: pour a material (1-7 to pick, a sphere at the cursor, a rate and a speed), dig, place stone, clear; the bar at the bottom as the Terraformer's | windowed, by hand: how pouring and digging feel (asked of the user) |
+
+F1-F2 are CPU only. F3-F4 need the GPU.
+
+## Open questions
+
+- **Q1. Impact rules.** D4's friction and damping are first guesses; tuned in F3 by eye.
+- **Q2. Write-back budget.** Proposed: 512 blocks a frame (about 2 M voxels), measured in F3 and set from that.
+- **Q3. Number.** `92-falling-sand-demo` proposed.
+- **Q4. Decoding a block.** Writing back exists: `editTileBlocks` hands each listed 16^3 block to a callback as
+  `TileBlockCells` and rebuilds the table once -- D8's write-back is one call a chunk a tick, the working cells
+  copied in. Reading one out without a rebuild (waking a block) does not: `tileTableVoxel` is a walk a voxel.
+  Proposed: a small framework addition, `readTileBlock(table, block, cells)` -- the decode `editTileBlocks`
+  already does, without the rebuild -- in F2, with a test; a mechanism any block-wise program can use.
+- **Q5. Pressure.** Not planned; wanted if water in connected basins should find one level.
+- **Q6. Flung particles.** Not planned; wanted for explosions (material leaving the grid and rejoining where
+  it lands).
+
+## Out of scope
+
+Reactions (D12), a player character, pressure (Q5), flung particles (Q6), physics bodies made of cells (sand on
+a moving crate), saving, and multiplayer. GPU compute for the automaton: only if the CPU version cannot hold
+60 Hz in F2's bench, and then with the cells kept on the CPU for gameplay -- reading GPU data back each frame
+stalls bgfx on Vulkan.
