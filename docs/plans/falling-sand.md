@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**, awaiting the user's look: tools, HUD, dev panel, reactions). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2, F6 (pressure), F7 (explosions) and F8 (structure falls) proposed** 2026-12-10, D17-D21; F9: compression). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -179,6 +179,103 @@ and walled landings to four terraces, a funnel over a bin under the spout, a woo
 `SAND_MAP` start on one. *Why:* one scene had everything in it; a map built for flow, and an empty one, are
 different toys.
 
+**D17. F2: the record is the tile table the scene draws** (proposed 2026-12-10, the user: "F2, pressure, and
+explosions"). Today every block is a working block, asleep or not (17 MB of cells for the basin, all of it for
+the Terraformer's size). In F2 the automaton reads and writes its blocks through a `Record`: decode a 16^3 block
+to cells, encode changed blocks back. The window's record is the scene's grid chunks themselves (palette slots;
+`editTileBlocks` to write, Q4's `readTileBlock` to read); the headless one is plain tile tables. A slot decodes
+to its material (shades and white water map back: the drawn form of a still cell is a function of its material
+and place, so nothing is lost), so there is one copy of the world, not two. A block that sleeps is encoded and
+its working block freed; a block a neighbour or a tool wakes is decoded. A cell whose state matters asleep -- a compressed gas's amount (D21), a body's cells (D20) -- is kept in
+the block's **extras**, a short list beside the record (cell, state). **A block going to sleep normalises
+its cells** (velocity 0, fraction centred, a liquid's restlessness spent) in every mode, sleep on or off, so a
+block decoded later is the block that slept and the sleep-on/off hash check still holds. *Why one copy:* the
+record is what D1 asked for, and memory then follows what moves.
+
+**D18. Pressure: connected liquid finds one level** (Q5, proposed). A pass between ticks, every 4 ticks, on the
+main thread (serial: deterministic by construction). It labels the bodies of each liquid that have an awake
+cell -- a flood fill over that liquid, through sleeping blocks too (decoding, and so waking, the blocks it
+enters), at most 256 k cells a body. For each body: its **highest free cells** (liquid with air above) and its
+**lowest openings** (air beside or above a body cell, with something under it). While the highest is more than
+one cell above the lowest, the highest cell moves to the lowest opening, at most `pressureRate` cells a body a
+pass (proposed: one per open cell at that level, so a narrow pipe fills slowly and a wide one fast). Ties by
+cell index. *Why a body pass, not a local rule:* a local rule reaches 8 cells (D7) and a U-tube wider than that
+would never level; a body pass is what levels exactly and makes a fountain of a pipe below the reservoir.
+**Liquids only:** gases find their way by D21's pressure and their buoyancy, not by this pass. *Why moved, not flowed:* the cell disappears from the top and appears at the opening -- the classic
+communicating-vessels trick; between the two the body is full, so nothing visible is skipped.
+
+**D19. Explosions: a blast, and cells flung as particles** (Q6, proposed). A blast at a point with a strength:
+- Cells within its radius are hit by strength falling with distance. A static cell whose **toughness** (a new
+  `MaterialProps` field: glass 1, wood 2, stone 4, spawner never) is under the hit breaks: stone to **rubble** (a
+  coarse powder), wood to splinters (ash), or burning wood in the core; glass to sand. Liquids and powders are not
+  broken, only thrown.
+- Every loose cell hit, and every broken one, is **flung**: it leaves the grid as a particle with a velocity away
+  from the centre (and up), fixed point, falling under gravity, moving through air until it meets a cell, then set
+  down in the last air it passed -- back in the grid with its velocity, so it splashes, rolls and piles as cells
+  do. A particle carries its cell (material, life, heat), so a burning ember lands burning. *Why particles:* in
+  the grid a cell moves at most 8 cells a tick and only into air or a lighter cell; a blast's cells are packed and
+  all move at once, so most would be blocked and the blast would ooze. Out of the grid they fly as a shower and
+  land as one -- the Noita approach.
+- The core (a third of the radius) becomes hot fire; the shell's air is pushed out as a short burst of velocity
+  to the gases nearby (smoke and flames blown away).
+- Particles run serially after the tick in id order (deterministic), at most 64 k (the oldest land at once past
+  that), and are drawn by being stamped into their blocks' drawn cells each frame (no new renderer path).
+- Set off by: the **Blast** tool (a click; the brush radius is its radius), and two materials: **gunpowder** (a
+  powder; fire, burning wood or lava touching it sets off a blast of radius 3 a cell, merged with its neighbours'
+  -- a pile goes up as one) and **fuel gas** going up hot in a closed space stays a flash (D14) -- not a blast,
+  for now.
+
+**D20. Structure stands or falls through the engine's physics** (proposed 2026-12-10, the user: "burning the
+base of a tree causes it to topple and burn adjacent trees"; the end goal). Static cells (stone, wood, glass,
+burning wood) are the **structure**: one grid component, a `StaticCollider` with `splits` and an anchored base,
+Tiles collision -- the Terraformer's terrain (its D13). Powders, liquids and gases are the **loose** cells: a
+second grid component, drawn only (physics has no per-slot "does not collide", so the split is by component).
+F2's record is the two together; a cell that changes kind (burning wood to ash) is written to both.
+- When cells of the structure go (burnt to ash, broken by a blast, erased), the block they were in is named to
+  `recheckSupportIn`; what stands on nothing -- a trunk burnt through -- falls as a body (`BodyBroken`), and its
+  cells leave the automaton.
+- **A body keeps its cells.** The cells' state (heat, life) is kept beside the body, keyed by voxel, so burning
+  wood on a falling tree is still burning wood when it lands; while it flies the fire is drawn, not run.
+- **Bake back on landing.** A body that has come to rest (or hit something and slowed) is written back into the
+  grid at its rounded position (the Terraformer's bake), its cells with their state, and the automaton runs them
+  again: a burning crown laid against the next tree lights it. Loose cells where it lands are pushed to the
+  nearest air above.
+- **No shattering** (the user): a body lands whole and bakes back whole; no `breaksOnImpact`.
+- Not in it at first: bodies moving through loose cells (a log falling through water passes through it, then
+  displaces it when baked); loads (a thin trunk under a heavy crown is held while it touches the base at all --
+  the engine's impact loads are the next step if wanted).
+- *Why the engine's path:* support over tile-table levels, splitting, fracture and baking exist, are
+  deterministic and are fast at this size (Terraformer: a piece of millions of voxels cut by 16^3 block).
+  The user approved the limits (2026-12-10). The
+  automaton supplies only what went, and takes back what lands.
+
+**D21. Gases compress, and some sink** (proposed 2026-12-10, the user: "I would really like compression, but only
+if it fits well without costing too much" -- for "turbine generators that rely on combustion to produce
+pressure"; and "not all gases have to always go up").
+- **An amount per gas cell**: `Cell::amount`, 16 bits, in 1/16 of a cell of gas at ambient pressure (16 is one
+  atmosphere). The cell grows from 12 bytes to 14. Air is ambient (16) and holds nothing.
+- **Gas spreads by amount, mass kept exactly**: a gas cell over 16 beside air gives half its excess to a new cell
+  of its gas there; two cells of one gas share their amounts towards equal. Integers, a neighbour within D7's
+  reach, by D3's hash -- deterministic and no new pass: it runs in the sweep, where cohesion runs now.
+- **Pressure pushes**: the difference in amount to each side (air counts 16) adds velocity away from the higher
+  side -- to the gas cell, and to a liquid or powder beside it (a chamber pushes a water column: a pump). This is
+  what makes a jet out of a nozzle.
+- **Combustion makes pressure**: what fire makes from fuel gas or oil starts with an amount of 4 atmospheres
+  (hot gas expanding); a flame going out leaves its amount as **exhaust** (below) rather than nothing, so a closed
+  chamber burning fuel holds its pressure until it is let out.
+- **Buoyancy per gas** (`MaterialProps::buoyancy`, signed): steam, fire and oxygen rise; **exhaust** (new: what
+  burning leaves, not breathable, so it smothers fire) is heavier than air and pools in low places; fuel gas
+  proposed heavier too (as propane: it pools, and a spark finds it).
+- **Asleep**: a still block with a compressed gas in it keeps its amounts beside its tile-table block (D17's
+  per-block extras), so a sealed tank sleeps and wakes still full.
+- **The cost**, to be measured in F2's bench: a gas cell's sweep looks at its six sides once more (cohesion
+  already does); liquids, powders and static cells pay only the 2 bytes. *Fits:* everything is local and in the
+  sweep; the expensive kinds of pressure (a solve over a whole volume) are not in it, so a chamber's pressure
+  crosses it a cell a tick -- 3 m/s, far below sound, which is the price. If the bench shows more than a fifth
+  more per tick in the gassiest scene, it is reported before it goes further.
+- A turbine (something that turns gas flowing through it into power) is a game's part, not this plan's; what it
+  needs from here is the flow through a face, which the sweep can count.
+
 ## Milestones
 
 | | What | Check |
@@ -188,8 +285,14 @@ different toys.
 | F3 | Write-back (D8), the window: film, the test scene and its spout (D9), ticks beside the frame (D10) | windowed: the scene settles as drawn; frame time while the dune slumps into the pool; how falls, splashes and sloshing look (the user judges) |
 | F4 | Tools and the UI (D13, D15): pour, place and erase at the cursor, nine materials, the brush; the HUD and the dev panel | windowed, by hand: how pouring and digging feel (asked of the user) |
 | F5 | Reactions (D14): the rule table, wood and glass, steam's rain | headless: oil touching fire burns away; lava poured into water leaves stone and makes steam; the same hash on 1 thread and 32 with reactions on; windowed: the user's look |
+| F6 | Pressure (D18): the body pass, after F2 | headless: a U-tube 40 cells wide poured on one side levels to a cell on both; a reservoir with a pipe out below its level fountains; a sealed tank under a column stays full and still; the same hash on 1 thread and 32 and with sleep off; `--bench` with a pool of 1 M cells awake |
+| F7 | Explosions (D19): the blast, toughness and rubble, particles, gunpowder, the Blast tool | headless: a blast in a stone wall leaves a crater and the rubble lands outside it; no cell is lost (count before = after, less what burns); a pile of gunpowder lit at one grain goes up as one; the same hash on 1 thread and 32; windowed: the user's look |
+| F8 | Structure falls (D20): two components, the collider, supports rechecked, bodies keep their cells and bake back | headless: a tree whose trunk burns through falls, lands, bakes back and lights the tree it lands on; a stone bridge cut in the middle falls in two; no cell lost but what burns; the same hash on 1 thread and 32; windowed: the user's look |
+| F9 | Compression and heavy gases (D21): amounts, pressure pushing, exhaust, buoyancy by gas | headless: a sealed tank of 4 atm let out through a hole empties as a jet and mass is kept to the unit; a chamber burning fuel gas holds pressure until opened; exhaust pools in a pit and puts out a fire in it; a pressurised chamber under a water column lifts it; the same hash on 1 thread and 32 and with sleep off; `--bench`: cost per tick against without |
 
-F1-F2 are CPU only. F3-F4 need the GPU.
+F1-F2 are CPU only. F3-F4 need the GPU. Order from here: F2, F6, F9, F7, F8 -- pressure's fill walks sleeping blocks, which is F2's decode; F9 before
+F7 because a blast's push is better as a burst of pressure than a rule of its own; F8's two components are F2's
+record split, and blasts (F7) are what most often cut a structure loose.
 
 ## Open questions
 
@@ -201,13 +304,14 @@ F1-F2 are CPU only. F3-F4 need the GPU.
   copied in. Reading one out without a rebuild (waking a block) does not: `tileTableVoxel` is a walk a voxel.
   Proposed: a small framework addition, `readTileBlock(table, block, cells)` -- the decode `editTileBlocks`
   already does, without the rebuild -- in F2, with a test; a mechanism any block-wise program can use.
-- **Q5. Pressure.** Not planned; wanted if water in connected basins should find one level.
-- **Q6. Flung particles.** Not planned; wanted for explosions (material leaving the grid and rejoining where
-  it lands).
+- **Q5. Pressure.** Now D18. Open: the rate (D18's `pressureRate`), judged by eye; and whether oil and lava take part
+  (proposed: every liquid, each with its own bodies).
+- **Q6. Flung particles.** Now D19. Open: whether fuel gas in a closed space should blast (proposed: not yet);
+  whether a blast should knock physics-free chunks loose (whole pieces of wall falling as one) -- out of scope.
 
 ## Out of scope
 
-A player character, pressure (Q5), flung particles (Q6), physics bodies made of cells (sand on
+A player character, loose cells riding a moving body (sand on
 a moving crate), saving, and multiplayer. GPU compute for the automaton: only if the CPU version cannot hold
 60 Hz in F2's bench, and then with the cells kept on the CPU for gameplay -- reading GPU data back each frame
 stalls bgfx on Vulkan.
