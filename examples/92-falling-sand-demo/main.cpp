@@ -1,0 +1,292 @@
+// ProjectV falling-sand demo (docs/plans/falling-sand.md): a 3D falling-sand sandbox -- sand, water, oil, lava,
+// steam and fire as cells with a velocity each, falling, splashing, layering by density, rising and fading.
+//
+//   ./falling_sand_demo --headless-check   (or FALLING_SAND_SELFTEST=1) no window: the automaton's checks, F1's
+//                                          scenarios run headless; prints SANDTEST lines, exits 0 or 1
+//
+// F1 is the automaton alone. The window, film and the test scene come in F3, the tools in F4.
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "automaton.h"
+
+namespace {
+
+    using falling_sand::Automaton;
+    using falling_sand::Kind;
+    namespace mat = falling_sand::mat;
+    using projv::core::ivec3;
+
+    int g_checks = 0, g_failed = 0;
+    double g_tickMs = 0.0;
+    uint64_t g_ticks = 0;
+
+    void check(bool ok, const std::string& what) {
+        ++g_checks;
+        if (!ok) ++g_failed;
+        std::printf("SANDTEST: %s %s\n", ok ? "ok  " : "FAIL", what.c_str());
+        std::fflush(stdout);
+    }
+
+    void run(Automaton& world, int ticks) {
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < ticks; ++i) world.tick();
+        g_tickMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        g_ticks += uint64_t(ticks);
+    }
+
+    // Ticks until nothing moved for `quiet` ticks in a row, at most `limit`; the ticks it took, or -1.
+    int runUntilStill(Automaton& world, int limit, int quiet = 30) {
+        int still = 0;
+        for (int i = 0; i < limit; ++i) {
+            run(world, 1);
+            still = world.movedLastTick() == 0 ? still + 1 : 0;
+            if (still >= quiet) return i + 1;
+        }
+        return -1;
+    }
+
+    void forEachCell(const Automaton& world, const std::function<void(ivec3, uint8_t)>& fn) {
+        const ivec3 s = world.size();
+        for (int z = 0; z < s.z; ++z)
+            for (int y = 0; y < s.y; ++y)
+                for (int x = 0; x < s.x; ++x) fn(ivec3(x, y, z), world.cell(ivec3(x, y, z)).material);
+    }
+
+    bool isSand(uint8_t m) { return m >= mat::Sand && m < mat::Sand + mat::SandShades; }
+
+    Automaton makeWorld(ivec3 blocks) {
+        Automaton world(blocks, falling_sand::demoMaterials());
+        const ivec3 s = world.size();
+        for (int z = 0; z < s.z; ++z)
+            for (int x = 0; x < s.x; ++x) world.set(ivec3(x, 0, z), mat::Stone);   // a stone floor
+        return world;
+    }
+
+    // Sand poured at a point piles into a cone, and comes to rest with no grain over air.
+    void checkCone() {
+        Automaton world = makeWorld(ivec3(4, 4, 4));
+        const ivec3 spout(32, 58, 32);
+        int poured = 0;
+        for (int t = 0; t < 2000; ++t) {
+            if (world.cell(spout).material == mat::Air) {
+                world.set(spout, falling_sand::sandAt(spout + ivec3(0, t, 0)), ivec3(0, -256, 0));
+                ++poured;
+            }
+            run(world, 1);
+        }
+        const int took = runUntilStill(world, 6000);
+        check(took >= 0, "a sand pile comes to rest (" + std::to_string(took) + " ticks after the pour)");
+
+        int height = 0, grains = 0, floating = 0;
+        double radius = 0.0;
+        forEachCell(world, [&](ivec3 p, uint8_t m) {
+            if (!isSand(m)) return;
+            ++grains;
+            height = std::max(height, p.y);
+            radius = std::max(radius, std::hypot(double(p.x - spout.x), double(p.z - spout.z)));
+            if (world.cell(p - ivec3(0, 1, 0)).material == mat::Air) ++floating;
+        });
+        check(grains == poured, "every grain poured is there (" + std::to_string(grains) + " of " +
+                                    std::to_string(poured) + ")");
+        check(floating == 0, "no grain rests over air (" + std::to_string(floating) + ")");
+        char line[160];
+        std::snprintf(line, sizeof line, "%d grains pile into a cone: %d high, %.1f across, slope %.2f", grains,
+                      height, 2.0 * radius, height / std::max(radius, 1.0));
+        check(height >= 4 && radius >= 4.0 && height / radius > 0.3 && height / radius < 2.0, line);
+    }
+
+    // Water dumped in a corner of a basin levels out.
+    void checkWaterLevels() {
+        Automaton world = makeWorld(ivec3(4, 2, 4));
+        for (int y = 1; y < 32; ++y)   // a 32 x 32 basin: walls at x = 32 and z = 32
+            for (int i = 0; i <= 32; ++i) {
+                world.set(ivec3(32, y, i), mat::Stone);
+                world.set(ivec3(i, y, 32), mat::Stone);
+            }
+        for (int z = 0; z < 16; ++z)
+            for (int y = 1; y <= 16; ++y)
+                for (int x = 0; x < 16; ++x) world.set(ivec3(x, y, z), mat::Water);   // 4,096: 4 deep when level
+        run(world, 1800);
+        int low = 1 << 30, high = 0, offLevel = 0;
+        for (int z = 0; z < 32; ++z)
+            for (int x = 0; x < 32; ++x) {
+                int depth = 0;
+                for (int y = 1; y < 32; ++y) depth += world.cell(ivec3(x, y, z)).material == mat::Water;
+                low = std::min(low, depth);
+                high = std::max(high, depth);
+                offLevel += depth != 4;
+            }
+        check(world.counts()[mat::Water] == 4096, "no water is lost or made");
+        // Flat to a voxel: every column within one cell of the level, nearly all of them on it (a bump and a hole
+        // that came to rest apart stay, as the restlessness budget means them to).
+        check(low >= 3 && high <= 5 && offLevel * 50 <= 1024,
+              "water dumped in a corner levels out over the basin (depth " + std::to_string(low) + " to " +
+                  std::to_string(high) + ", " + std::to_string(offLevel) + " of 1024 columns off the level of 4)");
+        const int rest = runUntilStill(world, 3000);
+        check(rest >= 0, "the levelled pool comes to rest (" + std::to_string(rest) + " ticks later)");
+    }
+
+    // A tank of everything mixed sorts itself by density: lava, sand, water, oil, bottom to top.
+    void checkLayers() {
+        Automaton world = makeWorld(ivec3(2, 4, 2));
+        const uint8_t order[4] = {mat::Lava, mat::Sand, mat::Water, mat::Oil};
+        for (int z = 0; z < 32; ++z)
+            for (int y = 1; y <= 40; ++y)
+                for (int x = 0; x < 32; ++x) {
+                    const uint32_t h = uint32_t(x * 73856093u ^ y * 19349663u ^ z * 83492791u) % 4;
+                    world.set(ivec3(x, y, z), order[h] == mat::Sand ? falling_sand::sandAt(ivec3(x, y, z)) : order[h]);
+                }
+        const std::vector<uint64_t> before = world.counts();
+        run(world, 4000);
+
+        double sum[4] = {0, 0, 0, 0};
+        uint64_t n[4] = {0, 0, 0, 0};
+        uint64_t inverted = 0, movable = 0;
+        auto rank = [&](uint8_t m) {
+            if (isSand(m)) return 1;
+            for (int i = 0; i < 4; ++i)
+                if (order[i] == m) return i;
+            return -1;
+        };
+        forEachCell(world, [&](ivec3 p, uint8_t m) {
+            const int r = rank(m);
+            if (r < 0) return;
+            sum[r] += p.y;
+            ++n[r];
+            ++movable;
+            const int above = rank(world.cell(p + ivec3(0, 1, 0)).material);
+            if (above >= 0 && above < r) ++inverted;   // something heavier right above a lighter cell
+        });
+        const std::vector<uint64_t> after = world.counts();
+        bool same = true;
+        for (size_t i = 0; i < before.size(); ++i) same = same && before[i] == after[i];
+        check(same, "sorting makes and loses nothing");
+        char line[200];
+        std::snprintf(line, sizeof line, "mean heights bottom to top: lava %.1f, sand %.1f, water %.1f, oil %.1f",
+                      sum[0] / n[0], sum[1] / n[1], sum[2] / n[2], sum[3] / n[3]);
+        check(sum[0] / n[0] < sum[1] / n[1] && sum[1] / n[1] < sum[2] / n[2] && sum[2] / n[2] < sum[3] / n[3], line);
+        std::snprintf(line, sizeof line, "%llu of %llu cells have something heavier right above them",
+                      (unsigned long long)inverted, (unsigned long long)movable);
+        check(inverted * 200 <= movable, line);
+    }
+
+    // Steam and fire rise, and are gone by the end of their lives.
+    void checkGases() {
+        for (const uint8_t gas : {mat::Steam, mat::Fire}) {
+            Automaton world = makeWorld(ivec3(2, 4, 2));
+            for (int z = 0; z < 32; ++z)
+                for (int y = 1; y <= 4; ++y)
+                    for (int x = 0; x < 32; ++x) world.set(ivec3(x, y, z), gas);
+            auto meanY = [&] {
+                double s = 0;
+                uint64_t n = 0;
+                forEachCell(world, [&](ivec3 p, uint8_t m) {
+                    if (m == gas) s += p.y, ++n;
+                });
+                return n ? s / double(n) : 0.0;
+            };
+            const double start = meanY();
+            run(world, 20);
+            const double later = meanY();
+            const std::string name = world.materials()[gas].name;
+            char line[160];
+            std::snprintf(line, sizeof line, "%s rises (mean height %.1f, a third of a second later %.1f)",
+                          name.c_str(), start, later);
+            check(later > start + 2.0, line);
+            const int life = world.materials()[gas].lifeMax + falling_sand::kLifeTicks * 2;
+            run(world, life);
+            check(world.counts()[gas] == 0, name + " is gone after its life (" + std::to_string(life) + " ticks)");
+        }
+    }
+
+    // A ball of water dropped from high spreads wider on landing than the same ball set down: D4's splash.
+    void checkSplash() {
+        double spread[2];
+        for (int dropped = 0; dropped < 2; ++dropped) {
+            Automaton world = makeWorld(ivec3(4, 4, 4));
+            const ivec3 centre(32, dropped ? 50 : 7, 32);
+            for (int z = -5; z <= 5; ++z)
+                for (int y = -5; y <= 5; ++y)
+                    for (int x = -5; x <= 5; ++x)
+                        if (x * x + y * y + z * z <= 25) world.set(centre + ivec3(x, y, z), mat::Water);
+            // Until it touches the floor, then 20 ticks more.
+            int touched = -1;
+            for (int t = 0; t < 400; ++t) {
+                run(world, 1);
+                if (touched < 0) {
+                    bool down = false;
+                    for (int z = 0; z < 64 && !down; ++z)
+                        for (int x = 0; x < 64 && !down; ++x) down = world.cell(ivec3(x, 1, z)).material == mat::Water;
+                    if (down) touched = t;
+                }
+                if (touched >= 0 && t >= touched + 20) break;
+            }
+            // How far it reaches: the 95th percentile of the water's distance from the axis.
+            std::vector<double> r;
+            forEachCell(world, [&](ivec3 p, uint8_t m) {
+                if (m == mat::Water) r.push_back(std::hypot(double(p.x - 32), double(p.z - 32)));
+            });
+            std::sort(r.begin(), r.end());
+            spread[dropped] = r[r.size() * 95 / 100];
+        }
+        char line[160];
+        std::snprintf(line, sizeof line,
+                      "a ball of water dropped 2 m splashes wider than one set down (%.1f cells across vs %.1f, "
+                      "a third of a second after touching)",
+                      2 * spread[1], 2 * spread[0]);
+        check(spread[1] > spread[0] * 1.25, line);
+    }
+
+    // The same start gives the same world (D3).
+    void checkDeterminism() {
+        uint64_t hashes[2];
+        for (int i = 0; i < 2; ++i) {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            for (int z = 4; z < 28; ++z)
+                for (int y = 10; y < 24; ++y)
+                    for (int x = 4; x < 28; ++x) {
+                        const uint32_t h = uint32_t(x * 2654435761u ^ y * 40503u ^ z * 2246822519u) % 7;
+                        const uint8_t m[7] = {mat::Air, mat::Water, mat::Oil, mat::Lava, mat::Steam, mat::Fire,
+                                              falling_sand::sandAt(ivec3(x, y, z))};
+                        world.set(ivec3(x, y, z), m[h], ivec3(int(h) * 40 - 120, 0, 60 - int(h) * 20));
+                    }
+            run(world, 600);
+            hashes[i] = world.hash();
+        }
+        char line[120];
+        std::snprintf(line, sizeof line, "two runs of a mixed scene end the same (%016llx)", (unsigned long long)hashes[0]);
+        check(hashes[0] == hashes[1], line);
+    }
+
+    int headlessCheck() {
+        checkCone();
+        checkWaterLevels();
+        checkLayers();
+        checkGases();
+        checkSplash();
+        checkDeterminism();
+        std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
+                    g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
+        std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,
+                    g_failed ? (", " + std::to_string(g_failed) + " failed").c_str() : "");
+        return g_failed ? 1 : 0;
+    }
+
+} // namespace
+
+int main(int argc, char** argv) {
+    bool headless = std::getenv("FALLING_SAND_SELFTEST") != nullptr;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
+    if (headless) return headlessCheck();
+    std::printf("falling_sand_demo: the automaton only so far (F1); --headless-check runs its checks. The window "
+                "comes in F3 (docs/plans/falling-sand.md).\n");
+    return 0;
+}

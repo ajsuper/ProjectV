@@ -133,6 +133,13 @@ if(TARGET lifecycle)
     set_tests_properties(lifecycle_check PROPERTIES TIMEOUT 120)
 endif()
 
+# The falling-sand automaton's scenarios, without a window (examples/92-falling-sand-demo: --headless-check). CPU only.
+if(TARGET falling_sand_demo)
+    add_test(NAME falling_sand_check COMMAND falling_sand_demo --headless-check
+             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/examples/falling_sand_demo)
+    set_tests_properties(falling_sand_check PROPERTIES TIMEOUT 300)
+endif()
+
 # The logo demo's scene, built without a window and checked (examples/96-logo-demo: --headless-check). CPU only.
 if(TARGET logo_demo)
     add_test(NAME logo_demo_check COMMAND logo_demo --headless-check

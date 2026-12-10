@@ -1,6 +1,6 @@
 # Falling sand: a 3D cellular sandbox
 
-Status: **approved** (2026-12-09), not started. In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+Status: **in progress** (approved 2026-12-09; **F1 built**: the automaton, checked headless). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -158,3 +158,27 @@ Reactions (D12), a player character, pressure (Q5), flung particles (Q6), physic
 a moving crate), saving, and multiplayer. GPU compute for the automaton: only if the CPU version cannot hold
 60 Hz in F2's bench, and then with the cells kept on the CPU for gameplay -- reading GPU data back each frame
 stalls bgfx on Vulkan.
+
+## As built
+
+- **F1** (2026-12-09). `examples/92-falling-sand-demo`: `automaton.h/.cpp` and the headless scenarios in
+  `main.cpp` (`--headless-check`, the ctest `falling_sand_check`; 16 checks, ~10 s; clean under ASan). Every
+  block is a working block and runs every tick, on one thread, in D7's phase order. A cell's tick: life (gases),
+  then gravity or buoyancy unless it rests on something (where a fall becomes sideways speed and drag wears the
+  sideways speed down), then a move along its velocity, and only for a cell at rest, the classic rules.
+  Where it differs from the decisions:
+  - **Sideways flow is a cell a tick** (3 m/s). The first cut moved a liquid up to `spread` cells a tick (18 m/s
+    at 5 cm): a ball of water set down gently crossed the whole 3 m test world in a third of a second, faster
+    than a dropped one splashed. `spread` is now how far a resting liquid *looks* for a drop (at most 8, D7's
+    reach); fast sideways motion is the velocity's alone.
+  - **Levelling, without pressure.** A local rule sees a drop of two cells within its reach; a gentle slope
+    (one cell in more than 8) looks flat to every cell and stayed as terraces. Surface cells with an open side
+    therefore wander, paying from a **restlessness budget** in the state byte's spare bits (liquids have no
+    life): refilled when the cell falls or finds a drop, one wander in four charged, ~500 in all. A pool then
+    levels to a voxel (2 of 1,024 columns off in the check) and **comes to rest** (~40 s here), which F2's
+    sleeping needs. Pressure (Q5) would level exactly, and faster.
+  - **A cell stalled behind an unswept cell falling the same way does not land on it** (`restsOn`): without it,
+    falling columns would stop and lose their speed at every block seam swept in the wrong order.
+  - Measured: ~1 ms a tick on one thread for worlds of 32^3-64^3 cells, every cell swept; F2's bench measures it
+    properly.
+

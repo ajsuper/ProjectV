@@ -139,7 +139,7 @@ The twelve shader experiments:
 | [santa-fe-reference.md](santa-fe-reference.md) | in progress; S0-S27 built | The Santa Fe mountains as a quality reference (`56-santa-fe`): a progressive path-traced renderer, volumetric clouds and haze, the far field as terrain with trees, brush-grown trees, every feature a switch -- to find what an optimised version needs |
 | [island-demo.md](island-demo.md) | delivered (wind deferred) | A generated island to break, gather and build with: tools, rubble into a hotbar, blocks placed back, a compass, saved worlds |
 | [terraformer.md](terraformer.md) | approved | A demo of huge edits in real time: a 512 m landscape at 5 cm, brushes that raise mountains and cut canyons by millions of voxels, film's light following, undercuts collapsing, soil slumping, scripted strokes recorded as GIFs (`99-terraformer-demo`) |
-| [falling-sand.md](falling-sand.md) | approved | A 3D falling-sand sandbox: sand, water, oil, lava, steam and fire as cells with velocity, only moving 16^3 blocks decoded from the tile table and run in parallel phases, written back and drawn with film (`92-falling-sand-demo`) |
+| [falling-sand.md](falling-sand.md) | in progress (F1 built) | A 3D falling-sand sandbox: sand, water, oil, lava, steam and fire as cells with velocity, only moving 16^3 blocks decoded from the tile table and run in parallel phases, written back and drawn with film (`92-falling-sand-demo`) |
 
 ## Infrastructure
 
