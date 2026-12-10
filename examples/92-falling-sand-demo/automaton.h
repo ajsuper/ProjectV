@@ -35,6 +35,8 @@ namespace falling_sand {
         uint16_t drift = 0;           // gases: the smooth noise's push sideways, /256 of a cell a tick
         uint16_t lifeMin = 0;         // gases: ticks before it is gone (0: forever), drawn between min and max
         uint16_t lifeMax = 0;
+        uint8_t expiresAs = 0;        // what its life running out leaves, `expiresChance` times in 256 (else air):
+        uint8_t expiresChance = 0;    // steam condensing to water
         bool emissive = false;        // drawn as light (F3)
     };
 
@@ -75,6 +77,12 @@ namespace falling_sand {
 
     class Workers;
 
+    // A reaction (D14): a cell of `material` next to (one of its six sides) a cell of `meets` -- `chance` ticks in 256,
+    // by hash -- becomes `becomes`, and that cell `leaves` (the same material: unchanged).
+    struct Reaction {
+        uint8_t material, meets, chance, becomes, leaves;
+    };
+
     class Automaton {
     public:
         // A world of `blocks` 16^3 blocks, all air. Outside it is a wall.
@@ -95,6 +103,10 @@ namespace falling_sand {
         void setSleep(bool on) { sleep_ = on; }
         // The pool a phase's blocks run on (D7); none, the calling thread alone. The same result either way.
         void setWorkers(Workers* workers) { workers_ = workers; }
+        // The reactions (D14): the table, and whether it runs.
+        void setReactions(std::vector<Reaction> reactions);
+        void reactionsOn(bool on) { reactionsOn_ = on; }
+        bool reactionsAreOn() const { return reactionsOn_; }
         // Where a tick's time went, when asked for (a bench): each phase's wall time, and the time its blocks took
         // summed and at most.
         struct TickStats {
@@ -139,6 +151,8 @@ namespace falling_sand {
         bool move(core::ivec3& p, core::ivec3 target);
         bool moveAlongVelocity(core::ivec3& p);
         bool settle(core::ivec3& p);
+        bool react(core::ivec3 p);
+        void become(core::ivec3 p, uint8_t material);
         void evaporateLone(core::ivec3 p);
         uint64_t random(core::ivec3 p, uint32_t salt) const;
         core::ivec3 drift(core::ivec3 p) const;
@@ -154,6 +168,9 @@ namespace falling_sand {
         uint64_t moved_ = 0;
         Workers* workers_ = nullptr;
         bool measure_ = false;
+        bool reactionsOn_ = true;
+        std::vector<Reaction> reactions_;
+        std::array<std::vector<uint16_t>, 256> rulesOf_;   // by material: its reactions' indices
         TickStats stats_;
         Cell wall_;
         bool sleep_ = true;
@@ -170,9 +187,12 @@ namespace falling_sand {
     // 9 steam, 10 fire.
     namespace mat {
         constexpr uint8_t Air = 0, Stone = 1, Sand = 2, SandShades = 4, Water = 6, Oil = 7, Lava = 8, Steam = 9,
-                          Fire = 10;
+                          Fire = 10, Wood = 11, Glass = 12;
     }
     std::vector<MaterialProps> demoMaterials();
+    // The demo's chemistry (D14): fire burns oil and wood, water puts fire out, lava and water make stone and steam,
+    // lava lights oil and wood and melts sand to glass.
+    std::vector<Reaction> demoReactions();
     // A sand grain's shade, by hash of where it is made, so piles look grainy.
     uint8_t sandAt(core::ivec3 p);
 

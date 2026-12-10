@@ -426,13 +426,12 @@ namespace falling_sand {
             }
         } still{*this, p, before};
 
+        if (reactionsOn_ && !rulesOf_[c->material].empty() && react(p)) return;   // D14
         if (m.lifeMax > 0 && tick_ % kLifeTicks == 0) {
             const int life = c->state & kLife;
-            if (life <= 1) {   // gone
-                *c = Cell{};
-                c->state = uint8_t(parity << 7);
-                touched(blockIndex(p), true);
-                working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
+            if (life <= 1) {   // gone: to air, or now and then to what it leaves (steam's rain)
+                const bool leaves = m.expiresAs != 0 && reactionsOn_ && int(random(p, 81) & 0xff) < int(m.expiresChance);
+                become(p, leaves ? m.expiresAs : mat::Air);
                 return;
             }
             c->state = uint8_t((c->state & kParity) | (life - 1));
@@ -604,8 +603,71 @@ namespace falling_sand {
         return n;
     }
 
+    void Automaton::setReactions(std::vector<Reaction> reactions) {
+        reactions_ = std::move(reactions);
+        for (auto& list : rulesOf_) list.clear();
+        for (size_t i = 0; i < reactions_.size(); ++i) rulesOf_[reactions_[i].material].push_back(uint16_t(i));
+    }
+
+    // A cell becomes `material` in the sweep, at rest -- swept already this tick, its life drawn as set() draws it --
+    // and its block is drawn again. Within D7's reach of the cell being swept, so safe on the workers.
+    void Automaton::become(core::ivec3 p, uint8_t material) {
+        Cell* c = at(p);
+        if (!c) return;
+        *c = Cell{};
+        c->material = material;
+        c->state = uint8_t((tick_ & 1) << 7);
+        const MaterialProps& m = materials_[material];
+        if (m.kind == Kind::Liquid) c->state |= kLife;
+        if (m.lifeMax > 0) {
+            const uint32_t span = uint32_t(m.lifeMax - m.lifeMin) + 1;
+            const uint32_t ticks = m.lifeMin + uint32_t(random(p, 91) % span);
+            c->state |= uint8_t(std::clamp<uint32_t>(ticks / kLifeTicks, 1, kLife));
+        }
+        const size_t b = blockIndex(p);
+        touched(b, true);
+        working_[b]->moves.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // D14: the first of the cell's reactions whose neighbour is there and whose chance comes up (by hash), on that
+    // neighbour and itself. Whether the cell itself changed (then it is done this tick).
+    bool Automaton::react(core::ivec3 p) {
+        static const core::ivec3 sides[6] = {{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+        const uint8_t self = cell(p).material;
+        for (uint16_t r : rulesOf_[self]) {
+            const Reaction& rule = reactions_[r];
+            for (int s = 0; s < 6; ++s) {
+                const core::ivec3 q = p + sides[s];
+                if (!inside(q) || cell(q).material != rule.meets) continue;
+                if (int(random(p, 101 + uint32_t(r) * 8 + uint32_t(s)) & 0xff) >= int(rule.chance)) continue;
+                if (rule.leaves != rule.meets) become(q, rule.leaves);
+                if (rule.becomes != self) {
+                    become(p, rule.becomes);
+                    return true;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    std::vector<Reaction> demoReactions() {
+        using namespace mat;
+        std::vector<Reaction> r = {
+            {Fire, Oil, 32, Fire, Fire},      // oil burns: lit by the fire,
+            {Oil, Fire, 48, Fire, Fire},      // and catching from it (oil is swept every tick; a flame rises away)
+            {Fire, Wood, 6, Fire, Fire},      // wood burns, slowly
+            {Fire, Water, 64, Air, Steam},    // put out
+            {Lava, Water, 42, Stone, Steam},  // lava and water: stone and steam
+            {Lava, Oil, 32, Lava, Fire},
+            {Lava, Wood, 13, Lava, Fire},
+        };
+        for (uint8_t shade = 0; shade < SandShades; ++shade) r.push_back({Lava, uint8_t(Sand + shade), 1, Lava, Glass});   // melts, slowly
+        return r;
+    }
+
     std::vector<MaterialProps> demoMaterials() {
-        std::vector<MaterialProps> m(11);
+        std::vector<MaterialProps> m(13);
         m[mat::Air] = {.name = "air", .kind = Kind::Empty, .density = 1};
         m[mat::Stone] = {.name = "stone", .kind = Kind::Static, .density = 100};
         for (int i = 0; i < mat::SandShades; ++i)
@@ -618,9 +680,11 @@ namespace falling_sand {
         m[mat::Lava] = {.name = "lava", .kind = Kind::Liquid, .density = 25, .spread = 1, .impactSideways = 60,
                         .bounce = 30, .drag = 150, .moveEvery = 3, .cohesion = 192, .emissive = true};
         m[mat::Steam] = {.name = "steam", .kind = Kind::Gas, .density = 0, .spread = 4, .drag = 40, .cohesion = 96,
-                         .drift = 10, .lifeMin = 240, .lifeMax = 480};
+                         .drift = 10, .lifeMin = 240, .lifeMax = 480, .expiresAs = mat::Water, .expiresChance = 64};
         m[mat::Fire] = {.name = "fire", .kind = Kind::Gas, .density = 0, .spread = 1, .drag = 20, .cohesion = 64,
                         .drift = 20, .lifeMin = 30, .lifeMax = 90, .emissive = true};
+        m[mat::Wood] = {.name = "wood", .kind = Kind::Static, .density = 100};
+        m[mat::Glass] = {.name = "glass", .kind = Kind::Static, .density = 100};
         return m;
     }
 

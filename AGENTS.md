@@ -47,7 +47,7 @@ cd build-xr/examples/vr             && ./vr                 # VR sculptor (xr pr
 cd build/examples/voxel_mayhem_demo && ./voxel_mayhem_demo  # MAYHEM_SELFTEST=1 checks it; MAYHEM_BENCH=cannon times a break
 cd build/examples/explosion_demo    && ./explosion_demo --map city|house|forest --graphics 1|2|3
 cd build/examples/party_demo        && ./party_demo         # hosts a party with bots; --host joins one (party_demo_server: dedicated; selftest.sh)
-cd build/examples/falling_sand_demo && ./falling_sand_demo  # 3D falling sand; Space pours; --headless-check checks the automaton; --bench
+cd build/examples/falling_sand_demo && ./falling_sand_demo  # 3D falling sand; left button pours, places, erases; --headless-check checks the automaton; --bench
 cd build/examples/playground_demo   && ./playground_demo    # a sandbox to break things in together; --host joins one (playground_demo_server; selftest.sh)
 cd build/examples/logo_demo         && ./logo_demo          # the logo, lit by its own letters; LOGO_CAPTURE=dir saves it (LOGO_LOOP=8: a loop); --headless-check checks it
 cd build/examples/island_demo       && ./island_demo        # a generated island to break, gather and build with; ISLAND_SELFTEST=1 checks it; --graphics performance
@@ -99,7 +99,7 @@ tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the
 vendored copies too).
 
 Options: `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
-`PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
+`PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
 through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and
 export rules), `PROJV_USE_X11`, `PROJV_BGFX_STAGING_MB` (bgfx's Vulkan staging buffer per frame in flight, 128; a

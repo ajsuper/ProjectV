@@ -50,6 +50,10 @@ namespace falling_sand {
         case mat::Lava: return {0.30f, 0.06f, 0.01f, 0.2f, 0.0f, 1.0f, 6.0f, 1.0f, 0.32f, 0.05f};
         case mat::Steam: return {0.85f, 0.87f, 0.90f, 0.0f, 0.7f, 1.0f};
         case mat::Fire: return {1.00f, 0.55f, 0.15f, 0.0f, 0.3f, 1.0f, 10.0f, 1.0f, 0.55f, 0.12f};
+        case mat::Wood: return {0.36f, 0.22f, 0.11f};
+        // Glass: pale and polished, but opaque until film draws it through the peel (film-water W4); glossiness under
+        // 0.85, so film does not take it for water.
+        case mat::Glass: return {0.70f, 0.84f, 0.86f, 0.8f};
         default: return {1.0f, 0.0f, 1.0f};
         }
     }

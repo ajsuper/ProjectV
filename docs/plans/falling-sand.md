@@ -1,7 +1,8 @@
 # Falling sand: a 3D cellular sandbox
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
-phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
+built**, awaiting the user's look: tools, HUD, dev panel, reactions). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -124,9 +125,44 @@ the kinds, the tick, the write-back. No framework change beyond Q4's block read.
 game's materials) while working blocks, phases, velocity and write-back are mechanism -- that split is the
 promotion question once it works ([framework-reframe](framework-reframe.md)), asked then.
 
-**D12. Reactions later, by rule table.** Not in this plan's milestones: fire burning oil, lava and water to
+**D12. Reactions later, by rule table.** (Now D14, asked for 2026-12-09.) At first not in this plan's milestones: fire burning oil, lava and water to
 stone and steam, steam condensing. When they come they are a table of (material, neighbour) → (material,
 material, chance), run in the same sweep; the kinds are built so that table drops in.
+
+**D13. Tools at the cursor** (F4, the user: "tools to play with"). The left button uses the current tool where the
+cursor points: a ray from the camera through the cursor, stepped cell by cell to the first cell that is not air.
+Three tools -- **Pour** (while held, a share of the brush's air cells become the material each tick, falling),
+**Place** (a ball of the material at once, into air), **Erase** (a ball of anything back to air) -- and nine
+materials (1-9: sand, water, oil, lava, steam, fire, stone, wood, glass). [ and ] the brush's radius (1-16 cells).
+The spout stays (Space), its speed in the dev panel. *Why:* the user's three asks in one bar; a cell ray needs
+nothing of the GPU (no readback: the bgfx stall).
+
+**D14. Reactions, by rule table** (F5, the user: "reaction with materials"; D12's "later" is now). A rule: a
+material, a neighbour (one of the six), a chance a tick in 256 (by D3's hash, so deterministic), what each becomes.
+The cell being swept checks its neighbours for its rules and changes both -- a neighbour within D7's reach. The
+demo's table:
+
+| | Meets | Chance | Becomes |
+|---|---|---|---|
+| fire | oil | 1/8 | fire, fire (oil burns) |
+| oil | fire | 3/16 | fire, fire (oil catches: a flame rises away within a tick or two, so the fire's side alone barely spread) |
+| fire | wood | 1/40 | fire, fire (wood burns slowly) |
+| fire | water | 1/4 | air, steam (put out) |
+| lava | water | 1/6 | stone, steam |
+| lava | oil | 1/8 | lava, fire |
+| lava | wood | 1/20 | lava, fire |
+| lava | sand | 1/200 | lava, glass |
+
+and steam, as its life runs out, condenses to water one time in four (rain). New materials: **wood** and **glass**,
+static (placed, or glass made). A switch turns the table off (the dev panel; checks that are about motion run
+without it). *Why:* the classic powder-game chemistry, as a table a game can change -- the automaton knows only
+rules, not fire.
+
+**D15. A HUD and a dev panel** (the user: "a basic devUI or a real UI"). The HUD (RmlUi, `ui/hud.rml`, the shared
+style, as the Terraformer's): the bar at the bottom -- three tools and nine material swatches, each a click or its
+key, the current raised -- a controls list top left (K folds it) and a status line (fps, tick ms, blocks awake,
+the brush). The dev panel (F1, ImGui): the automaton's figures, pause and one tick at a time, the spout's material
+and speed, reactions on or off, film's water settings. The example now needs `PROJV_BUILD_UI`, as the Terraformer.
 
 ## Milestones
 
@@ -135,7 +171,8 @@ material, chance), run in the same sweep; the kinds are built so that table drop
 | F1 | Working blocks and the kinds (D2), the tick with velocity (D4, D6), D3's hash; every block awake, one thread | headless: a column of sand piles into a cone; water levels out; oil floats on water; sand sinks through both; steam and fire rise and expire; a dropped ball of water spreads wider than one set down; the material count is unchanged but for expiring gases; two runs, the same hash |
 | F2 | Sleep and waking, decode and encode against the tile table (D1, D5), phases on the workers (D7) | headless: the same hash on 1 thread and 32, and with sleep on and off; a settled scene has no awake block and no working memory; `--bench`: ms a tick with 100 k and 1 M cells moving, and working memory |
 | F3 | Write-back (D8), the window: film, the test scene and its spout (D9), ticks beside the frame (D10) | windowed: the scene settles as drawn; frame time while the dune slumps into the pool; how falls, splashes and sloshing look (the user judges) |
-| F4 | Tools: pour a material (1-7 to pick, a sphere at the cursor, a rate and a speed), dig, place stone, clear; the bar at the bottom as the Terraformer's | windowed, by hand: how pouring and digging feel (asked of the user) |
+| F4 | Tools and the UI (D13, D15): pour, place and erase at the cursor, nine materials, the brush; the HUD and the dev panel | windowed, by hand: how pouring and digging feel (asked of the user) |
+| F5 | Reactions (D14): the rule table, wood and glass, steam's rain | headless: oil touching fire burns away; lava poured into water leaves stone and makes steam; the same hash on 1 thread and 32 with reactions on; windowed: the user's look |
 
 F1-F2 are CPU only. F3-F4 need the GPU.
 
@@ -155,7 +192,7 @@ F1-F2 are CPU only. F3-F4 need the GPU.
 
 ## Out of scope
 
-Reactions (D12), a player character, pressure (Q5), flung particles (Q6), physics bodies made of cells (sand on
+A player character, pressure (Q5), flung particles (Q6), physics bodies made of cells (sand on
 a moving crate), saving, and multiplayer. GPU compute for the automaton: only if the CPU version cannot hold
 60 Hz in F2's bench, and then with the cells kept on the CPU for gameplay -- reading GPU data back each frame
 stalls bgfx on Vulkan.
@@ -229,4 +266,23 @@ stalls bgfx on Vulkan.
   - Checks: a pool poured from above settles with every column one depth (was 100 of 1,600 off), 1.2% evaporated;
     sand poured into it, the water comes to rest again flat and never with more (2.4% less).
   - The user's look: "looks great".
-
+- **Tools, the UI and reactions** (F4, F5; 2026-12-09). The user: "Tools to play with, reaction with materials, and
+  a basic devUI or a real UI." As built:
+  - **The cursor's ray** (`aim`): from the camera through the cursor (film's 60° vertical field of view), into the
+    world's box, then cell by cell to the first that is not air. Every frame; no GPU readback.
+  - **The tools** (`useTool`, left button held): pour fills about one air cell in six of a ball centred the brush's
+    radius above the air before the hit, each frame, falling at half a cell a tick; place fills a ball at the air
+    before the hit; erase empties a ball at the hit. Static materials (stone, wood, glass) are placed even with pour.
+  - **Reactions**: `Reaction{material, meets, chance, becomes, leaves}`, the table indexed by material. In the
+    sweep, before its life and its move, a cell with rules looks at its six sides; the first rule whose neighbour is
+    there and whose hash comes up changes the neighbour (`become`: at rest, swept, its block marked) and the cell.
+    Fire's side alone barely spread through oil -- a flame rises off it within a tick or two -- so oil catches from
+    fire too (3/16). `MaterialProps::expiresAs`/`expiresChance`: steam leaves water one time in four (rain).
+  - **The HUD** (`ui/hud.rml`): the bar (three tools, nine swatches, clicks as `UiAction`s "tool n" and "material
+    n"), the status (fps, tick, blocks awake, brush, spout), the controls (K). **The dev panel** ("Falling sand",
+    F1): tick figures, pause and one tick, reactions, spout and brush, the cell at the cursor, cells by material,
+    film's water. The example is now under `PROJV_BUILD_UI`.
+  - Glass is drawn opaque, pale and polished (glossiness 0.8, under film's water test) until film-water W4.
+  - Checks: oil lit from its surface burns away (512 cells to 8 in 900 ticks); lava poured into water leaves 267
+    stone and makes up to 262 steam; 864 steam cells leave 216 water; a reacting mix of everything ends the same on
+    one thread, on 32 and with sleep off. 25 checks pass.

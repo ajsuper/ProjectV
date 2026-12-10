@@ -1,9 +1,13 @@
-// The falling-sand demo's window (docs/plans/falling-sand.md, F3): the test scene drawn with film, the automaton
-// ticking at 60 Hz, the blocks that changed written back to the voxels each frame (D8), and a spout above the pool.
+// The falling-sand demo's window (docs/plans/falling-sand.md, F3-F5): the test scene drawn with film, the automaton
+// ticking at 60 Hz with its reactions, the blocks that changed written back to the voxels each frame (D8), tools at
+// the cursor (D13), the HUD and the dev panel (D15).
 //
-// Controls: right or middle drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the
-// spout; 1-6 its material (sand, water, oil, lava, steam, fire); [ and ] its speed. P pauses, Backspace starts the
-// scene over. V: the water's waves per voxel, smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
+// Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase --
+// and 1-9 the material (sand, water, oil, lava, steam, fire, stone, wood, glass); [ and ] the brush. Right or middle
+// drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
+// one tick while paused, R reactions on or off, Backspace starts the scene over. V: the water's waves per voxel,
+// smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. K folds the
+// controls, F1 the dev panel. Arrows move the sun. C prints the camera.
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
 //   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
@@ -13,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <vector>
@@ -21,14 +26,19 @@
 
 #include <bgfx/bgfx.h>
 #include <GLFW/glfw3.h>
+#include <imgui.h>
 
 #include "core/application.h"
 #include "core/log.h"
+#include "core/paths.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
 #include "graphics/scene_gpu.h"
+#include "ui/dev.h"
+#include "ui/ui.h"
+#include "ui/user.h"
 
 #include "automaton.h"
 #include "film.h"
@@ -60,12 +70,22 @@ namespace {
         vec3 position() const { return fixed ? fixedPosition : target - dir(yaw, pitch) * distance; }
     };
 
-    struct SpoutChoice {
+    // The bar's materials (1-9) and tools (D13).
+    struct MaterialChoice {
         const char* name;
         uint8_t material;
     };
-    constexpr SpoutChoice kSpout[] = {{"sand", mat::Sand}, {"water", mat::Water}, {"oil", mat::Oil},
-                                      {"lava", mat::Lava}, {"steam", mat::Steam}, {"fire", mat::Fire}};
+    constexpr MaterialChoice kMaterials[9] = {{"sand", mat::Sand},   {"water", mat::Water}, {"oil", mat::Oil},
+                                              {"lava", mat::Lava},   {"steam", mat::Steam}, {"fire", mat::Fire},
+                                              {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}};
+    enum Tool { Pour, Place, Erase, ToolCount };
+    constexpr const char* kTools[ToolCount] = {"pour", "place", "erase"};
+
+    // What the HUD shows (ui/hud.rml's model).
+    struct Hud {
+        std::string fps, tick, awake, radius, spout;
+        bool controls = true;
+    };
 
     struct Sandbox {
         std::unique_ptr<fs::Workers> workers = std::make_unique<fs::Workers>(fs::automatonThreads());
@@ -73,9 +93,16 @@ namespace {
         fs::SandScene sandScene;
         Camera camera;
         float sunAzimuth = 140.0f, sunElevation = 38.0f;
-        bool spout = false, paused = false;
-        int spoutChoice = 1;
+        bool spout = false, paused = false, stepOnce = false;
         int spoutSpeed = 2;   // cells a tick
+        // The tools (D13): which, the material (an index into kMaterials), the brush's radius in cells, and where
+        // the cursor points -- the first cell that is not air, and the air cell before it.
+        int tool = Pour, material = 1, brush = 4;
+        bool aimed = false;
+        ivec3 hit{0}, before{0};
+        uint64_t strokes = 0;   // the pour's hash, a stroke at a time
+        Hud hud;
+        double lastTick = 0.0, lastWorst = 0.0;
         double behind = 0.0;  // simulated time owed
         // Film's history.
         film::SceneScale filmScene;
@@ -102,7 +129,117 @@ namespace {
                                                      fs::demoMaterials());
         fs::buildTestScene(*world);
         world->setWorkers(&workers);
+        world->setReactions(fs::demoReactions());
         return world;
+    }
+
+    void devPanel(projv::Application& app);
+
+    // The HUD (D15): its model, the bar's clicks, the document.
+    void openUi(projv::Application& app, Sandbox& s) {
+        const std::filesystem::path here = projv::core::executableDirectory();
+        projv::ui::user::loadFont(app, (here / "shared_ui/fonts/LatoLatin-Regular.ttf").string());
+        projv::ui::user::loadFont(app, (here / "shared_ui/fonts/LatoLatin-Bold.ttf").string());
+        projv::ui::user::model(app, "hud")
+            .bind("tool", &s.tool).bind("material", &s.material).bind("radius", &s.hud.radius).bind("fps", &s.hud.fps)
+            .bind("tick", &s.hud.tick).bind("awake", &s.hud.awake).bind("spout", &s.hud.spout).bind("paused", &s.paused)
+            .bind("controls", &s.hud.controls);
+        app.events().on<projv::ui::UiAction>([&app](const projv::ui::UiAction& a) {
+            Sandbox& sb = app.world.ctx().get<Sandbox>();
+            if (a.name == "controls") sb.hud.controls = !sb.hud.controls;
+            if (a.args.empty()) return;
+            const int i = std::atoi(a.args[0].c_str());
+            if (a.name == "tool" && i >= 0 && i < ToolCount) sb.tool = i;
+            if (a.name == "material" && i >= 0 && i < 9) sb.material = i;
+        });
+        projv::ui::user::open(app, "hud", (here / "ui/hud.rml").string());
+        projv::ui::dev::addPanel(app, "Falling sand", devPanel);
+    }
+
+    // The first cell that is not air along the ray from the camera through the cursor, and the cell before it: a
+    // walk cell by cell (Amanatides and Woo) -- the cells are on the CPU, so no readback (D13).
+    void aim(Sandbox& s, vec2 cursor, vec2 window) {
+        s.aimed = false;
+        if (window.x <= 0.0f || window.y <= 0.0f) return;
+        const vec3 f = s.camera.forward();
+        const vec3 r = glm::normalize(glm::cross(f, vec3(0.0f, 1.0f, 0.0f)));
+        const vec3 u = glm::cross(r, f);
+        const float tanHalf = std::tan(glm::radians(film::Frame{}.fovDegrees) * 0.5f);
+        const float x = (2.0f * cursor.x / window.x - 1.0f) * tanHalf * window.x / window.y;
+        const float y = (1.0f - 2.0f * cursor.y / window.y) * tanHalf;
+        const vec3 d = glm::normalize(f + r * x + u * y);
+        vec3 o = s.camera.position() / fs::kVoxel;   // in cells
+        const vec3 size = vec3(s.world->size());
+        // Into the box first, if outside it.
+        float enter = 0.0f, leave = 1e30f;
+        for (int k = 0; k < 3; ++k) {
+            if (std::abs(d[k]) < 1e-8f) {
+                if (o[k] < 0.0f || o[k] > size[k]) return;
+                continue;
+            }
+            float a = (0.0f - o[k]) / d[k], b = (size[k] - o[k]) / d[k];
+            if (a > b) std::swap(a, b);
+            enter = std::max(enter, a);
+            leave = std::min(leave, b);
+        }
+        if (enter > leave) return;
+        o += d * (enter + 1e-4f);
+        ivec3 c = ivec3(glm::floor(o)), prev = c;
+        const ivec3 step(d.x > 0 ? 1 : -1, d.y > 0 ? 1 : -1, d.z > 0 ? 1 : -1);
+        vec3 next, delta;
+        for (int k = 0; k < 3; ++k) {
+            delta[k] = std::abs(d[k]) < 1e-8f ? 1e30f : std::abs(1.0f / d[k]);
+            const float edge = float(c[k] + (step[k] > 0 ? 1 : 0));
+            next[k] = std::abs(d[k]) < 1e-8f ? 1e30f : (edge - o[k]) / d[k];
+        }
+        for (int i = 0; i < 2048; ++i) {
+            if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= s.world->size().x || c.y >= s.world->size().y || c.z >= s.world->size().z)
+                return;
+            if (s.world->cell(c).material != mat::Air) {
+                s.aimed = true;
+                s.hit = c;
+                s.before = prev;
+                return;
+            }
+            prev = c;
+            const int k = next.x < next.y ? (next.x < next.z ? 0 : 2) : (next.y < next.z ? 1 : 2);
+            c[k] += step[k];
+            next[k] += delta[k];
+        }
+    }
+
+    // The tool at the cursor, once a frame while the left button is down (D13): pour -- a share of the brush's air
+    // cells, above where it points, become the material, falling -- place a ball of it, or erase a ball of anything.
+    void useTool(Sandbox& s) {
+        fs::Automaton& w = *s.world;
+        const uint8_t m = kMaterials[s.material].material;
+        const bool still = w.materials()[m].kind == fs::Kind::Static;   // stone, wood, glass: placed, never poured
+        const int r = s.brush;
+        const ivec3 centre = s.tool == Erase ? s.hit : s.tool == Pour && !still ? s.before + ivec3(0, r, 0) : s.before;
+        s.strokes++;
+        for (int z = -r; z <= r; ++z)
+            for (int y = -r; y <= r; ++y)
+                for (int x = -r; x <= r; ++x) {
+                    if (x * x + y * y + z * z > r * r + r) continue;
+                    const ivec3 p = centre + ivec3(x, y, z);
+                    if (p.x < 0 || p.y < 0 || p.z < 0 || p.x >= w.size().x || p.y >= w.size().y || p.z >= w.size().z) continue;
+                    const uint8_t here = w.cell(p).material;
+                    if (s.tool == Erase) {
+                        if (here != mat::Air) w.set(p, mat::Air);
+                        continue;
+                    }
+                    if (here != mat::Air) continue;
+                    if (s.tool == Pour && !still) {   // about one in six a frame, by hash
+                        uint64_t h = (uint64_t(uint32_t(p.x)) * 73856093u) ^ (uint64_t(uint32_t(p.y)) * 19349663u) ^
+                                     (uint64_t(uint32_t(p.z)) * 83492791u) ^ (s.strokes * 0x9e3779b97f4a7c15ull);
+                        h ^= h >> 29;
+                        h *= 0xbf58476d1ce4e5b9ull;
+                        h ^= h >> 32;
+                        if (h % 6 != 0) continue;
+                    }
+                    const uint8_t put = m == mat::Sand ? fs::sandAt(p + ivec3(0, int(s.strokes & 1023), 0)) : m;
+                    w.set(p, put, s.tool == Pour ? ivec3(0, -fs::kVelocityOne / 2, 0) : ivec3(0));
+                }
     }
 
     void startup(projv::Application& app) {
@@ -112,7 +249,11 @@ namespace {
         if (const char* v = std::getenv("SAND_SIZE")) std::sscanf(v, "%dx%d", &width, &height);
         renderInstance.initialize(width, height, "ProjectV Falling Sand");
         projv::graphics::installPlatform(app, renderInstance);
+        projv::ui::UiOptions ui;
+        ui.devShown = false;
+        projv::ui::installUi(app, renderInstance, ui);
         if (!film::install(renderInstance, 1)) std::exit(1);
+        openUi(app, s);
 
         const auto t0 = Clock::now();
         s.world = freshWorld(*s.workers);
@@ -166,13 +307,27 @@ namespace {
         if (input.down(projv::Key::Down)) s.sunElevation = std::max(2.0f, s.sunElevation - 25.0f * dt);
 
         if (input.pressed(projv::Key::Space)) s.spout = !s.spout;
-        static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3,
-                                          projv::Key::Num4, projv::Key::Num5, projv::Key::Num6};
-        for (int i = 0; i < 6; ++i)
-            if (input.pressed(keys[i])) s.spoutChoice = i;
-        if (input.pressed(projv::Key::LeftBracket)) s.spoutSpeed = std::max(0, s.spoutSpeed - 1);
-        if (input.pressed(projv::Key::RightBracket)) s.spoutSpeed = std::min(8, s.spoutSpeed + 1);
+        static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
+                                          projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9};
+        for (int i = 0; i < 9; ++i)
+            if (input.pressed(keys[i])) s.material = i;
+        if (input.pressed(projv::Key::Tab)) s.tool = (s.tool + 1) % ToolCount;
+        if (input.pressed(projv::Key::LeftBracket)) s.brush = std::max(1, s.brush - 1);
+        if (input.pressed(projv::Key::RightBracket)) s.brush = std::min(16, s.brush + 1);
+        if (input.pressed(projv::Key::K)) s.hud.controls = !s.hud.controls;
         if (input.pressed(projv::Key::P)) s.paused = !s.paused;
+        if (input.pressed(projv::Key::N)) s.stepOnce = true;
+        if (input.pressed(projv::Key::R)) {
+            s.world->reactionsOn(!s.world->reactionsAreOn());
+            projv::core::info("falling sand: reactions {}", s.world->reactionsAreOn() ? "on" : "off");
+        }
+        {   // where the cursor points, and the tool there while the left button is down
+            auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
+            int ww = 0, wh = 0;
+            glfwGetWindowSize(renderInstance.window, &ww, &wh);
+            aim(s, input.cursor, vec2(float(ww), float(wh)));
+            if (s.aimed && input.down(projv::MouseButton::Left)) useTool(s);
+        }
         if (input.pressed(projv::Key::T)) {
             s.filmSettings.waterClear = !s.filmSettings.waterClear;
             projv::core::info("falling sand: the water {}", s.filmSettings.waterClear ? "see-through" : "opaque");
@@ -190,7 +345,9 @@ namespace {
                               s.filmSettings.probeGrid.on ? "the probe grid" : "film's ReSTIR GI and DI");
         }
         if (input.pressed(projv::Key::Backspace)) {
+            const bool reacting = s.world->reactionsAreOn();
             s.world = freshWorld(*s.workers);
+            s.world->reactionsOn(reacting);
             s.world->markAllChanged();
             projv::core::info("falling sand: the scene started over");
         }
@@ -219,13 +376,14 @@ namespace {
     void simulate(projv::Application& app) {
         Sandbox& s = app.world.ctx().get<Sandbox>();
         auto& scene = app.world.ctx().get<projv::Scene>();
-        if (!s.paused) {
-            s.behind = std::min(s.behind + double(app.time().unscaledDelta), 2.0 * kTickSeconds);
+        if (!s.paused || s.stepOnce) {
+            s.behind = s.paused ? kTickSeconds : std::min(s.behind + double(app.time().unscaledDelta), 2.0 * kTickSeconds);
+            s.stepOnce = false;
             while (s.behind >= kTickSeconds) {
                 s.behind -= kTickSeconds;
                 const auto t0 = Clock::now();
                 if (s.spout) {
-                    const uint8_t m = kSpout[s.spoutChoice].material;
+                    const uint8_t m = kMaterials[s.material].material;
                     const bool gas = m == mat::Steam || m == mat::Fire;
                     fs::pour(*s.world, m, gas ? 0 : s.spoutSpeed);
                 }
@@ -249,6 +407,7 @@ namespace {
         const float seconds = std::chrono::duration<float>(now - s.last).count();
         s.last = now;
 
+        s.hud.radius = fmt::format("{} {}, {} cells", kTools[s.tool], kMaterials[s.material].name, s.brush);
         const vec3 position = s.camera.position(), direction = s.camera.forward(), sun = s.sun();
         if (!s.has) {
             s.prevPosition = position;
@@ -287,13 +446,15 @@ namespace {
         if (s.statAge >= 1.0) {
             const double tick = s.ticks ? s.tickMs / s.ticks : 0.0;
             char title[256];
-            std::snprintf(title, sizeof title,
-                          "ProjectV Falling Sand  |  %d fps  |  tick %.1f ms (worst %.1f), %zu blocks awake  |  spout %s: %s, "
-                          "%d cells/tick  |  %s  |  %s",
-                          s.frames, tick, s.tickWorst, s.world->awakeBlocks(), s.spout ? "on" : "off",
-                          kSpout[s.spoutChoice].name, s.spoutSpeed, s.filmSettings.probeGrid.on ? "probes (L)" : "ReSTIR (L)",
-                          s.paused ? "paused" : "Space spout, 1-6 material");
+            std::snprintf(title, sizeof title, "ProjectV Falling Sand  |  %d fps  |  tick %.1f ms  |  %s %s", s.frames, tick,
+                          kTools[s.tool], kMaterials[s.material].name);
             glfwSetWindowTitle(renderInstance.window, title);
+            s.hud.fps = fmt::format("{} fps", s.frames);
+            s.hud.tick = fmt::format("{:.1f} ms (worst {:.1f})", tick, s.tickWorst);
+            s.hud.awake = fmt::format("{} blocks{}", s.world->awakeBlocks(), s.world->reactionsAreOn() ? "" : ", no reactions");
+            s.hud.spout = s.spout ? fmt::format("on, {} cells a tick", s.spoutSpeed) : std::string("off (Space)");
+            s.lastTick = tick;
+            s.lastWorst = s.tickWorst;
             projv::core::info("falling sand: {} fps, {} ticks, {:.2f} ms a tick (worst {:.2f}), {} blocks awake, {} written back "
                               "({:.2f} ms a frame), {} waiting",
                               s.frames, s.ticks, tick, s.tickWorst, s.world->awakeBlocks(), s.written, s.writeMs / std::max(s.frames, 1),
@@ -318,6 +479,41 @@ namespace {
         }
         if (s.runSeconds > 0.0 && std::chrono::duration<double>(now - s.started).count() > s.runSeconds)
             app.closeRequested = true;
+    }
+
+    // The dev panel (F1, D15): the automaton's figures and switches, the spout, film's water.
+    void devPanel(projv::Application& app) {
+        Sandbox& s = app.world.ctx().get<Sandbox>();
+        fs::Automaton& w = *s.world;
+        ImGui::Text("tick %llu: %.2f ms (worst %.2f), %zu blocks awake", (unsigned long long)w.tickCount(), s.lastTick, s.lastWorst,
+                    w.awakeBlocks());
+        ImGui::Checkbox("paused (P)", &s.paused);
+        ImGui::SameLine();
+        if (ImGui::Button("one tick (N)")) s.stepOnce = true;
+        bool reacting = w.reactionsAreOn();
+        if (ImGui::Checkbox("reactions (R)", &reacting)) w.reactionsOn(reacting);
+        ImGui::Checkbox("spout (Space)", &s.spout);
+        ImGui::SliderInt("spout speed, cells a tick", &s.spoutSpeed, 0, 8);
+        ImGui::SliderInt("brush radius ([ ])", &s.brush, 1, 16);
+        if (s.aimed) {
+            const auto& c = w.cell(s.hit);
+            ImGui::Text("cursor: (%d, %d, %d) %s, velocity (%d, %d, %d)", s.hit.x, s.hit.y, s.hit.z,
+                        w.materials()[c.material].name.c_str(), c.velocity[0], c.velocity[1], c.velocity[2]);
+        }
+        if (ImGui::CollapsingHeader("cells")) {
+            const auto counts = w.counts();
+            for (size_t m = 1; m < counts.size(); ++m)
+                if (counts[m]) ImGui::Text("%-8s %llu", w.materials()[m].name.c_str(), (unsigned long long)counts[m]);
+        }
+        if (ImGui::CollapsingHeader("film's water", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::Checkbox("see-through (T)", &s.filmSettings.waterClear);
+            ImGui::Checkbox("waves (V)", &s.filmSettings.waterWaves);
+            ImGui::SameLine();
+            ImGui::Checkbox("per voxel", &s.filmSettings.waterWavesPerVoxel);
+            ImGui::SliderFloat3("absorbed a metre (r g b)", &s.filmSettings.waterAbsorb.x, 0.0f, 5.0f);
+            ImGui::SliderFloat("reach, metres", &s.filmSettings.waterReach, 0.5f, 6.0f);
+        }
+        ImGui::Checkbox("probe grid's light (L)", &s.filmSettings.probeGrid.on);
     }
 
 } // namespace

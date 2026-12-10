@@ -339,6 +339,82 @@ namespace {
         check(hashes[0] == hashes[3], "the same end on 32 threads as on one (D7)");
     }
 
+    // Reactions (D14), with the demo's table: oil touching fire burns away; lava poured into water leaves stone and
+    // makes steam; steam that runs out now and then condenses to water (rain); and the same end on any thread count
+    // and with sleep off, reactions and all.
+    void checkReactions() {
+        {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            for (int z = 8; z < 24; ++z)
+                for (int x = 8; x < 24; ++x)
+                    for (int y = 1; y <= 2; ++y) world.set(ivec3(x, y, z), mat::Oil);
+            run(world, 120);
+            const uint64_t before = world.counts()[mat::Oil];
+            for (int z = 14; z < 18; ++z)   // a match on the oil's surface: fire in the air just over it
+                for (int x = 14; x < 18; ++x)
+                    for (int y = 1; y < 8; ++y)
+                        if (world.cell(ivec3(x, y, z)).material == mat::Air) {
+                            if (world.cell(ivec3(x, y - 1, z)).material == mat::Oil) world.set(ivec3(x, y, z), mat::Fire);
+                            break;
+                        }
+            run(world, 900);
+            const uint64_t after = world.counts()[mat::Oil];
+            check(before > 400 && after * 5 < before, "oil touched by fire burns away (" + std::to_string(before) + " oil cells, " +
+                                                          std::to_string(after) + " left)");
+        }
+        {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            for (int z = 0; z < 32; ++z)
+                for (int x = 0; x < 32; ++x)
+                    for (int y = 1; y <= 6; ++y) world.set(ivec3(x, y, z), mat::Water);
+            const uint64_t stoneBefore = world.counts()[mat::Stone];
+            uint64_t steamMost = 0;
+            for (int t = 0; t < 600; ++t) {
+                if (t < 90)
+                    for (int dz = -1; dz <= 1; ++dz)
+                        for (int dx = -1; dx <= 1; ++dx) world.set(ivec3(16 + dx, 20, 16 + dz), mat::Lava, ivec3(0, -256, 0));
+                run(world, 1);
+                steamMost = std::max<uint64_t>(steamMost, world.counts()[mat::Steam]);
+            }
+            const uint64_t stone = world.counts()[mat::Stone] - stoneBefore;
+            check(stone > 20 && steamMost > 20, "lava poured into water leaves stone and makes steam (" + std::to_string(stone) +
+                                                    " stone made, " + std::to_string(steamMost) + " steam at most)");
+        }
+        {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            for (int z = 10; z < 22; ++z)
+                for (int y = 16; y < 22; ++y)
+                    for (int x = 10; x < 22; ++x) world.set(ivec3(x, y, z), mat::Steam);
+            run(world, 2400);   // steam lives 240-480 ticks
+            const uint64_t water = world.counts()[mat::Water], steam = world.counts()[mat::Steam];
+            check(steam == 0 && water > 100 && water < 864 / 2,
+                  "steam running out condenses to water now and then: rain (" + std::to_string(water) + " of 864 cells)");
+        }
+        uint64_t hashes[3];
+        falling_sand::Workers workers(32);
+        for (int i = 0; i < 3; ++i) {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            world.setSleep(i != 1);
+            if (i == 2) world.setWorkers(&workers);
+            for (int z = 4; z < 28; ++z)
+                for (int y = 1; y < 24; ++y)
+                    for (int x = 4; x < 28; ++x) {
+                        const uint32_t h = uint32_t(x * 2654435761u ^ y * 40503u ^ z * 2246822519u) % 8;
+                        const uint8_t m[8] = {mat::Air, mat::Water, mat::Oil, mat::Lava, mat::Wood, mat::Fire,
+                                              falling_sand::sandAt(ivec3(x, y, z)), mat::Air};
+                        world.set(ivec3(x, y, z), m[h], ivec3(int(h) * 40 - 120, 0, 60 - int(h) * 20));
+                    }
+            run(world, 600);
+            hashes[i] = world.hash();
+        }
+        check(hashes[0] == hashes[1] && hashes[0] == hashes[2],
+              "reacting: the same end with sleep off and on 32 threads as on one");
+    }
+
     int headlessCheck() {
         checkCone();
         checkWaterLevels();
@@ -347,6 +423,7 @@ namespace {
         checkGases();
         checkSplash();
         checkDeterminism();
+        checkReactions();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
         std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,

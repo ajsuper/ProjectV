@@ -3,6 +3,8 @@
 projv_add_example(falling_sand_demo
     SOURCES      automaton.cpp main.cpp window.cpp
     INCLUDE_DIRS ../shared   # film.h
+    ASSET_DIRS   ui          # the HUD (D15)
+    SHARED_UI
 )
 
 set(filmSource "${CMAKE_CURRENT_SOURCE_DIR}/../30-renderers/renderers/film")

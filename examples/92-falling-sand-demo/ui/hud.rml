@@ -1,0 +1,98 @@
+<rml>
+<head>
+    <title>Falling sand: HUD</title>
+    <link type="text/rcss" href="../shared_ui/base.rcss"/>
+    <style>
+        body { width: 100%; height: 100%; pointer-events: none; font-size: 16dp; }
+        /* The bar (docs/plans/falling-sand.md, D15): bottom middle -- the three tools, then the nine materials as
+           swatches, the current of each raised and gold. They take the mouse (a click picks); the rest lets it
+           through to the sandbox. */
+        .bar { position: absolute; left: 50%; bottom: 16dp; width: 860dp; margin-left: -430dp; padding: 8dp 8dp 6dp 8dp;
+               text-align: center; }
+        .slot { display: inline-block; position: relative; height: 58dp; margin: 0 2dp; pointer-events: auto;
+                border: 1dp #ffffff30; border-radius: 6dp; background-color: #10161e60; cursor: pointer; vertical-align: top; }
+        .slot:hover { background-color: #2a3a4c90; }
+        .slot .name { display: block; color: #dfe6ee; font-size: 13dp; margin-top: 34dp; }
+        .slot .key { position: absolute; left: 5dp; top: 2dp; color: #ffffff80; font-size: 12dp; }
+        .slot.sel { margin-top: -6dp; border-color: #ffd27a; background-color: #4a3a1ac0; }
+        .slot.sel .name { color: #ffd27a; font-weight: bold; }
+        .tool { width: 74dp; }
+        .tool .glyph { position: absolute; left: 0; right: 0; top: 8dp; text-align: center; font-size: 20dp; color: #dfe6ee; }
+        .tool.sel .glyph { color: #ffd27a; }
+        .gap { display: inline-block; width: 14dp; }
+        .material { width: 62dp; }
+        .material .swatch { position: absolute; left: 17dp; top: 8dp; width: 28dp; height: 22dp; border-radius: 4dp;
+                            border: 1dp #00000060; }
+        .m0 .swatch { background-color: #ccA86b; }
+        .m1 .swatch { background-color: #2f6f86; }
+        .m2 .swatch { background-color: #2a1f10; }
+        .m3 .swatch { background-color: #ff6a1a; }
+        .m4 .swatch { background-color: #d9dde6; }
+        .m5 .swatch { background-color: #ffb43c; }
+        .m6 .swatch { background-color: #57544f; }
+        .m7 .swatch { background-color: #5c381c; }
+        .m8 .swatch { background-color: #bfe0e6; }
+        /* The status (bottom left) and the controls (top left; K or a click on its title folds it). */
+        .status { position: absolute; left: 20dp; bottom: 20dp; width: 250dp; padding: 10dp 14dp; font-size: 14dp; }
+        .status .row { height: 20dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
+        .status .row .k { display: inline-block; width: 70dp; color: #ffffff90; }
+        .status .row.paused { color: #f0b37a; }
+        .controls { position: absolute; left: 20dp; top: 20dp; width: 300dp; padding: 10dp 16dp 12dp 16dp; font-size: 14dp; }
+        .controls .title { pointer-events: auto; cursor: pointer; font-size: 15dp; font-weight: bold; color: #ffd27a; white-space: nowrap; }
+        .controls .title .hint { color: #ffffff70; font-weight: normal; }
+        .controls .group { margin-top: 8dp; color: #ffffff70; font-size: 12dp; }
+        .controls .c { height: 19dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
+        .controls .c .key { display: inline-block; width: 110dp; color: #ffd27a; }
+    </style>
+</head>
+<!-- The falling sand's HUD (docs/plans/falling-sand.md, D15). Model "hud": tool, material, radius, fps, tick, awake,
+     spout, paused, controls. The bar's slots send "tool n" and "material n" (UiActions) when clicked, the controls'
+     title "controls". -->
+<body data-model="hud">
+    <div class="panel controls">
+        <p class="title" onclick="controls"><span data-if="controls">Controls</span><span data-if="!controls">Controls...</span><span class="hint">  K</span></p>
+        <div data-if="controls">
+            <p class="group">Tools</p>
+            <p class="c"><span class="key">left button</span>use the tool at the cursor</p>
+            <p class="c"><span class="key">Tab, click</span>the tool: pour, place, erase</p>
+            <p class="c"><span class="key">1 - 9, click</span>the material</p>
+            <p class="c"><span class="key">[ ]</span>the brush's size</p>
+            <p class="c"><span class="key">Space</span>the spout over the pool</p>
+            <p class="group">World</p>
+            <p class="c"><span class="key">P, N</span>pause; one tick while paused</p>
+            <p class="c"><span class="key">R</span>reactions on or off</p>
+            <p class="c"><span class="key">Backspace</span>start the scene over</p>
+            <p class="group">View</p>
+            <p class="c"><span class="key">right/middle drag</span>turn round</p>
+            <p class="c"><span class="key">wheel</span>zoom</p>
+            <p class="c"><span class="key">W A S D, Q E</span>move, turn</p>
+            <p class="c"><span class="key">arrows</span>the sun</p>
+            <p class="c"><span class="key">T, V, L</span>water clear, waves, light</p>
+            <p class="c"><span class="key">C, F1</span>camera, dev panel</p>
+        </div>
+    </div>
+    <div class="panel status">
+        <p class="row"><span class="k">frame</span>{{fps}}</p>
+        <p class="row"><span class="k">tick</span>{{tick}}</p>
+        <p class="row"><span class="k">awake</span>{{awake}}</p>
+        <p class="row"><span class="k">brush</span>{{radius}}</p>
+        <p class="row"><span class="k">spout</span>{{spout}}</p>
+        <p class="row paused" data-if="paused">paused (P)</p>
+    </div>
+    <div class="panel bar">
+        <div class="slot tool" data-class-sel="tool == 0" onclick="tool 0"><span class="key">Tab</span><span class="glyph">&#9660;</span><span class="name">Pour</span></div>
+        <div class="slot tool" data-class-sel="tool == 1" onclick="tool 1"><span class="glyph">&#9679;</span><span class="name">Place</span></div>
+        <div class="slot tool" data-class-sel="tool == 2" onclick="tool 2"><span class="glyph">&#10005;</span><span class="name">Erase</span></div>
+        <span class="gap"></span>
+        <div class="slot material m0" data-class-sel="material == 0" onclick="material 0"><span class="key">1</span><span class="swatch"></span><span class="name">Sand</span></div>
+        <div class="slot material m1" data-class-sel="material == 1" onclick="material 1"><span class="key">2</span><span class="swatch"></span><span class="name">Water</span></div>
+        <div class="slot material m2" data-class-sel="material == 2" onclick="material 2"><span class="key">3</span><span class="swatch"></span><span class="name">Oil</span></div>
+        <div class="slot material m3" data-class-sel="material == 3" onclick="material 3"><span class="key">4</span><span class="swatch"></span><span class="name">Lava</span></div>
+        <div class="slot material m4" data-class-sel="material == 4" onclick="material 4"><span class="key">5</span><span class="swatch"></span><span class="name">Steam</span></div>
+        <div class="slot material m5" data-class-sel="material == 5" onclick="material 5"><span class="key">6</span><span class="swatch"></span><span class="name">Fire</span></div>
+        <div class="slot material m6" data-class-sel="material == 6" onclick="material 6"><span class="key">7</span><span class="swatch"></span><span class="name">Stone</span></div>
+        <div class="slot material m7" data-class-sel="material == 7" onclick="material 7"><span class="key">8</span><span class="swatch"></span><span class="name">Wood</span></div>
+        <div class="slot material m8" data-class-sel="material == 8" onclick="material 8"><span class="key">9</span><span class="swatch"></span><span class="name">Glass</span></div>
+    </div>
+</body>
+</rml>

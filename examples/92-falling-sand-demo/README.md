@@ -2,9 +2,10 @@
 
 A 3D falling-sand sandbox: sand, water, oil, lava, steam and fire as cells 5 cm across, each with a velocity --
 falls accelerate, pours arc, water splashes and finds its level, everything sorts itself by density, steam and
-fire rise and fade. Plan: [falling-sand](../../docs/plans/falling-sand.md).
+fire rise and fade, and they react: fire burns oil and wood, lava and water make stone and steam. Plan: [falling-sand](../../docs/plans/falling-sand.md).
 
-**So far:** the automaton (F1) and the test scene in a window with a spout (F3, first cut); the tools come in F4.
+**So far:** the automaton (F1), the test scene in a window (F3, first cut), the tools, HUD and dev panel (F4) and
+the reactions (F5). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
 
 ```bash
 cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, drawn with film
@@ -16,12 +17,17 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 
 | | |
 |---|---|
+| Left button | the tool at the cursor: pour (falls from above where it points), place a ball, erase a ball |
+| Tab, or the bar | the tool |
+| 1-9, or the bar | the material: sand, water, oil, lava, steam, fire, stone, wood, glass (the last three are placed, never poured) |
+| `[` `]` | the brush's radius, 1-16 cells |
+| Space | the spout over the pool, in the current material (its speed in the dev panel) |
 | Right or middle drag, wheel | orbit, zoom |
 | W/A/S/D, Q/E | pan, turn |
-| Space | the spout on or off |
-| 1-6 | its material: sand, water, oil, lava, steam, fire |
-| `[` `]` | its speed, 0-8 cells a tick |
-| P, Backspace | pause; start the scene over |
+| P, N | pause; one tick while paused |
+| R | reactions on or off |
+| Backspace | start the scene over |
+| K, F1 | fold the controls; the dev panel (figures, switches, film's water) |
 | Arrows, C | the sun; print the camera (`SAND_LOOK`) |
 | V | the water's waves: per voxel, smooth, off (film's `waterWavesPerVoxel`, `waterWaves`) |
 | T | the water see-through or opaque (film's `waterClear`; `SAND_CLEAR=0` starts opaque) |
@@ -32,8 +38,9 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 | File | What |
 |---|---|
 | `automaton.h/.cpp` | The cells, the materials' kinds and properties, and the tick: velocity first, then the classic rules for a cell at rest |
-| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off) and `--bench` |
-| `window.cpp` | The window: camera, spout, the tick at 60 Hz, film |
+| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
+| `window.cpp` | The window: camera, the tools and the cursor's ray, the spout, the tick at 60 Hz, film, the HUD's model and the dev panel |
+| `ui/hud.rml` | The HUD: the tool and material bar, the status, the controls |
 | `sand_scene.h` | The cells as a grid component of 128^3 chunks, and the write-back of changed blocks |
 | `test_scene.h` | The test scene: basin, ledge and dune, pool, oil cup, lava pit; the spout |
 | `workers.h` | The thread pool the phases run on |
@@ -42,10 +49,26 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 
 | Kind | Materials | Does |
 |---|---|---|
-| static | stone | nothing |
+| static | stone, wood, glass | nothing (but wood burns) |
 | powder | sand | falls (gravity, up to 24 m/s); landing, keeps a little sideways speed; at rest, rolls off diagonally |
 | liquid | water, oil, lava | falls; landing, turns its fall sideways (a splash); at rest, flows a cell a tick toward a drop, and wanders the surface until it has found its level |
 | gas | steam, fire | rises and spreads under a ceiling; gone after its life |
 
 A cell moves into air, or into a lighter cell, swapping with it: lava under sand under water under oil.
 Every random choice is a hash of the cell and the tick, so a run repeats exactly.
+
+## Reactions
+
+A rule table (`demoReactions`): a cell next to a material becomes something, and so may that neighbour, a few ticks
+in 256 by hash -- so reactions repeat exactly too.
+
+| Cell | Meets | Becomes |
+|---|---|---|
+| fire, oil | oil, fire | fire (oil burns fast) |
+| fire | wood | fire (slowly) |
+| fire | water | air, the water steam (put out) |
+| lava | water | stone, the water steam |
+| lava | oil, wood | lava, the other fire |
+| lava | sand | lava, the sand glass (slowly) |
+
+Steam whose life runs out condenses to water one time in four: rain.
