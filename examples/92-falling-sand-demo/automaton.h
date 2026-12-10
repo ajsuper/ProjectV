@@ -61,8 +61,8 @@ namespace falling_sand {
     constexpr int kBuoyancy = 6;                     // gases' upward pull
     constexpr int kMaxShades = 8;                    // a material's colours at most (MaterialProps::shades)
     constexpr int kLifeTicks = 4;                    // a gas's life counts down one every four ticks (127 * 4 = 8.5 s)
-    constexpr int kRush = 576;                       // a liquid this fast (|vx|+|vy|+|vz|, 2.25 cells a tick: 6.75 m/s,
-                                                     // a fall of about 2 m) is white water; 192 was too low (the user)
+    constexpr int kRush = 128;                       // a liquid this fast (|vx|+|vy|+|vz|, 0.5 cells a tick: 1.5 m/s)
+                                                     // is white water (the user: it should turn white easily)
                                                      // is rushing: a stream, a splash -- drawn as white water
     constexpr int kGlide = 80;                       // a resting liquid's or gas's sideways glide: 0.3 cells a tick, 1 m/s
 

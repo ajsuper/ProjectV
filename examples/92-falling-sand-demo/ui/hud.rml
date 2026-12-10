@@ -38,6 +38,11 @@
         .status .row { height: 20dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
         .status .row .k { display: inline-block; width: 70dp; color: #ffffff90; }
         .status .row.paused { color: #f0b37a; }
+        .status .row.maps { height: 24dp; margin-bottom: 4dp; }
+        .status .pick { display: inline-block; pointer-events: auto; cursor: pointer; padding: 1dp 7dp; margin-right: 4dp;
+                        border: 1dp #ffffff30; border-radius: 4dp; color: #dfe6ee; }
+        .status .pick:hover { background-color: #2a3a4c90; }
+        .status .pick.sel { border-color: #ffd27a; color: #ffd27a; }
         .controls { position: absolute; left: 20dp; top: 20dp; width: 300dp; padding: 10dp 16dp 12dp 16dp; font-size: 14dp; }
         .controls .title { pointer-events: auto; cursor: pointer; font-size: 15dp; font-weight: bold; color: #ffd27a; white-space: nowrap; }
         .controls .title .hint { color: #ffffff70; font-weight: normal; }
@@ -46,7 +51,7 @@
         .controls .c .key { display: inline-block; width: 110dp; color: #ffd27a; }
     </style>
 </head>
-<!-- The falling sand's HUD (docs/plans/falling-sand.md, D15). Model "hud": tool, material, radius, fps, tick, awake,
+<!-- The falling sand's HUD (docs/plans/falling-sand.md, D15). Model "hud": map, tool, material, radius, fps, tick, awake,
      spout, paused, controls. The bar's slots send "tool n" and "material n" (UiActions) when clicked, the controls'
      title "controls". -->
 <body data-model="hud">
@@ -62,7 +67,8 @@
             <p class="group">World</p>
             <p class="c"><span class="key">P, N</span>pause; one tick while paused</p>
             <p class="c"><span class="key">R</span>reactions on or off</p>
-            <p class="c"><span class="key">Backspace</span>start the scene over</p>
+            <p class="c"><span class="key">M, click</span>the map</p>
+            <p class="c"><span class="key">Backspace</span>start the map over</p>
             <p class="group">View</p>
             <p class="c"><span class="key">right/middle drag</span>turn round</p>
             <p class="c"><span class="key">wheel</span>zoom</p>
@@ -73,6 +79,8 @@
         </div>
     </div>
     <div class="panel status">
+        <p class="row"><span class="k">map</span>{{map}}</p>
+        <p class="row maps"><span class="pick" data-class-sel="map == 'basin'" onclick="map 0">basin</span><span class="pick" data-class-sel="map == 'cascade'" onclick="map 1">cascade</span><span class="pick" data-class-sel="map == 'empty'" onclick="map 2">empty</span></p>
         <p class="row"><span class="k">frame</span>{{fps}}</p>
         <p class="row"><span class="k">tick</span>{{tick}}</p>
         <p class="row"><span class="k">awake</span>{{awake}}</p>

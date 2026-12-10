@@ -5,7 +5,8 @@
 // Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase --
 // and 1-9, 0 the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood); [ and ] the brush. Right or middle
 // drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
-// one tick while paused, R reactions on or off, Backspace starts the scene over. V: the water's waves per voxel,
+// one tick while paused, R reactions on or off, M the next map (basin, cascade, empty; --map or SAND_MAP to start
+// on one), Backspace starts the map over. V: the water's waves per voxel,
 // smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. K folds the
 // controls, F1 the dev panel. Arrows move the sun. C prints the camera.
 //
@@ -43,6 +44,7 @@
 #include "automaton.h"
 #include "film.h"
 #include "sand_scene.h"
+#include "maps.h"
 #include "test_scene.h"
 #include "workers.h"
 
@@ -84,7 +86,7 @@ namespace {
 
     // What the HUD shows (ui/hud.rml's model).
     struct Hud {
-        std::string fps, tick, awake, radius, spout;
+        std::string fps, tick, awake, radius, spout, map;
         bool controls = true;
     };
 
@@ -94,6 +96,7 @@ namespace {
         fs::SandScene sandScene;
         Camera camera;
         float sunAzimuth = 140.0f, sunElevation = 38.0f;
+        fs::Map map = fs::Map::Basin;   // D16: M cycles them
         bool spout = false, paused = false, stepOnce = false;
         int spoutSpeed = 2;   // cells a tick
         // The tools (D13): which, the material (an index into kMaterials), the brush's radius in cells, and where
@@ -125,16 +128,17 @@ namespace {
         }
     };
 
-    std::unique_ptr<fs::Automaton> freshWorld(fs::Workers& workers) {
+    std::unique_ptr<fs::Automaton> freshWorld(fs::Workers& workers, fs::Map map) {
         auto world = std::make_unique<fs::Automaton>(ivec3(fs::kSceneX, fs::kSceneY, fs::kSceneZ) / fs::kBlock,
                                                      fs::demoMaterials());
-        fs::buildTestScene(*world);
+        fs::buildMap(*world, map);
         world->setWorkers(&workers);
         world->setReactions(fs::demoReactions());
         return world;
     }
 
     void devPanel(projv::Application& app);
+    void startOver(Sandbox& s, fs::Map map);
 
     // The HUD (D15): its model, the bar's clicks, the document.
     void openUi(projv::Application& app, Sandbox& s) {
@@ -144,7 +148,7 @@ namespace {
         projv::ui::user::model(app, "hud")
             .bind("tool", &s.tool).bind("material", &s.material).bind("radius", &s.hud.radius).bind("fps", &s.hud.fps)
             .bind("tick", &s.hud.tick).bind("awake", &s.hud.awake).bind("spout", &s.hud.spout).bind("paused", &s.paused)
-            .bind("controls", &s.hud.controls);
+            .bind("controls", &s.hud.controls).bind("map", &s.hud.map);
         app.events().on<projv::ui::UiAction>([&app](const projv::ui::UiAction& a) {
             Sandbox& sb = app.world.ctx().get<Sandbox>();
             if (a.name == "controls") sb.hud.controls = !sb.hud.controls;
@@ -152,6 +156,7 @@ namespace {
             const int i = std::atoi(a.args[0].c_str());
             if (a.name == "tool" && i >= 0 && i < ToolCount) sb.tool = i;
             if (a.name == "material" && i >= 0 && i < kMaterialCount) sb.material = i;
+            if (a.name == "map" && i >= 0 && i < int(fs::Map::Count)) startOver(sb, fs::Map(i));
         });
         projv::ui::user::open(app, "hud", (here / "ui/hud.rml").string());
         projv::ui::dev::addPanel(app, "Falling sand", devPanel);
@@ -243,6 +248,17 @@ namespace {
                 }
     }
 
+    // A map, from its start (Backspace: the same one; M, the HUD or the dev panel: another).
+    void startOver(Sandbox& s, fs::Map map) {
+        const bool reacting = s.world->reactionsAreOn();
+        s.map = map;
+        s.world = freshWorld(*s.workers, map);
+        s.world->reactionsOn(reacting);
+        s.world->markAllChanged();
+        s.hud.map = fs::mapName(map);
+        projv::core::info("falling sand: the {} map, from its start", fs::mapName(map));
+    }
+
     void startup(projv::Application& app) {
         Sandbox& s = app.world.ctx().get<Sandbox>();
         auto& renderInstance = app.world.ctx().emplace<projv::graphics::RenderInstance>();
@@ -257,7 +273,7 @@ namespace {
         openUi(app, s);
 
         const auto t0 = Clock::now();
-        s.world = freshWorld(*s.workers);
+        s.world = freshWorld(*s.workers, s.map);
         auto& scene = app.world.ctx().emplace<projv::Scene>();
         s.sandScene = fs::buildScene(scene, *s.world);
         s.world->takeChanged(size_t(-1));   // the scene was built from every block: all drawn
@@ -346,12 +362,9 @@ namespace {
                               s.filmSettings.probeGrid.on ? "the probe grid" : "film's ReSTIR GI and DI");
         }
         if (input.pressed(projv::Key::Backspace)) {
-            const bool reacting = s.world->reactionsAreOn();
-            s.world = freshWorld(*s.workers);
-            s.world->reactionsOn(reacting);
-            s.world->markAllChanged();
-            projv::core::info("falling sand: the scene started over");
+            startOver(s, s.map);
         }
+        if (input.pressed(projv::Key::M)) startOver(s, fs::Map((int(s.map) + 1) % int(fs::Map::Count)));
         if (input.pressed(projv::Key::C)) {
             const vec3 p = cam.position(), to = p + cam.forward() * 5.0f;
             projv::core::info("falling sand: SAND_LOOK={:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}", p.x, p.y, p.z, to.x, to.y, to.z);
@@ -488,6 +501,12 @@ namespace {
         fs::Automaton& w = *s.world;
         ImGui::Text("tick %llu: %.2f ms (worst %.2f), %zu blocks awake", (unsigned long long)w.tickCount(), s.lastTick, s.lastWorst,
                     w.awakeBlocks());
+        for (int m = 0; m < int(fs::Map::Count); ++m) {
+            if (m) ImGui::SameLine();
+            if (ImGui::RadioButton(fs::mapName(fs::Map(m)), s.map == fs::Map(m))) startOver(s, fs::Map(m));
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted("map (M)");
         ImGui::Checkbox("paused (P)", &s.paused);
         ImGui::SameLine();
         if (ImGui::Button("one tick (N)")) s.stepOnce = true;
@@ -519,9 +538,14 @@ namespace {
 
 } // namespace
 
-int runWindow() {
+int runWindow(const char* map) {
     projv::Application app;
-    app.world.ctx().emplace<Sandbox>();
+    Sandbox& s = app.world.ctx().emplace<Sandbox>();
+    if (map && !fs::mapByName(map, s.map)) {
+        std::fprintf(stderr, "falling sand: no map \"%s\" (basin, cascade, empty)\n", map);
+        return 1;
+    }
+    s.hud.map = fs::mapName(s.map);
     app.addSystem(projv::Stage::Startup, "startup", startup);
     app.addSystem(projv::Stage::Update, "controls", controls);
     app.addSystem(projv::Stage::Update, "simulate", simulate, {.before = "", .after = "controls", .group = ""});

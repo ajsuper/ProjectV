@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "automaton.h"
+#include "maps.h"
 #include "test_scene.h"
 #include "workers.h"
 
@@ -435,6 +436,46 @@ namespace {
               "reacting: the same end with sleep off and on 32 threads as on one");
     }
 
+    // The maps (D16): each builds; the cascade's route runs -- water poured on the first chute goes down the
+    // switchback to the terraces, and never comes out more than went in.
+    void checkMaps() {
+        falling_sand::Workers workers(falling_sand::automatonThreads());
+        const ivec3 blocks = ivec3(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ) / falling_sand::kBlock;
+        for (int m = 0; m < int(falling_sand::Map::Count); ++m) {
+            Automaton world(blocks, falling_sand::demoMaterials());
+            falling_sand::buildMap(world, falling_sand::Map(m));
+            const auto counts = world.counts();
+            check(counts[mat::Stone] > 256u * 256u * 3u, std::string("the ") + falling_sand::mapName(falling_sand::Map(m)) +
+                                                             " map builds (" + std::to_string(counts[mat::Stone]) + " stone)");
+        }
+        Automaton world(blocks, falling_sand::demoMaterials());
+        falling_sand::buildMap(world, falling_sand::Map::Cascade);
+        world.setWorkers(&workers);
+        uint64_t poured = 0;
+        int reached = -1;
+        for (int t = 0; t < 3000 && reached < 0; ++t) {
+            if (t < 300)
+                for (int z = 62; z <= 68; ++z)
+                    for (int x = 90; x <= 92; ++x)
+                        if (world.cell(ivec3(x, 75, z)).material == mat::Air) {
+                            world.set(ivec3(x, 75, z), mat::Water, ivec3(128, 0, 0));
+                            ++poured;
+                        }
+            run(world, 1);
+            if (t % 50 == 49) {
+                uint64_t onTerraces = 0;
+                for (int z = 146; z <= 168; ++z)
+                    for (int x = 8; x <= 100; ++x)
+                        for (int y = 5; y <= 26; ++y) onTerraces += world.cell(ivec3(x, y, z)).material == mat::Water;
+                if (onTerraces >= 50) reached = t + 1;
+            }
+        }
+        const uint64_t water = world.counts()[mat::Water];
+        check(reached > 0 && water <= poured, "cascade: water poured on the first chute runs down the switchback to the terraces (" +
+                                                  std::to_string(poured) + " poured, there by tick " + std::to_string(reached) + ", " +
+                                                  std::to_string(water) + " water)");
+    }
+
     int headlessCheck() {
         checkCone();
         checkWaterLevels();
@@ -444,6 +485,7 @@ namespace {
         checkSplash();
         checkDeterminism();
         checkReactions();
+        checkMaps();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
         std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,
@@ -494,14 +536,17 @@ namespace {
 
 } // namespace
 
-int runWindow();   // window.cpp
+int runWindow(const char* map);   // window.cpp
 
 int main(int argc, char** argv) {
     bool headless = std::getenv("FALLING_SAND_SELFTEST") != nullptr;
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
     if (headless) return headlessCheck();
-    for (int i = 1; i < argc; ++i)
+    const char* map = std::getenv("SAND_MAP");
+    for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench") == 0) return bench();
-    return runWindow();
+        if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) map = argv[++i];
+    }
+    return runWindow(map);
 }

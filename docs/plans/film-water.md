@@ -121,7 +121,7 @@ either: no new uniform. The falling-sand demo's V switches it.
 - The user's look: "pretty good".
 
 **W3, first part** (2026-12-09):
-- **White water (D7)**: the falling-sand demo draws a liquid moving 2.25 cells a tick or more (6.75 m/s; first 0.75, which the user found too low; `Automaton::rushing`,
+- **White water (D7)**: the falling-sand demo draws a liquid moving 0.5 cells a tick or more (1.5 m/s; first 0.75 -- the user: it should turn white more easily; `Automaton::rushing`,
   `kRush`) with a "white water" shade (transparency 0.35, a pale albedo), chosen as blocks are written back
   (`blockMaterials`' `rushOf`); starting or stopping rushing counts as a visible change, so a block is redrawn
   when its water calms. D7's clarity became `(0.3 / (transparency - 0.3))^2`: the linear first cut left a

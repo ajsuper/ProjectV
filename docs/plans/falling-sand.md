@@ -165,6 +165,14 @@ key, the current raised -- a controls list top left (K folds it) and a status li
 the brush). The dev panel (F1, ImGui): the automaton's figures, pause and one tick at a time, the spout's material
 and speed, reactions on or off, film's water settings. The example now needs `PROJV_BUILD_UI`, as the Terraformer.
 
+**D16. Three maps** (the user, 2026-12-10: "this one, a cool one with varied structures and routes for things to
+flow that does not have a water base, and a completely empty sandbox one"). `maps.h`, made in code like the test
+scene: **basin** (the test scene), **cascade** (no pool: a tower whose reservoir spills down a switchback of chutes
+and walled landings to four terraces, a funnel over a bin under the spout, a wooden house, an oil cistern, trees),
+**empty** (a stone floor). M, the HUD's map buttons or the dev panel switch, from the map's start; `--map` or
+`SAND_MAP` start on one. *Why:* one scene had everything in it; a map built for flow, and an empty one, are
+different toys.
+
 ## Milestones
 
 | | What | Check |
@@ -301,4 +309,8 @@ stalls bgfx on Vulkan.
   (was 808). `MaterialProps::shades`: fire is drawn in five colours and burning wood in four, by age
   (`Automaton::shade`: fire new from the fuel yellow-white, then orange, its tips deep red; burning wood bright
   orange dulling to embers), a step either way by position so neighbours differ; a change of shade is a visible
-  change. White water from 2.25 cells a tick (6.75 m/s, a fall of about 2 m; was 0.75).
+  change. White water from 2.25 cells a tick -- which was the wrong way: the user meant easier. Now 0.5 cells a tick (1.5 m/s).
+- **Maps** (D16, 2026-12-10): basin, cascade, empty, in `maps.h`. The cascade's chutes and landings are walled eight
+  high (four was splashed over) and each terrace has a back wall (water ran out under the last chute). Checks: each
+  map builds; water poured on the cascade's first chute runs the switchback to the terraces (1,260 cells, there by
+  tick 2,100), never more than was poured.

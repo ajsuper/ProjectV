@@ -8,7 +8,8 @@ fire rise and fade, and they react: fire burns oil and wood, lava and water make
 the reactions (F5). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
 
 ```bash
-cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, drawn with film
+cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, drawn with film
+./falling_sand_demo --map cascade                            # or SAND_MAP: basin, cascade, empty
 ./falling_sand_demo --headless-check                         # or FALLING_SAND_SELFTEST=1: the automaton's checks, no window
 ./falling_sand_demo --bench                                  # the test scene for 30 s without a window: ms a tick by thread count (SAND_THREADS=1,4,8)
 ```
@@ -26,7 +27,8 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 | W/A/S/D, Q/E | pan, turn |
 | P, N | pause; one tick while paused |
 | R | reactions on or off |
-| Backspace | start the scene over |
+| M, or the HUD | the map: basin (a pool, a dune, oil, lava), cascade (no pool: a tower, chutes, terraces, a funnel, a house), empty |
+| Backspace | start the map over |
 | K, F1 | fold the controls; the dev panel (figures, switches, film's water) |
 | Arrows, C | the sun; print the camera (`SAND_LOOK`) |
 | V | the water's waves: per voxel, smooth, off (film's `waterWavesPerVoxel`, `waterWaves`) |
@@ -42,7 +44,8 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 | `window.cpp` | The window: camera, the tools and the cursor's ray, the spout, the tick at 60 Hz, film, the HUD's model and the dev panel |
 | `ui/hud.rml` | The HUD: the tool and material bar, the status, the controls |
 | `sand_scene.h` | The cells as a grid component of 128^3 chunks, and the write-back of changed blocks |
-| `test_scene.h` | The test scene: basin, ledge and dune, pool, oil cup, lava pit; the spout |
+| `test_scene.h` | The test scene (the basin map): basin, ledge and dune, pool, oil cup, lava pit; the spout |
+| `maps.h` | The maps: the basin, the cascade, the empty one |
 | `workers.h` | The thread pool the phases run on |
 
 ## The rules, briefly
