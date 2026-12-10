@@ -35,6 +35,7 @@ namespace falling_sand {
         uint16_t drift = 0;           // gases: the smooth noise's push sideways, /256 of a cell a tick
         uint16_t lifeMin = 0;         // gases: ticks before it is gone (0: forever), drawn between min and max
         uint16_t lifeMax = 0;
+        uint8_t lifeTicks = 4;        // its life counts down one every this many ticks (kLifeTicks; 12: up to 25 s)
         uint8_t expiresAs = 0;        // what its life running out leaves, `expiresChance` times in 256 (else air):
         uint8_t expiresChance = 0;    // steam condensing to water
         bool emissive = false;        // drawn as light (F3)
@@ -80,10 +81,12 @@ namespace falling_sand {
 
     class Workers;
 
-    // A reaction (D14): a cell of `material` next to (one of its six sides) a cell of `meets` -- `chance` ticks in 256,
+    // A reaction (D14): a cell of `material` next to (one of its six sides) a cell of `meets` -- `chance` ticks in 65536,
     // by hash -- becomes `becomes`, and that cell `leaves` (the same material: unchanged).
     struct Reaction {
-        uint8_t material, meets, chance, becomes, leaves;
+        uint8_t material, meets;
+        uint16_t chance;
+        uint8_t becomes, leaves;
     };
 
     class Automaton {
@@ -195,10 +198,11 @@ namespace falling_sand {
     // 9 steam, 10 fire.
     namespace mat {
         constexpr uint8_t Air = 0, Stone = 1, Sand = 2, SandShades = 4, Water = 6, Oil = 7, Lava = 8, Steam = 9,
-                          Fire = 10, Wood = 11, Glass = 12, Burning = 13, Ash = 14;
+                          Fire = 10, Wood = 11, Glass = 12, Burning = 13, Ash = 14,
+                          Oxygen = 15, Spawner = 16;
     }
     std::vector<MaterialProps> demoMaterials();
-    // The demo's chemistry (D14): fire burns oil, lights wood -- which burns where it stands, spreading, sending up
+    // The demo's chemistry (D14): oxygen makes fire flare; fire burns oil, lights wood -- which burns where it stands, spreading, sending up
     // flames, and crumbles to ash -- water puts fire out, lava and water make stone and steam, lava lights oil and wood
     // and melts sand to glass.
     std::vector<Reaction> demoReactions();

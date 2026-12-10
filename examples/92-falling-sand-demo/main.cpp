@@ -269,7 +269,7 @@ namespace {
             std::snprintf(line, sizeof line, "%s rises (mean height %.1f, a third of a second later %.1f)",
                           name.c_str(), start, later);
             check(later > start + 2.0, line);
-            const int life = world.materials()[gas].lifeMax + falling_sand::kLifeTicks * 2;
+            const int life = world.materials()[gas].lifeMax + world.materials()[gas].lifeTicks * 2;
             run(world, life);
             check(world.counts()[gas] == 0, name + " is gone after its life (" + std::to_string(life) + " ticks)");
         }
@@ -359,7 +359,7 @@ namespace {
                             if (world.cell(ivec3(x, y - 1, z)).material == mat::Oil) world.set(ivec3(x, y, z), mat::Fire);
                             break;
                         }
-            run(world, 900);
+            run(world, 2400);   // 40 s: fires burn slowly (the user)
             const uint64_t after = world.counts()[mat::Oil];
             check(before > 400 && after * 5 < before, "oil touched by fire burns away (" + std::to_string(before) + " oil cells, " +
                                                           std::to_string(after) + " left)");
@@ -404,15 +404,43 @@ namespace {
             for (int z = 8; z < 11; ++z)   // a match: a little flame on one corner
                 for (int x = 8; x < 11; ++x) world.set(ivec3(x, 7, z), mat::Fire);
             uint64_t burningMost = 0;
-            for (int t = 0; t < 4000; ++t) {
+            int ticks = 0;
+            for (int t = 0; t < 20000 && (world.counts()[mat::Wood] > 0 || world.counts()[mat::Burning] > 0); ++t) {
                 run(world, 1);
-                burningMost = std::max<uint64_t>(burningMost, world.counts()[mat::Burning]);
+                ticks = t + 1;
+                if (t % 10 == 0) burningMost = std::max<uint64_t>(burningMost, world.counts()[mat::Burning]);
             }
             const auto counts = world.counts();
             check(counts[mat::Wood] * 10 < wood && burningMost > 40 && counts[mat::Ash] > wood / 3,
-                  "wood lit at a corner burns through where it stands, to ash (" + std::to_string(wood) + " wood, " +
+                  "wood lit at a corner burns through where it stands, to ash, in " + std::to_string(ticks) + " ticks (" +
+                      std::to_string(wood) + " wood, " +
                       std::to_string(counts[mat::Wood]) + " left, " + std::to_string(burningMost) + " burning at most, " +
                       std::to_string(counts[mat::Ash]) + " ash)");
+        }
+        {   // oxygen: a closed wooden room, filled with oxygen or air, lit in one wall -- oxygen burns it far faster
+            int halfBurnt[2] = {-1, -1};
+            for (int o = 0; o < 2; ++o) {
+                Automaton world = makeWorld(ivec3(2, 2, 2));
+                world.setReactions(falling_sand::demoReactions());
+                for (int z = 6; z <= 22; ++z)
+                    for (int y = 1; y <= 13; ++y)
+                        for (int x = 6; x <= 22; ++x) {
+                            const bool wall = x <= 7 || x >= 21 || z <= 7 || z >= 21 || y <= 2 || y >= 12;
+                            const ivec3 p(x, y, z);
+                            if (wall) world.set(p, mat::Wood);
+                            else if (o == 1) world.set(p, mat::Oxygen);
+                        }
+                const uint64_t wood = world.counts()[mat::Wood];
+                world.set(ivec3(7, 6, 14), mat::Burning);
+                for (int t = 0; t < 12000 && halfBurnt[o] < 0; ++t) {
+                    run(world, 1);
+                    if (t % 20 == 19 && world.counts()[mat::Wood] * 2 < wood) halfBurnt[o] = t + 1;
+                }
+            }
+            check(halfBurnt[1] > 0 && (halfBurnt[0] < 0 || halfBurnt[1] * 3 < halfBurnt[0]),
+                  "oxygen makes fire spread: a wooden room half burnt by tick " + std::to_string(halfBurnt[1]) +
+                      " filled with oxygen, " + (halfBurnt[0] < 0 ? std::string("not by 12000") : "by " + std::to_string(halfBurnt[0])) +
+                      " with air");
         }
         uint64_t hashes[3];
         falling_sand::Workers workers(32);

@@ -144,15 +144,18 @@ demo's table:
 
 | | Meets | Chance | Becomes |
 |---|---|---|---|
-| fire | oil | 1/8 | fire, fire (oil burns) |
-| oil | fire | 3/16 | fire, fire (oil catches: a flame rises away within a tick or two, so the fire's side alone barely spread) |
+| fire, burning wood, lava | oxygen | 1/2 | the same, fire (a flare: more flame, which lights wood) |
+| fire | oil | 3/32 | fire, fire (oil burns) |
+| oil | fire | 5/32 | fire, fire (oil catches: a flame rises away within a tick or two, so the fire's side alone barely spread) |
 | fire | wood | 1/2 | fire, burning wood (a flame passes in a tick or two) |
-| burning wood | water, wood, oil, air | 3/16, 3/256, 1/8, 5/128 | wood and steam (put out); burning (spreads); fire; fire (flames) |
+| burning wood | water, wood, oil, air | 3/16, 1/770, 1/16, 3/128 | wood and steam (put out); burning (spreads); fire; fire (flames) |
 | fire | water | 1/4 | air, steam (put out) |
 | lava | water | 1/6 | stone, steam |
 | lava | oil | 1/8 | lava, fire |
 | lava | wood | 1/20 | lava, burning wood |
-| lava | sand | 1/200 | lava, glass |
+| lava | sand | 1/256 | lava, glass |
+
+(Chances are kept in 65536ths, so a slow spread can be slower than 1/256.)
 
 and steam, as its life runs out, condenses to water one time in four (rain). New materials: **wood** and **glass**,
 static (placed, or glass made). A switch turns the table off (the dev panel; checks that are about motion run
@@ -314,3 +317,16 @@ stalls bgfx on Vulkan.
   high (four was splashed over) and each terrace has a back wall (water ran out under the last chute). Checks: each
   map builds; water poured on the cascade's first chute runs the switchback to the terraces (1,260 cells, there by
   tick 2,100), never more than was poured.
+- **Slower fires, oxygen, spawners** (2026-12-10). The user: "make fires burn slower, and add an oxygen gas that
+  greatly accelerates it", and "a spawner that spawns constantly whatever type you had selected". As built:
+  - Reaction chances are in 65536ths. Burning wood lasts 10-20 s (`MaterialProps::lifeTicks`: its life counts down
+    every 12 ticks, not 4) and spreads a side 1 tick in 770; oil burns at about half its old rate (a quarter went
+    out halfway). A block with a living cell stays awake: a life counted down every 12 ticks outlasted sleep (6),
+    and burning wood burnt forever.
+  - **Oxygen**: a gas lasting 20-25 s. Fire, burning wood and lava touching it flare into it half the time a tick
+    -- a flash through a cloud, and flame against more wood. Check: a closed wooden room half burnt by tick 140
+    filled with oxygen, by tick 1,100 with air.
+  - **The spawner** (the fourth tool): a click puts a 3^3 block (glowing, `mat::Spawner`) one cell off the surface;
+    every tick it pours the material chosen then into a cell in six of the shell round it (a gas not downward, a
+    powder or liquid not upward). Erasing its centre stops it; at most 32, the oldest goes; the dev panel removes
+    them all. The window's, not the automaton's: a program's tool.

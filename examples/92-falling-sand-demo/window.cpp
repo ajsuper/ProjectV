@@ -2,8 +2,9 @@
 // ticking at 60 Hz with its reactions, the blocks that changed written back to the voxels each frame (D8), tools at
 // the cursor (D13), the HUD and the dev panel (D15).
 //
-// Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase --
-// and 1-9, 0 the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood); [ and ] the brush. Right or middle
+// Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase, or a
+// spawner (a click: a block that pours the material out every tick; erase it to stop it) --
+// and 1-9, 0, - the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen); [ and ] the brush. Right or middle
 // drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
 // one tick while paused, R reactions on or off, M the next map (basin, cascade, empty; --map or SAND_MAP to start
 // on one), Backspace starts the map over. V: the water's waves per voxel,
@@ -77,12 +78,21 @@ namespace {
         const char* name;
         uint8_t material;
     };
-    constexpr int kMaterialCount = 10;
+    constexpr int kMaterialCount = 11;
     constexpr MaterialChoice kMaterials[kMaterialCount] = {
         {"sand", mat::Sand},   {"water", mat::Water}, {"oil", mat::Oil},     {"lava", mat::Lava},   {"steam", mat::Steam},
-        {"fire", mat::Fire},   {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}, {"burning wood", mat::Burning}};
-    enum Tool { Pour, Place, Erase, ToolCount };
-    constexpr const char* kTools[ToolCount] = {"pour", "place", "erase"};
+        {"fire", mat::Fire},   {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}, {"burning wood", mat::Burning},
+        {"oxygen", mat::Oxygen}};
+    enum Tool { Pour, Place, Erase, Spawn, ToolCount };
+    constexpr const char* kTools[ToolCount] = {"pour", "place", "erase", "spawner"};
+
+    // A spawner (the spawner tool): a 3^3 block of the spawner material, pouring its material out into the air round
+    // it every tick, until the block's centre is erased.
+    struct Spawner {
+        ivec3 at;
+        int material;   // an index into kMaterials
+    };
+    constexpr size_t kMaxSpawners = 32;
 
     // What the HUD shows (ui/hud.rml's model).
     struct Hud {
@@ -105,6 +115,7 @@ namespace {
         bool aimed = false;
         ivec3 hit{0}, before{0};
         uint64_t strokes = 0;   // the pour's hash, a stroke at a time
+        std::vector<Spawner> spawners;
         Hud hud;
         double lastTick = 0.0, lastWorst = 0.0;
         double behind = 0.0;  // simulated time owed
@@ -259,6 +270,57 @@ namespace {
         projv::core::info("falling sand: the {} map, from its start", fs::mapName(map));
     }
 
+    // A spawner where the cursor points, standing off the surface by one cell; the oldest goes past kMaxSpawners.
+    void placeSpawner(Sandbox& s) {
+        fs::Automaton& w = *s.world;
+        const ivec3 at = s.before + (s.before - s.hit);
+        auto inside = [&](ivec3 p) { return glm::all(glm::greaterThanEqual(p, ivec3(0))) && glm::all(glm::lessThan(p, w.size())); };
+        if (!inside(at - 2) || !inside(at + 2)) return;
+        if (s.spawners.size() >= kMaxSpawners) {
+            const ivec3 old = s.spawners.front().at;
+            for (int z = -1; z <= 1; ++z)
+                for (int y = -1; y <= 1; ++y)
+                    for (int x = -1; x <= 1; ++x)
+                        if (w.cell(old + ivec3(x, y, z)).material == mat::Spawner) w.set(old + ivec3(x, y, z), mat::Air);
+            s.spawners.erase(s.spawners.begin());
+        }
+        for (int z = -1; z <= 1; ++z)
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x)
+                    if (w.cell(at + ivec3(x, y, z)).material == mat::Air) w.set(at + ivec3(x, y, z), mat::Spawner);
+        w.set(at, mat::Spawner);
+        s.spawners.push_back({at, s.material});
+    }
+
+    // Every tick: each spawner pours its material into the air of the shell round its block, a cell in six (a
+    // gas not out of its bottom, a powder or liquid not out of its top); a spawner whose centre is gone is dropped.
+    void runSpawners(Sandbox& s) {
+        fs::Automaton& w = *s.world;
+        std::erase_if(s.spawners, [&](const Spawner& sp) { return w.cell(sp.at).material != mat::Spawner; });
+        const uint64_t tick = w.tickCount();
+        for (const Spawner& sp : s.spawners) {
+            const uint8_t m = kMaterials[sp.material].material;
+            const fs::Kind kind = w.materials()[m].kind;
+            for (int z = -2; z <= 2; ++z)
+                for (int y = -2; y <= 2; ++y)
+                    for (int x = -2; x <= 2; ++x) {
+                        if (std::max({std::abs(x), std::abs(y), std::abs(z)}) != 2) continue;
+                        if (kind == fs::Kind::Gas && y == -2) continue;
+                        if ((kind == fs::Kind::Powder || kind == fs::Kind::Liquid) && y == 2) continue;
+                        const ivec3 p = sp.at + ivec3(x, y, z);
+                        if (glm::any(glm::lessThan(p, ivec3(0))) || glm::any(glm::greaterThanEqual(p, w.size()))) continue;
+                        if (w.cell(p).material != mat::Air) continue;
+                        uint64_t h = (uint64_t(uint32_t(p.x)) * 73856093u) ^ (uint64_t(uint32_t(p.y)) * 19349663u) ^
+                                     (uint64_t(uint32_t(p.z)) * 83492791u) ^ (tick * 0x9e3779b97f4a7c15ull);
+                        h ^= h >> 29;
+                        h *= 0xbf58476d1ce4e5b9ull;
+                        h ^= h >> 32;
+                        if (h % 6 != 0) continue;
+                        w.set(p, m == mat::Sand ? fs::sandAt(p + ivec3(0, int(tick & 1023), 0)) : m);
+                    }
+        }
+    }
+
     void startup(projv::Application& app) {
         Sandbox& s = app.world.ctx().get<Sandbox>();
         auto& renderInstance = app.world.ctx().emplace<projv::graphics::RenderInstance>();
@@ -325,7 +387,8 @@ namespace {
 
         if (input.pressed(projv::Key::Space)) s.spout = !s.spout;
         static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
-                                          projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0};
+                                          projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0,
+                                          projv::Key::Minus};
         for (int i = 0; i < kMaterialCount; ++i)
             if (input.pressed(keys[i])) s.material = i;
         if (input.pressed(projv::Key::Tab)) s.tool = (s.tool + 1) % ToolCount;
@@ -343,7 +406,8 @@ namespace {
             int ww = 0, wh = 0;
             glfwGetWindowSize(renderInstance.window, &ww, &wh);
             aim(s, input.cursor, vec2(float(ww), float(wh)));
-            if (s.aimed && input.down(projv::MouseButton::Left)) useTool(s);
+            if (s.aimed && s.tool == Spawn && input.pressed(projv::MouseButton::Left)) placeSpawner(s);
+            else if (s.aimed && s.tool != Spawn && input.down(projv::MouseButton::Left)) useTool(s);
         }
         if (input.pressed(projv::Key::T)) {
             s.filmSettings.waterClear = !s.filmSettings.waterClear;
@@ -401,6 +465,7 @@ namespace {
                     const bool gas = m == mat::Steam || m == mat::Fire;
                     fs::pour(*s.world, m, gas ? 0 : s.spoutSpeed);
                 }
+                runSpawners(s);
                 s.world->tick();
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
                 s.tickMs += ms;
@@ -515,6 +580,16 @@ namespace {
         ImGui::Checkbox("spout (Space)", &s.spout);
         ImGui::SliderInt("spout speed, cells a tick", &s.spoutSpeed, 0, 8);
         ImGui::SliderInt("brush radius ([ ])", &s.brush, 1, 16);
+        ImGui::Text("%zu spawners (at most %zu)", s.spawners.size(), kMaxSpawners);
+        ImGui::SameLine();
+        if (ImGui::Button("remove them")) {
+            for (const Spawner& sp : s.spawners)
+                for (int z = -1; z <= 1; ++z)
+                    for (int y = -1; y <= 1; ++y)
+                        for (int x = -1; x <= 1; ++x)
+                            if (w.cell(sp.at + ivec3(x, y, z)).material == mat::Spawner) w.set(sp.at + ivec3(x, y, z), mat::Air);
+            s.spawners.clear();
+        }
         if (s.aimed) {
             const auto& c = w.cell(s.hit);
             ImGui::Text("cursor: (%d, %d, %d) %s, velocity (%d, %d, %d)", s.hit.x, s.hit.y, s.hit.z,

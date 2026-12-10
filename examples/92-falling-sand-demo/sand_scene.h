@@ -54,6 +54,8 @@ namespace falling_sand {
         case mat::Wood: return {0.36f, 0.22f, 0.11f};
         case mat::Burning: return {0.22f, 0.07f, 0.02f, 0.0f, 0.0f, 1.0f, 5.0f, 1.0f, 0.38f, 0.08f};
         case mat::Ash: return {0.52f, 0.51f, 0.49f};
+        case mat::Oxygen: return {0.60f, 0.78f, 0.98f, 0.0f, 0.7f, 1.0f};
+        case mat::Spawner: return {0.16f, 0.17f, 0.20f, 0.6f, 0.0f, 1.0f, 2.0f, 0.30f, 0.75f, 1.00f};   // a cyan glow
         // Glass: pale and polished, but opaque until film draws it through the peel (film-water W4); glossiness under
         // 0.85, so film does not take it for water.
         case mat::Glass: return {0.70f, 0.84f, 0.86f, 0.8f};
