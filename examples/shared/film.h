@@ -167,6 +167,7 @@ namespace film {
         float skyHistory = SKY_HISTORY;
         float normalBlur = NORMAL_BLUR;
         float waterFlowX = 0.0f, waterFlowZ = 0.0f;   // the water's current, world units a second: its waves drift with it (0: still)
+        bool  waterWaves = true;   // the water's moving waves (docs/plans/film-water.md D1); off: its faces' flat normals
         float softness = SOFTNESS;
         float grain = GRAIN;
         float aberration = ABERRATION_PIXELS;
@@ -654,7 +655,7 @@ namespace film {
         // The current's drift, summed here so a change of speed moves the waves on from where they are.
         history.driftX = std::fmod(history.driftX + s.waterFlowX * frame.seconds, 1.0e4f);
         history.driftZ = std::fmod(history.driftZ + s.waterFlowZ * frame.seconds, 1.0e4f);
-        vec4 normals{s.normalBlur, history.clock, history.driftX, history.driftZ};
+        vec4 normals{s.normalBlur, s.waterWaves ? history.clock : -1.0f, history.driftX, history.driftZ};   // y < 0: no waves
         setUniformToValue(renderer, "filmNormals", normals);
 
         projv::CameraView camera;

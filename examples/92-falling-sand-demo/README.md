@@ -23,6 +23,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 | `[` `]` | its speed, 0-8 cells a tick |
 | P, Backspace | pause; start the scene over |
 | Arrows, C | the sun; print the camera (`SAND_LOOK`) |
+| V | the water's waves on or off (film's `waterWaves`) |
 | L | the indirect light: film's own, or the probe grid's |
 
 `SAND_SPOUT=1` starts with the spout on, `SAND_RUN_SECONDS=n` closes after n seconds, `SAND_SIZE=WxH` the window, `SAND_PROBES=1` starts with the probe grid.

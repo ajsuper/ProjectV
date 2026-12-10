@@ -3,7 +3,7 @@
 //
 // Controls: right or middle drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the
 // spout; 1-6 its material (sand, water, oil, lava, steam, fire); [ and ] its speed. P pauses, Backspace starts the
-// scene over. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
+// scene over. V: the water's waves on or off. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
 //   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
@@ -169,6 +169,10 @@ namespace {
         if (input.pressed(projv::Key::LeftBracket)) s.spoutSpeed = std::max(0, s.spoutSpeed - 1);
         if (input.pressed(projv::Key::RightBracket)) s.spoutSpeed = std::min(8, s.spoutSpeed + 1);
         if (input.pressed(projv::Key::P)) s.paused = !s.paused;
+        if (input.pressed(projv::Key::V)) {
+            s.filmSettings.waterWaves = !s.filmSettings.waterWaves;
+            projv::core::info("falling sand: the water's waves {}", s.filmSettings.waterWaves ? "on" : "off");
+        }
         if (input.pressed(projv::Key::L)) {
             s.filmSettings.probeGrid.on = !s.filmSettings.probeGrid.on && s.filmSettings.probeGrid.fits();
             projv::core::info("falling sand: indirect light from {}",

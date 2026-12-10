@@ -27,7 +27,7 @@ SAMPLER2D(gNormal, 1);
 SAMPLER2D(gDirect, 3);
 SAMPLER2D(gFace, 4);
 
-uniform vec4 filmNormals;   // x the blur's width, in voxel edges (0: off); y seconds, for the waves; zw the current's drift (x, z)
+uniform vec4 filmNormals;   // x the blur's width, in voxel edges (0: off); y seconds, for the waves (< 0: no waves, flat water); zw the current's drift (x, z)
 
 // The water: flow noise (Perlin and Neyret, "Flow Noise", 2001). Gradient noise whose lattice gradients
 // each turn on the spot -- at its own speed, in its own sense -- so the surface churns: nothing travels
@@ -137,7 +137,7 @@ void main() {
     float texel = max(filmSettings.w * surface.w, 1.0e-6);
     if (filmIsWater(texelFetch(gDirect, p, 0).a)) {
         float lost = 0.0;
-        vec3 waves = N.y > 0.5 ? filmWaves(surface.xyz, texel, normalize(pjvViewPosition() - surface.xyz), lost) : N;
+        vec3 waves = N.y > 0.5 && filmNormals.y >= 0.0 ? filmWaves(surface.xyz, texel, normalize(pjvViewPosition() - surface.xyz), lost) : N;
         gl_FragColor = vec4(waves, lost);
         return;
     }

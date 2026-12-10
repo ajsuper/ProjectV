@@ -1,0 +1,96 @@
+# Film water: waves on a switch, and water you see into
+
+Status: **in progress** (approved 2026-12-09; Q1-Q3 answered). W1 built. Asked for by the user from the falling-sand demo
+([falling-sand](falling-sand.md)): "the water shader needs serious work. I really want this for the film water:
+toggleable waves, with transparency ... Just a simple depth based transparency, no refraction or complex internal
+reflections."
+
+## Today
+
+Film ([film-renderer](film-renderer.md)) knows water by its material (`filmIsWaterMaterial`: transparency over 0.3,
+glossiness 0.85 or more) and marks it in the G-buffer (`FILM_WATER_BIT`). Then:
+
+| Where | What water gets |
+|---|---|
+| `normal_blur.frag` | Upward faces take a moving sea's normal (flow noise), always; `Settings::waterFlowX/Z` drifts it |
+| `reflect_trace.frag`, `reflect.frag` | One exact reflection ray a pixel, never blurred |
+| `shadow_soft.frag` | Waves too short for a texel roughen the sun's highlight |
+| `resolve.frag` | History held to 8 frames |
+| Everything else | Water is an **opaque** surface: its own albedo under the sun and sky, plus the reflection |
+
+So a pool is a tinted mirror over nothing: the bottom, a sand bank under the surface, a stream's far side never
+show. Programs that draw water with film: the falling-sand demo (water cells), the island's river (`river.md`),
+Voxel Mayhem's maps (the Teardown importer's water).
+
+## Decisions
+
+**D1. Waves are a setting.** `film::Settings::waterWaves` (on by default: every program's water stays as it is). Off,
+`normal_blur` gives water its face's flat normal, and `shadow_soft` takes no wave roughness. *Why:* the user's ask;
+a falling-sand pool whose surface is cells has its own ripples, and flow noise over them is noise on noise.
+
+**D2. Transparency is seeing through water to what is behind it, faded by the distance in water.** No refraction
+(the ray goes straight on), no light scattered inside, no caustics. The colour behind the surface is
+
+```
+behind   = bottomAlbedo * light * T      T = exp(-absorb * d)   d: the camera ray's length in water
+seen     = reflection * F + (1 - F) * (behind + waterColour * light * (1 - T))
+```
+
+`F` the Fresnel term film already gives the reflection; `absorb` per colour channel per metre (red lost first);
+`waterColour` the water's own albedo, as the material gives it. Shallow water shows the bottom nearly as it is; deep
+water fades to the water's colour. *Why:* the user's "simple depth based transparency".
+
+**D3. The camera's ray goes on through the water in the G-buffer pass, by peeling.** Film's trace cannot skip a
+material: a ray inside water hits the next water voxel. When the camera's ray hits water it carries on from past
+that hit, as foliage's sun ray already does (D14 of film-renderer), from the same one call site in `gbuffer.frag`'s
+loop (shader-unroll memory: call sites, not iterations, cost SPIR-V ids). Each step skips the box the trace returns:
+a settled body of water is mostly whole tiles of one material, so a step crosses up to a tile, not a voxel. It stops
+at the first thing that is not water (the bottom: its albedo), at `waterReach` metres of water (deep enough that
+`T` is about zero: the bottom is not needed), or after `FILM_WATER_STEPS` (8) traces, treated as deep. *Why:* no
+change to the scene's traversal (a material mask in `pjvRaySceneIntersectFrom` would cost every ray of every
+renderer a material read); only water pixels pay.
+
+**D4. The bottom is lit by the light the water's surface gets.** No second shadow ray: `light` in D2 is the surface
+pixel's own sun visibility and sky light, which film has computed already, and the sun's way down through the
+water is faded by `exp(-absorb * depth / sunY)` (the depth below the surface along the sun). *Why:* simple and
+cheap; a shadow under water (a rock's, on the bottom) is the surface's shadow, which is wrong only under an
+overhang that shades the bottom but not the surface -- acceptable for "simple".
+
+**D5. One new G-buffer target.** `gBehind` (RGBA16F): the bottom's albedo (rgb) and the length in water (a; < 0:
+not water, or the peel gave up: deep). Written in `gbuffer.frag`, read where the surface's light is put together
+(`composite.frag` and `ao_apply.frag`, where the sun joins). *Why:* the G-buffer's existing targets are full.
+
+**D6. Settings.** `waterWaves` (D1), `waterClear` (D2-D5 on or off; off is today's opaque water and no
+`gBehind` work), `waterAbsorb` (vec3, per metre; a clear pool by default, about (0.45, 0.09, 0.06)), `waterReach`
+(metres, 3). The gallery's panel gets them; the falling-sand demo a key for each.
+
+**D7. White water is the material's: its transparency sets its clarity.** `absorb` in D2 is scaled by
+`(1 - transparency) / (1 - 0.6)` -- water at transparency 0.6 (the Teardown importer's, the island's) fades as
+`waterAbsorb` says, clearer water less, cloudier more -- and the water's own colour is its albedo, so a whiter,
+cloudier shade reads as white water. Which water is white is the program's (Q2): the falling-sand demo gives water
+cells that fall fast or have just splashed a "white water" shade (white albedo, transparency 0.35), chosen as it
+writes them back, the way sand has its shades. *Why:* the user's "make water whiter depending on certain
+conditions"; film cannot see a cell's velocity, and the conditions are a program's look.
+
+## Milestones
+
+| | What | Check |
+|---|---|---|
+| **W1** | D1: the waves' switch; the falling-sand demo's key | Captures, on and off; the island's river unchanged with it on |
+| **W2** | D2-D6: the peel, `gBehind`, the blend; in the falling-sand demo | The pool's bottom and the sand under water show; GPU ms by pass at 2560x1440 with a screen of water, and with none (no cost) |
+| **W3** | White water (D7) in the falling-sand demo; the other water: the island's river, Mayhem's maps; tuning `waterAbsorb`; `waterClear` on by default (Q1) | The user's look in each |
+| **W4** | Steam and glass through the same peel (Q3): any see-through material that is not water, with its own fade | The user's look |
+
+## Open questions
+
+Answered (2026-12-09):
+- **Q1.** `waterClear` on by default for every film program? **Yes**, once W3's look is agreed.
+- **Q2.** Streams seen from the side become nearly clear: should falling water read white? **Yes**, "make water
+  whiter depending on certain conditions" (D7).
+- **Q3.** Steam and glass? **Served by the same technique** (W4).
+
+## As built
+
+**W1** (2026-12-09). `film::Settings::waterWaves` (on by default). Off, `filmNormals.y` (the waves' clock) goes as
+-1 and `normal_blur` keeps water's flat face normal, with no lost slope, so `shadow_soft` takes no wave roughness
+either: no new uniform. The falling-sand demo's V switches it.
