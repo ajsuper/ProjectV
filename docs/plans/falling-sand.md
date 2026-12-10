@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2, F6, F9 and F7 built** 2026-12-10, awaiting the user's look; **F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2, F6, F9, F7 and F8 built** 2026-12-10, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -557,3 +557,32 @@ stalls bgfx on Vulkan.
     no cell is made or lost; a pile of 1,024 gunpowder lit at one grain is gone in the same tick; the same hash with
     sleep off and on 32 threads, a blast, water, gunpowder and wood in it.
   - Not yet judged: how a blast looks. In rock most rubble lands where it broke (boxed in); in the open it flies.
+- **F8: structure falls** (2026-12-10). D20 as built (`structure.h`), the user's look: "falls are good":
+  - **The drawn record stays one component; the collider is a hidden copy** (D20 said two components: the copy keeps
+    F2's record and its reads as they were). A grid of the same chunks holding only static cells, the drawn palette
+    (so a piece draws as the scene does), `setComponentRendered(false)`, a `StaticCollider` that splits on its
+    `anchorBase` (y = 0), Tiles collision, no debris, no breaking on impact (the user).
+  - The automaton marks a block where a static cell came, went or changed material (`noteStructure`, in `set`,
+    `become` and landing; `takeStructureChanged`). After the ticks the copy's changed blocks are rewritten, and
+    where a cell of it went the block is named to `recheckSupportIn`. Burning wood is copied as wood: fire spreading
+    rewrote the collider every tick.
+  - `BodyBroken` of the copy: each piece's cells are taken out of the automaton (`takeCell`) and kept beside the body
+    by voxel, heat and life and all; where its chunks' voxels were is noted. An island of 8 voxels or fewer
+    (`dustVoxels`) crumbles where it was, to its material's `breaksTo` (wood to ash). A body still for 0.5 s (or
+    after 20 s, or the piece budget's oldest) is **baked back**: each voxel's kept cell put where its centre lies
+    now (`putCell`: a loose cell there is pushed to the nearest free one; taken, the nearest free cell).
+  - **The engine's island pass was the cost**: the copy's box (8.4M cells) is under the engine's 2^24, so every
+    change flooded the whole collider (140 ms, four times a second with fire). New framework setting,
+    `FractureLimits::wholeIslandCells` (default 2^24, no change elsewhere): the demo sets 0, searched from the change
+    outward, with the whole pass's base kept (the local path's "lowest row of chunks" is a level's). Physics went
+    from 6 ms a frame (140 ms hitches) to 0.04 ms, the same falls. Unit test: both settings drop the same piece.
+  - The **grove** map: 49 leaning trees 1.5 m apart. `SAND_IGNITE=x,y,z` lights a patch (127,4,127: the middle tree).
+  - Checks (55): a stone bridge cut at both piers and the middle falls in two, lands and is baked back, no cell
+    lost; a leaning tree whose neck burns through falls against the next, is baked back and lights it (none
+    burning in it before); the same hash on 1 thread and 32; in the grove, a lit tree falls into its neighbours
+    and the fire spreads on.
+  - Limits (D20's): a body passes through loose cells and pushes them aside when baked; while it flies it is drawn
+    as the copy (burning wood as wood); what rests only on loose cells is rechecked only when structure beside it
+    changes.
+  - Follow-up (the user): the Terraformer's smaller worlds (a ground box under 2^24 cells) take the whole pass after
+    every edit; `wholeIslandCells` would let them search from the change too.

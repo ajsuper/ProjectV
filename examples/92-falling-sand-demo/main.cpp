@@ -21,6 +21,7 @@
 
 #include "automaton.h"
 #include "maps.h"
+#include "structure.h"
 #include "test_scene.h"
 #include "workers.h"
 
@@ -853,6 +854,165 @@ namespace {
         check(hashes[0] == hashes[1] && hashes[0] == hashes[2], "blasts: the same end with sleep off and on 32 threads");
     }
 
+    // D20, structure through physics: the automaton, a scene of it, physics and the structure, run a frame at a time
+    // (a tick, the copy synced, a fixed step, bodies at rest baked back). `body(frame, structure)`.
+    template <typename Body>
+    void withPhysics(Automaton& world, Body&& body) {
+        projv::Application app;
+        double now = 0.0;
+        app.clock = [&now] { return now; };
+        projv::Scene& scene = app.world.ctx().emplace<projv::Scene>();
+        falling_sand::SandScene drawn = falling_sand::buildScene(scene, world);
+        world.takeChanged(size_t(-1));
+        world.takeStructureChanged();
+        falling_sand::Structure::install(app, world.size());
+        app.runStartup();
+        falling_sand::Structure structure(app, scene, drawn, world);
+        double part[4] = {0, 0, 0, 0};
+        double phys[3] = {0, 0, 0}, physWorst[3] = {0, 0, 0};
+        int physN[3] = {0, 0, 0};
+        int frames = 0;
+        auto frame = [&] {
+            auto t = std::chrono::steady_clock::now();
+            auto lap = [&](int i) { const auto n = std::chrono::steady_clock::now(); part[i] += std::chrono::duration<double, std::milli>(n - t).count(); t = n; };
+            world.tick();
+            lap(0);
+            structure.sync(scene);
+            lap(1);
+            now += 1.0 / 60.0;
+            app.runFrame();
+            {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+                const int phase = structure.stats().falls == 0 ? 0 : structure.falling() > 0 ? 1 : 2;
+                phys[phase] += ms, physN[phase]++, physWorst[phase] = std::max(physWorst[phase], ms);
+            }
+            lap(2);
+            structure.bake(scene);
+            falling_sand::writeBack(scene, drawn, world, size_t(-1));
+            lap(3);
+            ++frames;
+        };
+        body(frame, structure);
+        if (std::getenv("SAND_STRUCTURE_TIMES"))
+            std::printf("SANDTEST: %d frames: tick %.2f, sync %.2f, physics %.2f, bake and write-back %.2f ms a frame\n", frames,
+                        part[0] / frames, part[1] / frames, part[2] / frames, part[3] / frames);
+        if (std::getenv("SAND_STRUCTURE_TIMES"))
+            for (int i = 0; i < 3; ++i)
+                std::printf("SANDTEST:   physics %s: %d frames, %.2f ms mean, %.1f worst\n", i == 0 ? "before a fall" : i == 1 ? "with a body" : "after, none",
+                            physN[i], physN[i] ? phys[i] / physN[i] : 0.0, physWorst[i]);
+    }
+
+    void checkStructure() {
+        {   // A stone bridge on two piers, cut beside each and in the middle: it falls in two, lands, and is baked back.
+            Automaton world = makeWorld(ivec3(8, 8, 8));
+            carve(world, ivec3(0, 1, 0), ivec3(127, 3, 127), mat::Stone);                 // the floor
+            carve(world, ivec3(20, 4, 56), ivec3(27, 39, 71), mat::Stone);               // the piers
+            carve(world, ivec3(100, 4, 56), ivec3(107, 39, 71), mat::Stone);
+            carve(world, ivec3(20, 40, 56), ivec3(107, 43, 71), mat::Stone);             // the span
+            withPhysics(world, [&](auto& frame, falling_sand::Structure& st) {
+                for (int t = 0; t < 10; ++t) frame();
+                carve(world, ivec3(28, 40, 56), ivec3(29, 43, 71));
+                carve(world, ivec3(98, 40, 56), ivec3(99, 43, 71));
+                carve(world, ivec3(63, 40, 56), ivec3(64, 43, 71));
+                const uint64_t stone = world.counts()[mat::Stone];
+                int t = 0, most = 0;
+                for (; t < 1200 && (t < 30 || st.falling() > 0); ++t) {
+                    frame();
+                    most = std::max(most, int(st.falling()));
+                }
+                int low = 0;   // the span's stone come down between the piers
+                forEachCell(world, [&](ivec3 p, uint8_t m) { low += m == mat::Stone && p.x > 30 && p.x < 97 && p.y >= 4 && p.y < 20; });
+                const auto& n = st.stats();
+                check(n.falls == 2 && most == 2 && st.falling() == 0 && world.counts()[mat::Stone] == stone && low > 0,
+                      "structure: a stone bridge cut in the middle and at its piers falls in two (" + std::to_string(n.falls) +
+                          " bodies, " + std::to_string(n.fallen) + " cells), lands and is baked back by frame " + std::to_string(t) +
+                          " (" + std::to_string(low) + " stone below the span); no cell lost (" + std::to_string(world.counts()[mat::Stone]) +
+                          " of " + std::to_string(stone) + " stone, " + std::to_string(n.lost) + " lost)");
+            });
+        }
+        // A leaning tree whose neck burns through falls onto the next tree, is baked back against it, and its burning
+        // crown lights it. The same end on 1 thread and 32.
+        uint64_t hashes[2];
+        falling_sand::Workers workers(32);
+        for (int run = 0; run < 2; ++run) {
+            Automaton world = makeWorld(ivec3(8, 8, 8));
+            world.setReactions(falling_sand::demoReactions());
+            if (run == 1) world.setWorkers(&workers);
+            carve(world, ivec3(0, 1, 0), ivec3(127, 3, 127), mat::Stone);
+            // Tree A: a neck, a trunk leaning toward +x, a crown out over its lean, a burning patch on its far side.
+            carve(world, ivec3(31, 4, 63), ivec3(31, 5, 63), mat::Burning);
+            for (int y = 6; y <= 70; ++y) carve(world, ivec3(30 + (y - 6) / 4, y, 62), ivec3(32 + (y - 6) / 4, y, 64), mat::Wood);
+            carve(world, ivec3(40, 66, 56), ivec3(58, 76, 70), mat::Wood);
+            carve(world, ivec3(56, 74, 61), ivec3(58, 76, 65), mat::Burning);
+            // Tree B, upright, 14 cells past A's crown.
+            carve(world, ivec3(80, 4, 62), ivec3(82, 76, 64), mat::Wood);
+            carve(world, ivec3(72, 66, 56), ivec3(90, 78, 70), mat::Wood);
+            auto burningInB = [&] {
+                int n = 0;
+                forEachCell(world, [&](ivec3 p, uint8_t m) { n += m == mat::Burning && p.x >= 70; });
+                return n;
+            };
+            withPhysics(world, [&](auto& frame, falling_sand::Structure& st) {
+                int fell = -1, baked = -1, lit = -1, beforeFall = -1;
+                for (int t = 0; t < 60 * 60 && lit < 0; ++t) {
+                    frame();
+                    if (fell < 0 && st.stats().falls > 0) fell = t, beforeFall = burningInB();
+                    if (fell >= 0 && baked < 0 && st.stats().baked > 0) baked = t;
+                    if (baked >= 0 && t % 30 == 0 && burningInB() > 0) lit = t;
+                }
+                // How far A reaches now: its crown stood to x 58, B's begins at 72.
+                int reach = 0;
+                forEachCell(world, [&](ivec3 p, uint8_t m) {
+                    const bool inB = (p.x >= 80 && p.x <= 82 && p.z >= 62 && p.z <= 64 && p.y <= 76) ||
+                                     (p.x >= 72 && p.x <= 90 && p.y >= 66 && p.y <= 78 && p.z >= 56 && p.z <= 70);
+                    if (world.materials()[m].kind == Kind::Static && p.y >= 4 && !inB) reach = std::max(reach, p.x);
+                });
+                if (run == 0)
+                    check(fell >= 0 && baked >= 0 && lit >= 0 && beforeFall == 0 && reach >= 68,
+                          "structure: a leaning tree whose neck burns through falls (" + std::to_string(fell / 60) + " s) against the next (to x " +
+                              std::to_string(reach) + ", from 58), is baked back (" +
+                              std::to_string(baked / 60) + " s, " + std::to_string(st.stats().bakedCells) + " cells, " +
+                              std::to_string(st.stats().lost) + " lost) and lights the tree it lands on (" + std::to_string(lit / 60) +
+                              " s; " + std::to_string(beforeFall) + " burning in it before the fall)");
+                hashes[run] = world.hash();
+            });
+        }
+        check(hashes[0] == hashes[1], "structure: the same end on 1 thread and 32");
+        {   // The grove: the middle tree's foot lit; it burns through and falls, and the fire goes on in the trees it hits.
+            falling_sand::Workers grove(falling_sand::automatonThreads());
+            Automaton world(ivec3(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ) / falling_sand::kBlock,
+                            falling_sand::demoMaterials());
+            world.setReactions(falling_sand::demoReactions());
+            world.setWorkers(&grove);
+            falling_sand::buildMap(world, falling_sand::Map::Grove);
+            const int foot = falling_sand::kFloor;
+            carve(world, ivec3(127, foot, 127), ivec3(129, foot + 1, 129), mat::Burning);
+            withPhysics(world, [&](auto& frame, falling_sand::Structure& st) {
+                auto burningElsewhere = [&] {   // burning wood beyond the middle tree's own cell of the grove
+                    int n = 0;
+                    forEachCell(world, [&](ivec3 p, uint8_t m) {
+                        n += m == mat::Burning && (std::abs(p.x - 128) > 15 || std::abs(p.z - 128) > 15);
+                    });
+                    return n;
+                };
+                const int most = std::getenv("SAND_GROVE_SECONDS") ? std::atoi(std::getenv("SAND_GROVE_SECONDS")) * 60 : 60 * 60;
+                int t = 0, before = -1;
+                for (; t < most && st.stats().baked == 0; ++t) {
+                    frame();
+                    if (before < 0 && st.stats().falls > 0) before = burningElsewhere();
+                }
+                for (int i = 0; i < 60 * 10; ++i) frame();
+                const int after = burningElsewhere();
+                const auto& n = st.stats();
+                check(n.falls >= 1 && n.baked >= 1 && after > before,
+                      "structure: in the grove, a tree lit at its foot falls into its neighbours, and the fire spreads on (fell and baked back by " +
+                          std::to_string(t / 60) + " s; cells burning past its own: " + std::to_string(before) + " at the fall, " +
+                          std::to_string(after) + " 10 s after the bake; sync " + std::to_string(int(n.syncMs)) + " ms, bakes " +
+                          std::to_string(int(n.bakeMs)) + " ms in all)");
+            });
+        }
+    }
+
     // Fire's heat: a wooden slab lit at one cell -- cool at first, it barely spreads (time to put it out), then heats
     // and grows; lit hot it spreads far faster; water poured on early puts it out; fuel gas goes up in flame.
     Automaton woodSlab() {
@@ -942,6 +1102,15 @@ namespace {
     }
 
     int headlessCheck() {
+        if (const char* only = std::getenv("SAND_CHECK_ONLY")) {   // one group: structure, blasts, compression, pressure
+            const std::string o = only;
+            if (o == "structure") checkStructure();
+            else if (o == "blasts") checkBlasts();
+            else if (o == "compression") checkCompression();
+            else if (o == "pressure") checkPressure();
+            std::printf("SANDTEST: %s (%d checks, %d failed)\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
+            return g_failed ? 1 : 0;
+        }
         checkCone();
         checkWaterLevels();
         checkPouredPool();
@@ -955,6 +1124,7 @@ namespace {
         checkPressure();
         checkCompression();
         checkBlasts();
+        checkStructure();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
         std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,

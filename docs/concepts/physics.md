@@ -234,8 +234,8 @@ bodies exist, so a handler can shape them in the step that made them.
   component's own y = 0 and below. A collider with neither drops nothing, and says so. Off by default:
   floating terrain falling is a choice. Islands join across edges and corners for a static collider (a
   diagonal brace is a staircase of voxels touching at corners); a moving body's islands are by faces.
-- **A struck collider, and one too big to look over whole** (a level's world), are searched from the
-  change outward: a flood from beside what went, which stops at an anchor. A struck one is searched
+- **A struck collider, and one too big to look over whole** (a level's world: a box of more than
+  `FractureLimits::wholeIslandCells` cells, 2^24 unless lowered) are searched from the change outward: a flood from beside what went, which stops at an anchor. A struck one is searched
   with no limit, and finds what a pass over the whole body would; a level's search stops at
   `FractureLimits::localSupportNodes` and counts as held. The search walks the tile table's levels
   (`supportByLevels`): a 64^3 region of solid blocks, a solid block or a solid brick is one step, and

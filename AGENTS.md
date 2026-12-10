@@ -47,7 +47,7 @@ cd build-xr/examples/vr             && ./vr                 # VR sculptor (xr pr
 cd build/examples/voxel_mayhem_demo && ./voxel_mayhem_demo  # MAYHEM_SELFTEST=1 checks it; MAYHEM_BENCH=cannon times a break
 cd build/examples/explosion_demo    && ./explosion_demo --map city|house|forest --graphics 1|2|3
 cd build/examples/party_demo        && ./party_demo         # hosts a party with bots; --host joins one (party_demo_server: dedicated; selftest.sh)
-cd build/examples/falling_sand_demo && ./falling_sand_demo  # 3D falling sand; left button pours, places, erases; --map basin|cascade|empty; --headless-check checks the automaton; --bench
+cd build/examples/falling_sand_demo && ./falling_sand_demo  # 3D falling sand; left button pours, places, erases; --map basin|cascade|empty|grove; --headless-check checks the automaton; --bench
 cd build/examples/playground_demo   && ./playground_demo    # a sandbox to break things in together; --host joins one (playground_demo_server; selftest.sh)
 cd build/examples/logo_demo         && ./logo_demo          # the logo, lit by its own letters; LOGO_CAPTURE=dir saves it (LOGO_LOOP=8: a loop); --headless-check checks it
 cd build/examples/island_demo       && ./island_demo        # a generated island to break, gather and build with; ISLAND_SELFTEST=1 checks it; --graphics performance

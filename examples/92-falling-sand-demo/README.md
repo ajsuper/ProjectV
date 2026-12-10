@@ -6,11 +6,12 @@ fire rise and fade, and they react: fire burns oil and wood, lava and water make
 
 **So far:** the automaton (F1), the record (F2: only moving blocks are dense cells, the rest live in the scene's tile
 tables), the test scene in a window (F3, first cut), the tools, HUD and dev panel (F4) and the reactions (F5), pressure (F6: connected water finds one level, through pipes of any length) and compression (F9: gases carry an
-amount, burning makes pressure, some gases sink) and blasts (F7: the Blast tool and gunpowder; what breaks is flung). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
+amount, burning makes pressure, some gases sink) blasts (F7: the Blast tool and gunpowder; what breaks is flung) and structure that falls (F8: what stands
+on nothing falls through the engine's physics and is baked back where it lands). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
 
 ```bash
 cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, drawn with film
-./falling_sand_demo --map cascade                            # or SAND_MAP: basin, cascade, empty
+./falling_sand_demo --map cascade                            # or SAND_MAP: basin, cascade, empty, grove
 ./falling_sand_demo --headless-check                         # or FALLING_SAND_SELFTEST=1: the automaton's checks, no window
 ./falling_sand_demo --bench                                  # the test scene for 30 s without a window: ms a tick by thread count (SAND_THREADS=1,4,8),
                                                              # working blocks and memory; SAND_SPOUT=1 pours water all the while,
@@ -43,7 +44,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | File | What |
 |---|---|
 | `automaton.h/.cpp` | The cells, the materials' kinds and properties, and the tick: velocity first, then the classic rules for a cell at rest; working blocks decoded from the record and put back |
-| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a U-tube, a reservoir's jet, a sealed tank, a gas tank's jet, a burnt chamber, exhaust in a pit, gas lifting water, a blast at a wall, a gunpowder pile, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
+| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a U-tube, a reservoir's jet, a sealed tank, a gas tank's jet, a burnt chamber, exhaust in a pit, gas lifting water, a blast at a wall, a gunpowder pile, a bridge that falls in two, a tree that falls and lights the next, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
 | `window.cpp` | The window: camera, the tools and the cursor's ray, the spout, the tick at 60 Hz, film, the HUD's model and the dev panel |
 | `ui/hud.rml` | The HUD: the tool and material bar, the status, the controls |
 | `sand_scene.h` | The cells as a grid component of 128^3 chunks, the write-back of changed blocks, and those chunks as the automaton's record |
@@ -75,6 +76,13 @@ covers.
 **Blasts.** A blast breaks what is not tough enough -- stone to rubble, wood to ash, glass to sand -- and flings
 what is loose out of the grid; it flies, and lands where it meets something, its velocity and all. Its core is hot
 gas at four atmospheres, so it blows the smoke and flames out with it.
+
+**Structure falls.** Stone, wood, glass and burning wood are the structure, held up by the floor. When a cell of it
+goes -- burnt to ash, blasted, erased -- whatever then stands on nothing falls as a rigid body (the engine's
+physics), lands, and once still is written back into the cells where it lies, burning cells still burning: a tree
+burnt through at its foot topples into the next and lights it. The **grove** map is a stand of leaning trees for it
+(`SAND_IGNITE=127,4,127` lights the middle one). A falling body passes through sand and water, and pushes them aside
+where it lands.
 
 **Pressure.** Resting liquid that is connected is one body, and finds one level: water poured into one side of a
 U-tube rises in the other, and a pipe that leaves a reservoir below its level runs (or jets) until the two are level.

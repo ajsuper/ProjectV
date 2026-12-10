@@ -240,6 +240,14 @@ namespace falling_sand {
         // the core a hot burst of gas, explosives within it set off as well.
         void blast(core::ivec3 centre, int radius, int strength);
         const std::vector<Particle>& particles() const { return particles_; }
+        // D20, the structure: blocks where a static cell came or went (or changed material) since the last call, in
+        // block order -- what the program's collider is rewritten from. Outside a tick.
+        std::vector<uint32_t> takeStructureChanged();
+        // A cell taken out (it leaves air), and one put back: at `p`, a loose cell there moved to the nearest free
+        // cell first; at the nearest free cell if `p` holds structure. False if there was no room (it is lost).
+        // Outside a tick.
+        Cell takeCell(core::ivec3 p);
+        bool putCell(core::ivec3 p, const Cell& cell);
         // D21: a gas cell's amount, set (outside a tick), and every cell of one material's amounts summed.
         void setAmount(core::ivec3 p, int amount);
         uint64_t amountOf(uint8_t material) const;
@@ -282,6 +290,11 @@ namespace falling_sand {
         void applyBlasts();
         void stepParticles();
         bool land(const Particle& particle, core::ivec3 at);
+        std::vector<uint8_t> structureChanged_;      // per block (D20); each written by the block's own phase
+        void noteStructure(core::ivec3 p, uint8_t was, uint8_t now) {
+            if (was != now && (materials_[was].kind == Kind::Static || materials_[now].kind == Kind::Static))
+                structureChanged_[blockIndex(p)] = 1;
+        }
         bool rises(uint8_t material) const { return materials_[material].kind == Kind::Gas && materials_[material].buoyancy > 0; }
         int pull(const MaterialProps& m) const { return m.kind == Kind::Gas && m.buoyancy > 0 ? 1 : -1; }
         int gasLimit(const Cell& c) const;

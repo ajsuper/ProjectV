@@ -3,6 +3,7 @@
 //   cascade  no pool: a tower with an empty reservoir that spills down a switchback chute to terraces, a funnel over
 //            a bin under the spout, a wooden house to burn, an oil cistern, trees
 //   empty    a stone floor and nothing else
+//   grove    a stand of leaning trees, close enough that one burnt through falls into the next (D20)
 #pragma once
 
 #include <algorithm>
@@ -14,12 +15,13 @@
 
 namespace falling_sand {
 
-    enum class Map { Basin, Cascade, Empty, Count };
+    enum class Map { Basin, Cascade, Empty, Grove, Count };
     inline const char* mapName(Map m) {
         switch (m) {
         case Map::Basin: return "basin";
         case Map::Cascade: return "cascade";
         case Map::Empty: return "empty";
+        case Map::Grove: return "grove";
         default: return "?";
         }
     }
@@ -142,10 +144,38 @@ namespace falling_sand {
 
     inline void buildEmpty(Automaton& w) { cascade::fill(w, 0, 0, 0, kSceneX - 1, kFloor - 1, kSceneZ - 1, mat::Stone); }
 
+    // D20: seven rows of seven trees 30 cells (1.5 m) apart, each 36-55 cells tall, leaning one cell in five toward one
+    // of four sides, its crown out over the lean -- so one whose foot burns through topples into its neighbours.
+    inline void buildGrove(Automaton& w) {
+        using cascade::fill;
+        fill(w, 0, 0, 0, kSceneX - 1, kFloor - 1, kSceneZ - 1, mat::Stone);
+        static const core::ivec3 lean[4] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (int j = 0; j < 7; ++j)
+            for (int i = 0; i < 7; ++i) {
+                const int cx = 38 + i * 30, cz = 38 + j * 30;
+                uint32_t h = uint32_t(i * 73856093) ^ uint32_t(j * 19349663);
+                h ^= h >> 13, h *= 0x5bd1e995u, h ^= h >> 15;
+                const int height = 36 + int(h % 20);
+                const core::ivec3 d = lean[(h >> 8) & 3];
+                core::ivec3 top(cx, kFloor, cz);
+                for (int y = 0; y <= height; ++y) {
+                    top = core::ivec3(cx, kFloor + y, cz) + d * (y / 5);
+                    fill(w, top.x - 1, top.y, top.z - 1, top.x + 1, top.y, top.z + 1, mat::Wood);
+                }
+                const core::ivec3 c = top + d * 4 + core::ivec3(0, 3, 0);
+                const int r = 8;
+                for (int z = -r; z <= r; ++z)
+                    for (int y = -r; y <= r; ++y)
+                        for (int x = -r; x <= r; ++x)
+                            if (x * x + y * y * 2 + z * z <= r * r) w.set(c + core::ivec3(x, y, z), mat::Wood);
+            }
+    }
+
     inline void buildMap(Automaton& w, Map m) {
         switch (m) {
         case Map::Cascade: buildCascade(w); break;
         case Map::Empty: buildEmpty(w); break;
+        case Map::Grove: buildGrove(w); break;
         default: buildTestScene(w); break;
         }
     }

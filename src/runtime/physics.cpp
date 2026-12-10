@@ -2443,7 +2443,7 @@ namespace projv::runtime {
             }
             const core::ivec3 dims = high - low + core::ivec3(1);
             const uint64_t cells = uint64_t(dims.x) * uint64_t(dims.y) * uint64_t(dims.z);
-            if (whole && cells > MAX_ISLAND_CELLS && rest == Rest::Anchored) {
+            if (whole && cells > std::min<uint64_t>(MAX_ISLAND_CELLS, physics.fractureLimits.wholeIslandCells) && rest == Rest::Anchored) {
                 std::vector<core::ivec3> removed;
                 if (auto it = physics.removed.find(entity); it != physics.removed.end()) {
                     removed = std::move(it->second);
@@ -2454,8 +2454,9 @@ namespace projv::runtime {
                     recheck = std::move(it->second);
                     physics.recheck.erase(it);
                 }
-                // A level's ground is its lowest row of blocks.
-                const int baseTop = low.y + int(source.parts.front().resolution);
+                // A level's ground is its lowest row of blocks; a collider here only because it asked
+                // (wholeIslandCells) keeps the whole pass's base, its own y = 0 and below.
+                const int baseTop = cells > MAX_ISLAND_CELLS ? low.y + int(source.parts.front().resolution) : 1;
                 localSupport(world, physics, scene, entity, h, source, owner, anchorBase, baseTop,
                              physics.fractureLimits.localSupportVoxels, physics.fractureLimits.localSupportNodes, state, strike, std::move(removed), std::move(recheck));
                 return;
@@ -3940,6 +3941,7 @@ namespace projv::runtime {
             got.minImpactBreak = std::clamp(finiteOr(want.minImpactBreak, 1.0f), 0.5f, 16.0f);
             got.localSupportVoxels = std::clamp<uint32_t>(want.localSupportVoxels, 1024, 1u << 28);
             got.localSupportNodes = std::clamp<uint32_t>(want.localSupportNodes, 1024, 1u << 26);
+            got.wholeIslandCells = std::min<uint32_t>(want.wholeIslandCells, 1u << 24);
             got.supportByLevels = want.supportByLevels;
             got.blocksInEvents = want.blocksInEvents;
             if (const char* levels = std::getenv("PROJV_SUPPORT_LEVELS"); levels && levels[0] == '0') got.supportByLevels = false;

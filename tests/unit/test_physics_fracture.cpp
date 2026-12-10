@@ -1094,6 +1094,33 @@ TEST_CASE("support: a collider too big to look over whole finds what fell from t
     CHECK(runtime::bodyPose(f.app.world, tower).centerOfMass.y < before - 0.1f);
 }
 
+TEST_CASE("support: a small collider asked to be searched from the change (wholeIslandCells 0) drops what the whole pass does") {
+    // The wall of "what a cut leaves standing on nothing falls", with the search from the change outward: the same
+    // piece, and its base still the wall's own y = 0 (not its lowest row of chunks, a level's).
+    for (const uint32_t whole : {uint32_t(1) << 24, uint32_t(0)}) {
+        CAPTURE(whole);
+        runtime::PhysicsConfig::FractureLimits limits;
+        limits.wholeIslandCells = whole;
+        Fixture f(-1, 3000, runtime::ImpactFractureConfig{}, limits);
+        Entity wall = f.wall();
+        f.app.world.patch<projv::StaticCollider>(wall, [](projv::StaticCollider& c) {
+            c.splits = true;
+            c.anchorBase = true;
+        });
+        f.frames(2);
+        runtime::editVoxels(f.app.world, wall, slot({10, 4, 0}, {20, 8, 1}));
+        f.frames(2);
+        CHECK(f.splits.empty());
+        runtime::editVoxels(f.app.world, wall, slot({0, 4, 0}, {31, 4, 1}));
+        f.frames(1);
+        REQUIRE(f.splits.size() == 1);
+        REQUIRE(f.splits[0].pieces.size() == 1);
+        CHECK(countOf(f.scene, f.app.world.get<projv::VoxelComponent>(f.splits[0].pieces[0]).handle).voxels ==
+              uint64_t(32 * 19 * 2 - 11 * 4 * 2));
+        CHECK(countOf(f.scene, f.wallComponent).voxels == uint64_t(32 * 4 * 2));
+    }
+}
+
 TEST_CASE("support: voxels removed directly fall only when asked about (recheckSupport)") {
     // The level above, edited through utils rather than editVoxels -- as a program that installs whole
     // chunks does: the island pass has nothing to start from until the program names where to look,

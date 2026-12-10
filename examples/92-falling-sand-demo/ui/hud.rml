@@ -83,7 +83,7 @@
     </div>
     <div class="panel status">
         <p class="row"><span class="k">map</span>{{map}}</p>
-        <p class="row maps"><span class="pick" data-class-sel="map == 'basin'" onclick="map 0">basin</span><span class="pick" data-class-sel="map == 'cascade'" onclick="map 1">cascade</span><span class="pick" data-class-sel="map == 'empty'" onclick="map 2">empty</span></p>
+        <p class="row maps"><span class="pick" data-class-sel="map == 'basin'" onclick="map 0">basin</span><span class="pick" data-class-sel="map == 'cascade'" onclick="map 1">cascade</span><span class="pick" data-class-sel="map == 'empty'" onclick="map 2">empty</span><span class="pick" data-class-sel="map == 'grove'" onclick="map 3">grove</span></p>
         <p class="row"><span class="k">frame</span>{{fps}}</p>
         <p class="row"><span class="k">tick</span>{{tick}}</p>
         <p class="row"><span class="k">awake</span>{{awake}}</p>

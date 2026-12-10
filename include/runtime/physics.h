@@ -455,6 +455,13 @@ namespace projv::runtime {
             // The most a falling piece of it can be. (A struck collider of any size is searched from
             // the strike outward too, with no limit.)
             uint32_t localSupportVoxels = 1u << 21;
+            // How big "too big to look over whole" is: a splitting static collider whose box holds more
+            // than this many cells (0 .. 2^24) is searched from the change outward, as above; one this
+            // size or smaller has every voxel flooded after each change. 0: always from the change. Lower
+            // it for a collider that changes often and is mostly held (a sandbox's structure of millions
+            // of voxels: each whole pass is a hundred milliseconds). Its base (anchorBase) stays the
+            // whole pass's, its own y = 0 and below; past 2^24 it is a level's, its lowest row of chunks.
+            uint32_t wholeIslandCells = 1u << 24;
             // How that search walks the voxels (support-detection.md S1). On: over the tile table's
             // levels -- a 64^3 region all of solid blocks, a solid 16^3 block or a solid 4^3 brick is
             // one step, and only partly filled bricks are walked voxel by voxel -- and the limit is

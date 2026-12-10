@@ -32,6 +32,7 @@ namespace falling_sand {
     Automaton::Automaton(core::ivec3 blocks, std::vector<MaterialProps> materials)
         : blocks_(blocks), size_(blocks * kBlock), materials_(std::move(materials)) {
         working_.resize(size_t(blocks.x) * blocks.y * blocks.z);
+        structureChanged_.assign(working_.size(), 0);
         for (auto& block : working_) block = std::make_unique<WorkingBlock>();   // all air, in its own record
         cellsOf_.assign(working_.size(), nullptr);
         wall_.material = mat::Stone;
@@ -190,6 +191,7 @@ namespace falling_sand {
     void Automaton::set(core::ivec3 p, uint8_t material, core::ivec3 velocity) {
         Cell* c = at(p);
         if (!c || material >= materials_.size()) return;
+        noteStructure(p, c->material, material);
         *c = Cell{};
         c->material = material;
         // Not yet swept in the tick about to run.
@@ -1195,6 +1197,7 @@ namespace falling_sand {
             if (!c) continue;
             const Kind k = materials_[c->material].kind;
             if (k != Kind::Empty && k != Kind::Gas) continue;   // it lands through gas, which it puts out of the way
+            noteStructure(q, c->material, pa.cell.material);
             *c = pa.cell;
             c->state = uint8_t((c->state & kLife) | ((tick_ & 1) << 7));   // swept this tick: it runs from the next
             for (int a = 0; a < 3; ++a) c->velocity[a] = int16_t(std::clamp(pa.velocity[a], -kMaxSpeed, kMaxSpeed));
@@ -1242,6 +1245,42 @@ namespace falling_sand {
         for (uint32_t b : particleBlocks_) touched(b, true);
         for (uint32_t b : drawn) touched(b, true);
         particleBlocks_ = std::move(drawn);
+    }
+
+    std::vector<uint32_t> Automaton::takeStructureChanged() {
+        std::vector<uint32_t> out;
+        for (size_t b = 0; b < structureChanged_.size(); ++b)
+            if (structureChanged_[b]) out.push_back(uint32_t(b)), structureChanged_[b] = 0;
+        return out;
+    }
+
+    Cell Automaton::takeCell(core::ivec3 p) {
+        const Cell* c = at(p);
+        if (!c) return Cell{};
+        const Cell was = *c;
+        set(p, mat::Air);
+        return was;
+    }
+
+    bool Automaton::putCell(core::ivec3 p, const Cell& cell) {
+        Cell* c = at(p);
+        if (!c) return false;
+        Particle pa{};
+        pa.cell = cell;
+        for (int a = 0; a < 3; ++a) pa.velocity[a] = cell.velocity[a];
+        const Kind k = materials_[c->material].kind;
+        if (k == Kind::Powder || k == Kind::Liquid) {   // pushed aside to the nearest free cell
+            Particle aside{};
+            aside.cell = *c;
+            set(p, mat::Air);
+            land(pa, p);
+            const bool ok = land(aside, p);
+            wake(blockIndex(p));
+            return ok;
+        }
+        const bool ok = land(pa, p);
+        wake(blockIndex(p));
+        return ok;
     }
 
     int Automaton::gasLimit(const Cell& c) const {   // a compressed gas moves faster: a jet
@@ -1391,6 +1430,7 @@ namespace falling_sand {
     void Automaton::become(core::ivec3 p, uint8_t material, int heat) {
         Cell* c = at(p);
         if (!c) return;
+        noteStructure(p, c->material, material);
         *c = Cell{};
         c->material = material;
         c->state = uint8_t((tick_ & 1) << 7);

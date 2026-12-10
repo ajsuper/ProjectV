@@ -7,7 +7,7 @@
 // and 1-9, 0, -, =, G the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen,
 // fuel gas, gunpowder); [ and ] the brush. Right or middle
 // drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
-// one tick while paused, R reactions on or off, M the next map (basin, cascade, empty; --map or SAND_MAP to start
+// one tick while paused, R reactions on or off, M the next map (basin, cascade, empty, grove; --map or SAND_MAP to start
 // on one), Backspace starts the map over. V: the water's waves per voxel,
 // smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. K folds the
 // controls, F1 the dev panel. Arrows move the sun. C prints the camera.
@@ -46,6 +46,7 @@
 #include "automaton.h"
 #include "film.h"
 #include "sand_scene.h"
+#include "structure.h"
 #include "maps.h"
 #include "test_scene.h"
 #include "workers.h"
@@ -107,6 +108,7 @@ namespace {
         std::unique_ptr<fs::Automaton> world;
         fs::SandScene sandScene;
         projv::Scene* scene = nullptr;   // the record's tables (D17)
+        std::unique_ptr<fs::Structure> structure;   // D20: what stands and falls
         Camera camera;
         float sunAzimuth = 140.0f, sunElevation = 38.0f;
         fs::Map map = fs::Map::Basin;   // D16: M cycles them
@@ -270,6 +272,7 @@ namespace {
         s.world->reactionsOn(reacting);
         s.world->markAllChanged();   // its blocks stay its own until drawn over the last map's
         if (s.scene) fs::attachRecord(*s.scene, s.sandScene, *s.world);
+        if (s.structure) s.structure->reset(*s.scene, *s.world);
         s.hud.map = fs::mapName(map);
         projv::core::info("falling sand: the {} map, from its start", fs::mapName(map));
     }
@@ -340,11 +343,13 @@ namespace {
 
         const auto t0 = Clock::now();
         s.world = freshWorld(*s.workers, s.map);
-        auto& scene = app.world.ctx().emplace<projv::Scene>();
+        auto& scene = app.world.ctx().get<projv::Scene>();
         s.sandScene = fs::buildScene(scene, *s.world);
         s.scene = &scene;
         s.world->takeChanged(size_t(-1));   // the scene was built from every block: all drawn
         fs::attachRecord(scene, s.sandScene, *s.world);
+        s.world->takeStructureChanged();
+        s.structure = std::make_unique<fs::Structure>(app, scene, s.sandScene, *s.world);
         projv::core::info("falling sand: the test scene made in {:.0f} ms ({} x {} x {} cells at 5 cm)",
                           std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), fs::kSceneX, fs::kSceneY,
                           fs::kSceneZ);
@@ -374,6 +379,13 @@ namespace {
                 s.camera.fixedPosition = vec3(v[0], v[1], v[2]);
                 s.camera.fixedTarget = vec3(v[3], v[4], v[5]);
             }
+        }
+        if (const char* v = std::getenv("SAND_IGNITE")) {   // x,y,z: a 3 x 2 x 3 patch of burning wood there (the grove: 127,4,127)
+            ivec3 p;
+            if (std::sscanf(v, "%d,%d,%d", &p.x, &p.y, &p.z) == 3)
+                for (int z = 0; z < 3; ++z)
+                    for (int y = 0; y < 2; ++y)
+                        for (int x = 0; x < 3; ++x) s.world->set(p + ivec3(x, y, z), mat::Burning);
         }
         s.spout = std::getenv("SAND_SPOUT") != nullptr;
         if (const char* r = std::getenv("SAND_RUN_SECONDS")) s.runSeconds = std::atof(r);
@@ -462,6 +474,7 @@ namespace {
     void simulate(projv::Application& app) {
         Sandbox& s = app.world.ctx().get<Sandbox>();
         auto& scene = app.world.ctx().get<projv::Scene>();
+        if (s.structure) s.structure->bake(scene);   // D20: bodies come to rest since the last frame, back in the cells
         if (!s.paused || s.stepOnce) {
             s.behind = s.paused ? kTickSeconds : std::min(s.behind + double(app.time().unscaledDelta), 2.0 * kTickSeconds);
             s.stepOnce = false;
@@ -481,6 +494,7 @@ namespace {
                 s.ticks++;
             }
         }
+        if (s.structure) s.structure->sync(scene);
         const auto t0 = Clock::now();
         s.written += fs::writeBack(scene, s.sandScene, *s.world, kWriteBudget);
         s.writeMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -594,6 +608,13 @@ namespace {
         const auto& pr = w.lastPressure();
         ImGui::Text("last pass %.2f ms: %zu bodies over %zu blocks, %zu summaries made, %zu cells moved", pr.ms, pr.bodies,
                     pr.blocks, pr.summarised, pr.moved);
+        if (s.structure) {   // D20
+            const fs::StructureStats& st = s.structure->stats();
+            ImGui::Text("structure: %zu falling; %zu fell (%zu cells), %zu baked back (%zu cells, %zu lost), %zu cells crumbled",
+                        s.structure->falling(), st.falls, st.fallen, st.baked, st.bakedCells, st.lost, st.crumbled);
+            ImGui::Text("  %zu blocks synced (%.1f ms in all), %zu rechecked; bakes %.1f ms in all", st.synced, st.syncMs,
+                        st.rechecked, st.bakeMs);
+        }
         ImGui::Checkbox("spout (Space)", &s.spout);
         ImGui::SliderInt("spout speed, cells a tick", &s.spoutSpeed, 0, 8);
         ImGui::SliderInt("brush radius ([ ])", &s.brush, 1, 16);
@@ -634,10 +655,12 @@ int runWindow(const char* map) {
     projv::Application app;
     Sandbox& s = app.world.ctx().emplace<Sandbox>();
     if (map && !fs::mapByName(map, s.map)) {
-        std::fprintf(stderr, "falling sand: no map \"%s\" (basin, cascade, empty)\n", map);
+        std::fprintf(stderr, "falling sand: no map \"%s\" (basin, cascade, empty, grove)\n", map);
         return 1;
     }
     s.hud.map = fs::mapName(s.map);
+    app.world.ctx().emplace<projv::Scene>();
+    fs::Structure::install(app, ivec3(fs::kSceneX, fs::kSceneY, fs::kSceneZ));   // D20: physics, before the first frame
     app.addSystem(projv::Stage::Startup, "startup", startup);
     app.addSystem(projv::Stage::Update, "controls", controls);
     app.addSystem(projv::Stage::Update, "simulate", simulate, {.before = "", .after = "controls", .group = ""});
