@@ -20,7 +20,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 |---|---|
 | Left button | the tool at the cursor: pour (falls from above where it points), place a ball, erase a ball, or a spawner (a click: a glowing block that pours the material out every tick; erase it to stop it) |
 | Tab, or the bar | the tool |
-| 1-9, 0, -, or the bar | the material: sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen (stone to burning wood are placed, never poured) |
+| 1-9, 0, -, =, or the bar | the material: sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen, fuel gas (stone to burning wood are placed, never poured) |
 | `[` `]` | the brush's radius, 1-16 cells |
 | Space | the spout over the pool, in the current material (its speed in the dev panel) |
 | Right or middle drag, wheel | orbit, zoom |
@@ -56,7 +56,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | powder | ash | as sand, but light: it floats on water |
 | powder | sand | falls (gravity, up to 24 m/s); landing, keeps a little sideways speed; at rest, rolls off diagonally |
 | liquid | water, oil, lava | falls; landing, turns its fall sideways (a splash); at rest, flows a cell a tick toward a drop, and wanders the surface until it has found its level |
-| gas | steam, fire, oxygen | rises and spreads under a ceiling; gone after its life |
+| gas | steam, fire, oxygen, fuel gas | rises and spreads under a ceiling; gone after its life |
 
 A cell moves into air, or into a lighter cell, swapping with it: lava under sand under water under oil.
 Every random choice is a hash of the cell and the tick, so a run repeats exactly.
@@ -68,12 +68,16 @@ in 256 by hash -- so reactions repeat exactly too.
 
 | Cell | Meets | Becomes |
 |---|---|---|
-| fire, burning wood, lava | oxygen | the same, the oxygen fire: a flare, and so fire spreads far faster |
+| fire, burning wood, lava | oxygen, fuel gas | the same, the gas hot fire: a flare, and so fire spreads far faster |
 | fire, oil | oil, fire | fire (oil burns) |
-| fire, lava | wood | burning wood: it stays put, glows for 10-20 s, slowly lights the wood beside it and sends up flames, then crumbles to ash; water puts it out |
+| fire, lava | wood | burning wood: it stays put, glows for 10-20 s, lights the wood beside it and sends up flames, then crumbles to ash; water, or no air, puts it out |
 | fire | water | air, the water steam (put out) |
 | lava | water | stone, the water steam |
 | lava | oil | lava, the oil fire |
 | lava | sand | lava, the sand glass (slowly) |
 
 Steam whose life runs out condenses to water one time in four: rain.
+
+**Heat.** Fire and burning wood have a temperature, drawn as brightness. A fire starts cool -- it crawls, and water
+puts it out easily -- then heats as it burns and as more burns round it, until it races and water hardly touches it.
+Oxygen and fuel gas make it hotter. Burning wood with no air beside it (inside a log, under water) goes out.

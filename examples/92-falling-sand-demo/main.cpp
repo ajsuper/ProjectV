@@ -504,6 +504,80 @@ namespace {
                                                   std::to_string(water) + " water)");
     }
 
+    // Fire's heat: a wooden slab lit at one cell -- cool at first, it barely spreads (time to put it out), then heats
+    // and grows; lit hot it spreads far faster; water poured on early puts it out; fuel gas goes up in flame.
+    Automaton woodSlab() {
+        Automaton world = makeWorld(ivec3(3, 1, 3));
+        world.setReactions(falling_sand::demoReactions());
+        for (int z = 4; z < 44; ++z)
+            for (int y = 1; y <= 4; ++y)
+                for (int x = 4; x < 44; ++x) world.set(ivec3(x, y, z), mat::Wood);
+        return world;
+    }
+    void checkFireHeat() {
+        const ivec3 match(24, 4, 24);
+        {
+            Automaton world = woodSlab();
+            world.set(match, mat::Burning);
+            uint64_t at10s = 0, most = 0;
+            int grown = -1;
+            for (int t = 1; t <= 6000; ++t) {
+                run(world, 1);
+                if (t % 20 != 0) continue;
+                const uint64_t burning = world.counts()[mat::Burning];
+                if (t == 600) at10s = burning;
+                most = std::max(most, burning);
+                if (grown < 0 && burning >= 300) grown = t;
+            }
+            check(at10s <= 12 && grown > 600, "a fire starts slow and grows: " + std::to_string(at10s) +
+                                                   " wood burning after 10 s, 300 by tick " + std::to_string(grown) +
+                                                   ", " + std::to_string(most) + " at most");
+        }
+        uint64_t lost[2];
+        for (int hot = 0; hot < 2; ++hot) {
+            Automaton world = woodSlab();
+            const uint64_t wood = world.counts()[mat::Wood];
+            world.set(match, mat::Burning);
+            world.setHeat(match, hot ? 250 : 40);
+            run(world, 600);
+            lost[hot] = wood - world.counts()[mat::Wood];
+        }
+        check(lost[1] >= 4 * std::max<uint64_t>(lost[0], 1), "a hot fire spreads faster than a cool one: " + std::to_string(lost[1]) +
+                                                                  " wood caught in 10 s, against " + std::to_string(lost[0]));
+        {
+            Automaton world = woodSlab();
+            const uint64_t wood = world.counts()[mat::Wood];
+            world.set(match, mat::Burning);
+            run(world, 300);
+            for (int z = 4; z < 44; ++z)
+                for (int x = 4; x < 44; ++x)
+                    for (int y = 5; y <= 6; ++y)
+                        if (world.cell(ivec3(x, y, z)).material == mat::Air) world.set(ivec3(x, y, z), mat::Water);
+            for (int t = 0; t < 2400; t += 200) {
+                run(world, 200);
+            }
+            const uint64_t left = world.counts()[mat::Wood], burning = world.counts()[mat::Burning];
+            check(burning == 0 && left * 100 >= wood * 98, "water poured on a young fire puts it out (" + std::to_string(wood - left) +
+                                                               " of " + std::to_string(wood) + " wood lost)");
+        }
+        {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            for (int z = 6; z <= 22; ++z)
+                for (int y = 1; y <= 13; ++y)
+                    for (int x = 6; x <= 22; ++x) {
+                        const bool shell = x == 6 || x == 22 || z == 6 || z == 22 || y == 1 || y == 13;
+                        world.set(ivec3(x, y, z), shell ? mat::Stone : mat::FuelGas);
+                    }
+            const uint64_t gas = world.counts()[mat::FuelGas];
+            world.set(ivec3(14, 2, 14), mat::Fire);
+            run(world, 240);
+            const uint64_t left = world.counts()[mat::FuelGas];
+            check(left * 20 < gas, "fuel gas goes up in flame: " + std::to_string(gas - left) + " of " + std::to_string(gas) +
+                                       " burnt in 4 s");
+        }
+    }
+
     int headlessCheck() {
         checkCone();
         checkWaterLevels();
@@ -513,6 +587,7 @@ namespace {
         checkSplash();
         checkDeterminism();
         checkReactions();
+        checkFireHeat();
         checkMaps();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);

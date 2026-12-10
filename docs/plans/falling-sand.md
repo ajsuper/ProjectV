@@ -144,11 +144,14 @@ demo's table:
 
 | | Meets | Chance | Becomes |
 |---|---|---|---|
-| fire, burning wood, lava | oxygen | 1/2 | the same, fire (a flare: more flame, which lights wood) |
-| fire | oil | 3/32 | fire, fire (oil burns) |
-| oil | fire | 5/32 | fire, fire (oil catches: a flame rises away within a tick or two, so the fire's side alone barely spread) |
-| fire | wood | 1/2 | fire, burning wood (a flame passes in a tick or two) |
-| burning wood | water, wood, oil, air | 3/16, 1/770, 1/16, 3/128 | wood and steam (put out); burning (spreads); fire; fire (flames) |
+| fire, burning wood, lava | oxygen | 1/2 | the same, fire 40 hotter (a flare: more flame, which lights wood) |
+| fire, burning wood, lava | fuel gas | 3/4 | the same, fire 60 hotter |
+| fire | oil | 3/64 cold, 3/16 hot | fire, fire (oil burns) |
+| oil | fire | 3/32 cold, 1/4 hot | fire, fire (oil catches: a flame rises away within a tick or two) |
+| fire | wood | 1/32 cold, 1/2 hot | fire, burning wood 70 cooler than the flame |
+| burning wood | water | 3/8 cold, 1/22 hot | wood and steam (put out; a hot fire hardly) |
+| burning wood | wood | 1/16000 cold, 1/73 hot | burning wood 50 cooler (crawls, then races) |
+| burning wood | oil, air | 1/16 to 3/16; 1/330 to 1/16 | fire; fire (flames, more as it heats) |
 | fire | water | 1/4 | air, steam (put out) |
 | lava | water | 1/6 | stone, steam |
 | lava | oil | 1/8 | lava, fire |
@@ -330,3 +333,23 @@ stalls bgfx on Vulkan.
     every tick it pours the material chosen then into a cell in six of the shell round it (a gas not downward, a
     powder or liquid not upward). Erasing its centre stops it; at most 32, the oldest goes; the dev panel removes
     them all. The window's, not the automaton's: a program's tool.
+- **Fire's heat, fuel gas** (2026-12-10). The user: fire "still too fast. I want it to start slower, and then grow
+  uncontrollable later on wood so that I have a chance to put it out with water", "a flammable gas", and
+  "temperature on the fire (with brighter for hotter flames) so a cool temperature fire spreads very slowly, whereas
+  a hot temperature spreads faster". As built:
+  - **Heat**: fire and burning wood carry it in `Cell::spare` (`MaterialProps::carriesHeat`, 1-255); lava has a
+    fixed 230. Burning wood starts at 40 (lit by a flame, 70 under it), rises a step every 12 ticks by one plus its
+    burning neighbours, and falls as embers in its last fifth; a flame loses one a tick and is gone at 0.
+  - **Reactions scale with it**: `Reaction::hot` is the chance at 255, reached by the square of the hotter cell's
+    heat -- a cool fire crawls, a hot one races; water puts a cool fire out easily, a hot one hardly.
+    `Reaction::heat` sets what a fire makes (and fans: oxygen and fuel gas make it hotter).
+  - **Fire needs air**: burning wood with nothing breathable beside it (air, a gas, ash) or touching water cools
+    fast and goes back to wood. Without it a young fire under poured water kept burning inside the slab, out of the
+    water's reach, and grew under it.
+  - **Colour by heat** (`Automaton::shade`): hotter is brighter -- deep red, orange, yellow-white; burning wood
+    from dull embers to bright orange.
+  - **Fuel gas**: rises, lasts 20-25 s, goes up in hot flame at a touch of fire, burning wood or lava. On the bar
+    as `=`.
+  - Checks: a 40 x 4 x 40 slab lit at one cell has 5 burning after 10 s, 300 by tick 2,520, ~1,950 at once at most;
+    lit at 250 instead of 40, 105 caught in 10 s against 5; water poured after 5 s puts it out, no wood lost; a
+    closed room of fuel gas burns away in 4 s. 35 checks pass.

@@ -4,7 +4,8 @@
 //
 // Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase, or a
 // spawner (a click: a block that pours the material out every tick; erase it to stop it) --
-// and 1-9, 0, - the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen); [ and ] the brush. Right or middle
+// and 1-9, 0, -, = the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen,
+// fuel gas); [ and ] the brush. Right or middle
 // drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
 // one tick while paused, R reactions on or off, M the next map (basin, cascade, empty; --map or SAND_MAP to start
 // on one), Backspace starts the map over. V: the water's waves per voxel,
@@ -78,11 +79,11 @@ namespace {
         const char* name;
         uint8_t material;
     };
-    constexpr int kMaterialCount = 11;
+    constexpr int kMaterialCount = 12;
     constexpr MaterialChoice kMaterials[kMaterialCount] = {
         {"sand", mat::Sand},   {"water", mat::Water}, {"oil", mat::Oil},     {"lava", mat::Lava},   {"steam", mat::Steam},
         {"fire", mat::Fire},   {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}, {"burning wood", mat::Burning},
-        {"oxygen", mat::Oxygen}};
+        {"oxygen", mat::Oxygen}, {"fuel gas", mat::FuelGas}};
     enum Tool { Pour, Place, Erase, Spawn, ToolCount };
     constexpr const char* kTools[ToolCount] = {"pour", "place", "erase", "spawner"};
 
@@ -388,7 +389,7 @@ namespace {
         if (input.pressed(projv::Key::Space)) s.spout = !s.spout;
         static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
                                           projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0,
-                                          projv::Key::Minus};
+                                          projv::Key::Minus, projv::Key::Equal};
         for (int i = 0; i < kMaterialCount; ++i)
             if (input.pressed(keys[i])) s.material = i;
         if (input.pressed(projv::Key::Tab)) s.tool = (s.tool + 1) % ToolCount;
