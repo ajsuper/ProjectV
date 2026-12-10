@@ -3162,7 +3162,9 @@ float pjvGridEntryT(PjvRay ray, int gridIndex) {
     float tEnter = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
     float tExit  = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
     if (tEnter > tExit || tExit < 0.0) return -1.0;
-    return tEnter;
+    // A ray starting inside the grid enters it at 0, as pjvLooseEntryT says for a chunk: tEnter is then negative,
+    // which the solo pass read as a miss -- the grid round the camera never peeled in place (film-water).
+    return max(tEnter, 0.0);
 }
 
 // Every grid volume (top-level uniform-grid DDA), pruned by and updating the closest hit so far. Called

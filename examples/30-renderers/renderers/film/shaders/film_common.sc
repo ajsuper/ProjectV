@@ -55,6 +55,8 @@ uniform vec4 filmPreset;    // x screen-space specular on (reflect.frag), y the 
 uniform vec4 filmSky;       // the sky light (sky_trace, sky_accumulate): x the rays' reach (world units), y its
                               // history (frames, still), z the ground bounce's strength (0: off), w the traced
                               // occlusion on (0: the open sky, unoccluded)
+uniform vec4 filmWater;     // see-through water (film-water D2-D3): xyz what it absorbs per world unit (r, g, b), at
+                            // transparency 0.6; w how far into it the camera's ray goes (world units; 0: water is opaque)
 uniform vec4 filmSettings;  // x the G-buffer's trace loop bound (a uniform, so it is not unrolled), y surface
                               // offset (world units, a twentieth of the finest voxel), z the image's longest
                               // history (resolve), w one render texel's width per unit of distance

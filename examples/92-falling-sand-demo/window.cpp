@@ -3,7 +3,7 @@
 //
 // Controls: right or middle drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the
 // spout; 1-6 its material (sand, water, oil, lava, steam, fire); [ and ] its speed. P pauses, Backspace starts the
-// scene over. V: the water's waves on or off. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
+// scene over. V: the water's waves on or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
 //   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
@@ -13,7 +13,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
+#include <vector>
 #include <string>
 #include <thread>
 
@@ -85,6 +87,7 @@ namespace {
         // A second's figures, for the title and the log.
         double tickMs = 0.0, tickWorst = 0.0, writeMs = 0.0, statAge = 0.0;
         int ticks = 0, frames = 0;
+        std::map<std::string, double> passMs;   // SAND_PASS_MS
         size_t written = 0;
         double runSeconds = 0.0;
 
@@ -125,6 +128,7 @@ namespace {
         s.filmScene.radius = 12.0f;
         s.filmScene.ground = 0.0f;
         s.filmScene.height = float(fs::kSceneY) * fs::kVoxel;
+        s.filmSettings.waterClear = !(std::getenv("SAND_CLEAR") && std::string(std::getenv("SAND_CLEAR")) == "0");   // T
         // The indirect light: film's own (ReSTIR GI and DI) -- the user's choice over the probe grid, which L turns on
         // (docs/plans/probe-lighting.md: 20 cm apart, as the ultra-res demo has it). SAND_PROBES=1 starts with it.
         {
@@ -169,6 +173,10 @@ namespace {
         if (input.pressed(projv::Key::LeftBracket)) s.spoutSpeed = std::max(0, s.spoutSpeed - 1);
         if (input.pressed(projv::Key::RightBracket)) s.spoutSpeed = std::min(8, s.spoutSpeed + 1);
         if (input.pressed(projv::Key::P)) s.paused = !s.paused;
+        if (input.pressed(projv::Key::T)) {
+            s.filmSettings.waterClear = !s.filmSettings.waterClear;
+            projv::core::info("falling sand: the water {}", s.filmSettings.waterClear ? "see-through" : "opaque");
+        }
         if (input.pressed(projv::Key::V)) {
             s.filmSettings.waterWaves = !s.filmSettings.waterWaves;
             projv::core::info("falling sand: the water's waves {}", s.filmSettings.waterWaves ? "on" : "off");
@@ -262,6 +270,14 @@ namespace {
         s.has = true;
         s.frame++;
         s.frames++;
+        if (std::getenv("SAND_PASS_MS")) {   // GPU ms by pass, logged each second (bgfx's profiler)
+            static bool profiling = false;
+            if (!profiling) { bgfx::setDebug(BGFX_DEBUG_PROFILER); profiling = true; }
+            if (const bgfx::Stats* gs = bgfx::getStats(); gs && gs->gpuTimerFreq > 0)
+                for (uint16_t v = 0; v < gs->numViews; v++)
+                    s.passMs[gs->viewStats[v].name] += double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) *
+                                                       1000.0 / double(gs->gpuTimerFreq);
+        }
 
         // Once a second: the figures, in the title and the log.
         s.statAge += seconds;
@@ -279,6 +295,19 @@ namespace {
                               "({:.2f} ms a frame), {} waiting",
                               s.frames, s.ticks, tick, s.tickWorst, s.world->awakeBlocks(), s.written, s.writeMs / std::max(s.frames, 1),
                               s.world->changedWaiting());
+            if (!s.passMs.empty()) {
+                std::vector<std::pair<double, std::string>> byCost;
+                double total = 0.0;
+                for (const auto& [name, sum] : s.passMs) {
+                    byCost.emplace_back(sum / std::max(s.frames, 1), name);
+                    total += sum / std::max(s.frames, 1);
+                }
+                std::sort(byCost.rbegin(), byCost.rend());
+                std::string line;
+                for (size_t i = 0; i < std::min<size_t>(byCost.size(), 6); i++) line += fmt::format(" {} {:.2f}", byCost[i].second, byCost[i].first);
+                projv::core::info("falling sand: GPU {:.2f} ms a frame:{}", total, line);
+                s.passMs.clear();
+            }
             s.statAge = 0.0;
             s.tickMs = s.tickWorst = s.writeMs = 0.0;
             s.ticks = s.frames = 0;

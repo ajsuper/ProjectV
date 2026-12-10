@@ -15,6 +15,7 @@
         {"name": "filmHaze", "type": "vec4"},
         {"name": "filmAir", "type": "vec4"},
         {"name": "filmShaftsAir", "type": "vec4"},
+        {"name": "filmWater", "type": "vec4"},
         {"name": "filmNormals", "type": "vec4"},
         {"name": "filmPreset", "type": "vec4"},
         {"name": "filmUpscale", "type": "vec4"},

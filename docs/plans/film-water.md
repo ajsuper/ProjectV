@@ -1,6 +1,6 @@
 # Film water: waves on a switch, and water you see into
 
-Status: **in progress** (approved 2026-12-09; Q1-Q3 answered). W1 built. Asked for by the user from the falling-sand demo
+Status: **in progress** (approved 2026-12-09; Q1-Q3 answered). W1, W2 built. Asked for by the user from the falling-sand demo
 ([falling-sand](falling-sand.md)): "the water shader needs serious work. I really want this for the film water:
 toggleable waves, with transparency ... Just a simple depth based transparency, no refraction or complex internal
 reflections."
@@ -94,3 +94,22 @@ Answered (2026-12-09):
 **W1** (2026-12-09). `film::Settings::waterWaves` (on by default). Off, `filmNormals.y` (the waves' clock) goes as
 -1 and `normal_blur` keeps water's flat face normal, with no lost slope, so `shadow_soft` takes no wave roughness
 either: no new uniform. The falling-sand demo's V switches it.
+
+**W2** (2026-12-09). See-through water, in the G-buffer pass alone:
+- **The peel** never moves the ray's origin (a ray started inside a voxel reads it as a hit at 0 with no normal:
+  only the edges of voxels showed through, the user's first look). `FILM_KIND_WATER` asks for the nearest hit
+  beyond a distance (`maxDistance` carries it for that kind), and the march itself passes every see-through voxel
+  with `pjv_scene.sc`'s in-march peel (`PJV_SCENE_TRANSPARENCY` in `gbuffer.frag`; analytic, never given up as too
+  faint), stopping at the first solid one within `waterReach`. Stepping box by box was a voxel a step (the user:
+  "the limit is way too low"); now `FILM_WATER_STEPS` (4) is only for where another component's bounds overlap.
+- **A library fix**: `pjvGridEntryT` returned a negative entry for a ray starting inside the grid, which the solo
+  pass read as a miss, so the grid round the camera never peeled in place (the user: "transparency goes away when I
+  get closer"). It returns 0 there now, as `pjvLooseEntryT` does.
+- **No `gBehind` (D5 dropped)**: the bottom takes the surface's light (D4), so the see-through colour is written as
+  the water's albedo in `gAlbedo`.
+- **Cost**, the falling-sand demo's start view at 1600 x 900 (`SAND_PASS_MS=1`): G-buffer 0.94 ms without the
+  transparency flag, 1.15 with it and the water opaque, 2.45 see-through (the GPU frame 7.2, 7.4, 8.7 ms). The flag
+  costs every film program 0.2 ms here: before `waterClear` goes on by default (W3), a G-buffer without it for
+  programs that keep water opaque, or measured acceptable.
+- The user's look: "pretty good".
+

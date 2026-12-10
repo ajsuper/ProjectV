@@ -168,6 +168,13 @@ namespace film {
         float normalBlur = NORMAL_BLUR;
         float waterFlowX = 0.0f, waterFlowZ = 0.0f;   // the water's current, world units a second: its waves drift with it (0: still)
         bool  waterWaves = true;   // the water's moving waves (docs/plans/film-water.md D1); off: its faces' flat normals
+        // See-through water (film-water D2-D7): the camera's ray goes on through water, and what it reaches shows
+        // through, faded by the length in water (waterAbsorb per world unit, red first, for water of transparency
+        // 0.6: clearer water less, cloudier more) up to waterReach world units of it (past that: deep, the water's
+        // own colour). Off: water is opaque, as it was.
+        bool  waterClear = false;
+        vec3  waterAbsorb{0.45f, 0.09f, 0.06f};
+        float waterReach = 3.0f;
         float softness = SOFTNESS;
         float grain = GRAIN;
         float aberration = ABERRATION_PIXELS;
@@ -649,6 +656,8 @@ namespace film {
         const float airAtCamera = airDensity * std::exp(-std::max(frame.position.y - scene.ground, 0.0f) / airHeight);
         vec4 shaftsAir{AIR_SHAFT_STRENGTH, airAtCamera, fogLength, 0.0f};
         setUniformToValue(renderer, "filmShaftsAir", shaftsAir);
+        vec4 water{s.waterAbsorb, s.waterClear ? s.waterReach : 0.0f};
+        setUniformToValue(renderer, "filmWater", water);
         static std::unordered_map<const projv::ConstructedRenderer*, History> histories;
         History& history = histories[renderer.get()];
         history.clock = std::fmod(history.clock + frame.seconds, 3600.0f);

@@ -33,7 +33,11 @@ $input v_texcoord0
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 SAMPLER2D(prevPoses, 0);
 #define FILM_MOTION
+#define PJV_SCENE_TRANSPARENCY   // see-through water (film-water D3): the march peels it
 #include "film_trace.sc"
+
+#define FILM_WATER_STEPS 4   // the most times the camera's ray is asked again through water (film-water D3): the march
+                             // peels a body of water whole, so more only where other components' bounds overlap it
 
 // Overcast's wet ground (pjvOvercast, sunDir.w): only the material written here changes -- no ray. From
 // FILM_WET_FROM of overcast up, every face turned up is damp (darker, a sheen) and puddles open in it,
@@ -111,9 +115,20 @@ void main() {
     float finest = 20.0 * filmSettings.y;
     bool leaf = false;
     float travelled = 0.0;   // the sun's rays: from the first one's origin
-    int rays = filmSettings.x > 1.5 ? 1 + (filmLook.w > 0.0 ? FILM_FOLIAGE_RAYS : 1) : 1;
-    for (int i = 0; i < rays; i++) {   // one call site: the camera's ray, then the sun's
-        FilmHit hit = filmTrace(origin, rayDir, kind, 1e30);
+    int sunRays = filmSettings.x > 1.5 ? (filmLook.w > 0.0 ? FILM_FOLIAGE_RAYS : 1) : 0;
+    // See-through water (film-water D2-D3): the camera's ray goes on through water before the sun's is cast, up to
+    // FILM_WATER_STEPS boxes or filmWater.w of water, and what it reaches tints the water's albedo.
+    int waterRays = filmWater.w > 0.0 ? FILM_WATER_STEPS : 0;
+    int rays = 1 + waterRays + sunRays;
+    int sun = 0;              // the sun's rays cast so far
+    float inWater = 0.0;      // the camera's ray's length in water
+    int peeled = 0;
+    float waterExit = 0.0;    // where the ray left the last box of water
+    float traceFrom = 0.0;    // the water's next ray: the distance its hit must lie beyond
+    vec3 waterAlbedo = vec3(0.0, 0.0, 0.0);
+    float waterClarity = 1.0;   // film-water D7: the absorption's scale, from the water's transparency
+    for (int i = 0; i < rays; i++) {   // one call site: the camera's ray, through water, then the sun's
+        FilmHit hit = filmTrace(origin, rayDir, kind, kind == FILM_KIND_WATER ? traceFrom : 1e30);
         if (kind == FILM_KIND_CAMERA) {
             if (!hit.hit) break;
             normal = dot(hit.normal, hit.normal) > 0.5 ? normalize(hit.normal) : -direction;
@@ -135,7 +150,19 @@ void main() {
             previous = hit.previous;
             withCamera = hit.withCamera ? 1.0 : 0.0;
             facing = dot(normal, toSun);
+            if (water && waterRays > 0) {   // on into the water, from just past its face
+                waterAlbedo = albedo;
+                waterClarity = (1.0 - clamp(hit.transparency, 0.0, 0.95)) / 0.4;
+                // The same ray, from the camera, asked for what lies beyond this box (pjvPeelNextTMin's step:
+                // just inside it, so the next box's entry, at its exit, still counts).
+                inWater = max(hit.exit - hit.t, 0.0);
+                waterExit = hit.exit;
+                traceFrom = hit.t + max(min(hit.edge * 0.01, inWater * 0.5), max(hit.t, 1.0) * 1.0e-6);
+                kind = FILM_KIND_WATER;
+                continue;
+            }
             if (facing <= 0.0 && !leaf) break;
+            if (sunRays == 0) break;
             origin = position.xyz + normal * filmSettings.y;
             // A leaf: from its voxel's centre, out past its body (half a diagonal is 0.87 of an edge) along the sun.
             if (leaf && face.w > 0.0) origin = face.xyz - normal * (face.w * 0.5) + toSun * (face.w * 0.95);
@@ -144,11 +171,45 @@ void main() {
             visible = 1.0;
             continue;
         }
+        if (kind == FILM_KIND_WATER) {
+            // In water: past its box. Out of it into air and back into water (a stream's far side): on past the
+            // gap, which does not count. Anything else is the bottom; nothing, or too far in water, is deep.
+            bool deep = true;
+            bool done = true;
+            vec3 bottom = vec3(0.0, 0.0, 0.0);
+            peeled++;
+            if (hit.hit && filmIsWaterMaterial(hit.transparency, hit.glossiness)) {
+                // More water: its box's length counts (after a gap of air too -- a stream's far side).
+                // (Up to its exit: the water the march passed on the way, and this box.)
+                inWater += max(hit.exit - waterExit, 0.0);
+                waterExit = max(waterExit, hit.exit);
+                traceFrom = hit.t + max(min(hit.edge * 0.01, max(hit.exit - hit.t, 0.0) * 0.5), max(hit.t, 1.0) * 1.0e-6);
+                done = inWater >= filmWater.w || peeled >= waterRays;
+            } else if (hit.hit) {
+                inWater += max(hit.t - waterExit, 0.0);   // the water the march passed to reach it
+                bottom = hit.albedo;
+                deep = inWater >= filmWater.w;
+            }
+            if (!done) continue;
+            // D2, D4, D7: the bottom faded by the way to it in water and by the sun's way down to it; the water's
+            // own colour for what the water took.
+            vec3 absorb = filmWater.xyz * waterClarity;
+            vec3 through = deep ? vec3(0.0, 0.0, 0.0) : exp(-absorb * inWater);
+            vec3 down = exp(-absorb * inWater * abs(direction.y));
+            albedo = waterAlbedo * (vec3(1.0, 1.0, 1.0) - through) + bottom * through * down;
+            if ((facing <= 0.0 && !leaf) || sunRays == 0) break;
+            origin = position.xyz + normal * filmSettings.y;
+            rayDir = toSun;
+            kind = FILM_KIND_SHADOW;
+            visible = 1.0;
+            continue;
+        }
         float t = hit.hit ? hit.t : 0.0;
-        if (i == 1) blocker = hit.hit ? hit.t : -1.0;
+        if (sun == 0) blocker = hit.hit ? hit.t : -1.0;
         if (!hit.hit && !hit.inside) break;   // open: the light stands
-        visible *= filmLook.w > 0.0 ? filmFoliageThrough(hit.transmission, leaf, i - 1, travelled + t, finest) : 0.0;
-        if (visible < FILM_FOLIAGE_LEFT || i == rays - 1) { visible = 0.0; break; }
+        visible *= filmLook.w > 0.0 ? filmFoliageThrough(hit.transmission, leaf, sun, travelled + t, finest) : 0.0;
+        sun++;
+        if (visible < FILM_FOLIAGE_LEFT || sun >= sunRays) { visible = 0.0; break; }
         float step = t + max(hit.edge * 1.8, 1.8 * finest);   // on, from past that voxel
         origin += toSun * step;
         travelled += step;

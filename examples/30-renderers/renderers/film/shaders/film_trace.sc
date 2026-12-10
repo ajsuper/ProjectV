@@ -30,6 +30,10 @@
 #define FILM_KIND_SHADOW_THROUGH 8   // the sun's ray carried on past foliage (gbuffer, D14): FILM_KIND_SHADOW's
                                      // question, marched as bricks from the start -- the light left is a few
                                      // tenths at most, and a crown as bricks is a crown
+#define FILM_KIND_WATER 10   // the camera's ray carried on through water (gbuffer, film-water D3): nearest surface and its
+                              // material BEYOND maxDistance along the same ray (for this kind the argument is where to
+                              // start, not a limit) -- the origin never moves: a ray started inside a voxel reads it as a
+                              // hit at 0 with no normal (pjv_scene.sc's peel notes)
 #define FILM_KIND_PROBE 9   // the probe grid's rays (probe_update): nearest surface and its material within maxDistance,
                             // coarse from the start (FILM_PROBE_START_LOD, FILM_PROBE_FINISH_LOD): probes sit
                             // centimetres apart (docs/plans/probe-lighting.md)
@@ -76,6 +80,7 @@ struct FilmHit {
     float transmission;   // camera rays and the sun's (FILM_KIND_SHADOW): light through it (foliage, D14)
     bool  inside;     // the ray started inside a voxel (the engine reads that as a miss: hit stays false)
     float edge;       // the voxel it stopped at (hit or inside): its edge, world units
+    float exit;       // where the ray leaves the box it hit, world units along it (exitT)
     vec4  face;       // camera rays only: the hit face's centre, w = the voxel's edge (0: no hit)
     vec4  rotation;   // camera rays only: the chunk's rotation (the voxel's own axes)
     vec3  previous;   // camera rays, with FILM_MOTION: where the hit point was last frame (its chunk's motion)
@@ -143,7 +148,21 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     // Where one voxel covers one pixel: the target's height over the view's tangent span.
     if (kind == FILM_KIND_CAMERA) pjvQueryLODFootprint(query, uint(passTargetRes.y / (2.0 * pjvViewTanHalfFov())), 2u);
 #endif
-    PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, kind == FILM_KIND_FAR ? filmSky.x : 0.0);
+    // Through water (film-water D3): the march itself passes every see-through voxel and stops at the first solid
+    // one (pjv_scene.sc's in-march peel, analytic: no random choice, never given up as too faint), within
+    // filmWater.w of where it starts; where another component's bounds overlap, it hands the water back and the
+    // caller asks again from past it.
+    PjvPeelAccum peel = pjvNoPeel();
+#ifdef PJV_SCENE_TRANSPARENCY
+    if (kind == FILM_KIND_WATER) {
+        peel.active = true;
+        peel.analytic = true;
+        peel.maxLayers = 100000u;
+        peel.minTransmittance = 0.0;
+        query.maxDistance = maxDistance + filmWater.w;
+    }
+#endif
+    PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, kind == FILM_KIND_FAR ? filmSky.x : (kind == FILM_KIND_WATER ? maxDistance : 0.0), peel);
     FilmHit h;
     h.hit = false;
     h.t = -1.0;
@@ -157,6 +176,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     // Inside: the march found a voxel at the origin (rayT 0, or no face entered: the normal is zero).
     h.inside = found.foundBox.size >= 0.0 && (found.rayT <= 0.0 || dot(found.normal, found.normal) < 0.5);
     h.edge = max(found.foundBox.size, 0.0);
+    h.exit = found.exitT;
     h.face = vec4(0.0, 0.0, 0.0, 0.0);
     h.rotation = vec4(0.0, 0.0, 0.0, 1.0);
     h.withCamera = false;
