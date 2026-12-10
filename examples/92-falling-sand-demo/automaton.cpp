@@ -803,6 +803,8 @@ namespace falling_sand {
                 stats_.blocks[phase] = phaseBlocks.size();
             }
         }
+        inTick_ = false;
+        if (pressureOn_ && tick_ % kPressureEvery == 0) pressure();   // D18, before what changed is counted
         // D5: what changed wakes itself and its neighbours; the rest count down to sleep. What changed visibly is
         // listed for drawing, in block order.
         for (auto& block : working_)
@@ -817,7 +819,6 @@ namespace falling_sand {
                 changed_.push_back(uint32_t(i));
             }
         }
-        inTick_ = false;
         // D17: a block that has gone to sleep takes its normal form -- with sleep on or off alike, so they agree --
         // and, with sleep on, goes back to the record once nothing near it runs.
         const auto normaliseStart = std::chrono::steady_clock::now();
@@ -833,6 +834,230 @@ namespace falling_sand {
         stats_.normaliseMs = std::chrono::duration<double, std::milli>(putAwayStart - normaliseStart).count();
         stats_.putAwayMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - putAwayStart).count();
         ++tick_;
+    }
+
+    // D18: pressure, as communicating vessels. A body is a 6-connected set of one liquid's resting cells (moving ones
+    // -- a stream, a splash -- join nothing: a waterfall is not a pipe). Each body with a cell in an awake block is
+    // found (through blocks in the record too, read without waking them), and while its highest free cell (air
+    // above it) stands over its lowest opening (air beside or above a body cell, with something under it), the
+    // highest goes and the lowest fills -- leaving the opening at the speed the drop gives it (v^2 = 2gh), away
+    // from the body: a pipe below the reservoir's level is a jet. Bodies are found a block at a time, from each
+    // block's summary (LiquidSummary): what the pass costs follows the blocks awake, not the cells of a lake.
+    // Serial but for the summaries, and in block and cell order: the same on any thread count, and with sleep on
+    // or off (which summaries are made again depends only on the awake counts).
+    namespace {
+        constexpr core::ivec3 kSides[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        // A face cell's index: face f (axis f / 2, side f % 2), the cell's two other coordinates in the block.
+        size_t faceIndex(int f, core::ivec3 l) {
+            const int axis = f / 2;
+            const int u = axis == 0 ? l.y : l.x, v = axis == 2 ? l.y : l.z;
+            return size_t(f) * kBlock * kBlock + size_t(u) + kBlock * size_t(v);
+        }
+    }
+
+    template <typename Peek> void Automaton::summarise(size_t index, const Peek& peek, LiquidSummary& out) const {
+        out = LiquidSummary{};
+        out.valid = true;
+        const core::ivec3 origin = blockCoord(uint32_t(index)) * kBlock;
+        auto speed = [](const Cell& c) { return std::abs(c.velocity[0]) + std::abs(c.velocity[1]) + std::abs(c.velocity[2]); };
+        auto open = [&](const Cell& c) { return materials_[c.material].kind == Kind::Empty; };
+        auto resting = [&](const Cell& c) { return materials_[c.material].kind == Kind::Liquid && speed(c) < kResting; };
+        auto linear = [&](core::ivec3 p) { return size_t(p.x) + size_t(size_.x) * (size_t(p.y) + size_t(size_.y) * size_t(p.z)); };
+        std::array<uint16_t, kBlockCells> label{};
+        std::vector<int> stack;
+        for (int k = 0; k < kBlockCells; ++k) {
+            if (label[size_t(k)]) continue;
+            const core::ivec3 l0(k % kBlock, (k / kBlock) % kBlock, k / (kBlock * kBlock));
+            const Cell& c0 = peek(origin + l0);
+            if (!resting(c0)) continue;
+            out.pieces.push_back({c0.material, {}, {}});
+            const uint16_t id = uint16_t(out.pieces.size());
+            LiquidPiece& piece = out.pieces.back();
+            label[size_t(k)] = id;
+            stack.assign(1, k);
+            while (!stack.empty()) {
+                const int q = stack.back();
+                stack.pop_back();
+                const core::ivec3 l(q % kBlock, (q / kBlock) % kBlock, q / (kBlock * kBlock)), p = origin + l;
+                if (open(peek(p + core::ivec3(0, 1, 0)))) piece.tops.push_back(p);
+                for (int f = 0; f < 6; ++f) {
+                    const core::ivec3 n = l + kSides[f];
+                    const bool within = n.x >= 0 && n.y >= 0 && n.z >= 0 && n.x < kBlock && n.y < kBlock && n.z < kBlock;
+                    if (!within) out.face[faceIndex(f, l)] = id;
+                    const Cell& c = peek(origin + n);
+                    if (within && c.material == piece.material && resting(c)) {
+                        const int nk = n.x + kBlock * (n.y + kBlock * n.z);
+                        if (!label[size_t(nk)]) {
+                            label[size_t(nk)] = id;
+                            stack.push_back(nk);
+                        }
+                    } else if (kSides[f].y >= 0 && open(c)) {   // beside or above, with something under it
+                        const Cell& under = peek(origin + n + core::ivec3(0, -1, 0));
+                        if (!open(under) && materials_[under.material].kind != Kind::Gas) piece.openings.push_back({origin + n, kSides[f]});
+                    }
+                }
+            }
+            auto& tops = piece.tops;
+            std::sort(tops.begin(), tops.end(), [&](core::ivec3 a, core::ivec3 b) { return a.y != b.y ? a.y > b.y : linear(a) < linear(b); });
+            if (tops.size() > size_t(kPressureMoves)) tops.resize(size_t(kPressureMoves));
+            auto& opens = piece.openings;
+            std::sort(opens.begin(), opens.end(), [&](const Opening& a, const Opening& b) {
+                return a.at.y != b.at.y ? a.at.y < b.at.y : linear(a.at) != linear(b.at) ? linear(a.at) < linear(b.at) : linear(a.away) < linear(b.away);
+            });
+            opens.erase(std::unique(opens.begin(), opens.end(), [](const Opening& a, const Opening& b) { return a.at == b.at; }), opens.end());
+            if (opens.size() > size_t(kPressureMoves)) opens.resize(size_t(kPressureMoves));
+        }
+        // A face cell counts only where the piece's cell is on that face (set above for every face it touches).
+        for (int f = 0; f < 6; ++f)
+            for (int v = 0; v < kBlock; ++v)
+                for (int u = 0; u < kBlock; ++u) {
+                    const int axis = f / 2, edge = (f % 2) ? kBlock - 1 : 0;
+                    const core::ivec3 l = axis == 0 ? core::ivec3(edge, u, v) : axis == 1 ? core::ivec3(u, edge, v) : core::ivec3(u, v, edge);
+                    out.face[faceIndex(f, l)] = label[size_t(l.x + kBlock * (l.y + kBlock * l.z))];
+                }
+    }
+
+    void Automaton::pressure() {
+        const auto start = std::chrono::steady_clock::now();
+        pressureStats_ = {};
+        if (liquid_.size() != working_.size()) liquid_.assign(working_.size(), LiquidSummary{});
+        // Blocks in the record, decoded for this pass only (they stay in the record unless a cell is moved there).
+        std::vector<std::unique_ptr<BlockCells>> peeked(working_.size());
+        auto peekSerial = [&](core::ivec3 p) -> const Cell& {
+            if (!inside(p)) return wall_;
+            const size_t b = blockIndex(p);
+            const core::ivec3 l = p % kBlock;
+            const size_t k = size_t(l.x) + kBlock * (size_t(l.y) + kBlock * size_t(l.z));
+            if (cellsOf_[b]) return cellsOf_[b][k];
+            if (!peeked[b]) {
+                peeked[b] = std::make_unique<BlockCells>();
+                decode(b, *peeked[b]);
+            }
+            return (*peeked[b])[k];
+        };
+        // Awake blocks' summaries, made again on the workers: they and their neighbours are working blocks.
+        std::vector<size_t> awake;
+        for (size_t i = 0; i < working_.size(); ++i)
+            if (working_[i]->awake > 0) {
+                liquid_[i].valid = false;
+                awake.push_back(i);
+            }
+        auto peekWorking = [&](core::ivec3 p) -> const Cell& {
+            if (!inside(p)) return wall_;
+            const size_t b = blockIndex(p);
+            const core::ivec3 l = p % kBlock;
+            return cellsOf_[b] ? cellsOf_[b][size_t(l.x) + kBlock * (size_t(l.y) + kBlock * size_t(l.z))] : wall_;
+        };
+        bool allWorking = true;
+        for (size_t i : awake) allWorking = allWorking && cellsOf_[i] != nullptr;
+        auto one = [&](size_t k) { summarise(awake[k], peekWorking, liquid_[awake[k]]); };
+        if (allWorking && workers_ && awake.size() > 1) workers_->forEach(awake.size(), one);
+        else for (size_t k = 0; k < awake.size(); ++k) summarise(awake[k], peekSerial, liquid_[awake[k]]);
+        pressureStats_.summarised = awake.size();
+        auto summary = [&](size_t b) -> const LiquidSummary& {
+            if (!liquid_[b].valid) {
+                summarise(b, peekSerial, liquid_[b]);
+                ++pressureStats_.summarised;
+            }
+            return liquid_[b];
+        };
+        // The blocks of every body with a piece in an awake block: a flood over blocks, joined where two blocks'
+        // face cells are pieces of one liquid. Pieces are numbered in the order their blocks are reached.
+        std::vector<int32_t> firstPiece(working_.size(), -1);
+        std::vector<size_t> blocks;
+        std::vector<int32_t> parent;
+        std::vector<uint8_t> fromAwake;
+        auto find = [&](int32_t a) {
+            while (parent[size_t(a)] != a) a = parent[size_t(a)] = parent[size_t(parent[size_t(a)])];
+            return a;
+        };
+        auto reach = [&](size_t b) {
+            if (firstPiece[b] >= 0) return;
+            const LiquidSummary& sum = summary(b);
+            if (sum.pieces.empty()) return;
+            firstPiece[b] = int32_t(parent.size());
+            for (size_t k = 0; k < sum.pieces.size(); ++k) {
+                parent.push_back(int32_t(parent.size()));
+                fromAwake.push_back(working_[b]->awake > 0);
+            }
+            blocks.push_back(b);
+        };
+        for (size_t i : awake) reach(i);
+        for (size_t q = 0; q < blocks.size(); ++q) {
+            const size_t b = blocks[q];
+            const core::ivec3 bc = blockCoord(uint32_t(b));
+            for (int f = 0; f < 6; ++f) {
+                const core::ivec3 nc = bc + kSides[f];
+                if (nc.x < 0 || nc.y < 0 || nc.z < 0 || nc.x >= blocks_.x || nc.y >= blocks_.y || nc.z >= blocks_.z) continue;
+                const size_t n = size_t(nc.x) + size_t(blocks_.x) * (size_t(nc.y) + size_t(blocks_.y) * size_t(nc.z));
+                const LiquidSummary& here = liquid_[b];
+                bool touches = false;
+                for (size_t k = size_t(f) * kBlock * kBlock; k < size_t(f + 1) * kBlock * kBlock && !touches; ++k) touches = here.face[k] != 0;
+                if (!touches) continue;
+                reach(n);
+                if (firstPiece[n] < 0) continue;
+                const LiquidSummary& there = liquid_[n];
+                const int g = f ^ 1;   // the opposite face
+                for (int k = 0; k < kBlock * kBlock; ++k) {
+                    const uint16_t a = here.face[size_t(f) * kBlock * kBlock + size_t(k)], c = there.face[size_t(g) * kBlock * kBlock + size_t(k)];
+                    if (!a || !c || here.pieces[a - 1u].material != there.pieces[c - 1u].material) continue;
+                    const int32_t ra = find(firstPiece[b] + a - 1), rc = find(firstPiece[n] + c - 1);
+                    if (ra != rc) parent[size_t(std::max(ra, rc))] = std::min(ra, rc);
+                }
+            }
+        }
+        pressureStats_.blocks = blocks.size();
+        // Each body: its pieces' tops and openings merged, the highest to the lowest.
+        struct Body {
+            bool awake = false;
+            std::vector<core::ivec3> tops;
+            std::vector<Opening> openings;
+        };
+        std::vector<Body> bodies(parent.size());
+        for (size_t b : blocks)
+            for (size_t k = 0; k < liquid_[b].pieces.size(); ++k) {
+                const int32_t piece = firstPiece[b] + int32_t(k), root = find(piece);
+                Body& body = bodies[size_t(root)];
+                body.awake = body.awake || fromAwake[size_t(piece)];
+                const LiquidPiece& lp = liquid_[b].pieces[k];
+                body.tops.insert(body.tops.end(), lp.tops.begin(), lp.tops.end());
+                body.openings.insert(body.openings.end(), lp.openings.begin(), lp.openings.end());
+            }
+        auto linear = [&](core::ivec3 p) { return size_t(p.x) + size_t(size_.x) * (size_t(p.y) + size_t(size_.y) * size_t(p.z)); };
+        struct Move {
+            core::ivec3 top, at, away;
+            int head;
+        };
+        std::vector<Move> moves;
+        for (size_t r = 0; r < bodies.size(); ++r) {
+            Body& body = bodies[r];
+            if (body.tops.empty()) continue;
+            ++pressureStats_.bodies;
+            if (!body.awake || body.openings.empty()) continue;
+            std::sort(body.tops.begin(), body.tops.end(), [&](core::ivec3 a, core::ivec3 b) { return a.y != b.y ? a.y > b.y : linear(a) < linear(b); });
+            auto& opens = body.openings;
+            std::sort(opens.begin(), opens.end(), [&](const Opening& a, const Opening& b) {
+                return a.at.y != b.at.y ? a.at.y < b.at.y : linear(a.at) != linear(b.at) ? linear(a.at) < linear(b.at) : linear(a.away) < linear(b.away);
+            });
+            opens.erase(std::unique(opens.begin(), opens.end(), [](const Opening& a, const Opening& b) { return a.at == b.at; }), opens.end());
+            for (size_t i = 0; i < body.tops.size() && i < opens.size() && i < size_t(kPressureMoves); ++i) {
+                if (body.tops[i].y <= opens[i].at.y) break;   // an opening is the air over a level: one under the top is level
+                moves.push_back({body.tops[i], opens[i].at, opens[i].away, body.tops[i].y - opens[i].at.y});
+            }
+        }
+        for (const Move& mv : moves) {
+            const Cell& top = cell(mv.top);
+            if (materials_[top.material].kind != Kind::Liquid || cell(mv.at).material != mat::Air) continue;   // taken by another body
+            const uint8_t m = top.material;
+            become(mv.top, mat::Air);
+            become(mv.at, m);
+            // v^2 = 2 g h, in 1/256 of a cell a tick: h cells under the top; at most kMaxSpeed.
+            const int v = std::min(kMaxSpeed, int(std::sqrt(double(2 * kGravity * kVelocityOne) * double(mv.head))));
+            Cell* c = this->at(mv.at);
+            for (int a = 0; a < 3; ++a) c->velocity[a] = int16_t(mv.away[a] * v);
+            ++pressureStats_.moved;
+        }
+        pressureStats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
     uint64_t Automaton::hash() const {

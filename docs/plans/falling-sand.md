@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2 built** 2026-12-10; **F6 (pressure), F9 (compression), F7 (explosions) and F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2 and F6 built** 2026-12-10; **F9 (compression), F7 (explosions) and F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -490,3 +490,24 @@ stalls bgfx on Vulkan.
     ~70 MB, 12 ms a tick, the same as before F2. Decoding and putting away cost under 0.3 ms a tick. The tick
     itself is slower than F3's 4-8 ms: the reactions and heat since, and `settle` (a liquid at rest) is 36% of it --
     a cost for later, not F2's.
+- **F6: pressure** (2026-12-10). D18 as built:
+  - **Bodies by block.** The first cut flooded each body cell by cell every pass: the basin's pool (400 k cells) cost
+    22 ms a pass and was dropped as too big after flooding 262 k of them. Now each 16^3 block keeps a summary of
+    its resting liquid (`LiquidSummary`): its pieces (6-connected, one liquid), each piece's highest free cells and
+    lowest openings (at most `kPressureMoves` of each), and which piece each face cell is. Summaries are made again
+    for awake blocks only, on the workers (they and their neighbours are working blocks), and kept for sleeping
+    ones; a pass joins pieces across faces (union-find) from the awake blocks outward, reading blocks in the record
+    without waking them. No body is too big.
+  - **Level is "the top over the opening"**, not "more than a cell over": an opening is the air over a level, so
+    the first rule stopped a U-tube two cells apart.
+  - **A jet**: a filled opening leaves at v^2 = 2gh away from the body. Cohesion with the still water under the
+    outlet takes most of it on the first tick: a 25-cell head jets about 5 cells. To judge by eye.
+  - **Moving cells join nothing** (`kResting`: under 64/256 of a cell a tick): a waterfall is not a pipe.
+  - Checks (42): a U-tube 40 cells wide (wider than D7's reach) levels to the cell; a reservoir whose pipe turns up
+    below its level jets and fills the closed basin round it to its own level; a sealed tank under a column stays
+    full and sleeps; the same hash with sleep off and on 32 threads.
+  - Measured (`--bench`, `SAND_SPOUT=1`, 12 threads, one interleaved batch): 18.6 ms a tick without pressure, 20.5
+    with -- a pass of ~7.5 ms every fourth tick (about 1,000 summaries: the pool under the spout is awake). The
+    spike may show as a hitch; spreading the summaries over the four ticks is the fix if it does. The scene with
+    the spout already misses 60 Hz without pressure (the same code measured 12 ms in an earlier batch: compare
+    within a batch only). `SAND_PRESSURE=0` turns it off in the bench; the dev panel has the switch.

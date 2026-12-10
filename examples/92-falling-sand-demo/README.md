@@ -5,14 +5,15 @@ falls accelerate, pours arc, water splashes and finds its level, everything sort
 fire rise and fade, and they react: fire burns oil and wood, lava and water make stone and steam. Plan: [falling-sand](../../docs/plans/falling-sand.md).
 
 **So far:** the automaton (F1), the record (F2: only moving blocks are dense cells, the rest live in the scene's tile
-tables), the test scene in a window (F3, first cut), the tools, HUD and dev panel (F4) and the reactions (F5). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
+tables), the test scene in a window (F3, first cut), the tools, HUD and dev panel (F4) and the reactions (F5), and pressure (F6: connected water finds one level, through pipes of any length). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
 
 ```bash
 cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, drawn with film
 ./falling_sand_demo --map cascade                            # or SAND_MAP: basin, cascade, empty
 ./falling_sand_demo --headless-check                         # or FALLING_SAND_SELFTEST=1: the automaton's checks, no window
 ./falling_sand_demo --bench                                  # the test scene for 30 s without a window: ms a tick by thread count (SAND_THREADS=1,4,8),
-                                                             # working blocks and memory; SAND_SPOUT=1 pours water all the while
+                                                             # working blocks and memory; SAND_SPOUT=1 pours water all the while,
+                                                             # SAND_PRESSURE=0 without pressure
 ```
 
 ## Controls
@@ -41,7 +42,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | File | What |
 |---|---|
 | `automaton.h/.cpp` | The cells, the materials' kinds and properties, and the tick: velocity first, then the classic rules for a cell at rest; working blocks decoded from the record and put back |
-| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
+| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a U-tube, a reservoir's jet, a sealed tank, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
 | `window.cpp` | The window: camera, the tools and the cursor's ray, the spout, the tick at 60 Hz, film, the HUD's model and the dev panel |
 | `ui/hud.rml` | The HUD: the tool and material bar, the status, the controls |
 | `sand_scene.h` | The cells as a grid component of 128^3 chunks, the write-back of changed blocks, and those chunks as the automaton's record |
@@ -60,6 +61,11 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | gas | steam, fire, oxygen, fuel gas | rises and spreads under a ceiling; gone after its life |
 
 A cell moves into air, or into a lighter cell, swapping with it: lava under sand under water under oil.
+
+**Pressure.** Resting liquid that is connected is one body, and finds one level: water poured into one side of a
+U-tube rises in the other, and a pipe that leaves a reservoir below its level runs (or jets) until the two are level.
+Every fourth tick, the highest free cell of a body goes to its lowest opening. Falling or splashing water joins
+nothing.
 Every random choice is a hash of the cell and the tick, so a run repeats exactly.
 
 ## Reactions

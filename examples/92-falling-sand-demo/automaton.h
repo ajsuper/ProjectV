@@ -80,7 +80,10 @@ namespace falling_sand {
                                                      // is rushing: a stream, a splash -- drawn as white water
     constexpr int kGlide = 80;                       // a resting liquid's or gas's sideways glide: 0.3 cells a tick, 1 m/s
 
-    constexpr int kAwakeTicks = 6;                   // a block runs this many ticks after it, or a neighbour, changed
+    constexpr int kAwakeTicks = 6;
+    constexpr int kPressureEvery = 4;                // D18: the pass runs every this many ticks
+    constexpr int kPressureMoves = 256;              // ... moving at most this many cells a body
+    constexpr int kResting = 64;                     // a liquid this slow (|vx|+|vy|+|vz|) is part of a body                   // a block runs this many ticks after it, or a neighbour, changed
 
     using BlockCells = std::array<Cell, kBlockCells>;
 
@@ -138,6 +141,14 @@ namespace falling_sand {
         // The reactions (D14): the table, and whether it runs.
         void setReactions(std::vector<Reaction> reactions);
         void reactionsOn(bool on) { reactionsOn_ = on; }
+        // D18: pressure -- each body of resting liquid with an awake cell finds one level, every kPressureEvery ticks.
+        void pressureOn(bool on) { pressureOn_ = on; }
+        bool pressureIsOn() const { return pressureOn_; }
+        struct PressureStats {
+            size_t bodies = 0, blocks = 0, summarised = 0, moved = 0;   // the last pass: blocks visited, summaries made
+            double ms = 0.0;
+        };
+        const PressureStats& lastPressure() const { return pressureStats_; }
         // A cell's heat (Cell::spare, or its material's fixed heat), and setting it (a cell that carries heat).
         int heatOf(const Cell& c) const;
         void setHeat(core::ivec3 p, int heat);
@@ -240,6 +251,27 @@ namespace falling_sand {
         Workers* workers_ = nullptr;
         bool measure_ = false;
         bool reactionsOn_ = true;
+        bool pressureOn_ = true;
+        PressureStats pressureStats_;
+        // D18: a block's resting liquid, summarised -- its pieces (6-connected, one liquid), each with its highest free
+        // cells and lowest openings (at most kPressureMoves of each, in the order they are taken), and which piece
+        // each face cell belongs to. Kept while the block and its neighbours sleep; made again when it is awake.
+        struct Opening {
+            core::ivec3 at, away;
+        };
+        struct LiquidPiece {
+            uint8_t material;
+            std::vector<core::ivec3> tops;
+            std::vector<Opening> openings;
+        };
+        struct LiquidSummary {
+            bool valid = false;
+            std::vector<LiquidPiece> pieces;
+            std::array<uint16_t, 6 * kBlock * kBlock> face{};   // piece + 1 on each face cell (-x +x -y +y -z +z)
+        };
+        std::vector<LiquidSummary> liquid_;
+        template <typename Peek> void summarise(size_t block, const Peek& peek, LiquidSummary& out) const;
+        void pressure();
         std::vector<Reaction> reactions_;
         std::array<std::vector<uint16_t>, 256> rulesOf_;   // by material: its reactions' indices
         TickStats stats_;

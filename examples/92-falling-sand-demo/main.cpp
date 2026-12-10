@@ -581,6 +581,97 @@ namespace {
                                                   std::to_string(water) + " water)");
     }
 
+    // D18, pressure. A box of stone with spaces carved out of it.
+    Automaton stoneWorld(ivec3 blocks) {
+        Automaton world(blocks, falling_sand::demoMaterials());
+        const ivec3 s = world.size();
+        for (int z = 0; z < s.z; ++z)
+            for (int y = 0; y < s.y; ++y)
+                for (int x = 0; x < s.x; ++x) world.set(ivec3(x, y, z), mat::Stone);
+        return world;
+    }
+    void carve(Automaton& world, ivec3 low, ivec3 high, uint8_t m = mat::Air) {
+        for (int z = low.z; z <= high.z; ++z)
+            for (int y = low.y; y <= high.y; ++y)
+                for (int x = low.x; x <= high.x; ++x) world.set(ivec3(x, y, z), m);
+    }
+    // The highest water cell in a column box.
+    int surface(const Automaton& world, ivec3 low, ivec3 high) {
+        int top = -1;
+        for (int z = low.z; z <= high.z; ++z)
+            for (int y = low.y; y <= high.y; ++y)
+                for (int x = low.x; x <= high.x; ++x)
+                    if (world.cell(ivec3(x, y, z)).material == mat::Water) top = std::max(top, y);
+        return top;
+    }
+    void checkPressure() {
+        // A U-tube: two wells 40 cells apart, joined under the floor; water poured into one finds one level in both.
+        uint64_t hashes[3];
+        falling_sand::Workers workers(32);
+        for (int i = 0; i < 3; ++i) {
+            Automaton world = stoneWorld(ivec3(4, 3, 2));
+            world.setSleep(i != 1);
+            if (i == 2) world.setWorkers(&workers);
+            const ivec3 leftLow(4, 3, 8), leftHigh(11, 46, 23), rightLow(52, 3, 8), rightHigh(59, 46, 23);
+            carve(world, leftLow, leftHigh);
+            carve(world, rightLow, rightHigh);
+            carve(world, ivec3(4, 3, 8), ivec3(59, 6, 23), mat::Water);          // the channel under the floor, full
+            carve(world, ivec3(4, 7, 8), ivec3(11, 40, 23), mat::Water);         // the left well, to 40
+            const uint64_t water = world.counts()[mat::Water];
+            int took = -1;
+            for (int t = 0; t < 20000 && took < 0; t += 20) {
+                run(world, 20);
+                if (world.awakeBlocks() == 0) took = t + 20;
+            }
+            const int left = surface(world, leftLow, leftHigh), right = surface(world, rightLow, rightHigh);
+            hashes[i] = world.hash();
+            if (i == 0)
+                check(took > 0 && std::abs(left - right) <= 1 && world.counts()[mat::Water] == water,
+                      "pressure: a U-tube 40 cells wide finds one level (left " + std::to_string(left) + ", right " +
+                          std::to_string(right) + ", at rest by tick " + std::to_string(took) + ", " +
+                          std::to_string(world.counts()[mat::Water]) + " of " + std::to_string(water) + " water)");
+        }
+        check(hashes[0] == hashes[1] && hashes[0] == hashes[2], "pressure: the same end with sleep off and on 32 threads");
+        {   // A reservoir with a pipe out of its foot, turned up below its level into a closed basin: a jet, until the two are level.
+            Automaton world = stoneWorld(ivec3(4, 4, 2));
+            carve(world, ivec3(4, 1, 8), ivec3(19, 62, 23));                     // the reservoir, open above
+            carve(world, ivec3(4, 1, 8), ivec3(19, 40, 23), mat::Water);
+            carve(world, ivec3(20, 2, 14), ivec3(40, 3, 16), mat::Water);        // the pipe, full
+            carve(world, ivec3(39, 4, 14), ivec3(40, 14, 16), mat::Water);       // its riser, to 14
+            carve(world, ivec3(26, 15, 4), ivec3(60, 62, 28));                   // open air over the outlet
+            carve(world, ivec3(39, 15, 14), ivec3(40, 15, 16));
+            const uint64_t water = world.counts()[mat::Water];
+            int highest = 0;
+            for (int t = 0; t < 3000; ++t) {
+                run(world, 1);
+                for (int y = 16; y < 62; ++y)
+                    if (world.cell(ivec3(40, y, 15)).material == mat::Water || world.cell(ivec3(39, y, 15)).material == mat::Water)
+                        highest = std::max(highest, y);
+            }
+            const int still = runUntilStill(world, 20000);
+            const int level = surface(world, ivec3(4, 1, 8), ivec3(19, 62, 23));
+            const int basin = surface(world, ivec3(26, 15, 4), ivec3(60, 62, 28));
+            const uint64_t left = world.counts()[mat::Water];
+            check(still >= 0 && highest >= 15 + 4 && std::abs(level - basin) <= 1 && left <= water && (water - left) * 50 <= water,
+                  "pressure: a reservoir with its pipe turned up below its level jets " + std::to_string(highest - 15) +
+                      " cells over the outlet and fills the basin round it to its own level (" + std::to_string(level) +
+                      " and " + std::to_string(basin) + "; " + std::to_string(left) + " of " + std::to_string(water) +
+                      " water: lone cells of the splash evaporate)");
+        }
+        {   // A sealed tank under a column of water: full, no way out -- nothing moves, and it sleeps.
+            Automaton world = stoneWorld(ivec3(2, 4, 2));
+            carve(world, ivec3(4, 2, 4), ivec3(27, 20, 27), mat::Water);
+            carve(world, ivec3(14, 21, 14), ivec3(16, 50, 16), mat::Water);
+            carve(world, ivec3(14, 51, 14), ivec3(16, 60, 16));
+            const uint64_t water = world.counts()[mat::Water];
+            const int took = runUntilStill(world, 2000);
+            run(world, falling_sand::kAwakeTicks + 2);
+            check(took >= 0 && took < 200 && world.counts()[mat::Water] == water && world.workingBlocks() == 0,
+                  "pressure: a sealed tank under a column stays full and still (at rest " + std::to_string(took) +
+                      " ticks in, " + std::to_string(world.workingBlocks()) + " working blocks)");
+        }
+    }
+
     // Fire's heat: a wooden slab lit at one cell -- cool at first, it barely spreads (time to put it out), then heats
     // and grows; lit hot it spreads far faster; water poured on early puts it out; fuel gas goes up in flame.
     Automaton woodSlab() {
@@ -680,6 +771,7 @@ namespace {
         checkReactions();
         checkFireHeat();
         checkMaps();
+        checkPressure();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
         std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,
@@ -705,10 +797,12 @@ namespace {
                             falling_sand::demoMaterials());
             falling_sand::buildTestScene(world);
             if (threads > 1) world.setWorkers(&workers);
+            if (const char* v = std::getenv("SAND_PRESSURE")) world.pressureOn(std::atoi(v) != 0);
             for (int second = 0; second < 30; ++second) {
                 const auto start = std::chrono::steady_clock::now();
                 uint64_t moved = 0;
-                size_t decoded = 0, putAway = 0;
+                size_t decoded = 0, putAway = 0, pressureCells = 0, pressureMoved = 0, pressureBig = 0;
+                double pressureMs = 0.0, pressureWorst = 0.0;
                 double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
                 for (int i = 0; i < 60; ++i) {
                     if (spout) falling_sand::pour(world, mat::Water, 2);
@@ -717,6 +811,10 @@ namespace {
                     const auto& st = world.lastTickStats();
                     decoded += st.decoded, putAway += st.putAway;
                     decodeMs += st.decodeMs, putAwayMs += st.putAwayMs, normaliseMs += st.normaliseMs;
+                    const auto& pr = world.lastPressure();
+                    if (world.tickCount() % falling_sand::kPressureEvery == 1)
+                        pressureMs += pr.ms, pressureWorst = std::max(pressureWorst, pr.ms), pressureCells = pr.blocks,
+                        pressureMoved += pr.moved, pressureBig = pr.summarised;
                 }
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 60.0;
                 if (second % 5 == 0 || second == 29)
@@ -726,6 +824,9 @@ namespace {
                     std::printf("SANDBENCH:   %zu working (%.1f MB); a tick: %zu decoded (%.2f ms), %zu put away (%.2f ms), normalise %.2f ms\n",
                                 world.workingBlocks(), double(world.workingBytes()) / (1 << 20), decoded / 60, decodeMs / 60,
                                 putAway / 60, putAwayMs / 60, normaliseMs / 60);
+                if (second % 5 == 0 || second == 29)
+                    std::printf("SANDBENCH:   pressure: %.2f ms a tick (a pass at worst %.2f), %zu blocks in bodies, %zu moved a second, %zu summaries made in the last pass\n",
+                                pressureMs / 60, pressureWorst, pressureCells, pressureMoved, pressureBig);
             }
             world.measure(true);
             world.tick();

@@ -585,6 +585,12 @@ namespace {
         if (ImGui::Button("one tick (N)")) s.stepOnce = true;
         bool reacting = w.reactionsAreOn();
         if (ImGui::Checkbox("reactions (R)", &reacting)) w.reactionsOn(reacting);
+        bool pressing = w.pressureIsOn();
+        if (ImGui::Checkbox("pressure", &pressing)) w.pressureOn(pressing);
+        ImGui::SameLine();
+        const auto& pr = w.lastPressure();
+        ImGui::Text("last pass %.2f ms: %zu bodies over %zu blocks, %zu summaries made, %zu cells moved", pr.ms, pr.bodies,
+                    pr.blocks, pr.summarised, pr.moved);
         ImGui::Checkbox("spout (Space)", &s.spout);
         ImGui::SliderInt("spout speed, cells a tick", &s.spoutSpeed, 0, 8);
         ImGui::SliderInt("brush radius ([ ])", &s.brush, 1, 16);
