@@ -105,6 +105,7 @@ namespace {
         std::unique_ptr<fs::Workers> workers = std::make_unique<fs::Workers>(fs::automatonThreads());
         std::unique_ptr<fs::Automaton> world;
         fs::SandScene sandScene;
+        projv::Scene* scene = nullptr;   // the record's tables (D17)
         Camera camera;
         float sunAzimuth = 140.0f, sunElevation = 38.0f;
         fs::Map map = fs::Map::Basin;   // D16: M cycles them
@@ -266,7 +267,8 @@ namespace {
         s.map = map;
         s.world = freshWorld(*s.workers, map);
         s.world->reactionsOn(reacting);
-        s.world->markAllChanged();
+        s.world->markAllChanged();   // its blocks stay its own until drawn over the last map's
+        if (s.scene) fs::attachRecord(*s.scene, s.sandScene, *s.world);
         s.hud.map = fs::mapName(map);
         projv::core::info("falling sand: the {} map, from its start", fs::mapName(map));
     }
@@ -339,7 +341,9 @@ namespace {
         s.world = freshWorld(*s.workers, s.map);
         auto& scene = app.world.ctx().emplace<projv::Scene>();
         s.sandScene = fs::buildScene(scene, *s.world);
+        s.scene = &scene;
         s.world->takeChanged(size_t(-1));   // the scene was built from every block: all drawn
+        fs::attachRecord(scene, s.sandScene, *s.world);
         projv::core::info("falling sand: the test scene made in {:.0f} ms ({} x {} x {} cells at 5 cm)",
                           std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), fs::kSceneX, fs::kSceneY,
                           fs::kSceneZ);
@@ -535,9 +539,10 @@ namespace {
             s.hud.spout = s.spout ? fmt::format("on, {} cells a tick", s.spoutSpeed) : std::string("off (Space)");
             s.lastTick = tick;
             s.lastWorst = s.tickWorst;
-            projv::core::info("falling sand: {} fps, {} ticks, {:.2f} ms a tick (worst {:.2f}), {} blocks awake, {} written back "
-                              "({:.2f} ms a frame), {} waiting",
-                              s.frames, s.ticks, tick, s.tickWorst, s.world->awakeBlocks(), s.written, s.writeMs / std::max(s.frames, 1),
+            projv::core::info("falling sand: {} fps, {} ticks, {:.2f} ms a tick (worst {:.2f}), {} blocks awake, {} working "
+                              "({:.1f} MB), {} written back ({:.2f} ms a frame), {} waiting",
+                              s.frames, s.ticks, tick, s.tickWorst, s.world->awakeBlocks(), s.world->workingBlocks(),
+                              double(s.world->workingBytes()) / (1 << 20), s.written, s.writeMs / std::max(s.frames, 1),
                               s.world->changedWaiting());
             if (!s.passMs.empty()) {
                 std::vector<std::pair<double, std::string>> byCost;
@@ -567,6 +572,8 @@ namespace {
         fs::Automaton& w = *s.world;
         ImGui::Text("tick %llu: %.2f ms (worst %.2f), %zu blocks awake", (unsigned long long)w.tickCount(), s.lastTick, s.lastWorst,
                     w.awakeBlocks());
+        ImGui::Text("%zu working blocks (%.1f MB), %zu held encoded by the automaton; the rest in the scene's tables",
+                    w.workingBlocks(), double(w.workingBytes()) / (1 << 20), w.ownBlocks());
         for (int m = 0; m < int(fs::Map::Count); ++m) {
             if (m) ImGui::SameLine();
             if (ImGui::RadioButton(fs::mapName(fs::Map(m)), s.map == fs::Map(m))) startOver(s, fs::Map(m));

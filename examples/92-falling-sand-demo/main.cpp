@@ -6,7 +6,9 @@
 //                                          headless; prints SANDTEST lines, exits 0 or 1
 //
 // The tools come in F4.
+#include <array>
 #include <chrono>
+#include <memory>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -91,6 +93,9 @@ namespace {
         check(took >= 0, "a sand pile comes to rest (" + std::to_string(took) + " ticks after the pour)");
         run(world, falling_sand::kAwakeTicks + 1);
         check(world.awakeBlocks() == 0, "at rest, every block is asleep (" + std::to_string(world.awakeBlocks()) + " awake)");
+        check(world.workingBlocks() == 0 && world.ownBlocks() > 0,
+              "at rest, no block is a working block: all in the record (" + std::to_string(world.workingBlocks()) +
+                  " working, " + std::to_string(world.ownBlocks()) + " held encoded)");
 
         int height = 0, grains = 0, floating = 0;
         double radius = 0.0;
@@ -315,6 +320,41 @@ namespace {
 
     // The same start gives the same world (D3), and sleeping blocks change nothing (D5): a block asleep is one
     // that would not have changed had it run.
+    // A program's record (D17), as the window's: its own palette slots -- each material somewhere else, its shades
+    // and white water slots of their own -- in tables the program writes from takeChanged after each tick.
+    struct ProgramRecord {
+        std::vector<projv::utils::TileTable> blocks;
+        std::array<uint8_t, 256> slotOf{}, rushOf{}, materialOfSlot{};
+        std::array<uint8_t, 256 * falling_sand::kMaxShades> shadeOf{};
+        explicit ProgramRecord(Automaton& world) : blocks(size_t(world.blocks().x * world.blocks().y * world.blocks().z)) {
+            for (int m = 1; m < int(world.materials().size()); ++m) {
+                slotOf[size_t(m)] = uint8_t(40 + m);
+                materialOfSlot[size_t(40 + m)] = uint8_t(m);
+                for (int k = 0; k < falling_sand::kMaxShades; ++k) {
+                    shadeOf[size_t(m * falling_sand::kMaxShades + k)] = uint8_t(100 + m * 8 + k);
+                    materialOfSlot[size_t(100 + m * 8 + k)] = uint8_t(m);
+                }
+            }
+            rushOf[mat::Water] = 7;
+            materialOfSlot[7] = mat::Water;
+            world.setRecord([this](ivec3 b, projv::utils::TileBlockCells& cells) {
+                                projv::utils::readTileBlock(blocks[at(b)], ivec3(0), cells);
+                            }, materialOfSlot);
+            this->world = &world;
+        }
+        Automaton* world = nullptr;
+        size_t at(ivec3 b) const { return size_t(b.x + world->blocks().x * (b.y + world->blocks().y * b.z)); }
+        void writeBack() {
+            projv::utils::TileBlockCells cells;
+            for (uint32_t b : world->takeChanged(size_t(-1))) {
+                world->blockMaterials(b, slotOf.data(), rushOf.data(), shadeOf.data(), cells.data());
+                projv::utils::TileTableBuilder builder(falling_sand::kBlock);
+                builder.add(ivec3(0), cells);
+                blocks[b] = builder.finish();
+            }
+        }
+    };
+
     void checkDeterminism() {
         uint64_t hashes[4];
         falling_sand::Workers workers(32);
@@ -338,6 +378,41 @@ namespace {
         check(hashes[0] == hashes[1], line);
         check(hashes[0] == hashes[2], "sleeping blocks change nothing: the same end with every block run each tick");
         check(hashes[0] == hashes[3], "the same end on 32 threads as on one (D7)");
+
+        // D17: a pool and a dune settle and are put away, a ball of sand dropped in wakes them -- read back from the
+        // record -- and they settle again: the same end with the automaton's own record, the program's (its own
+        // palette slots, written back each tick as the window does) and with sleep off.
+        uint64_t ends[3];
+        size_t asleep[3] = {}, workingAfter[3] = {};
+        uint64_t worldTicks[3] = {};
+        for (int i = 0; i < 3; ++i) {
+            Automaton world = makeWorld(ivec3(3, 2, 3));
+            world.setSleep(i != 2);
+            std::unique_ptr<ProgramRecord> record = i == 1 ? std::make_unique<ProgramRecord>(world) : nullptr;
+            auto step = [&](int limit) {   // until every block is asleep (the same tick in every mode)
+                for (int t = 0; t < limit && (t < 10 || world.awakeBlocks() > 0); ++t) {
+                    if (record) record->writeBack();
+                    run(world, 1);
+                }
+                if (record) record->writeBack();
+            };
+            for (int z = 4; z < 44; ++z)
+                for (int x = 4; x < 44; ++x)
+                    for (int y = 1; y < 5; ++y)
+                        world.set(ivec3(x, y, z), x < 20 ? falling_sand::sandAt(ivec3(x, y + 3 * (x % 5), z)) : mat::Water);
+            step(12000);
+            asleep[i] = world.workingBlocks();
+            for (int z = 28; z < 34; ++z)
+                for (int y = 20; y < 26; ++y)
+                    for (int x = 28; x < 34; ++x) world.set(ivec3(x, y, z), falling_sand::sandAt(ivec3(x, y, z)));
+            step(12000);
+            workingAfter[i] = world.workingBlocks();
+            worldTicks[i] = world.tickCount();
+            ends[i] = world.hash();
+        }
+        check(ends[0] == ends[1] && ends[0] == ends[2] && asleep[0] == 0 && asleep[1] == 0,
+              "a settled pool woken from the record ends the same with the automaton's record, the program's and sleep off (" +
+                  std::to_string(worldTicks[1]) + " ticks, " + std::to_string(asleep[1]) + " working blocks once settled, " + std::to_string(workingAfter[1]) + " after)");
     }
 
     // Reactions (D14), with the demo's table: oil touching fire burns away; lava poured into water leaves stone and
@@ -623,6 +698,7 @@ namespace {
                 if (*c == ',') ++c;
             }
         }
+        const bool spout = std::getenv("SAND_SPOUT") != nullptr;   // water poured all the while, as the window's Space
         for (const unsigned threads : counts) {
             falling_sand::Workers workers(threads);
             Automaton world(ivec3(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ) / falling_sand::kBlock,
@@ -632,14 +708,24 @@ namespace {
             for (int second = 0; second < 30; ++second) {
                 const auto start = std::chrono::steady_clock::now();
                 uint64_t moved = 0;
+                size_t decoded = 0, putAway = 0;
+                double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
                 for (int i = 0; i < 60; ++i) {
+                    if (spout) falling_sand::pour(world, mat::Water, 2);
                     world.tick();
                     moved += world.movedLastTick();
+                    const auto& st = world.lastTickStats();
+                    decoded += st.decoded, putAway += st.putAway;
+                    decodeMs += st.decodeMs, putAwayMs += st.putAwayMs, normaliseMs += st.normaliseMs;
                 }
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 60.0;
                 if (second % 5 == 0 || second == 29)
                     std::printf("SANDBENCH: %2u threads, second %2d: %6.2f ms a tick, %4zu blocks awake, %llu moves a tick\n",
                                 threads, second, ms, world.awakeBlocks(), (unsigned long long)(moved / 60));
+                if (second % 5 == 0 || second == 29)
+                    std::printf("SANDBENCH:   %zu working (%.1f MB); a tick: %zu decoded (%.2f ms), %zu put away (%.2f ms), normalise %.2f ms\n",
+                                world.workingBlocks(), double(world.workingBytes()) / (1 << 20), decoded / 60, decodeMs / 60,
+                                putAway / 60, putAwayMs / 60, normaliseMs / 60);
             }
             world.measure(true);
             world.tick();

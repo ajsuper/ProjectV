@@ -147,6 +147,11 @@ namespace projv::utils {
     uint64_t editTileBlocks(TileTable& table, const std::vector<TileBlockOp>& ops,
                             const std::function<void(core::ivec3 block, TileBlockCells& cells)>& edit);
 
+    // One 16^3 block's voxels (in 16^3 blocks) as a dense grid, 0 empty, slot + 1 solid: what editTileBlocks hands
+    // its callback, without the rebuild -- a block-wise program waking a block it keeps encoded. Outside the
+    // table's cube, or where it holds nothing: all 0. Reads only, so any number of threads may read one table.
+    void readTileBlock(const TileTable& table, core::ivec3 block, TileBlockCells& cells);
+
     // Storage LOD: the table `lodSteps` levels coarser, each step 4x per axis, at
     // resolutionAtLOD(resolution, lodSteps) (clamped by clampRenderLOD, so the result is never below 4^3).
     // A coarse voxel is solid when any voxel it covers is, and takes the slot of the first of them in

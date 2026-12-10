@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2, F6 (pressure), F7 (explosions) and F8 (structure falls) proposed** 2026-12-10, D17-D21; F9: compression). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2 built** 2026-12-10; **F6 (pressure), F9 (compression), F7 (explosions) and F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -299,7 +299,7 @@ record split, and blasts (F7) are what most often cut a structure loose.
 - **Q1. Impact rules.** D4's friction and damping are first guesses; tuned in F3 by eye.
 - **Q2. Write-back budget.** Proposed: 512 blocks a frame (about 2 M voxels), measured in F3 and set from that.
 - **Q3. Number.** `92-falling-sand-demo` proposed.
-- **Q4. Decoding a block.** Writing back exists: `editTileBlocks` hands each listed 16^3 block to a callback as
+- **Q4. Decoding a block.** Built in F2: `utils::readTileBlock`, with a unit test. As first asked: Writing back exists: `editTileBlocks` hands each listed 16^3 block to a callback as
   `TileBlockCells` and rebuilds the table once -- D8's write-back is one call a chunk a tick, the working cells
   copied in. Reading one out without a rebuild (waking a block) does not: `tileTableVoxel` is a walk a voxel.
   Proposed: a small framework addition, `readTileBlock(table, block, cells)` -- the decode `editTileBlocks`
@@ -464,3 +464,29 @@ stalls bgfx on Vulkan.
   burning wood are 40 cooler than it, and wood lit by burning wood starts 30 cooler (was 50). Checks: a spark on
   the slab goes out with no wood lost; a 3 x 3 fire has 22 burning after 10 s, 300 by tick 3,540 (59 s), against 212
   caught lit hot; fire poured on a block's corner for 2 s burns it through (a match of 3 x 3 flames went out). 36 pass.
+- **F2: the record** (2026-12-10). The user approved D17-D21 ("limits sound good", no shattering, compression if it
+  fits). As built:
+  - **`utils::readTileBlock(table, block, cells)`** (Q4): one 16^3 block out of a tile table without a rebuild,
+    read-only, safe from many threads; a unit test against a voxel grid.
+  - **Working blocks hold their cells by pointer**; a block in the record has none. Before a tick, every block a
+    running block can reach (its 26 neighbours) is decoded on the workers; after it, a block asleep with no awake
+    neighbour is put away. `cellsOf_` (a flat array of the blocks' cell pointers) keeps `at()` one load: through the
+    block it was two, and the sweep 50% slower (18 ms a tick against 12 with the spout on).
+  - **The record**: the program's tables (`setRecord`: a reader and the material of each palette slot) once a block
+    has been drawn there; until then, and with no program record (headless), the automaton's own copy, a 16^3 tile
+    table a block. A fresh world's blocks are its own air until drawn, so a new map never reads the last one's
+    tables. The window's record is the scene's chunks (`attachRecord`, `SandScene::materialOfSlot`).
+  - **Normal form**: a block whose awake count reaches 0 has its cells set to rest (velocity 0, centred, liquids'
+    restlessness spent), with sleep on or off alike; a block with a living or hot cell stays a working block (D17's
+    extras are not needed yet: such a block never sleeps). A block that did not run last tick has its parity bits
+    refreshed before it runs (they were stale: a woken block's cells could all be skipped its first tick).
+  - **A liquid pushed aside is restless again** (as a falling one): a settled pool's spent cells, lifted by sinking
+    sand, regrouped no more and evaporated as lone cells (6.4% of the pool against 2.3%); now 2.5%.
+  - Checks (38): a settled cone leaves no working block; a pool and a dune settle, are put away, are woken by a
+    ball of sand and settle again -- the same end with the automaton's record, a program's (its own palette slots,
+    shades and white water) and sleep off.
+  - Measured (`--bench`, 12 threads; `SAND_SPOUT=1` pours water all the while): the basin, 573 blocks awake while
+    the pool levels after the dune's slump, **39 MB working against 98 MB** before; with the spout ~1,000 awake,
+    ~70 MB, 12 ms a tick, the same as before F2. Decoding and putting away cost under 0.3 ms a tick. The tick
+    itself is slower than F3's 4-8 ms: the reactions and heat since, and `settle` (a liquid at rest) is 36% of it --
+    a cost for later, not F2's.

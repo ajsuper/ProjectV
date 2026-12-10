@@ -2,18 +2,20 @@
 // with a velocity each, swept a 16^3 block at a time. Deterministic: integers only, and every "random" choice a
 // hash of the cell and the tick (D3), so the same start gives the same result.
 //
-// F1: every block is held as a dense working block and runs every tick, on one thread. F2 makes the tile table
-// the record and holds only the awake blocks (D1, D5), and runs the phases on the workers (D7).
+// Only blocks that run, and their neighbours, are dense working blocks; the rest live in the record -- a tile
+// table's blocks, the scene's own when the program draws it (D1, D17) -- and are decoded when they wake.
 #pragma once
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "core/math.h"
+#include "utils/tile_table.h"
 
 namespace falling_sand {
 
@@ -66,6 +68,7 @@ namespace falling_sand {
 
     constexpr int kBlock = 16;                       // a block is 16^3 cells, a tile-table block
     constexpr int kBlockCells = kBlock * kBlock * kBlock;
+    static_assert(kBlock == 16, "at() indexes a block by shifts");
     constexpr int kVelocityOne = 256;                // one cell a tick
     constexpr int kMaxSpeed = 8 * kVelocityOne;      // D4: half a block a tick (D7's phases rely on it)
     constexpr int kGravity = 14;                     // 9.8 m/s^2 at 5 cm cells and 60 ticks a second
@@ -79,8 +82,18 @@ namespace falling_sand {
 
     constexpr int kAwakeTicks = 6;                   // a block runs this many ticks after it, or a neighbour, changed
 
+    using BlockCells = std::array<Cell, kBlockCells>;
+
     struct WorkingBlock {
-        std::array<Cell, kBlockCells> cells{};
+        // Its cells while it is a working block (D1); null while it lives in the record.
+        std::unique_ptr<BlockCells> cells;
+        // D17: the automaton's own copy of it, as tile cells, while the program's record (setRecord) does not hold
+        // it yet -- a fresh world's blocks until they are drawn, a block put away before it was drawn. `held`
+        // with an empty table: air.
+        projv::utils::TileTable own;
+        bool held = true;
+        bool ran = false;                            // it ran last tick (else its parity bits are stale)
+        uint8_t rest = 0;                            // asleep and in normal form: 1, and can be put away; 2, must stay (a life)
         // Set during a tick, by whichever thread's block moved a cell here (D7: never two at once for one cell,
         // but a neighbour's thread may set them): a cell changed (material, velocity or life), its material did.
         std::atomic<bool> active{false}, visible{false};
@@ -134,10 +147,25 @@ namespace falling_sand {
         struct TickStats {
             double phaseMs[8] = {}, blockSumMs[8] = {}, blockMaxMs[8] = {};
             size_t blocks[8] = {};
+            // D17: blocks decoded from the record before the phases, put away after, and the time each took.
+            size_t decoded = 0, putAway = 0;
+            double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
         };
         void measure(bool on) { measure_ = on; }
         const TickStats& lastTickStats() const { return stats_; }
         size_t awakeBlocks() const;
+
+        // D17: the record -- where a block that is not a working block lives. By default the automaton's own (tile
+        // tables of its own, one a block); a program that draws the cells gives its own tables' reader (the scene's
+        // chunks) and what material each palette slot is. A block is read from it only once it has been drawn
+        // (takeChanged), and is put away to it only then; until then the automaton keeps its own copy. `read`
+        // gets a block in the automaton's block coordinates, from the workers at once.
+        using RecordReader = std::function<void(core::ivec3 block, projv::utils::TileBlockCells& cells)>;
+        void setRecord(RecordReader read, const std::array<uint8_t, 256>& materialOfSlot);
+        // Working blocks now (each kBlockCells cells), and blocks only the automaton's own copy holds.
+        size_t workingBlocks() const;
+        size_t ownBlocks() const;
+        size_t workingBytes() const { return workingBlocks() * sizeof(BlockCells); }
 
         // Blocks (indices, x fastest) whose materials changed since they were last taken, at most `max`, in
         // the order they changed: what the program writes back to the voxels it draws (D8).
@@ -170,7 +198,19 @@ namespace falling_sand {
     private:
         struct Visit;
         bool inside(core::ivec3 p) const;
+        // A cell of a working block. Outside a tick a block in the record is decoded first; inside one, every
+        // block a running block can reach is a working block already (tick), and anything else is null.
         Cell* at(core::ivec3 p);
+        Cell* atRecord(size_t block, core::ivec3 p);   // at()'s slow path: a block in the record
+        void setCells(size_t block, std::unique_ptr<BlockCells> cells);
+        // D17: a block's cells as the record holds them -- each cell at rest, in its normal form.
+        void decode(size_t block, BlockCells& cells) const;
+        Cell normalCell(uint8_t material, core::ivec3 p) const;
+        void makeWorking(size_t block);
+        // A block gone to sleep: its cells to their normal form (both with sleep on and off, so the two agree);
+        // whether it can be put away (no cell with a life or heat, which the record cannot hold).
+        bool normalise(size_t block);
+        void putAway();
         void sweepBlock(core::ivec3 block);
         void update(core::ivec3 p);
         bool canEnter(const Cell& mover, core::ivec3 target) const;
@@ -191,6 +231,10 @@ namespace falling_sand {
         core::ivec3 size_;
         std::vector<MaterialProps> materials_;
         std::vector<std::unique_ptr<WorkingBlock>> working_;
+        std::vector<Cell*> cellsOf_;                 // each block's working cells, or null: at()'s one load
+        RecordReader record_;                        // the program's record; none: only the automaton's own
+        std::array<uint8_t, 256> materialOfSlot_{};
+        bool inTick_ = false;
         uint64_t tick_ = 0;
         uint64_t moved_ = 0;
         Workers* workers_ = nullptr;

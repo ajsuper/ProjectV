@@ -715,6 +715,18 @@ namespace projv::utils {
         return wholeVoxels;
     }
 
+    void readTileBlock(const TileTable& t, core::ivec3 b, TileBlockCells& cells) {
+        const int blocksPerAxis = int(std::max(1u, t.resolution / 16));
+        if (t.texels.empty() || b.x < 0 || b.y < 0 || b.z < 0 || b.x >= blocksPerAxis || b.y >= blocksPerAxis ||
+            b.z >= blocksPerAxis) {
+            cells.fill(0);
+            return;
+        }
+        const BlockData d = readBlock(t, tileTableLayout(t), b);
+        if (d.empty) cells.fill(0);
+        else expandBlock(d, cells);
+    }
+
     TileTable downsampleTileTable(const TileTable& t, uint32_t lodSteps) {
         const uint32_t lod = clampRenderLOD(t.resolution, lodSteps);
         if (lod == 0) return t;

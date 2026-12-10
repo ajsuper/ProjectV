@@ -131,6 +131,7 @@ one lattice, loose Chunk or Grid, defined where no block exists yet. The space t
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
 | `editTileBlocks(table, blocks, edit)` | Edit whole 16³ blocks as dense grids (`TileBlockCells`, slot + 1, 0 empty), the table rebuilt once: for volume brushes that touch most voxels of many blocks |
 | `editTileBlocks(table, ops, edit)` (`TileBlockOp`: `Cells`, `FillEmpty`, `Clear`) | The same, a block op at a time: a block wholly inside a brush is filled (its empty voxels; an empty block becomes one solid tile) or cleared without being decoded; returns the voxels those whole-block ops changed |
+| `readTileBlock(table, block, cells)` | One 16³ block as a dense grid (`TileBlockCells`), no rebuild: waking a block kept encoded. Read-only, safe from many threads |
 | `downsampleTileTable(table, steps)` | Storage LOD, 4× per axis a step |
 | `sealBuriedBricks(table, sealable, out)` | The table the GPU is given: solid bricks of mixed slots that no ray reaches become one-slot tiles ([scene-optimization](../plans/scene-optimization.md) D15) |
 | `tileTableWellFormed`, `tileTableRecount` | Check an untrusted table; recompute its counts |

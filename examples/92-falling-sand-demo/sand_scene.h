@@ -1,6 +1,6 @@
-// The automaton's picture (docs/plans/falling-sand.md, D8): its cells as one grid component of 128^3 chunks whose
-// tile tables are rewritten, a 16^3 block at a time, where the cells changed. The scene draws; the automaton is the
-// truth.
+// The automaton's picture and its record (docs/plans/falling-sand.md, D8, D17): its cells as one grid component of
+// 128^3 chunks whose tile tables are rewritten, a 16^3 block at a time, where the cells changed. The scene draws
+// them, and a block asleep lives only there: the automaton reads it back from these tables when it wakes.
 #pragma once
 
 #include <array>
@@ -30,6 +30,7 @@ namespace falling_sand {
         std::array<uint8_t, 256> slotOf{};               // automaton material -> palette slot
         std::array<uint8_t, 256> rushOf{};               // ... while rushing (white water; 0: as slotOf)
         std::array<uint8_t, 256 * kMaxShades> shadeOf{};  // ... its shades (fire, burning wood: by age)
+        std::array<uint8_t, 256> materialOfSlot{};       // palette slot -> material (shades, white water: theirs)
     };
 
     // What each material looks like (D2): albedo, and film's surface (water: see-through, polished; lava and fire:
@@ -119,6 +120,7 @@ namespace falling_sand {
                                                               materials[m].name + std::to_string(m),
                                                               projv::packRGB10(l.r, l.g, l.b), "");
             s.slotOf[m] = slot;
+            s.materialOfSlot[slot] = uint8_t(m);
             if (m == mat::Water) {
                 const Look w = whiteWater();
                 const uint8_t white = projv::utils::internMaterial(scene, scene.components[s.component], "white water",
@@ -127,6 +129,7 @@ namespace falling_sand {
                                                     projv::packSurfaceWord(w.glossiness, 0.0f, w.transparency, w.ior),
                                                     projv::packExtraWord(0.0f, 0.0f, 0u));
                 s.rushOf[m] = white;
+                s.materialOfSlot[white] = uint8_t(m);
             }
             projv::utils::setMaterialProperties(scene, s.component, slot, projv::packRGB10(l.er, l.eg, l.eb),
                                                 projv::packSurfaceWord(l.glossiness, 0.0f, l.transparency, l.ior),
@@ -140,6 +143,7 @@ namespace falling_sand {
                                                     projv::packSurfaceWord(h.glossiness, 0.0f, h.transparency, h.ior),
                                                     projv::packExtraWord(h.glow, 0.0f, 0u));
                 s.shadeOf[m * kMaxShades + size_t(k)] = shade;
+                s.materialOfSlot[shade] = uint8_t(m);
             }
         }
 
@@ -181,6 +185,21 @@ namespace falling_sand {
                     s.chunkOf.push_back(h);
                 }
         return s;
+    }
+
+    // D17: the scene's chunks as the automaton's record -- a block read from its chunk's tile table (only once it
+    // has been written back there). Read from the workers during a tick, when nothing writes the tables.
+    inline void attachRecord(const projv::Scene& scene, const SandScene& s, Automaton& world) {
+        world.setRecord(
+            [&scene, chunks = s.chunks, chunkOf = s.chunkOf](core::ivec3 block, projv::utils::TileBlockCells& cells) {
+                const core::ivec3 c = block / kBlocksPerChunk;
+                const size_t lin = size_t(c.x) + size_t(chunks.x) * (size_t(c.y) + size_t(chunks.y) * size_t(c.z));
+                const projv::Chunk& chunk = scene.chunks[chunkOf[lin]];
+                if (chunk.geometryPoolIndex < 0) return cells.fill(0);
+                const projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
+                projv::utils::readTileBlock(projv::utils::blobTiles(blob), block - c * kBlocksPerChunk, cells);
+            },
+            s.materialOfSlot);
     }
 
     // D8: up to `budget` blocks whose cells changed, written into their chunks' tile tables (one rebuild a chunk)

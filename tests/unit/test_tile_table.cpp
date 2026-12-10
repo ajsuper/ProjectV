@@ -2,6 +2,7 @@
 // each voxel through the table -- region, block, then a tile or a leaf, the shader's reads -- and
 // compares its occupancy and palette slot with the tree the table was built from.
 
+#include <algorithm>
 #include "doctest/doctest.h"
 
 #include <bit>
@@ -952,4 +953,35 @@ TEST_CASE("tile block edits: whole-block fills and clears match a voxel grid, an
     apply(Op::Clear, 0, {1, 0, 1}, {3, 1, 3});
     CHECK(differences(table, ref) == 0);
     CHECK(projv::utils::tileTableWellFormed(table));
+}
+
+TEST_CASE("tile block reads: a block read gives what editTileBlocks hands its callback, and nothing outside") {
+    const int resolution = 64;
+    projv::utils::TileTable table;
+    table.resolution = uint32_t(resolution);
+    Reference ref(resolution);
+    std::vector<projv::utils::TileEdit> ground;   // solid tiles, partial blocks, leaves and empty blocks
+    for (int z = 0; z < resolution; ++z)
+        for (int x = 0; x < resolution; ++x)
+            for (int y = 0; y < 20 + (x + z) % 7; ++y) ground.push_back({{x, y, z}, true, uint8_t(1 + (y / 8) % 2)});
+    for (int i = 0; i < 300; ++i) ground.push_back({{(i * 37) % 64, 40 + (i * 11) % 20, (i * 53) % 64}, true, uint8_t(3 + i % 4)});
+    edit(table, ref, ground);
+    projv::utils::TileBlockCells cells;
+    for (int bz = 0; bz < resolution / 16; ++bz)
+        for (int by = 0; by < resolution / 16; ++by)
+            for (int bx = 0; bx < resolution / 16; ++bx) {
+                projv::utils::readTileBlock(table, {bx, by, bz}, cells);
+                int wrong = 0;
+                for (int z = 0; z < 16; ++z)
+                    for (int y = 0; y < 16; ++y)
+                        for (int x = 0; x < 16; ++x) {
+                            const int v = ref.at(ivec3(bx, by, bz) * 16 + ivec3(x, y, z));
+                            wrong += cells[size_t(x) + 16 * (size_t(y) + 16 * size_t(z))] != uint16_t(v < 0 ? 0 : v + 1);
+                        }
+                CHECK(wrong == 0);
+            }
+    projv::utils::readTileBlock(table, {4, 0, 0}, cells);   // outside the cube
+    CHECK(std::all_of(cells.begin(), cells.end(), [](uint16_t c) { return c == 0; }));
+    projv::utils::readTileBlock(projv::utils::TileTable{}, {0, 0, 0}, cells);   // an empty table
+    CHECK(std::all_of(cells.begin(), cells.end(), [](uint16_t c) { return c == 0; }));
 }

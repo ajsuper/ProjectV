@@ -32,7 +32,8 @@ namespace falling_sand {
     Automaton::Automaton(core::ivec3 blocks, std::vector<MaterialProps> materials)
         : blocks_(blocks), size_(blocks * kBlock), materials_(std::move(materials)) {
         working_.resize(size_t(blocks.x) * blocks.y * blocks.z);
-        for (auto& block : working_) block = std::make_unique<WorkingBlock>();
+        for (auto& block : working_) block = std::make_unique<WorkingBlock>();   // all air, in its own record
+        cellsOf_.assign(working_.size(), nullptr);
         wall_.material = mat::Stone;
     }
 
@@ -40,11 +41,140 @@ namespace falling_sand {
         return p.x >= 0 && p.y >= 0 && p.z >= 0 && p.x < size_.x && p.y < size_.y && p.z < size_.z;
     }
 
-    Cell* Automaton::at(core::ivec3 p) {
+    inline Cell* Automaton::at(core::ivec3 p) {
         if (!inside(p)) return nullptr;
-        const core::ivec3 b = p / kBlock, l = p % kBlock;
-        WorkingBlock& block = *working_[size_t(b.x) + size_t(blocks_.x) * (b.y + size_t(blocks_.y) * b.z)];
-        return &block.cells[size_t(l.x) + kBlock * (l.y + kBlock * l.z)];
+        const uint32_t x = uint32_t(p.x), y = uint32_t(p.y), z = uint32_t(p.z);   // inside: not negative
+        const size_t b = size_t(x >> 4) + size_t(blocks_.x) * (size_t(y >> 4) + size_t(blocks_.y) * size_t(z >> 4));
+        Cell* cells = cellsOf_[b];
+        if (!cells) [[unlikely]] return atRecord(b, p);
+        return cells + ((x & 15u) + 16u * ((y & 15u) + 16u * (z & 15u)));
+    }
+
+    Cell* Automaton::atRecord(size_t b, core::ivec3 p) {
+        if (inTick_) return nullptr;   // not within reach of a running block: tick() made those working
+        makeWorking(b);
+        const core::ivec3 l = p % kBlock;
+        return cellsOf_[b] + (size_t(l.x) + kBlock * (l.y + kBlock * l.z));
+    }
+
+    void Automaton::setCells(size_t b, std::unique_ptr<BlockCells> cells) {
+        cellsOf_[b] = cells ? cells->data() : nullptr;
+        working_[b]->cells = std::move(cells);
+    }
+
+    // D17. A cell as the record gives it back: at rest, not yet swept this tick; a life or heat drawn as set() draws
+    // them (a block holding one is never put away, but a program's record may hold anything).
+    Cell Automaton::normalCell(uint8_t material, core::ivec3 p) const {
+        Cell c{};
+        c.material = material;
+        c.state = uint8_t(((tick_ & 1) ^ 1) << 7);
+        const MaterialProps& m = materials_[material];
+        if (m.lifeMax > 0) {
+            const uint32_t span = uint32_t(m.lifeMax - m.lifeMin) + 1;
+            const uint32_t ticks = m.lifeMin + uint32_t(mix(positionKey(p) ^ 0x51f3u) % span);
+            c.state |= uint8_t(std::clamp<uint32_t>(ticks / m.lifeTicks, 1, kLife));
+        }
+        if (m.carriesHeat) c.spare = std::max<uint8_t>(m.heat, 1);
+        return c;
+    }
+
+    void Automaton::decode(size_t index, BlockCells& cells) const {
+        const WorkingBlock& w = *working_[index];
+        projv::utils::TileBlockCells tiles;
+        const bool own = w.held || !record_;
+        if (own) projv::utils::readTileBlock(w.own, core::ivec3(0), tiles);
+        else record_(blockCoord(uint32_t(index)), tiles);
+        const core::ivec3 origin = blockCoord(uint32_t(index)) * kBlock;
+        for (int i = 0; i < kBlockCells; ++i) {
+            const uint16_t t = tiles[size_t(i)];
+            const uint8_t material = t == 0 ? mat::Air : own ? uint8_t(t) : materialOfSlot_[size_t(t - 1)];
+            cells[size_t(i)] = normalCell(material, origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock)));
+        }
+    }
+
+    void Automaton::makeWorking(size_t index) {
+        WorkingBlock& w = *working_[index];
+        if (w.cells) return;
+        auto cells = std::make_unique<BlockCells>();
+        decode(index, *cells);
+        setCells(index, std::move(cells));
+        w.rest = 1;
+    }
+
+    void Automaton::setRecord(RecordReader read, const std::array<uint8_t, 256>& materialOfSlot) {
+        record_ = std::move(read);
+        materialOfSlot_ = materialOfSlot;
+    }
+
+    size_t Automaton::workingBlocks() const {
+        size_t n = 0;
+        for (const auto& w : working_) n += w->cells != nullptr;
+        return n;
+    }
+
+    size_t Automaton::ownBlocks() const {
+        size_t n = 0;
+        for (const auto& w : working_) n += !w->cells && w->held && !w->own.texels.empty();
+        return n;
+    }
+
+    bool Automaton::normalise(size_t index) {
+        WorkingBlock& w = *working_[index];
+        const core::ivec3 origin = blockCoord(uint32_t(index)) * kBlock;
+        bool keep = false, redraw = false;
+        for (int i = 0; i < kBlockCells; ++i) {
+            Cell& c = (*w.cells)[size_t(i)];
+            const MaterialProps& m = materials_[c.material];
+            if (m.lifeMax > 0 || m.carriesHeat) {
+                keep = true;
+                continue;
+            }
+            Cell n = normalCell(c.material, origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock)));
+            n.state = uint8_t((n.state & kLife) | (c.state & kParity));
+            redraw = redraw || rushing(c) != rushing(n);
+            c = n;
+        }
+        if (redraw && w.drawn) {
+            w.drawn = false;
+            changed_.push_back(uint32_t(index));
+        }
+        return !keep;
+    }
+
+    // D17: working blocks asleep, with no running neighbour, go back to the record: to the program's when it has
+    // drawn them (it holds them as they are), else to the automaton's own copy. Own copies of blocks drawn since are
+    // dropped.
+    void Automaton::putAway() {
+        for (size_t i = 0; i < working_.size(); ++i) {
+            WorkingBlock& w = *working_[i];
+            if (!w.cells) {
+                if (w.held && w.drawn && record_) {
+                    w.own = projv::utils::TileTable{};
+                    w.held = false;
+                }
+                continue;
+            }
+            if (w.awake > 0 || w.rest != 1) continue;
+            const core::ivec3 b = blockCoord(uint32_t(i));
+            bool needed = false;
+            for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1) && !needed; ++z)
+                for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1) && !needed; ++y)
+                    for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1) && !needed; ++x)
+                        needed = working_[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))]->awake > 0;
+            if (needed) continue;
+            if (w.drawn && record_) {
+                w.own = projv::utils::TileTable{};
+                w.held = false;
+            } else {
+                projv::utils::TileBlockCells tiles;
+                for (int k = 0; k < kBlockCells; ++k) tiles[size_t(k)] = (*w.cells)[size_t(k)].material;
+                projv::utils::TileTableBuilder builder(kBlock);
+                builder.add(core::ivec3(0), tiles);
+                w.own = builder.finish();
+                w.held = true;
+            }
+            setCells(i, nullptr);
+        }
     }
 
     const Cell& Automaton::cell(core::ivec3 p) const {
@@ -77,6 +207,7 @@ namespace falling_sand {
         wake(b);
         WorkingBlock& w = *working_[b];   // outside a tick: listed now
         w.visible = false;
+        w.rest = 0;
         if (w.drawn) {
             w.drawn = false;
             changed_.push_back(uint32_t(b));
@@ -129,8 +260,15 @@ namespace falling_sand {
                                    uint16_t* out) const {
         const WorkingBlock& w = *working_[index];
         const core::ivec3 origin = blockCoord(index) * kBlock;
+        thread_local std::unique_ptr<BlockCells> scratch;
+        const BlockCells* cells = w.cells.get();
+        if (!cells) {   // in the record: as it gives it back
+            if (!scratch) scratch = std::make_unique<BlockCells>();
+            decode(index, *scratch);
+            cells = scratch.get();
+        }
         for (int i = 0; i < kBlockCells; ++i) {
-            const Cell& c = w.cells[size_t(i)];
+            const Cell& c = (*cells)[size_t(i)];
             if (c.material == mat::Air) { out[i] = 0; continue; }
             if (materials_[c.material].shades > 1) {
                 const core::ivec3 p = origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock));
@@ -183,6 +321,9 @@ namespace falling_sand {
         *to = *from;
         *from = displaced;
         from->state = uint8_t((from->state & kLife) | ((tick_ & 1) << 7));
+        // A liquid pushed aside (sand sinking through it) is restless again, as one that falls is: it regroups
+        // where it was put rather than standing alone (a settled pool's cells have spent their restlessness).
+        if (materials_[from->material].kind == Kind::Liquid) from->state |= kLife;
         touched(blockIndex(p), true);
         touched(blockIndex(target), true);
         working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
@@ -573,7 +714,7 @@ namespace falling_sand {
                     const int z = flipZ ? kBlock - 1 - zi : zi;
                     for (int xi = 0; xi < kBlock; ++xi) {
                         const int x = flipX ? kBlock - 1 - xi : xi;
-                        const Cell& c = working.cells[size_t(x) + kBlock * (y + kBlock * z)];
+                        const Cell& c = (*working.cells)[size_t(x) + kBlock * (y + kBlock * z)];
                         if (c.material == mat::Air) continue;
                         if ((materials_[c.material].kind == Kind::Gas) != gases) continue;
                         update(origin + core::ivec3(x, y, z));
@@ -590,6 +731,44 @@ namespace falling_sand {
         // Which run is decided before the tick, so the order blocks run in cannot change which do.
         std::vector<uint8_t> runs(working_.size());
         for (size_t i = 0; i < working_.size(); ++i) runs[i] = !sleep_ || working_[i]->awake > 0;
+        // D17: every block a running block can reach (its 26 neighbours: a move reaches half a block) is a working
+        // block, decoded from the record on the workers.
+        {
+            std::vector<uint8_t> needed(working_.size(), 0);
+            for (size_t i = 0; i < working_.size(); ++i) {
+                if (!runs[i]) continue;
+                const core::ivec3 b = blockCoord(uint32_t(i));
+                for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1); ++z)
+                    for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1); ++y)
+                        for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1); ++x)
+                            needed[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))] = 1;
+            }
+            const auto decodeStart = std::chrono::steady_clock::now();
+            std::vector<size_t> wake;
+            for (size_t i = 0; i < working_.size(); ++i)
+                if (needed[i] && !working_[i]->cells) wake.push_back(i);
+            std::vector<std::unique_ptr<BlockCells>> decoded(wake.size());
+            auto one = [&](size_t k) {
+                decoded[k] = std::make_unique<BlockCells>();
+                decode(wake[k], *decoded[k]);
+            };
+            if (workers_ && wake.size() > 1) workers_->forEach(wake.size(), one);
+            else for (size_t k = 0; k < wake.size(); ++k) one(k);
+            for (size_t k = 0; k < wake.size(); ++k) {
+                setCells(wake[k], std::move(decoded[k]));
+                working_[wake[k]]->rest = 1;
+            }
+            stats_.decoded = wake.size();
+            stats_.decodeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decodeStart).count();
+        }
+        // A block that did not run last tick has stale parity bits: none of its cells is swept yet this tick.
+        for (size_t i = 0; i < working_.size(); ++i) {
+            WorkingBlock& w = *working_[i];
+            if (runs[i] && !w.ran)
+                for (Cell& c : *w.cells) c.state = uint8_t((c.state & kLife) | (((tick_ & 1) ^ 1) << 7));
+            w.ran = runs[i] != 0;
+        }
+        inTick_ = true;
         // D7's eight phases, by the parity of the block coordinates. Within one, no two blocks are nearer than a
         // block apart and nothing reaches past half a block, so they run on any thread, in any order.
         std::vector<core::ivec3> phaseBlocks;
@@ -638,29 +817,56 @@ namespace falling_sand {
                 changed_.push_back(uint32_t(i));
             }
         }
+        inTick_ = false;
+        // D17: a block that has gone to sleep takes its normal form -- with sleep on or off alike, so they agree --
+        // and, with sleep on, goes back to the record once nothing near it runs.
+        const auto normaliseStart = std::chrono::steady_clock::now();
+        for (size_t i = 0; i < working_.size(); ++i) {
+            WorkingBlock& w = *working_[i];
+            if (w.awake > 0) w.rest = 0;
+            else if (w.rest == 0 && w.cells) w.rest = normalise(i) ? 1 : 2;
+        }
+        const auto putAwayStart = std::chrono::steady_clock::now();
+        const size_t before = workingBlocks();
+        if (sleep_) putAway();
+        stats_.putAway = before - workingBlocks();
+        stats_.normaliseMs = std::chrono::duration<double, std::milli>(putAwayStart - normaliseStart).count();
+        stats_.putAwayMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - putAwayStart).count();
         ++tick_;
     }
 
     uint64_t Automaton::hash() const {
         uint64_t h = 0xcbf29ce484222325ull;
         auto add = [&h](uint64_t v) { h = (h ^ v) * 0x100000001b3ull; };
-        for (int z = 0; z < size_.z; ++z)
-            for (int y = 0; y < size_.y; ++y)
-                for (int x = 0; x < size_.x; ++x) {
-                    const Cell& c = cell(core::ivec3(x, y, z));
-                    add(c.material);
-                    add(c.state & kLife);
-                    for (int16_t v : c.velocity) add(uint16_t(v));
-                    for (uint8_t f : c.fraction) add(f);
-                    add(c.spare);
-                }
+        auto scratch = std::make_unique<BlockCells>();
+        for (size_t i = 0; i < working_.size(); ++i) {   // block by block; a block in the record as it gives it back
+            const BlockCells* cells = working_[i]->cells.get();
+            if (!cells) {
+                decode(i, *scratch);
+                cells = scratch.get();
+            }
+            for (const Cell& c : *cells) {
+                add(c.material);
+                add(c.state & kLife);
+                for (int16_t v : c.velocity) add(uint16_t(v));
+                for (uint8_t f : c.fraction) add(f);
+                add(c.spare);
+            }
+        }
         return h;
     }
 
     std::vector<uint64_t> Automaton::counts() const {
         std::vector<uint64_t> n(materials_.size(), 0);
-        for (const auto& block : working_)
-            for (const Cell& c : block->cells) ++n[c.material];
+        auto scratch = std::make_unique<BlockCells>();
+        for (size_t i = 0; i < working_.size(); ++i) {
+            const BlockCells* cells = working_[i]->cells.get();
+            if (!cells) {
+                decode(i, *scratch);
+                cells = scratch.get();
+            }
+            for (const Cell& c : *cells) ++n[c.material];
+        }
         return n;
     }
 
