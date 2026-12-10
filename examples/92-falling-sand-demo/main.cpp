@@ -401,18 +401,20 @@ namespace {
                 for (int y = 1; y < 7; ++y)
                     for (int x = 8; x < 20; ++x) world.set(ivec3(x, y, z), mat::Wood);
             const uint64_t wood = world.counts()[mat::Wood];
-            for (int z = 8; z < 11; ++z)   // a match: a little flame on one corner
-                for (int x = 8; x < 11; ++x) world.set(ivec3(x, 7, z), mat::Fire);
             uint64_t burningMost = 0;
             int ticks = 0;
             for (int t = 0; t < 20000 && (world.counts()[mat::Wood] > 0 || world.counts()[mat::Burning] > 0); ++t) {
+                if (t < 120)   // fire poured on one corner for 2 s (a match alone goes out)
+                    for (int z = 8; z < 12; ++z)
+                        for (int x = 8; x < 12; ++x)
+                            if (world.cell(ivec3(x, 7, z)).material == mat::Air) world.set(ivec3(x, 7, z), mat::Fire);
                 run(world, 1);
                 ticks = t + 1;
                 if (t % 10 == 0) burningMost = std::max<uint64_t>(burningMost, world.counts()[mat::Burning]);
             }
             const auto counts = world.counts();
             check(counts[mat::Wood] * 10 < wood && burningMost > 40 && counts[mat::Ash] > wood / 3,
-                  "wood lit at a corner burns through where it stands, to ash, in " + std::to_string(ticks) + " ticks (" +
+                  "wood with fire poured on a corner burns through where it stands, to ash, in " + std::to_string(ticks) + " ticks (" +
                       std::to_string(wood) + " wood, " +
                       std::to_string(counts[mat::Wood]) + " left, " + std::to_string(burningMost) + " burning at most, " +
                       std::to_string(counts[mat::Ash]) + " ash)");
@@ -514,11 +516,26 @@ namespace {
                 for (int x = 4; x < 44; ++x) world.set(ivec3(x, y, z), mat::Wood);
         return world;
     }
+    // A fire: a 3 x 3 patch of the slab's top burning, at `heat`.
+    void light(Automaton& world, int heat = 40) {
+        for (int z = 23; z <= 25; ++z)
+            for (int x = 23; x <= 25; ++x) {
+                world.set(ivec3(x, 4, z), mat::Burning);
+                world.setHeat(ivec3(x, 4, z), heat);
+            }
+    }
     void checkFireHeat() {
-        const ivec3 match(24, 4, 24);
+        {   // a spark: one burning cell, cool, goes out by itself
+            Automaton world = woodSlab();
+            const uint64_t wood = world.counts()[mat::Wood];
+            world.set(ivec3(24, 4, 24), mat::Burning);
+            run(world, 1200);
+            const uint64_t burning = world.counts()[mat::Burning], lost = wood - world.counts()[mat::Wood];
+            check(burning == 0 && lost <= 4, "a spark on wood goes out by itself (" + std::to_string(lost) + " wood lost)");
+        }
         {
             Automaton world = woodSlab();
-            world.set(match, mat::Burning);
+            light(world);
             uint64_t at10s = 0, most = 0;
             int grown = -1;
             for (int t = 1; t <= 6000; ++t) {
@@ -529,7 +546,7 @@ namespace {
                 most = std::max(most, burning);
                 if (grown < 0 && burning >= 300) grown = t;
             }
-            check(at10s <= 12 && grown > 600, "a fire starts slow and grows: " + std::to_string(at10s) +
+            check(at10s <= 30 && grown > 600, "a fire starts slow and grows: " + std::to_string(at10s) +
                                                    " wood burning after 10 s, 300 by tick " + std::to_string(grown) +
                                                    ", " + std::to_string(most) + " at most");
         }
@@ -537,8 +554,7 @@ namespace {
         for (int hot = 0; hot < 2; ++hot) {
             Automaton world = woodSlab();
             const uint64_t wood = world.counts()[mat::Wood];
-            world.set(match, mat::Burning);
-            world.setHeat(match, hot ? 250 : 40);
+            light(world, hot ? 250 : 40);
             run(world, 600);
             lost[hot] = wood - world.counts()[mat::Wood];
         }
@@ -547,7 +563,7 @@ namespace {
         {
             Automaton world = woodSlab();
             const uint64_t wood = world.counts()[mat::Wood];
-            world.set(match, mat::Burning);
+            light(world);
             run(world, 300);
             for (int z = 4; z < 44; ++z)
                 for (int x = 4; x < 44; ++x)

@@ -478,7 +478,13 @@ namespace falling_sand {
                     return;
                 }
             } else if (life * 5 < most) h -= 4 * m.heatRise;   // embers
-            else h += m.heatRise * (1 + like);
+            else {   // a fire feeds on the fire beside it: alone it cools and goes out, in a crowd it heats
+                h += m.heatRise * like - m.heatLoss;
+                if (h <= 20) {
+                    become(p, mat::Wood);
+                    return;
+                }
+            }
             c->spare = uint8_t(std::clamp(h, 1, 255));
         }
         if (m.lifeMax > 0 && tick_ % m.lifeTicks == 0) {
@@ -740,11 +746,11 @@ namespace falling_sand {
             {Lava, FuelGas, 49152, 49152, Lava, Fire, 0},
             {Fire, Oil, 3072, 12288, Fire, Fire, 10},               // oil burns: lit by the fire,
             {Oil, Fire, 6144, 16384, Fire, Fire, 10},               // and catching from it
-            {Fire, Wood, 2048, 32768, Fire, Burning, -70},          // wood catches -- a cool flame seldom -- and starts cooler,
+            {Fire, Wood, 256, 16384, Fire, Burning, -70},          // wood catches -- a cool flame seldom -- and starts cooler,
             {Burning, Water, 24000, 3000, Wood, Steam, 0},          // is put out by water (a hot fire hardly),
-            {Burning, Wood, 4, 900, Burning, Burning, -50},         // spreads to the wood beside it: crawling when cool,
+            {Burning, Wood, 4, 900, Burning, Burning, -30},         // spreads to the wood beside it: crawling when cool,
             {Burning, Oil, 4096, 12288, Burning, Fire, 0},          // fast when hot; lights oil,
-            {Burning, Air, 200, 4000, Burning, Fire, 0},            // and sends up flames, more as it heats
+            {Burning, Air, 200, 4000, Burning, Fire, -40},          // and sends up flames, cooler than it, more as it heats
             {Fire, Water, 16384, 16384, Air, Steam, 0},             // put out
             {Lava, Water, 10752, 10752, Stone, Steam, 0},           // lava and water: stone and steam
             {Lava, Oil, 8192, 8192, Lava, Fire, 0},
@@ -776,7 +782,7 @@ namespace falling_sand {
         m[mat::Glass] = {.name = "glass", .kind = Kind::Static, .density = 100};
         // Burning wood: still, glowing, 10-20 s; then mostly ash (light enough to float on water).
         m[mat::Burning] = {.name = "burning", .kind = Kind::Static, .density = 100, .lifeMin = 600, .lifeMax = 1200,
-                           .lifeTicks = 12, .carriesHeat = true, .heat = 40, .heatRise = 1, .expiresAs = mat::Ash,
+                           .lifeTicks = 12, .carriesHeat = true, .heat = 40, .heatRise = 1, .heatLoss = 1, .expiresAs = mat::Ash,
                            .expiresChance = 160, .emissive = true, .shades = 4};
         m[mat::Ash] = {.name = "ash", .kind = Kind::Powder, .density = 8, .impactSideways = 20, .drag = 120, .cohesion = 64};
         // Oxygen: a gas that lasts (20-25 s), drifting up and out; fire flares where it touches it (demoReactions).

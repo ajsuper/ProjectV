@@ -353,3 +353,10 @@ stalls bgfx on Vulkan.
   - Checks: a 40 x 4 x 40 slab lit at one cell has 5 burning after 10 s, 300 by tick 2,520, ~1,950 at once at most;
     lit at 250 instead of 40, 105 caught in 10 s against 5; water poured after 5 s puts it out, no wood lost; a
     closed room of fuel gas burns away in 4 s. 35 checks pass.
+- **Fire feeds on fire** (2026-12-10). The user: fire on its own "still far too strong. Wood catches too easily and
+  stays burnt too easily." Burning wood now heats by one a step for each burning side and **loses one** (`heatLoss`):
+  alone it cools, and under 20 goes back to wood -- a spark goes out, and a small fire can die by itself. Flames
+  light wood an eighth as often when cool (256 in 65536, was 2,048; 16,384 hot, was 32,768), flames sent up by
+  burning wood are 40 cooler than it, and wood lit by burning wood starts 30 cooler (was 50). Checks: a spark on
+  the slab goes out with no wood lost; a 3 x 3 fire has 22 burning after 10 s, 300 by tick 3,540 (59 s), against 212
+  caught lit hot; fire poured on a block's corner for 2 s burns it through (a match of 3 x 3 flames went out). 36 pass.

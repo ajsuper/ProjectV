@@ -81,3 +81,5 @@ Steam whose life runs out condenses to water one time in four: rain.
 **Heat.** Fire and burning wood have a temperature, drawn as brightness. A fire starts cool -- it crawls, and water
 puts it out easily -- then heats as it burns and as more burns round it, until it races and water hardly touches it.
 Oxygen and fuel gas make it hotter. Burning wood with no air beside it (inside a log, under water) goes out.
+A fire feeds on the fire beside it: a lone spark cools and goes out, so lighting wood takes a real flame -- fire
+poured on it, or a hot fire -- and a small fire can still die by itself.

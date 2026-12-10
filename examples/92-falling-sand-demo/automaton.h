@@ -37,12 +37,14 @@ namespace falling_sand {
         uint16_t lifeMax = 0;
         uint8_t lifeTicks = 4;        // its life counts down one every this many ticks (kLifeTicks; 12: up to 25 s)
         // Heat (fire, burning wood): a cell that carries it keeps it in Cell::spare, 1-255; one that does not has
-        // `heat` always (lava). It starts at `heat` when set; rises by heatRise * (1 + its like neighbours) each life
-        // step, falling by four times that in the last fifth of its life (embers); falls by `cool` a tick (a flame).
+        // `heat` always (lava). It starts at `heat` when set; each life step it rises by heatRise for each like
+        // neighbour and falls by heatLoss (a lone burning cell cools: under 20 it goes out, back to `outAs`), and in
+        // the last fifth of its life falls by four times heatRise (embers); falls by `cool` a tick (a flame).
         // At 0 a cell that carries it is gone. Reactions run faster or slower with it (Reaction::hot).
         bool carriesHeat = false;
         uint8_t heat = 0;
         uint8_t heatRise = 0;
+        uint8_t heatLoss = 0;
         uint8_t cool = 0;
         uint8_t expiresAs = 0;        // what its life running out leaves, `expiresChance` times in 256 (else air):
         uint8_t expiresChance = 0;    // steam condensing to water
