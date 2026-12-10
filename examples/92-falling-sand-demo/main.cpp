@@ -393,6 +393,26 @@ namespace {
             check(steam == 0 && water > 100 && water < 864 / 2,
                   "steam running out condenses to water now and then: rain (" + std::to_string(water) + " of 864 cells)");
         }
+        {   // a wooden block lit at one corner burns through, where it stands, to ash
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            for (int z = 8; z < 20; ++z)
+                for (int y = 1; y < 7; ++y)
+                    for (int x = 8; x < 20; ++x) world.set(ivec3(x, y, z), mat::Wood);
+            const uint64_t wood = world.counts()[mat::Wood];
+            for (int z = 8; z < 11; ++z)   // a match: a little flame on one corner
+                for (int x = 8; x < 11; ++x) world.set(ivec3(x, 7, z), mat::Fire);
+            uint64_t burningMost = 0;
+            for (int t = 0; t < 4000; ++t) {
+                run(world, 1);
+                burningMost = std::max<uint64_t>(burningMost, world.counts()[mat::Burning]);
+            }
+            const auto counts = world.counts();
+            check(counts[mat::Wood] * 10 < wood && burningMost > 40 && counts[mat::Ash] > wood / 3,
+                  "wood lit at a corner burns through where it stands, to ash (" + std::to_string(wood) + " wood, " +
+                      std::to_string(counts[mat::Wood]) + " left, " + std::to_string(burningMost) + " burning at most, " +
+                      std::to_string(counts[mat::Ash]) + " ash)");
+        }
         uint64_t hashes[3];
         falling_sand::Workers workers(32);
         for (int i = 0; i < 3; ++i) {

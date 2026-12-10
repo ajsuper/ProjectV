@@ -146,11 +146,12 @@ demo's table:
 |---|---|---|---|
 | fire | oil | 1/8 | fire, fire (oil burns) |
 | oil | fire | 3/16 | fire, fire (oil catches: a flame rises away within a tick or two, so the fire's side alone barely spread) |
-| fire | wood | 1/40 | fire, fire (wood burns slowly) |
+| fire | wood | 1/2 | fire, burning wood (a flame passes in a tick or two) |
+| burning wood | water, wood, oil, air | 3/16, 3/256, 1/8, 5/128 | wood and steam (put out); burning (spreads); fire; fire (flames) |
 | fire | water | 1/4 | air, steam (put out) |
 | lava | water | 1/6 | stone, steam |
 | lava | oil | 1/8 | lava, fire |
-| lava | wood | 1/20 | lava, fire |
+| lava | wood | 1/20 | lava, burning wood |
 | lava | sand | 1/200 | lava, glass |
 
 and steam, as its life runs out, condenses to water one time in four (rain). New materials: **wood** and **glass**,
@@ -286,3 +287,11 @@ stalls bgfx on Vulkan.
   - Checks: oil lit from its surface burns away (512 cells to 8 in 900 ticks); lava poured into water leaves 267
     stone and makes up to 262 steam; 864 steam cells leave 216 water; a reacting mix of everything ends the same on
     one thread, on 32 and with sleep off. 25 checks pass.
+- **Burning wood** (2026-12-10). The user: "it felt great", but "the wood cannot burn because the flames go away
+  before more wood ignites" -- fire is a gas, gone up off the wood in a tick or two. Now wood that catches becomes
+  **burning wood**: static, glowing, alive 4-8 s, lighting the wood beside it (3/256 a tick a side), sending up
+  flames into the air beside it, lighting oil, put out by water (back to wood, the water steam); at the end of its
+  life mostly **ash** (a light powder: it floats on water). A static cell with a life or reactions is now swept
+  (its life, its reactions; it never moves); one with neither still costs nothing. Fire lights wood half the times
+  it touches it (was 1/40). On the bar as 0. Check: a 12 x 6 x 12 wooden block lit by a match at one corner burns
+  through (808 cells burning at once at most), leaving 556 ash.

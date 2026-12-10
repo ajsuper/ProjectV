@@ -187,11 +187,12 @@ namespace falling_sand {
     // 9 steam, 10 fire.
     namespace mat {
         constexpr uint8_t Air = 0, Stone = 1, Sand = 2, SandShades = 4, Water = 6, Oil = 7, Lava = 8, Steam = 9,
-                          Fire = 10, Wood = 11, Glass = 12;
+                          Fire = 10, Wood = 11, Glass = 12, Burning = 13, Ash = 14;
     }
     std::vector<MaterialProps> demoMaterials();
-    // The demo's chemistry (D14): fire burns oil and wood, water puts fire out, lava and water make stone and steam,
-    // lava lights oil and wood and melts sand to glass.
+    // The demo's chemistry (D14): fire burns oil, lights wood -- which burns where it stands, spreading, sending up
+    // flames, and crumbles to ash -- water puts fire out, lava and water make stone and steam, lava lights oil and wood
+    // and melts sand to glass.
     std::vector<Reaction> demoReactions();
     // A sand grain's shade, by hash of where it is made, so piles look grainy.
     uint8_t sandAt(core::ivec3 p);

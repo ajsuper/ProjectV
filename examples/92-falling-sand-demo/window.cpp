@@ -3,7 +3,7 @@
 // the cursor (D13), the HUD and the dev panel (D15).
 //
 // Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase --
-// and 1-9 the material (sand, water, oil, lava, steam, fire, stone, wood, glass); [ and ] the brush. Right or middle
+// and 1-9, 0 the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood); [ and ] the brush. Right or middle
 // drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
 // one tick while paused, R reactions on or off, Backspace starts the scene over. V: the water's waves per voxel,
 // smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. K folds the
@@ -75,9 +75,10 @@ namespace {
         const char* name;
         uint8_t material;
     };
-    constexpr MaterialChoice kMaterials[9] = {{"sand", mat::Sand},   {"water", mat::Water}, {"oil", mat::Oil},
-                                              {"lava", mat::Lava},   {"steam", mat::Steam}, {"fire", mat::Fire},
-                                              {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}};
+    constexpr int kMaterialCount = 10;
+    constexpr MaterialChoice kMaterials[kMaterialCount] = {
+        {"sand", mat::Sand},   {"water", mat::Water}, {"oil", mat::Oil},     {"lava", mat::Lava},   {"steam", mat::Steam},
+        {"fire", mat::Fire},   {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}, {"burning wood", mat::Burning}};
     enum Tool { Pour, Place, Erase, ToolCount };
     constexpr const char* kTools[ToolCount] = {"pour", "place", "erase"};
 
@@ -150,7 +151,7 @@ namespace {
             if (a.args.empty()) return;
             const int i = std::atoi(a.args[0].c_str());
             if (a.name == "tool" && i >= 0 && i < ToolCount) sb.tool = i;
-            if (a.name == "material" && i >= 0 && i < 9) sb.material = i;
+            if (a.name == "material" && i >= 0 && i < kMaterialCount) sb.material = i;
         });
         projv::ui::user::open(app, "hud", (here / "ui/hud.rml").string());
         projv::ui::dev::addPanel(app, "Falling sand", devPanel);
@@ -308,8 +309,8 @@ namespace {
 
         if (input.pressed(projv::Key::Space)) s.spout = !s.spout;
         static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
-                                          projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9};
-        for (int i = 0; i < 9; ++i)
+                                          projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0};
+        for (int i = 0; i < kMaterialCount; ++i)
             if (input.pressed(keys[i])) s.material = i;
         if (input.pressed(projv::Key::Tab)) s.tool = (s.tool + 1) % ToolCount;
         if (input.pressed(projv::Key::LeftBracket)) s.brush = std::max(1, s.brush - 1);

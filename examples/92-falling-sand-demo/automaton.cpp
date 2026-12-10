@@ -409,7 +409,9 @@ namespace falling_sand {
         if ((c->state >> 7) == parity) return;   // swept already this tick (moved here, or displaced)
         c->state = uint8_t((c->state & kLife) | (parity << 7));
         const MaterialProps& m = materials_[c->material];
-        if (m.kind == Kind::Empty || m.kind == Kind::Static) return;
+        if (m.kind == Kind::Empty) return;
+        // A static cell does nothing -- unless it has a life or reactions (burning wood): those run, and it stays put.
+        if (m.kind == Kind::Static && m.lifeMax == 0 && (!reactionsOn_ || rulesOf_[c->material].empty())) return;
         // Whether it changed without moving (its velocity, its life, where in its cell it is): that keeps its
         // block awake too, and it is drawn again when it starts or stops rushing (white water).
         const Cell before = *c;
@@ -436,6 +438,7 @@ namespace falling_sand {
             }
             c->state = uint8_t((c->state & kParity) | (life - 1));
         }
+        if (m.kind == Kind::Static) return;
         if (m.moveEvery > 1 && tick_ % m.moveEvery != 0) return;
 
         const bool gas = m.kind == Kind::Gas;
@@ -656,18 +659,22 @@ namespace falling_sand {
         std::vector<Reaction> r = {
             {Fire, Oil, 32, Fire, Fire},      // oil burns: lit by the fire,
             {Oil, Fire, 48, Fire, Fire},      // and catching from it (oil is swept every tick; a flame rises away)
-            {Fire, Wood, 6, Fire, Fire},      // wood burns, slowly
+            {Fire, Wood, 128, Fire, Burning}, // wood catches (half the time: a flame passes in a tick or two),
+            {Burning, Water, 48, Wood, Steam},    // is put out by water,
+            {Burning, Wood, 3, Burning, Burning}, // spreads to the wood beside it,
+            {Burning, Oil, 32, Burning, Fire},    // lights oil,
+            {Burning, Air, 10, Burning, Fire},    // and sends up flames, burning where it stands until it is ash
             {Fire, Water, 64, Air, Steam},    // put out
             {Lava, Water, 42, Stone, Steam},  // lava and water: stone and steam
             {Lava, Oil, 32, Lava, Fire},
-            {Lava, Wood, 13, Lava, Fire},
+            {Lava, Wood, 13, Lava, Burning},
         };
         for (uint8_t shade = 0; shade < SandShades; ++shade) r.push_back({Lava, uint8_t(Sand + shade), 1, Lava, Glass});   // melts, slowly
         return r;
     }
 
     std::vector<MaterialProps> demoMaterials() {
-        std::vector<MaterialProps> m(13);
+        std::vector<MaterialProps> m(15);
         m[mat::Air] = {.name = "air", .kind = Kind::Empty, .density = 1};
         m[mat::Stone] = {.name = "stone", .kind = Kind::Static, .density = 100};
         for (int i = 0; i < mat::SandShades; ++i)
@@ -685,6 +692,10 @@ namespace falling_sand {
                         .drift = 20, .lifeMin = 30, .lifeMax = 90, .emissive = true};
         m[mat::Wood] = {.name = "wood", .kind = Kind::Static, .density = 100};
         m[mat::Glass] = {.name = "glass", .kind = Kind::Static, .density = 100};
+        // Burning wood: still, glowing, 4-8 s; then mostly ash (light enough to float on water).
+        m[mat::Burning] = {.name = "burning", .kind = Kind::Static, .density = 100, .lifeMin = 240, .lifeMax = 480,
+                           .expiresAs = mat::Ash, .expiresChance = 160, .emissive = true};
+        m[mat::Ash] = {.name = "ash", .kind = Kind::Powder, .density = 8, .impactSideways = 20, .drag = 120, .cohesion = 64};
         return m;
     }
 

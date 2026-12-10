@@ -7,7 +7,7 @@
         /* The bar (docs/plans/falling-sand.md, D15): bottom middle -- the three tools, then the nine materials as
            swatches, the current of each raised and gold. They take the mouse (a click picks); the rest lets it
            through to the sandbox. */
-        .bar { position: absolute; left: 50%; bottom: 16dp; width: 860dp; margin-left: -430dp; padding: 8dp 8dp 6dp 8dp;
+        .bar { position: absolute; left: 50%; bottom: 16dp; width: 930dp; margin-left: -465dp; padding: 8dp 8dp 6dp 8dp;
                text-align: center; }
         .slot { display: inline-block; position: relative; height: 58dp; margin: 0 2dp; pointer-events: auto;
                 border: 1dp #ffffff30; border-radius: 6dp; background-color: #10161e60; cursor: pointer; vertical-align: top; }
@@ -32,6 +32,7 @@
         .m6 .swatch { background-color: #57544f; }
         .m7 .swatch { background-color: #5c381c; }
         .m8 .swatch { background-color: #bfe0e6; }
+        .m9 .swatch { background-color: #ff5a14; }
         /* The status (bottom left) and the controls (top left; K or a click on its title folds it). */
         .status { position: absolute; left: 20dp; bottom: 20dp; width: 250dp; padding: 10dp 14dp; font-size: 14dp; }
         .status .row { height: 20dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
@@ -55,7 +56,7 @@
             <p class="group">Tools</p>
             <p class="c"><span class="key">left button</span>use the tool at the cursor</p>
             <p class="c"><span class="key">Tab, click</span>the tool: pour, place, erase</p>
-            <p class="c"><span class="key">1 - 9, click</span>the material</p>
+            <p class="c"><span class="key">1 - 9, 0, click</span>the material</p>
             <p class="c"><span class="key">[ ]</span>the brush's size</p>
             <p class="c"><span class="key">Space</span>the spout over the pool</p>
             <p class="group">World</p>
@@ -93,6 +94,7 @@
         <div class="slot material m6" data-class-sel="material == 6" onclick="material 6"><span class="key">7</span><span class="swatch"></span><span class="name">Stone</span></div>
         <div class="slot material m7" data-class-sel="material == 7" onclick="material 7"><span class="key">8</span><span class="swatch"></span><span class="name">Wood</span></div>
         <div class="slot material m8" data-class-sel="material == 8" onclick="material 8"><span class="key">9</span><span class="swatch"></span><span class="name">Glass</span></div>
+        <div class="slot material m9" data-class-sel="material == 9" onclick="material 9"><span class="key">0</span><span class="swatch"></span><span class="name">Burning</span></div>
     </div>
 </body>
 </rml>
