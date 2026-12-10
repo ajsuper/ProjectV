@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,12 @@ namespace falling_sand {
         int8_t buoyancy = 6;
         uint8_t exhaustAs = 0;
         bool smothers = false;
+        // Blasts (D19): a static cell breaks where a blast hits it at least this hard (0: never), into `breaksTo` (0:
+        // air); an explosive (gunpowder) lit goes off as a blast of this radius and strength.
+        uint8_t toughness = 0;
+        uint8_t breaksTo = 0;
+        uint8_t blastRadius = 0;
+        uint8_t blastStrength = 0;
         uint8_t shades = 1;           // drawn in this many colours (at most kMaxShades), by age if it has a life: fire
     };
 
@@ -116,6 +123,18 @@ namespace falling_sand {
     };
 
     class Workers;
+
+    // A reaction whose cell `becomes` this goes off as a blast instead (D19): gunpowder touched by fire.
+    constexpr uint8_t kDetonate = 255;
+    constexpr size_t kMaxParticles = 1 << 16;        // D19: cells in flight at most (past it the oldest land at once)
+
+    // A cell flung by a blast (D19): out of the grid, flying in 1/256 of a cell, until it meets something and is set
+    // down in the last air it passed, its velocity and all.
+    struct Particle {
+        int32_t position[3];
+        int32_t velocity[3];
+        Cell cell;
+    };
 
     // A reaction (D14): a cell of `material` next to (one of its six sides) a cell of `meets` -- `chance` ticks in 65536
     // when cold, `hot` at heat 255 (by the square of the hotter of the two's heat between), by hash -- becomes
@@ -216,6 +235,11 @@ namespace falling_sand {
         // What the world holds: a hash of every cell (for determinism checks) and a count per material.
         uint64_t hash() const;
         std::vector<uint64_t> counts() const;
+        // D19: a blast at `centre`, applied at the start of the next tick's serial part: cells within `radius` hit by
+        // `strength`, falling off to nothing at the edge -- static ones no tougher broken, loose ones flung as particles,
+        // the core a hot burst of gas, explosives within it set off as well.
+        void blast(core::ivec3 centre, int radius, int strength);
+        const std::vector<Particle>& particles() const { return particles_; }
         // D21: a gas cell's amount, set (outside a tick), and every cell of one material's amounts summed.
         void setAmount(core::ivec3 p, int amount);
         uint64_t amountOf(uint8_t material) const;
@@ -247,6 +271,17 @@ namespace falling_sand {
         bool settle(core::ivec3& p);
         bool react(core::ivec3 p);
         void compress(core::ivec3 p);
+        struct Blast {
+            core::ivec3 centre;
+            int radius, strength;
+        };
+        std::unique_ptr<std::mutex> blastMutex_ = std::make_unique<std::mutex>();   // reactions on the workers queue blasts (a pointer: the automaton moves)
+        std::vector<Blast> pendingBlasts_;
+        std::vector<Particle> particles_;
+        std::vector<uint32_t> particleBlocks_;        // blocks particles were drawn in last tick: drawn again
+        void applyBlasts();
+        void stepParticles();
+        bool land(const Particle& particle, core::ivec3 at);
         bool rises(uint8_t material) const { return materials_[material].kind == Kind::Gas && materials_[material].buoyancy > 0; }
         int pull(const MaterialProps& m) const { return m.kind == Kind::Gas && m.buoyancy > 0 ? 1 : -1; }
         int gasLimit(const Cell& c) const;
@@ -315,7 +350,7 @@ namespace falling_sand {
     namespace mat {
         constexpr uint8_t Air = 0, Stone = 1, Sand = 2, SandShades = 4, Water = 6, Oil = 7, Lava = 8, Steam = 9,
                           Fire = 10, Wood = 11, Glass = 12, Burning = 13, Ash = 14,
-                          Oxygen = 15, Spawner = 16, FuelGas = 17, Exhaust = 18;
+                          Oxygen = 15, Spawner = 16, FuelGas = 17, Exhaust = 18, Rubble = 19, Gunpowder = 20;
     }
     std::vector<MaterialProps> demoMaterials();
     // The demo's chemistry (D14): oxygen makes fire flare; fire burns oil, lights wood -- which burns where it stands, spreading, sending up

@@ -35,6 +35,7 @@
         .m9 .swatch { background-color: #ff5a14; }
         .m10 .swatch { background-color: #9cc8fa; }
         .m11 .swatch { background-color: #b8dc66; }
+        .m12 .swatch { background-color: #1f1c1c; }
         /* The status (bottom left) and the controls (top left; K or a click on its title folds it). */
         .status { position: absolute; left: 20dp; bottom: 20dp; width: 250dp; padding: 10dp 14dp; font-size: 14dp; }
         .status .row { height: 20dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
@@ -62,8 +63,8 @@
         <div data-if="controls">
             <p class="group">Tools</p>
             <p class="c"><span class="key">left button</span>use the tool at the cursor</p>
-            <p class="c"><span class="key">Tab, click</span>the tool: pour, place, erase, spawner</p>
-            <p class="c"><span class="key">1 - 9, 0, -, =</span>the material</p>
+            <p class="c"><span class="key">Tab, click</span>the tool: pour, place, erase, spawner, blast</p>
+            <p class="c"><span class="key">1 - 9, 0, -, =, G</span>the material</p>
             <p class="c"><span class="key">[ ]</span>the brush's size</p>
             <p class="c"><span class="key">Space</span>the spout over the pool</p>
             <p class="group">World</p>
@@ -95,6 +96,7 @@
         <div class="slot tool" data-class-sel="tool == 1" onclick="tool 1"><span class="glyph">&#9679;</span><span class="name">Place</span></div>
         <div class="slot tool" data-class-sel="tool == 2" onclick="tool 2"><span class="glyph">&#10005;</span><span class="name">Erase</span></div>
         <div class="slot tool" data-class-sel="tool == 3" onclick="tool 3"><span class="glyph">&#9670;</span><span class="name">Spawner</span></div>
+        <div class="slot tool" data-class-sel="tool == 4" onclick="tool 4"><span class="glyph">&#10039;</span><span class="name">Blast</span></div>
         <span class="gap"></span>
         <div class="slot material m0" data-class-sel="material == 0" onclick="material 0"><span class="key">1</span><span class="swatch"></span><span class="name">Sand</span></div>
         <div class="slot material m1" data-class-sel="material == 1" onclick="material 1"><span class="key">2</span><span class="swatch"></span><span class="name">Water</span></div>
@@ -108,6 +110,7 @@
         <div class="slot material m9" data-class-sel="material == 9" onclick="material 9"><span class="key">0</span><span class="swatch"></span><span class="name">Burning</span></div>
         <div class="slot material m10" data-class-sel="material == 10" onclick="material 10"><span class="key">-</span><span class="swatch"></span><span class="name">Oxygen</span></div>
         <div class="slot material m11" data-class-sel="material == 11" onclick="material 11"><span class="key">=</span><span class="swatch"></span><span class="name">Fuel gas</span></div>
+        <div class="slot material m12" data-class-sel="material == 12" onclick="material 12"><span class="key">G</span><span class="swatch"></span><span class="name">Gunpowder</span></div>
     </div>
 </body>
 </rml>

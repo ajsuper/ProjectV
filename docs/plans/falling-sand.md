@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2, F6 and F9 built** 2026-12-10; **F7 (explosions) and F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2, F6, F9 and F7 built** 2026-12-10, awaiting the user's look; **F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -535,3 +535,25 @@ stalls bgfx on Vulkan.
     out of its pipe; the same hash with sleep off and on 32 threads.
   - Measured (one interleaved batch, F6's build against this, 12 threads): 4% more a tick, with the spout pouring
     water (19.5 to 20.3 ms) and steam (12.7 to 13.2).
+- **F7: blasts** (2026-12-10). D19 as built:
+  - `Automaton::blast(centre, radius, strength)`, applied in the tick's serial part (`applyBlasts`), in cell order.
+    The hit falls off linearly to the edge. `MaterialProps::toughness`/`breaksTo`: stone (4) to **rubble** (a coarse
+    powder, new), wood and burning wood (2) to ash, glass (1) to sand; the spawner never. Powders and liquids hit, and
+    what broke, are **flung** as `Particle`s (fixed point, serial, in the order flung; at most 64 k), away from the
+    centre and up, faster nearer it. The core (a third of the radius) becomes hot fire at four atmospheres, so
+    compression (F9) blows the gases out; gases in the blast are pushed.
+  - **Landing**: a particle flies through air and gas and is set down in the last cell it passed, or the nearest
+    free one within four cells (nearest, then higher). Landing only straight up lost cells: a blast inside rock
+    flings rubble a cell, onto a neighbour's spot, already taken.
+  - **Gunpowder** (new powder, `blastRadius` 3, strength 6): fire, burning wood or lava touching it set it off
+    (`kDetonate`, a reaction's `becomes`, from either side: a match flame rises away within a tick). Every explosive
+    within a blast goes off in the same pass: a pile goes up in one tick.
+  - Drawn: particles are stamped into their blocks' drawn cells (`blockMaterials`), and the blocks they were in are
+    drawn again.
+  - The **Blast** tool (the fifth; a click, the brush's radius, strength 8) and gunpowder on the bar (G).
+  - The fuel-gas blast (Q6's open question) is not in it: a fuel-gas fire in a closed space makes pressure (F9),
+    which is what a gas explosion is here.
+  - Checks (50): a blast at a stone wall breaks 209 stone into 209 rubble, throws 99 of them out of the wall, and
+    no cell is made or lost; a pile of 1,024 gunpowder lit at one grain is gone in the same tick; the same hash with
+    sleep off and on 32 threads, a blast, water, gunpowder and wood in it.
+  - Not yet judged: how a blast looks. In rock most rubble lands where it broke (boxed in); in the open it flies.

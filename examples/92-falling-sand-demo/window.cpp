@@ -3,9 +3,9 @@
 // the cursor (D13), the HUD and the dev panel (D15).
 //
 // Controls: the left button uses the tool at the cursor; Tab (or the bar) picks the tool -- pour, place, erase, or a
-// spawner (a click: a block that pours the material out every tick; erase it to stop it) --
-// and 1-9, 0, -, = the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen,
-// fuel gas); [ and ] the brush. Right or middle
+// spawner (a click: a block that pours the material out every tick; erase it to stop it), blast (a click) --
+// and 1-9, 0, -, =, G the material (sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen,
+// fuel gas, gunpowder); [ and ] the brush. Right or middle
 // drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the spout over the pool. P pauses, N
 // one tick while paused, R reactions on or off, M the next map (basin, cascade, empty; --map or SAND_MAP to start
 // on one), Backspace starts the map over. V: the water's waves per voxel,
@@ -79,13 +79,14 @@ namespace {
         const char* name;
         uint8_t material;
     };
-    constexpr int kMaterialCount = 12;
+    constexpr int kMaterialCount = 13;
     constexpr MaterialChoice kMaterials[kMaterialCount] = {
         {"sand", mat::Sand},   {"water", mat::Water}, {"oil", mat::Oil},     {"lava", mat::Lava},   {"steam", mat::Steam},
         {"fire", mat::Fire},   {"stone", mat::Stone}, {"wood", mat::Wood},   {"glass", mat::Glass}, {"burning wood", mat::Burning},
-        {"oxygen", mat::Oxygen}, {"fuel gas", mat::FuelGas}};
-    enum Tool { Pour, Place, Erase, Spawn, ToolCount };
-    constexpr const char* kTools[ToolCount] = {"pour", "place", "erase", "spawner"};
+        {"oxygen", mat::Oxygen}, {"fuel gas", mat::FuelGas}, {"gunpowder", mat::Gunpowder}};
+    enum Tool { Pour, Place, Erase, Spawn, Blast, ToolCount };
+    constexpr const char* kTools[ToolCount] = {"pour", "place", "erase", "spawner", "blast"};
+    constexpr int kBlastStrength = 8;   // D19: the Blast tool's, at its centre (stone breaks at 4)
 
     // A spawner (the spawner tool): a 3^3 block of the spawner material, pouring its material out into the air round
     // it every tick, until the block's centre is erased.
@@ -393,7 +394,7 @@ namespace {
         if (input.pressed(projv::Key::Space)) s.spout = !s.spout;
         static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
                                           projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0,
-                                          projv::Key::Minus, projv::Key::Equal};
+                                          projv::Key::Minus, projv::Key::Equal, projv::Key::G};
         for (int i = 0; i < kMaterialCount; ++i)
             if (input.pressed(keys[i])) s.material = i;
         if (input.pressed(projv::Key::Tab)) s.tool = (s.tool + 1) % ToolCount;
@@ -412,7 +413,9 @@ namespace {
             glfwGetWindowSize(renderInstance.window, &ww, &wh);
             aim(s, input.cursor, vec2(float(ww), float(wh)));
             if (s.aimed && s.tool == Spawn && input.pressed(projv::MouseButton::Left)) placeSpawner(s);
-            else if (s.aimed && s.tool != Spawn && input.down(projv::MouseButton::Left)) useTool(s);
+            else if (s.aimed && s.tool == Blast && input.pressed(projv::MouseButton::Left))
+                s.world->blast(s.hit, s.brush, kBlastStrength);   // D19: a click, the brush's radius
+            else if (s.aimed && s.tool != Spawn && s.tool != Blast && input.down(projv::MouseButton::Left)) useTool(s);
         }
         if (input.pressed(projv::Key::T)) {
             s.filmSettings.waterClear = !s.filmSettings.waterClear;

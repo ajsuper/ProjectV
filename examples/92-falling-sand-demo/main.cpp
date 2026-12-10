@@ -787,6 +787,72 @@ namespace {
         check(hashes[0] == hashes[1] && hashes[0] == hashes[2], "compression: the same end with sleep off and on 32 threads");
     }
 
+    // D19, blasts. Cells that are not gas or air, in the grid and in flight: what a blast must not make or lose.
+    uint64_t solids(const Automaton& world) {
+        const auto n = world.counts();
+        uint64_t total = 0;
+        for (size_t m = 1; m < n.size(); ++m)
+            if (world.materials()[m].kind != Kind::Gas) total += n[m];
+        return total;
+    }
+    void checkBlasts() {
+        {   // A blast at the foot of a stone wall: a crater, the rubble thrown out of it, and no cell made or lost.
+            Automaton world = makeWorld(ivec3(4, 2, 4));
+            carve(world, ivec3(20, 1, 8), ivec3(43, 24, 55), mat::Stone);
+            const uint64_t before = solids(world), stone = world.counts()[mat::Stone];
+            world.blast(ivec3(19, 4, 32), 8, 8);
+            run(world, 1);
+            const int flying = int(world.particles().size());
+            int t = 0;
+            for (; t < 2000 && !world.particles().empty(); ++t) run(world, 1);
+            runUntilStill(world, 4000);
+            int outside = 0;   // rubble come to rest off the wall
+            forEachCell(world, [&](ivec3 p, uint8_t m) { outside += m == mat::Rubble && (p.x < 20 || p.y > 24); });
+            const auto n = world.counts();
+            check(n[mat::Stone] < stone && n[mat::Rubble] > 0 && flying > 10 && outside * 3 > int(n[mat::Rubble]) && solids(world) == before,
+                  "blasts: a blast at a stone wall leaves a crater (" + std::to_string(stone - n[mat::Stone]) + " stone broken, " +
+                      std::to_string(flying) + " cells flung, all landed by tick " + std::to_string(t) + ", " + std::to_string(outside) +
+                      " of " + std::to_string(n[mat::Rubble]) + " rubble outside the wall); no cell made or lost (" +
+                      std::to_string(solids(world)) + " of " + std::to_string(before) + ")");
+        }
+        {   // A pile of gunpowder lit at one grain goes up as one.
+            Automaton world = makeWorld(ivec3(4, 2, 4));
+            world.setReactions(falling_sand::demoReactions());
+            carve(world, ivec3(24, 1, 24), ivec3(39, 4, 39), mat::Gunpowder);
+            const uint64_t powder = world.counts()[mat::Gunpowder];
+            run(world, 30);
+            int top = 10;   // the pile has slumped: a match just over its top
+            while (top > 0 && world.cell(ivec3(31, top, 31)).material != mat::Gunpowder) --top;
+            world.set(ivec3(31, top + 1, 31), mat::Fire);
+            int first = -1, gone = -1;
+            for (int t = 0; t < 600 && gone < 0; ++t) {
+                run(world, 1);
+                const uint64_t left = world.counts()[mat::Gunpowder];
+                if (first < 0 && left < powder) first = t;
+                if (left == 0) gone = t;
+            }
+            check(first >= 0 && gone >= 0 && gone - first <= 3, "blasts: a pile of " + std::to_string(powder) + " gunpowder lit at one grain goes up as one (" +
+                                                                    std::to_string(gone - first) + " ticks from the first grain to the last)");
+        }
+        uint64_t hashes[3];
+        falling_sand::Workers workers(32);
+        for (int i = 0; i < 3; ++i) {
+            Automaton world = makeWorld(ivec3(4, 2, 4));
+            world.setReactions(falling_sand::demoReactions());
+            world.setSleep(i != 1);
+            if (i == 2) world.setWorkers(&workers);
+            carve(world, ivec3(20, 1, 8), ivec3(43, 20, 55), mat::Stone);
+            carve(world, ivec3(8, 1, 8), ivec3(18, 6, 18), mat::Water);
+            carve(world, ivec3(8, 1, 40), ivec3(14, 3, 46), mat::Gunpowder);
+            carve(world, ivec3(44, 1, 8), ivec3(55, 10, 20), mat::Wood);
+            world.blast(ivec3(19, 4, 20), 7, 8);
+            world.set(ivec3(8, 4, 40), mat::Fire);
+            run(world, 400);
+            hashes[i] = world.hash();
+        }
+        check(hashes[0] == hashes[1] && hashes[0] == hashes[2], "blasts: the same end with sleep off and on 32 threads");
+    }
+
     // Fire's heat: a wooden slab lit at one cell -- cool at first, it barely spreads (time to put it out), then heats
     // and grows; lit hot it spreads far faster; water poured on early puts it out; fuel gas goes up in flame.
     Automaton woodSlab() {
@@ -888,6 +954,7 @@ namespace {
         checkMaps();
         checkPressure();
         checkCompression();
+        checkBlasts();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
         std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,

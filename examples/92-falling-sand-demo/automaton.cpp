@@ -280,6 +280,13 @@ namespace falling_sand {
             const uint8_t rush = rushOf[c.material];
             out[i] = uint16_t((rush != 0 && rushing(c) ? rush : slotOf[c.material]) + 1);
         }
+        for (const Particle& pa : particles_) {   // D19: what flies through it, drawn where it is now
+            const core::ivec3 q(pa.position[0] >> 8, pa.position[1] >> 8, pa.position[2] >> 8);
+            if (!inside(q) || blockIndex(q) != index) continue;
+            const core::ivec3 l = q - origin;
+            uint16_t& o = out[size_t(l.x + kBlock * (l.y + kBlock * l.z))];
+            if (o == 0) o = uint16_t(slotOf[pa.cell.material] + 1);
+        }
     }
 
     int Automaton::shade(const Cell& c, core::ivec3 p) const {
@@ -821,6 +828,8 @@ namespace falling_sand {
             }
         }
         inTick_ = false;
+        applyBlasts();   // D19, then what is in flight
+        stepParticles();
         if (pressureOn_ && tick_ % kPressureEvery == 0) pressure();   // D18, before what changed is counted
         // D5: what changed wakes itself and its neighbours; the rest count down to sleep. What changed visibly is
         // listed for drawing, in block order.
@@ -1085,6 +1094,156 @@ namespace falling_sand {
         pressureStats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
+    void Automaton::blast(core::ivec3 centre, int radius, int strength) {
+        std::lock_guard<std::mutex> lock(*blastMutex_);
+        pendingBlasts_.push_back({centre, std::max(1, radius), std::max(1, strength)});
+    }
+
+    // D19: the blasts asked for, in cell order; an explosive inside one goes off with it, in the same pass -- a pile
+    // of gunpowder goes up as one. Serial.
+    void Automaton::applyBlasts() {
+        std::vector<Blast> queue;
+        {
+            std::lock_guard<std::mutex> lock(*blastMutex_);
+            queue.swap(pendingBlasts_);
+        }
+        if (queue.empty()) return;
+        auto linear = [&](core::ivec3 p) { return int64_t(p.x) + int64_t(size_.x) * (int64_t(p.y) + int64_t(size_.y) * p.z); };
+        std::sort(queue.begin(), queue.end(), [&](const Blast& a, const Blast& b) {
+            return linear(a.centre) != linear(b.centre) ? linear(a.centre) < linear(b.centre)
+                   : a.radius != b.radius                ? a.radius < b.radius
+                                                         : a.strength < b.strength;
+        });
+        for (size_t qi = 0; qi < queue.size(); ++qi) {
+            const Blast b = queue[qi];
+            const int r = b.radius;
+            if (const Cell* own = at(b.centre); own && materials_[own->material].blastRadius > 0) become(b.centre, mat::Air);   // spent
+            for (int z = -r; z <= r; ++z)
+                for (int y = -r; y <= r; ++y)
+                    for (int x = -r; x <= r; ++x) {
+                        const int d2 = x * x + y * y + z * z;
+                        if (d2 > r * r) continue;
+                        const core::ivec3 p = b.centre + core::ivec3(x, y, z);
+                        Cell* c = at(p);
+                        if (!c) continue;
+                        const double d = std::sqrt(double(d2));   // IEEE: the same everywhere
+                        const int hit = int(double(b.strength) * (double(r) + 0.5 - d) / (double(r) + 0.5) + 0.5);
+                        if (hit <= 0) continue;
+                        const MaterialProps& m = materials_[c->material];
+                        if (m.blastRadius > 0) {   // an explosive: it goes off too
+                            queue.push_back({p, int(m.blastRadius), int(m.blastStrength)});
+                            become(p, mat::Air);
+                            c = at(p);
+                        } else if (m.kind == Kind::Static) {
+                            if (m.toughness == 0 || hit < m.toughness) continue;
+                            const uint8_t to = m.breaksTo == mat::Sand ? sandAt(p) : m.breaksTo;
+                            become(p, to);
+                            c = at(p);
+                        }
+                        const MaterialProps& now = materials_[c->material];
+                        // Away from the centre (and up a little), faster nearer it.
+                        const int speed = hit * 96;
+                        int v[3];
+                        for (int a = 0; a < 3; ++a) {
+                            const int off = a == 0 ? x : a == 1 ? y : z;
+                            v[a] = d2 == 0 ? 0 : int(double(off) / d * speed);
+                        }
+                        v[1] += speed / 3;
+                        if (now.kind == Kind::Powder || now.kind == Kind::Liquid) {   // flung
+                            if (particles_.size() >= kMaxParticles) {
+                                land(particles_.front(), core::ivec3(particles_.front().position[0] >> 8, particles_.front().position[1] >> 8,
+                                                                     particles_.front().position[2] >> 8));
+                                particles_.erase(particles_.begin());
+                            }
+                            Particle pa;
+                            pa.cell = *c;
+                            for (int a = 0; a < 3; ++a) {
+                                pa.position[a] = p[a] * kVelocityOne + kVelocityOne / 2;
+                                pa.velocity[a] = std::clamp(v[a], -kMaxSpeed, kMaxSpeed);
+                            }
+                            particles_.push_back(pa);
+                            become(p, mat::Air);
+                        } else if (now.kind == Kind::Gas) {   // blown away
+                            for (int a = 0; a < 3; ++a) c->velocity[a] = int16_t(clampSpeed(c->velocity[a] + v[a], kMaxSpeed));
+                        }
+                        if (d2 * 9 <= r * r && cell(p).material == mat::Air) {   // the core: a hot burst of gas
+                            become(p, mat::Fire, 220);
+                            at(p)->amount = uint16_t(kAmbient * 4);
+                            for (int a = 0; a < 3; ++a) at(p)->velocity[a] = int16_t(clampSpeed(v[a], kMaxSpeed));
+                        }
+                    }
+        }
+    }
+
+    // A particle set down at `at`, or failing that the nearest cell of air or gas round it (nearest first, then the
+    // higher, then in cell order), within four cells; false if there is none (it is lost).
+    bool Automaton::land(const Particle& pa, core::ivec3 at) {
+        static const std::vector<core::ivec3> order = [] {
+            std::vector<core::ivec3> o;
+            for (int z = -4; z <= 4; ++z)
+                for (int y = -4; y <= 4; ++y)
+                    for (int x = -4; x <= 4; ++x) o.push_back({x, y, z});
+            std::stable_sort(o.begin(), o.end(), [](core::ivec3 a, core::ivec3 b) {
+                const int da = a.x * a.x + a.y * a.y + a.z * a.z, db = b.x * b.x + b.y * b.y + b.z * b.z;
+                return da != db ? da < db : a.y > b.y;
+            });
+            return o;
+        }();
+        for (const core::ivec3& off : order) {
+            const core::ivec3 q = at + off;
+            Cell* c = this->at(q);
+            if (!c) continue;
+            const Kind k = materials_[c->material].kind;
+            if (k != Kind::Empty && k != Kind::Gas) continue;   // it lands through gas, which it puts out of the way
+            *c = pa.cell;
+            c->state = uint8_t((c->state & kLife) | ((tick_ & 1) << 7));   // swept this tick: it runs from the next
+            for (int a = 0; a < 3; ++a) c->velocity[a] = int16_t(std::clamp(pa.velocity[a], -kMaxSpeed, kMaxSpeed));
+            if (materials_[c->material].kind == Kind::Liquid) c->state |= kLife;
+            touched(blockIndex(q), true);
+            return true;
+        }
+        return false;
+    }
+
+    // D19: what is in flight falls and moves along its velocity, a cell at a time; meeting anything but air, it is
+    // set down in the last air it passed. Serial, in the order flung.
+    void Automaton::stepParticles() {
+        std::vector<uint32_t> drawn;
+        size_t kept = 0;
+        for (size_t i = 0; i < particles_.size(); ++i) {
+            Particle pa = particles_[i];
+            pa.velocity[1] -= kGravity;
+            const int most = std::max({std::abs(pa.velocity[0]), std::abs(pa.velocity[1]), std::abs(pa.velocity[2])});
+            const int steps = std::max(1, (most + kVelocityOne - 1) / kVelocityOne);
+            core::ivec3 here(pa.position[0] >> 8, pa.position[1] >> 8, pa.position[2] >> 8);
+            bool landed = false;
+            for (int s = 0; s < steps && !landed; ++s) {
+                int32_t next[3];
+                for (int a = 0; a < 3; ++a) next[a] = pa.position[a] + pa.velocity[a] / steps;
+                const core::ivec3 q(next[0] >> 8, next[1] >> 8, next[2] >> 8);
+                const bool passable = inside(q) && next[0] >= 0 && next[1] >= 0 && next[2] >= 0 &&
+                                      (materials_[cell(q).material].kind == Kind::Empty || materials_[cell(q).material].kind == Kind::Gas);
+                if (q != here && !passable) {
+                    landed = true;
+                    if (!land(pa, here)) {}   // lost: nowhere to go (a sealed pocket filled while it flew)
+                    break;
+                }
+                for (int a = 0; a < 3; ++a) pa.position[a] = next[a];
+                here = q;
+            }
+            if (landed) continue;
+            particles_[kept++] = pa;
+            if (inside(here)) drawn.push_back(uint32_t(blockIndex(here)));
+        }
+        particles_.resize(kept);
+        // Blocks a particle is drawn in now, or was last tick, are drawn again.
+        std::sort(drawn.begin(), drawn.end());
+        drawn.erase(std::unique(drawn.begin(), drawn.end()), drawn.end());
+        for (uint32_t b : particleBlocks_) touched(b, true);
+        for (uint32_t b : drawn) touched(b, true);
+        particleBlocks_ = std::move(drawn);
+    }
+
     int Automaton::gasLimit(const Cell& c) const {   // a compressed gas moves faster: a jet
         return std::clamp(kGasMaxSpeed * int(c.amount) / kAmbient, kGasMaxSpeed, kMaxSpeed);
     }
@@ -1186,6 +1345,10 @@ namespace falling_sand {
                 add(c.amount);
             }
         }
+        for (const Particle& pa : particles_) {   // in flight (D19)
+            for (int a = 0; a < 3; ++a) add(uint32_t(pa.position[a])), add(uint32_t(pa.velocity[a]));
+            add(pa.cell.material);
+        }
         return h;
     }
 
@@ -1200,6 +1363,7 @@ namespace falling_sand {
             }
             for (const Cell& c : *cells) ++n[c.material];
         }
+        for (const Particle& pa : particles_) ++n[pa.cell.material];   // in flight, still counted
         return n;
     }
 
@@ -1257,6 +1421,13 @@ namespace falling_sand {
                 const int h = std::max(heatOf(cell(p)), heatOf(cell(q)));
                 const int chance = int(rule.chance) + (int(rule.hot) - int(rule.chance)) * h * h / (255 * 255);
                 if (int(random(p, 101 + uint32_t(r) * 8 + uint32_t(s)) & 0xffff) >= chance) continue;
+                if (rule.becomes == kDetonate) {   // D19: the explosive of the two goes off, in the serial part of the tick
+                    const bool selfGoes = materials_[self].blastRadius > 0;
+                    const MaterialProps& em = materials_[selfGoes ? self : rule.meets];
+                    std::lock_guard<std::mutex> lock(*blastMutex_);
+                    pendingBlasts_.push_back({selfGoes ? p : q, int(em.blastRadius), int(em.blastStrength)});
+                    return true;
+                }
                 const int to = std::clamp(h + rule.heat, 1, 255);
                 // D21: the fuel's amount (a liquid's: one atmosphere's), times the rule's expansion.
                 auto fuel = [&](const Cell& was) { return materials_[was.material].kind == Kind::Gas ? int(was.amount) : kAmbient; };
@@ -1305,6 +1476,11 @@ namespace falling_sand {
             {Fire, Water, 16384, 16384, Air, Steam, 0},             // put out
             {Lava, Water, 10752, 10752, Stone, Steam, 0},           // lava and water: stone and steam
             {Lava, Oil, 8192, 8192, Lava, Fire, 0, 0, 4},
+            {Gunpowder, Fire, 32768, 65535, kDetonate, Fire},       // gunpowder goes off (D19)
+            {Gunpowder, Burning, 32768, 65535, kDetonate, Burning},
+            {Gunpowder, Lava, 65535, 65535, kDetonate, Lava},
+            {Fire, Gunpowder, 32768, 65535, kDetonate, Gunpowder},  // and from the flame's side, before it rises away
+            {Burning, Gunpowder, 32768, 65535, kDetonate, Gunpowder},
             {Lava, Wood, 3328, 3328, Lava, Burning, -120},
         };
         for (uint8_t shade = 0; shade < SandShades; ++shade) r.push_back({Lava, uint8_t(Sand + shade), 256, 256, Lava, Glass});   // melts, slowly
@@ -1312,7 +1488,7 @@ namespace falling_sand {
     }
 
     std::vector<MaterialProps> demoMaterials() {
-        std::vector<MaterialProps> m(19);
+        std::vector<MaterialProps> m(21);
         m[mat::Air] = {.name = "air", .kind = Kind::Empty, .density = 1};
         m[mat::Stone] = {.name = "stone", .kind = Kind::Static, .density = 100};
         for (int i = 0; i < mat::SandShades; ++i)
@@ -1348,6 +1524,16 @@ namespace falling_sand {
                            .drift = 8, .lifeMin = 600, .lifeMax = 1200, .lifeTicks = 12, .buoyancy = -3, .smothers = true};
         // A spawner's block (the window's spawner tool): static; the window pours its material out round it.
         m[mat::Spawner] = {.name = "spawner", .kind = Kind::Static, .density = 100};
+        // D19: what blasts break, and into what -- stone to rubble (a coarse powder), wood to ash, glass to sand.
+        m[mat::Stone].toughness = 4, m[mat::Stone].breaksTo = mat::Rubble;
+        m[mat::Wood].toughness = 2, m[mat::Wood].breaksTo = mat::Ash;
+        m[mat::Burning].toughness = 2, m[mat::Burning].breaksTo = mat::Ash;
+        m[mat::Glass].toughness = 1, m[mat::Glass].breaksTo = mat::Sand;
+        m[mat::Rubble] = {.name = "rubble", .kind = Kind::Powder, .density = 18, .impactSideways = 30, .drag = 140, .cohesion = 32};
+        // Gunpowder: a dark powder that goes off when fire, burning wood or lava touches it -- radius 3, and every grain
+        // within the blast goes off with it.
+        m[mat::Gunpowder] = {.name = "gunpowder", .kind = Kind::Powder, .density = 12, .impactSideways = 40, .drag = 100,
+                             .cohesion = 32, .blastRadius = 3, .blastStrength = 6};
         return m;
     }
 

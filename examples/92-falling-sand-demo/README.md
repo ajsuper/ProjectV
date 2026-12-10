@@ -6,7 +6,7 @@ fire rise and fade, and they react: fire burns oil and wood, lava and water make
 
 **So far:** the automaton (F1), the record (F2: only moving blocks are dense cells, the rest live in the scene's tile
 tables), the test scene in a window (F3, first cut), the tools, HUD and dev panel (F4) and the reactions (F5), pressure (F6: connected water finds one level, through pipes of any length) and compression (F9: gases carry an
-amount, burning makes pressure, some gases sink). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
+amount, burning makes pressure, some gases sink) and blasts (F7: the Blast tool and gunpowder; what breaks is flung). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
 
 ```bash
 cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, drawn with film
@@ -22,8 +22,8 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | | |
 |---|---|
 | Left button | the tool at the cursor: pour (falls from above where it points), place a ball, erase a ball, or a spawner (a click: a glowing block that pours the material out every tick; erase it to stop it) |
-| Tab, or the bar | the tool |
-| 1-9, 0, -, =, or the bar | the material: sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen, fuel gas (stone to burning wood are placed, never poured) |
+| Tab, or the bar | the tool: pour, place, erase, spawner, blast (a click: a blast of the brush's radius) |
+| 1-9, 0, -, =, G, or the bar | the material: sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen, fuel gas, gunpowder (stone to burning wood are placed, never poured) |
 | `[` `]` | the brush's radius, 1-16 cells |
 | Space | the spout over the pool, in the current material (its speed in the dev panel) |
 | Right or middle drag, wheel | orbit, zoom |
@@ -43,7 +43,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | File | What |
 |---|---|
 | `automaton.h/.cpp` | The cells, the materials' kinds and properties, and the tick: velocity first, then the classic rules for a cell at rest; working blocks decoded from the record and put back |
-| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a U-tube, a reservoir's jet, a sealed tank, a gas tank's jet, a burnt chamber, exhaust in a pit, gas lifting water, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
+| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a U-tube, a reservoir's jet, a sealed tank, a gas tank's jet, a burnt chamber, exhaust in a pit, gas lifting water, a blast at a wall, a gunpowder pile, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off, oil burning, lava meeting water, steam's rain) and `--bench` |
 | `window.cpp` | The window: camera, the tools and the cursor's ray, the spout, the tick at 60 Hz, film, the HUD's model and the dev panel |
 | `ui/hud.rml` | The HUD: the tool and material bar, the status, the controls |
 | `sand_scene.h` | The cells as a grid component of 128^3 chunks, the write-back of changed blocks, and those chunks as the automaton's record |
@@ -57,6 +57,8 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 |---|---|---|
 | static | stone, wood, glass, burning wood | nothing (burning wood burns where it stands) |
 | powder | ash | as sand, but light: it floats on water |
+| powder | rubble | broken stone: as sand, heavier |
+| powder | gunpowder | as sand; fire, burning wood or lava set it off -- a pile goes up as one |
 | powder | sand | falls (gravity, up to 24 m/s); landing, keeps a little sideways speed; at rest, rolls off diagonally |
 | liquid | water, oil, lava | falls; landing, turns its fall sideways (a splash); at rest, flows a cell a tick toward a drop, and wanders the surface until it has found its level |
 | gas | steam, fire, oxygen | rises and spreads under a ceiling; gone after its life |
@@ -69,6 +71,10 @@ round it and pushes toward lower pressure -- a tank let out through a hole jets 
 column pushes it up its pipe. Burning fuel gas or oil makes four times the gas, so a sealed chamber burning fuel
 holds the pressure until it is opened; what it leaves is **exhaust**, which sinks, pools and puts out a fire it
 covers.
+
+**Blasts.** A blast breaks what is not tough enough -- stone to rubble, wood to ash, glass to sand -- and flings
+what is loose out of the grid; it flies, and lands where it meets something, its velocity and all. Its core is hot
+gas at four atmospheres, so it blows the smoke and flames out with it.
 
 **Pressure.** Resting liquid that is connected is one body, and finds one level: water poured into one side of a
 U-tube rises in the other, and a pipe that leaves a reservoir below its level runs (or jets) until the two are level.
