@@ -1,6 +1,6 @@
 # Film water: waves on a switch, and water you see into
 
-Status: **in progress** (approved 2026-12-09; Q1-Q3 answered). W1, W2 built. Asked for by the user from the falling-sand demo
+Status: **in progress** (approved 2026-12-09; Q1-Q3 answered). W1, W2 built; W3 in progress (white water, the clarity, per-voxel waves). Asked for by the user from the falling-sand demo
 ([falling-sand](falling-sand.md)): "the water shader needs serious work. I really want this for the film water:
 toggleable waves, with transparency ... Just a simple depth based transparency, no refraction or complex internal
 reflections."
@@ -27,6 +27,11 @@ Voxel Mayhem's maps (the Teardown importer's water).
 **D1. Waves are a setting.** `film::Settings::waterWaves` (on by default: every program's water stays as it is). Off,
 `normal_blur` gives water its face's flat normal, and `shadow_soft` takes no wave roughness. *Why:* the user's ask;
 a falling-sand pool whose surface is cells has its own ripples, and flow noise over them is noise on noise.
+
+**D1b. The waves per voxel** (asked for by the user after W2: "so that it stays nice and voxely").
+`waterWavesPerVoxel` (on by default): each voxel's top face takes the waves' slope at its centre, seen from straight
+above and averaged over a voxel (or a texel, where a voxel is smaller) -- one flat facet a voxel, the same from every
+view. Off: the smooth waves, per pixel. A uniform of its own, `filmWaterWaves` (x).
 
 **D2. Transparency is seeing through water to what is behind it, faded by the distance in water.** No refraction
 (the ray goes straight on), no light scattered inside, no caustics. The colour behind the surface is
@@ -61,12 +66,13 @@ not water, or the peel gave up: deep). Written in `gbuffer.frag`, read where the
 (`composite.frag` and `ao_apply.frag`, where the sun joins). *Why:* the G-buffer's existing targets are full.
 
 **D6. Settings.** `waterWaves` (D1), `waterClear` (D2-D5 on or off; off is today's opaque water and no
-`gBehind` work), `waterAbsorb` (vec3, per metre; a clear pool by default, about (0.45, 0.09, 0.06)), `waterReach`
+`gBehind` work), `waterAbsorb` (vec3, per metre; (1.4, 0.45, 0.35) by default: at first (0.45, 0.09, 0.06), which the user found "a little too clear"), `waterReach`
 (metres, 3). The gallery's panel gets them; the falling-sand demo a key for each.
 
 **D7. White water is the material's: its transparency sets its clarity.** `absorb` in D2 is scaled by
-`(1 - transparency) / (1 - 0.6)` -- water at transparency 0.6 (the Teardown importer's, the island's) fades as
-`waterAbsorb` says, clearer water less, cloudier more -- and the water's own colour is its albedo, so a whiter,
+`(0.3 / (transparency - 0.3))^2` -- water at transparency 0.6 (the Teardown importer's, the island's) fades as
+`waterAbsorb` says, clearer water less (0.2 at 0.95), cloudier much more (36 at 0.35: a stream 15 cm through goes
+nearly white; the first cut's linear `(1 - transparency) / 0.4` left it 90% clear) -- and the water's own colour is its albedo, so a whiter,
 cloudier shade reads as white water. Which water is white is the program's (Q2): the falling-sand demo gives water
 cells that fall fast or have just splashed a "white water" shade (white albedo, transparency 0.35), chosen as it
 writes them back, the way sand has its shades. *Why:* the user's "make water whiter depending on certain
@@ -112,4 +118,13 @@ either: no new uniform. The falling-sand demo's V switches it.
   costs every film program 0.2 ms here: before `waterClear` goes on by default (W3), a G-buffer without it for
   programs that keep water opaque, or measured acceptable.
 - The user's look: "pretty good".
+
+**W3, first part** (2026-12-09):
+- **White water (D7)**: the falling-sand demo draws a liquid moving 0.75 cells a tick or more (`Automaton::rushing`,
+  `kRush`) with a "white water" shade (transparency 0.35, a pale albedo), chosen as blocks are written back
+  (`blockMaterials`' `rushOf`); starting or stopping rushing counts as a visible change, so a block is redrawn
+  when its water calms. D7's clarity became `(0.3 / (transparency - 0.3))^2`: the linear first cut left a
+  15 cm stream 90% clear. The user: "it looks good".
+- **`waterAbsorb`** (1.4, 0.45, 0.35): the first (0.45, 0.09, 0.06) was "a little too clear".
+- **Per-voxel waves (D1b)**, on by default.
 

@@ -23,7 +23,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, d
 | `[` `]` | its speed, 0-8 cells a tick |
 | P, Backspace | pause; start the scene over |
 | Arrows, C | the sun; print the camera (`SAND_LOOK`) |
-| V | the water's waves on or off (film's `waterWaves`) |
+| V | the water's waves: per voxel, smooth, off (film's `waterWavesPerVoxel`, `waterWaves`) |
 | T | the water see-through or opaque (film's `waterClear`; `SAND_CLEAR=0` starts opaque) |
 | L | the indirect light: film's own, or the probe grid's |
 

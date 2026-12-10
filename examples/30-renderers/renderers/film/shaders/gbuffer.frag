@@ -152,7 +152,10 @@ void main() {
             facing = dot(normal, toSun);
             if (water && waterRays > 0) {   // on into the water, from just past its face
                 waterAlbedo = albedo;
-                waterClarity = (1.0 - clamp(hit.transparency, 0.0, 0.95)) / 0.4;
+                // D7: cloudier water fades faster -- 1 at the 0.6 the importers and the island use, 36 at 0.35 (white
+                // water), 0.2 at 0.95 (clear).
+                float murk = 0.3 / max(hit.transparency - 0.3, 0.01);
+                waterClarity = murk * murk;
                 // The same ray, from the camera, asked for what lies beyond this box (pjvPeelNextTMin's step:
                 // just inside it, so the next box's entry, at its exit, still counts).
                 inWater = max(hit.exit - hit.t, 0.0);

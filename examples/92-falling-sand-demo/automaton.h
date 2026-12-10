@@ -57,6 +57,8 @@ namespace falling_sand {
     constexpr int kGravity = 14;                     // 9.8 m/s^2 at 5 cm cells and 60 ticks a second
     constexpr int kBuoyancy = 6;                     // gases' upward pull
     constexpr int kLifeTicks = 4;                    // a gas's life counts down one every four ticks (127 * 4 = 8.5 s)
+    constexpr int kRush = 192;                       // a liquid this fast (|vx|+|vy|+|vz|, 0.75 cells a tick: 2.25 m/s)
+                                                     // is rushing: a stream, a splash -- drawn as white water
     constexpr int kGlide = 80;                       // a resting liquid's or gas's sideways glide: 0.3 cells a tick, 1 m/s
 
     constexpr int kAwakeTicks = 6;                   // a block runs this many ticks after it, or a neighbour, changed
@@ -114,9 +116,11 @@ namespace falling_sand {
             return core::ivec3(int(index % uint32_t(blocks_.x)), int(index / uint32_t(blocks_.x) % uint32_t(blocks_.y)),
                                int(index / uint32_t(blocks_.x * blocks_.y)));
         }
-        // A block's materials as 16-bit cells, x fastest: 0 for air, else slotOf[material] + 1 (a tile table's
-        // dense block, utils/tile_table.h's TileBlockCells).
-        void blockMaterials(uint32_t index, const uint8_t* slotOf, uint16_t* out) const;
+        // A block's materials as 16-bit cells, x fastest (a tile table's dense block, utils/tile_table.h's
+        // TileBlockCells): 0 for air, else the palette slot + 1 -- slotOf[material], or rushOf[material] for a
+        // rushing liquid where that is not 0, so a stream or a splash can be drawn as white water.
+        void blockMaterials(uint32_t index, const uint8_t* slotOf, const uint8_t* rushOf, uint16_t* out) const;
+        bool rushing(const Cell& c) const;
 
         // What the world holds: a hash of every cell (for determinism checks) and a count per material.
         uint64_t hash() const;

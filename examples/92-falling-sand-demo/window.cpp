@@ -3,7 +3,7 @@
 //
 // Controls: right or middle drag orbits, the wheel zooms, W/A/S/D pan, Q/E turn. Space starts and stops the
 // spout; 1-6 its material (sand, water, oil, lava, steam, fire); [ and ] its speed. P pauses, Backspace starts the
-// scene over. V: the water's waves on or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
+// scene over. V: the water's waves per voxel, smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. Arrows move the sun. C prints the camera.
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
 //   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
@@ -177,9 +177,12 @@ namespace {
             s.filmSettings.waterClear = !s.filmSettings.waterClear;
             projv::core::info("falling sand: the water {}", s.filmSettings.waterClear ? "see-through" : "opaque");
         }
-        if (input.pressed(projv::Key::V)) {
-            s.filmSettings.waterWaves = !s.filmSettings.waterWaves;
-            projv::core::info("falling sand: the water's waves {}", s.filmSettings.waterWaves ? "on" : "off");
+        if (input.pressed(projv::Key::V)) {   // the waves: per voxel, smooth, off, round again
+            if (s.filmSettings.waterWaves && s.filmSettings.waterWavesPerVoxel) s.filmSettings.waterWavesPerVoxel = false;
+            else if (s.filmSettings.waterWaves) s.filmSettings.waterWaves = false;
+            else s.filmSettings.waterWaves = s.filmSettings.waterWavesPerVoxel = true;
+            projv::core::info("falling sand: the water's waves {}", !s.filmSettings.waterWaves ? "off"
+                              : s.filmSettings.waterWavesPerVoxel ? "per voxel" : "smooth");
         }
         if (input.pressed(projv::Key::L)) {
             s.filmSettings.probeGrid.on = !s.filmSettings.probeGrid.on && s.filmSettings.probeGrid.fits();

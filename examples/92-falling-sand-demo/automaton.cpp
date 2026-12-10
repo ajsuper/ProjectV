@@ -119,11 +119,18 @@ namespace falling_sand {
             }
     }
 
-    void Automaton::blockMaterials(uint32_t index, const uint8_t* slotOf, uint16_t* out) const {
+    bool Automaton::rushing(const Cell& c) const {
+        return materials_[c.material].kind == Kind::Liquid &&
+               std::abs(c.velocity[0]) + std::abs(c.velocity[1]) + std::abs(c.velocity[2]) >= kRush;
+    }
+
+    void Automaton::blockMaterials(uint32_t index, const uint8_t* slotOf, const uint8_t* rushOf, uint16_t* out) const {
         const WorkingBlock& w = *working_[index];
         for (int i = 0; i < kBlockCells; ++i) {
-            const uint8_t m = w.cells[size_t(i)].material;
-            out[i] = m == mat::Air ? 0 : uint16_t(slotOf[m] + 1);
+            const Cell& c = w.cells[size_t(i)];
+            if (c.material == mat::Air) { out[i] = 0; continue; }
+            const uint8_t rush = rushOf[c.material];
+            out[i] = uint16_t((rush != 0 && rushing(c) ? rush : slotOf[c.material]) + 1);
         }
     }
 
@@ -404,7 +411,7 @@ namespace falling_sand {
         const MaterialProps& m = materials_[c->material];
         if (m.kind == Kind::Empty || m.kind == Kind::Static) return;
         // Whether it changed without moving (its velocity, its life, where in its cell it is): that keeps its
-        // block awake too.
+        // block awake too, and it is drawn again when it starts or stops rushing (white water).
         const Cell before = *c;
         struct Still {
             Automaton& a;
@@ -415,7 +422,7 @@ namespace falling_sand {
                 bool same = now.material == before.material && !((now.state ^ before.state) & kLife);
                 for (int i = 0; i < 3; ++i)
                     same = same && now.velocity[i] == before.velocity[i] && now.fraction[i] == before.fraction[i];
-                if (!same) a.touched(a.blockIndex(p), now.material != before.material);
+                if (!same) a.touched(a.blockIndex(p), now.material != before.material || a.rushing(now) != a.rushing(before));
             }
         } still{*this, p, before};
 
