@@ -672,6 +672,121 @@ namespace {
         }
     }
 
+    // D21, compression: gases carry an amount, spread and push by it; burning makes pressure; exhaust sinks and smothers.
+    uint64_t gasIn(const Automaton& world, ivec3 low, ivec3 high) {   // the amounts of every gas in a box
+        uint64_t total = 0;
+        for (int z = low.z; z <= high.z; ++z)
+            for (int y = low.y; y <= high.y; ++y)
+                for (int x = low.x; x <= high.x; ++x) {
+                    const auto& c = world.cell(ivec3(x, y, z));
+                    if (world.materials()[c.material].kind == Kind::Gas) total += c.amount;
+                }
+        return total;
+    }
+    void checkCompression() {
+        {   // A tank of fuel gas at four atmospheres, a hole in its side: it empties as a jet, and no gas is made or lost.
+            Automaton world = stoneWorld(ivec3(4, 2, 2));
+            carve(world, ivec3(4, 4, 8), ivec3(19, 19, 23), mat::FuelGas);
+            for (int z = 8; z <= 23; ++z)
+                for (int y = 4; y <= 19; ++y)
+                    for (int x = 4; x <= 19; ++x) world.setAmount(ivec3(x, y, z), 4 * falling_sand::kAmbient);
+            carve(world, ivec3(22, 1, 1), ivec3(62, 30, 30));                   // open air beside it
+            carve(world, ivec3(20, 10, 14), ivec3(21, 13, 17));                  // the hole, 4 x 4
+            const uint64_t gas = world.amountOf(mat::FuelGas), inside = gasIn(world, ivec3(4, 4, 8), ivec3(19, 19, 23));
+            int fastest = 0;
+            for (int t = 0; t < 600; ++t) {
+                run(world, 1);
+                for (int x = 22; x < 30; ++x)
+                    for (int y = 9; y < 15; ++y) fastest = std::max<int>(fastest, std::abs(world.cell(ivec3(x, y, 15)).velocity[0]));
+            }
+            const uint64_t left = gasIn(world, ivec3(4, 4, 8), ivec3(19, 19, 23));
+            check(world.amountOf(mat::FuelGas) == gas && left * 3 < inside * 2 && fastest > falling_sand::kVelocityOne,
+                  "compression: a tank at 4 atm let out through a hole jets (" + std::to_string(fastest * 100 / falling_sand::kVelocityOne) +
+                      "/100 of a cell a tick) and empties (" + std::to_string(left * 100 / inside) + "% left in 10 s); gas kept: " +
+                      std::to_string(world.amountOf(mat::FuelGas)) + " of " + std::to_string(gas));
+        }
+        {   // A sealed chamber of fuel gas, lit: it holds the pressure its burning made, until a hole lets it out.
+            Automaton world = stoneWorld(ivec3(4, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            const ivec3 low(4, 4, 8), high(19, 19, 23);
+            carve(world, low, high, mat::FuelGas);
+            carve(world, ivec3(22, 1, 1), ivec3(62, 30, 30));
+            const uint64_t before = gasIn(world, low, high);
+            world.set(ivec3(12, 4, 15), mat::Fire);
+            run(world, 120);
+            const uint64_t burnt = gasIn(world, low, high);
+            carve(world, ivec3(20, 10, 14), ivec3(21, 13, 17));
+            run(world, 600);
+            const uint64_t opened = gasIn(world, low, high);
+            check(burnt > 3 * before && opened * 2 < burnt,
+                  "compression: fuel gas burnt in a sealed chamber holds its pressure (" + std::to_string(burnt * 10 / std::max<uint64_t>(before, 1)) +
+                      "/10 of its gas before) until opened (" + std::to_string(opened * 100 / std::max<uint64_t>(burnt, 1)) + "% left 10 s later)");
+        }
+        {   // Exhaust poured over a pit pools in it and puts out the fire burning at its bottom; the same fire under air burns on.
+            int burning[2];
+            for (int e = 0; e < 2; ++e) {
+                Automaton world = stoneWorld(ivec3(3, 3, 3));
+                world.setReactions(falling_sand::demoReactions());
+                carve(world, ivec3(12, 4, 12), ivec3(35, 47, 35));                   // the pit, open above
+                carve(world, ivec3(0, 30, 0), ivec3(47, 47, 47));
+                carve(world, ivec3(18, 4, 18), ivec3(29, 7, 29), mat::Wood);
+                for (int z = 18; z <= 29; ++z)
+                    for (int x = 18; x <= 29; ++x) {
+                        world.set(ivec3(x, 7, z), mat::Burning);
+                        world.setHeat(ivec3(x, 7, z), 120);
+                    }
+                for (int t = 0; t < 600; ++t) {
+                    if (e == 1 && t < 300)   // exhaust poured in over the pit
+                        for (int z = 14; z <= 33; z += 2)
+                            for (int x = 14; x <= 33; x += 2)
+                                if (world.cell(ivec3(x, 40, z)).material == mat::Air) world.set(ivec3(x, 40, z), mat::Exhaust);
+                    run(world, 1);
+                }
+                burning[e] = int(world.counts()[mat::Burning]);
+            }
+            check(burning[0] > 20 && burning[1] == 0, "compression: exhaust pools in a pit and puts out the fire in it (" +
+                                                          std::to_string(burning[1]) + " cells burning after 10 s; " +
+                                                          std::to_string(burning[0]) + " under air)");
+        }
+        {   // A chamber of gas at eight atmospheres under a column of water: the water is pushed up the pipe.
+            Automaton world = stoneWorld(ivec3(2, 4, 2));
+            carve(world, ivec3(8, 2, 8), ivec3(23, 9, 23), mat::Oxygen);
+            for (int z = 8; z <= 23; ++z)
+                for (int y = 2; y <= 9; ++y)
+                    for (int x = 8; x <= 23; ++x) world.setAmount(ivec3(x, y, z), 8 * falling_sand::kAmbient);
+            carve(world, ivec3(14, 10, 14), ivec3(17, 30, 17), mat::Water);
+            carve(world, ivec3(14, 31, 14), ivec3(17, 62, 17));
+            carve(world, ivec3(4, 50, 4), ivec3(27, 62, 27));
+            int highest = 0;
+            for (int t = 0; t < 300; ++t) {
+                run(world, 1);
+                highest = std::max(highest, surface(world, ivec3(4, 31, 4), ivec3(27, 62, 27)));
+            }
+            check(highest >= 36, "compression: gas at 8 atm under a column of water pushes it up the pipe (to " +
+                                     std::to_string(highest) + ", from 30)");
+        }
+        uint64_t hashes[3];   // a mixed scene of gases, fuel and fire: the same end on any thread count and with sleep off
+        falling_sand::Workers workers(32);
+        for (int i = 0; i < 3; ++i) {
+            Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setReactions(falling_sand::demoReactions());
+            world.setSleep(i != 1);
+            if (i == 2) world.setWorkers(&workers);
+            for (int z = 4; z < 28; ++z)
+                for (int y = 1; y < 20; ++y)
+                    for (int x = 4; x < 28; ++x) {
+                        const uint32_t h = uint32_t(x * 2654435761u ^ y * 40503u ^ z * 2246822519u) % 6;
+                        const uint8_t m[6] = {mat::Air, mat::FuelGas, mat::Oxygen, mat::Steam, mat::Water, mat::Air};
+                        world.set(ivec3(x, y, z), m[h]);
+                        if (m[h] == mat::FuelGas) world.setAmount(ivec3(x, y, z), 16 + int(h * 7 % 40));
+                    }
+            world.set(ivec3(16, 10, 16), mat::Fire);
+            run(world, 400);
+            hashes[i] = world.hash();
+        }
+        check(hashes[0] == hashes[1] && hashes[0] == hashes[2], "compression: the same end with sleep off and on 32 threads");
+    }
+
     // Fire's heat: a wooden slab lit at one cell -- cool at first, it barely spreads (time to put it out), then heats
     // and grows; lit hot it spreads far faster; water poured on early puts it out; fuel gas goes up in flame.
     Automaton woodSlab() {
@@ -772,6 +887,7 @@ namespace {
         checkFireHeat();
         checkMaps();
         checkPressure();
+        checkCompression();
         std::printf("SANDTEST: %.3f ms a tick on average over %llu ticks (worlds of 32^3 to 64^3 cells, one thread)\n",
                     g_tickMs / double(std::max<uint64_t>(g_ticks, 1)), (unsigned long long)g_ticks);
         std::printf("SANDTEST: %s (%d checks%s)\n", g_failed ? "FAIL" : "PASS", g_checks,
@@ -805,7 +921,7 @@ namespace {
                 double pressureMs = 0.0, pressureWorst = 0.0;
                 double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
                 for (int i = 0; i < 60; ++i) {
-                    if (spout) falling_sand::pour(world, mat::Water, 2);
+                    if (spout) falling_sand::pour(world, std::getenv("SAND_SPOUT_STEAM") ? mat::Steam : mat::Water, std::getenv("SAND_SPOUT_STEAM") ? 0 : 2);
                     world.tick();
                     moved += world.movedLastTick();
                     const auto& st = world.lastTickStats();

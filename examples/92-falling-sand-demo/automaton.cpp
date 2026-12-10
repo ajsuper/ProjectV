@@ -75,6 +75,7 @@ namespace falling_sand {
             c.state |= uint8_t(std::clamp<uint32_t>(ticks / m.lifeTicks, 1, kLife));
         }
         if (m.carriesHeat) c.spare = std::max<uint8_t>(m.heat, 1);
+        if (m.kind == Kind::Gas) c.amount = kAmbient;
         return c;
     }
 
@@ -202,6 +203,7 @@ namespace falling_sand {
         }
         for (int i = 0; i < 3; ++i) c->velocity[i] = int16_t(clampSpeed(velocity[i], kMaxSpeed));
         if (m.carriesHeat) c->spare = std::max<uint8_t>(m.heat, 1);
+        if (m.kind == Kind::Gas) c->amount = kAmbient;
         const size_t b = blockIndex(p);
         touched(b, true);
         wake(b);
@@ -297,6 +299,12 @@ namespace falling_sand {
         const MaterialProps& tm = materials_[t.material];
         if (tm.kind == Kind::Empty) return true;
         if (tm.kind == Kind::Static) return false;
+        // D21: compressed gas and a liquid or powder do not pass through each other: the gas pushes (a plug of water
+        // in a pipe), rather than bubbling through.
+        const Kind mk = materials_[mover.material].kind;
+        if ((tm.kind == Kind::Gas && t.amount > kAmbient + 8 && (mk == Kind::Liquid || mk == Kind::Powder)) ||
+            (mk == Kind::Gas && mover.amount > kAmbient + 8 && (tm.kind == Kind::Liquid || tm.kind == Kind::Powder)))
+            return false;
         return tm.density < materials_[mover.material].density;
     }
 
@@ -478,7 +486,7 @@ namespace falling_sand {
     bool Automaton::settle(core::ivec3& p) {
         Cell& c = *at(p);
         const MaterialProps& m = materials_[c.material];
-        const int down = m.kind == Kind::Gas ? 1 : -1;
+        const int down = pull(m);
 
         // The eight cells diagonally below (above, for a gas), from a start by hash.
         const uint32_t first = uint32_t(random(p, 31) & 7);
@@ -595,7 +603,11 @@ namespace falling_sand {
         if (m.lifeMax > 0) touched(blockIndex(p), false);   // its life counts down, perhaps slower than sleep comes
         if (m.carriesHeat && m.cool > 0) {   // a flame cools as it goes; cold, it is gone
             if (int(c->spare) <= int(m.cool)) {
-                become(p, mat::Air);
+                const uint16_t amount = c->amount;
+                if (m.exhaustAs != 0 && amount > kAmbient) {   // D21: what burnt fuel leaves, its amount and all
+                    become(p, m.exhaustAs);
+                    at(p)->amount = amount;
+                } else become(p, mat::Air);
                 return;
             }
             c->spare = uint8_t(c->spare - m.cool);
@@ -608,7 +620,7 @@ namespace falling_sand {
                 if (!inside(p + s)) continue;
                 const uint8_t n = cell(p + s).material;
                 like += n == c->material;
-                breathes += materials_[n].kind == Kind::Gas || n == mat::Air || n == mat::Ash;   // air, flame, oxygen; ash is porous
+                breathes += (materials_[n].kind == Kind::Gas && !materials_[n].smothers) || n == mat::Air || n == mat::Ash;   // air, flame, oxygen; ash is porous
                 wet += materials_[n].kind == Kind::Liquid && n != mat::Oil && n != mat::Lava;
             }
             int h = c->spare;
@@ -632,7 +644,11 @@ namespace falling_sand {
             const int life = c->state & kLife;
             if (life <= 1) {   // gone: to air, or now and then to what it leaves (steam's rain)
                 const bool leaves = m.expiresAs != 0 && reactionsOn_ && int(random(p, 81) & 0xff) < int(m.expiresChance);
-                become(p, leaves ? m.expiresAs : mat::Air);
+                const uint16_t amount = c->amount;
+                if (!leaves && m.exhaustAs != 0 && amount > kAmbient) {
+                    become(p, m.exhaustAs);
+                    at(p)->amount = amount;
+                } else become(p, leaves ? m.expiresAs : mat::Air);
                 return;
             }
             c->state = uint8_t((c->state & kParity) | (life - 1));
@@ -641,7 +657,8 @@ namespace falling_sand {
         if (m.moveEvery > 1 && tick_ % m.moveEvery != 0) return;
 
         const bool gas = m.kind == Kind::Gas;
-        const int up = gas ? 1 : -1;   // the way it is pulled: down, or up for a gas
+        if (gas) compress(p);   // D21: spreads by amount, pushed by the difference
+        const int up = pull(m);   // the way it is pulled: down, or up for a gas lighter than air
         const core::ivec3 next = p + core::ivec3(0, up, 0);
         const bool supported = restsOn(*c, next, up);
 
@@ -662,15 +679,15 @@ namespace falling_sand {
             }
         } else {
             if (m.kind == Kind::Liquid) c->state |= kLife;   // falling: restless again
-            const int limit = gas ? kGasMaxSpeed : kMaxSpeed;
-            c->velocity[1] = int16_t(clampSpeed(c->velocity[1] + up * (gas ? kBuoyancy : kGravity), limit));
+            const int limit = gas ? gasLimit(*c) : kMaxSpeed;
+            c->velocity[1] = int16_t(clampSpeed(c->velocity[1] + up * (gas ? std::abs(int(m.buoyancy)) : kGravity), limit));
         }
         if (gas) {
             // The smooth field pushes it sideways: a plume sways and curls rather than fizzing.
             const core::ivec3 f = drift(p);
             for (int i : {0, 2}) {
                 const int push = (i == 0 ? f.x : f.z) * int(m.drift) / 256;
-                c->velocity[i] = int16_t(clampSpeed(c->velocity[i] + push - c->velocity[i] * int(m.drag) / 512, kGasMaxSpeed));
+                c->velocity[i] = int16_t(clampSpeed(c->velocity[i] + push - c->velocity[i] * int(m.drag) / 512, gasLimit(*c)));
             }
         }
 
@@ -716,7 +733,7 @@ namespace falling_sand {
                         const int x = flipX ? kBlock - 1 - xi : xi;
                         const Cell& c = (*working.cells)[size_t(x) + kBlock * (y + kBlock * z)];
                         if (c.material == mat::Air) continue;
-                        if ((materials_[c.material].kind == Kind::Gas) != gases) continue;
+                        if (rises(c.material) != gases) continue;   // heavy gases (D21) bottom up, as what falls
                         update(origin + core::ivec3(x, y, z));
                     }
                 }
@@ -879,7 +896,14 @@ namespace falling_sand {
                 const int q = stack.back();
                 stack.pop_back();
                 const core::ivec3 l(q % kBlock, (q / kBlock) % kBlock, q / (kBlock * kBlock)), p = origin + l;
-                if (open(peek(p + core::ivec3(0, 1, 0)))) piece.tops.push_back(p);
+                // A top: air over it, or compressed gas pressing on it from any side, its head added (D21).
+                int height = open(peek(p + core::ivec3(0, 1, 0))) ? p.y : INT32_MIN;
+                for (int f = 0; f < 6; ++f) {
+                    const Cell& g = peek(p + kSides[f]);
+                    if (materials_[g.material].kind == Kind::Gas && g.amount > kAmbient + 8)
+                        height = std::max(height, p.y + (int(g.amount) - kAmbient) * kHeadPerAmount);
+                }
+                if (height != INT32_MIN) piece.tops.push_back({p, height});
                 for (int f = 0; f < 6; ++f) {
                     const core::ivec3 n = l + kSides[f];
                     const bool within = n.x >= 0 && n.y >= 0 && n.z >= 0 && n.x < kBlock && n.y < kBlock && n.z < kBlock;
@@ -898,7 +922,7 @@ namespace falling_sand {
                 }
             }
             auto& tops = piece.tops;
-            std::sort(tops.begin(), tops.end(), [&](core::ivec3 a, core::ivec3 b) { return a.y != b.y ? a.y > b.y : linear(a) < linear(b); });
+            std::sort(tops.begin(), tops.end(), [&](const Top& a, const Top& b) { return a.height != b.height ? a.height > b.height : linear(a.at) < linear(b.at); });
             if (tops.size() > size_t(kPressureMoves)) tops.resize(size_t(kPressureMoves));
             auto& opens = piece.openings;
             std::sort(opens.begin(), opens.end(), [&](const Opening& a, const Opening& b) {
@@ -1010,7 +1034,7 @@ namespace falling_sand {
         // Each body: its pieces' tops and openings merged, the highest to the lowest.
         struct Body {
             bool awake = false;
-            std::vector<core::ivec3> tops;
+            std::vector<Top> tops;
             std::vector<Opening> openings;
         };
         std::vector<Body> bodies(parent.size());
@@ -1034,15 +1058,16 @@ namespace falling_sand {
             if (body.tops.empty()) continue;
             ++pressureStats_.bodies;
             if (!body.awake || body.openings.empty()) continue;
-            std::sort(body.tops.begin(), body.tops.end(), [&](core::ivec3 a, core::ivec3 b) { return a.y != b.y ? a.y > b.y : linear(a) < linear(b); });
+            std::sort(body.tops.begin(), body.tops.end(), [&](const Top& a, const Top& b) { return a.height != b.height ? a.height > b.height : linear(a.at) < linear(b.at); });
             auto& opens = body.openings;
             std::sort(opens.begin(), opens.end(), [&](const Opening& a, const Opening& b) {
                 return a.at.y != b.at.y ? a.at.y < b.at.y : linear(a.at) != linear(b.at) ? linear(a.at) < linear(b.at) : linear(a.away) < linear(b.away);
             });
             opens.erase(std::unique(opens.begin(), opens.end(), [](const Opening& a, const Opening& b) { return a.at == b.at; }), opens.end());
             for (size_t i = 0; i < body.tops.size() && i < opens.size() && i < size_t(kPressureMoves); ++i) {
-                if (body.tops[i].y <= opens[i].at.y) break;   // an opening is the air over a level: one under the top is level
-                moves.push_back({body.tops[i], opens[i].at, opens[i].away, body.tops[i].y - opens[i].at.y});
+                if (body.tops[i].height <= opens[i].at.y) break;   // an opening is the air over a level: one under the top is level
+                if (body.tops[i].at.y < opens[i].at.y && body.tops[i].height == body.tops[i].at.y) break;
+                moves.push_back({body.tops[i].at, opens[i].at, opens[i].away, body.tops[i].height - opens[i].at.y});
             }
         }
         for (const Move& mv : moves) {
@@ -1058,6 +1083,88 @@ namespace falling_sand {
             ++pressureStats_.moved;
         }
         pressureStats_.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+
+    int Automaton::gasLimit(const Cell& c) const {   // a compressed gas moves faster: a jet
+        return std::clamp(kGasMaxSpeed * int(c.amount) / kAmbient, kGasMaxSpeed, kMaxSpeed);
+    }
+
+    // D21: a gas cell's amount, at work in the sweep. With air beside it, a cell of two atmospheres or more gives half
+    // its amount to a new cell of its gas there (moving away); with its own gas beside it, half the
+    // difference flows to the lower. The differences to each side (air: one atmosphere; a wall, or a liquid or
+    // powder: none, though a compressed gas pushes those) push it towards the lower. Integers, a neighbour a side:
+    // within D7's reach, and the amount kept exactly.
+    void Automaton::compress(core::ivec3 p) {
+        static const core::ivec3 sides[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        Cell* c = at(p);
+        int around[6];
+        for (int f = 0; f < 6; ++f) {
+            const core::ivec3 q = p + sides[f];
+            Cell* n = at(q);
+            if (!n) { around[f] = c->amount; continue; }
+            const Kind nk = materials_[n->material].kind;
+            if (nk == Kind::Empty) {
+                around[f] = kAmbient;
+                if (c->amount >= 2 * kAmbient) {   // into every air side, half the excess each
+                    const uint16_t half = uint16_t((c->amount - kAmbient) / 2);
+                    const uint8_t material = c->material, heat = c->spare;
+                    const Cell from = *c;
+                    become(q, material, materials_[material].carriesHeat ? int(heat) : -1);
+                    n = at(q);
+                    n->amount = half;
+                    c->amount = uint16_t(c->amount - half);
+                    const int v = gasLimit(from) / 2;
+                    for (int a = 0; a < 3; ++a) n->velocity[a] = int16_t(clampSpeed(from.velocity[a] + sides[f][a] * v, kMaxSpeed));
+                    around[f] = half;
+                }
+            } else if (nk == Kind::Gas) {
+                around[f] = n->amount;
+                if (n->material == c->material && c->amount > n->amount + 1) {
+                    const uint16_t give = uint16_t(std::max(1, (c->amount - n->amount) / 2));   // level in a step
+                    c->amount = uint16_t(c->amount - give);
+                    n->amount = uint16_t(n->amount + give);
+                    touched(blockIndex(q), false);
+                }
+            } else {
+                around[f] = c->amount;
+                // A powder is pushed away (sand blown out of a pipe); a liquid is D18's: the gas's head raises the
+                // body it presses on, which moves the water to its lowest opening.
+                if (nk == Kind::Powder && c->amount > kAmbient + 4) {
+                    const int axis = f / 2;
+                    const int push = kPressurePush * (c->amount - kAmbient) / 2;
+                    n->velocity[axis] = int16_t(clampSpeed(n->velocity[axis] + sides[f][axis] * push, kMaxSpeed));
+                    touched(blockIndex(q), false);
+                }
+            }
+        }
+        const int limit = gasLimit(*c);
+        for (int a = 0; a < 3; ++a) {
+            const int push = kPressurePush * (around[2 * a] - around[2 * a + 1]);   // higher behind: pushed on
+            if (push) c->velocity[a] = int16_t(clampSpeed(c->velocity[a] + push, limit));
+        }
+    }
+
+    void Automaton::setAmount(core::ivec3 p, int amount) {
+        Cell* c = at(p);
+        if (!c || materials_[c->material].kind != Kind::Gas) return;
+        c->amount = uint16_t(std::clamp(amount, 1, 65535));
+        touched(blockIndex(p), true);
+        wake(blockIndex(p));
+    }
+
+    uint64_t Automaton::amountOf(uint8_t material) const {
+        uint64_t total = 0;
+        auto scratch = std::make_unique<BlockCells>();
+        for (size_t i = 0; i < working_.size(); ++i) {
+            const BlockCells* cells = working_[i]->cells.get();
+            if (!cells) {
+                decode(i, *scratch);
+                cells = scratch.get();
+            }
+            for (const Cell& c : *cells)
+                if (c.material == material) total += c.amount;
+        }
+        return total;
     }
 
     uint64_t Automaton::hash() const {
@@ -1076,6 +1183,7 @@ namespace falling_sand {
                 for (int16_t v : c.velocity) add(uint16_t(v));
                 for (uint8_t f : c.fraction) add(f);
                 add(c.spare);
+                add(c.amount);
             }
         }
         return h;
@@ -1130,6 +1238,7 @@ namespace falling_sand {
             c->state |= uint8_t(std::clamp<uint32_t>(ticks / m.lifeTicks, 1, kLife));
         }
         if (m.carriesHeat) c->spare = uint8_t(std::clamp(heat < 0 ? int(m.heat) : heat, 1, 255));
+        if (m.kind == Kind::Gas) c->amount = kAmbient;
         const size_t b = blockIndex(p);
         touched(b, true);
         working_[b]->moves.fetch_add(1, std::memory_order_relaxed);
@@ -1149,9 +1258,20 @@ namespace falling_sand {
                 const int chance = int(rule.chance) + (int(rule.hot) - int(rule.chance)) * h * h / (255 * 255);
                 if (int(random(p, 101 + uint32_t(r) * 8 + uint32_t(s)) & 0xffff) >= chance) continue;
                 const int to = std::clamp(h + rule.heat, 1, 255);
-                if (rule.leaves != rule.meets) become(q, rule.leaves, to);
+                // D21: the fuel's amount (a liquid's: one atmosphere's), times the rule's expansion.
+                auto fuel = [&](const Cell& was) { return materials_[was.material].kind == Kind::Gas ? int(was.amount) : kAmbient; };
+                const int selfFuel = fuel(cell(p)), meetsFuel = fuel(cell(q));
+                auto expand = [&](core::ivec3 at, int amount, uint8_t times) {
+                    Cell* made = this->at(at);
+                    if (times && materials_[made->material].kind == Kind::Gas) made->amount = uint16_t(std::min(amount * times, 65535));
+                };
+                if (rule.leaves != rule.meets) {
+                    become(q, rule.leaves, to);
+                    expand(q, meetsFuel, rule.expandMeets);
+                }
                 if (rule.becomes != self) {
                     become(p, rule.becomes, to);
+                    expand(p, selfFuel, rule.expandSelf);
                     return true;
                 }
                 if (rule.heat > 0 && materials_[self].carriesHeat) {   // fanned
@@ -1171,20 +1291,20 @@ namespace falling_sand {
             {Fire, Oxygen, 32768, 32768, Fire, Fire, 40},           // oxygen: a flame flares into it, hotter,
             {Burning, Oxygen, 32768, 32768, Burning, Fire, 40},     // and burning wood with it, hotter (fanned)
             {Lava, Oxygen, 32768, 32768, Lava, Fire, 0},
-            {Fire, FuelGas, 49152, 49152, Fire, Fire, 60},          // fuel gas goes up in hot flame
-            {FuelGas, Fire, 49152, 49152, Fire, Fire, 60},
-            {Burning, FuelGas, 49152, 49152, Burning, Fire, 60},
-            {Lava, FuelGas, 49152, 49152, Lava, Fire, 0},
-            {Fire, Oil, 3072, 12288, Fire, Fire, 10},               // oil burns: lit by the fire,
-            {Oil, Fire, 6144, 16384, Fire, Fire, 10},               // and catching from it
+            {Fire, FuelGas, 49152, 49152, Fire, Fire, 60, 0, 4},    // fuel gas goes up in hot flame, four times its amount (D21)
+            {FuelGas, Fire, 49152, 49152, Fire, Fire, 60, 4, 0},
+            {Burning, FuelGas, 49152, 49152, Burning, Fire, 60, 0, 4},
+            {Lava, FuelGas, 49152, 49152, Lava, Fire, 0, 0, 4},
+            {Fire, Oil, 3072, 12288, Fire, Fire, 10, 0, 4},             // oil burns: lit by the fire,
+            {Oil, Fire, 6144, 16384, Fire, Fire, 10, 4, 0},             // and catching from it
             {Fire, Wood, 256, 16384, Fire, Burning, -70},          // wood catches -- a cool flame seldom -- and starts cooler,
             {Burning, Water, 24000, 3000, Wood, Steam, 0},          // is put out by water (a hot fire hardly),
             {Burning, Wood, 4, 900, Burning, Burning, -30},         // spreads to the wood beside it: crawling when cool,
-            {Burning, Oil, 4096, 12288, Burning, Fire, 0},          // fast when hot; lights oil,
+            {Burning, Oil, 4096, 12288, Burning, Fire, 0, 0, 4},        // fast when hot; lights oil,
             {Burning, Air, 200, 4000, Burning, Fire, -40},          // and sends up flames, cooler than it, more as it heats
             {Fire, Water, 16384, 16384, Air, Steam, 0},             // put out
             {Lava, Water, 10752, 10752, Stone, Steam, 0},           // lava and water: stone and steam
-            {Lava, Oil, 8192, 8192, Lava, Fire, 0},
+            {Lava, Oil, 8192, 8192, Lava, Fire, 0, 0, 4},
             {Lava, Wood, 3328, 3328, Lava, Burning, -120},
         };
         for (uint8_t shade = 0; shade < SandShades; ++shade) r.push_back({Lava, uint8_t(Sand + shade), 256, 256, Lava, Glass});   // melts, slowly
@@ -1192,7 +1312,7 @@ namespace falling_sand {
     }
 
     std::vector<MaterialProps> demoMaterials() {
-        std::vector<MaterialProps> m(18);
+        std::vector<MaterialProps> m(19);
         m[mat::Air] = {.name = "air", .kind = Kind::Empty, .density = 1};
         m[mat::Stone] = {.name = "stone", .kind = Kind::Static, .density = 100};
         for (int i = 0; i < mat::SandShades; ++i)
@@ -1208,7 +1328,7 @@ namespace falling_sand {
                          .drift = 10, .lifeMin = 240, .lifeMax = 480, .expiresAs = mat::Water, .expiresChance = 64};
         m[mat::Fire] = {.name = "fire", .kind = Kind::Gas, .density = 0, .spread = 1, .drag = 20, .cohesion = 64,
                         .drift = 20, .lifeMin = 30, .lifeMax = 90, .carriesHeat = true, .heat = 110, .cool = 1,
-                        .emissive = true, .shades = 5};
+                        .emissive = true, .exhaustAs = mat::Exhaust, .shades = 5};
         m[mat::Wood] = {.name = "wood", .kind = Kind::Static, .density = 100};
         m[mat::Glass] = {.name = "glass", .kind = Kind::Static, .density = 100};
         // Burning wood: still, glowing, 10-20 s; then mostly ash (light enough to float on water).
@@ -1219,9 +1339,13 @@ namespace falling_sand {
         // Oxygen: a gas that lasts (20-25 s), drifting up and out; fire flares where it touches it (demoReactions).
         m[mat::Oxygen] = {.name = "oxygen", .kind = Kind::Gas, .density = 0, .spread = 4, .drag = 40, .cohesion = 64,
                           .drift = 12, .lifeMin = 1200, .lifeMax = 1500, .lifeTicks = 12};
-        // Fuel gas: lasts 20-25 s, rising; fire touching it goes up in hot flame (demoReactions).
-        m[mat::FuelGas] = {.name = "fuel gas", .kind = Kind::Gas, .density = 0, .spread = 4, .drag = 40, .cohesion = 64,
-                           .drift = 12, .lifeMin = 1200, .lifeMax = 1500, .lifeTicks = 12};
+        // Fuel gas: lasts 20-25 s, heavier than air (as propane: it pools, and a spark finds it); fire touching it goes up
+        // in hot flame of four times its amount (demoReactions, D21).
+        m[mat::FuelGas] = {.name = "fuel gas", .kind = Kind::Gas, .density = 2, .spread = 4, .drag = 40, .cohesion = 64,
+                           .drift = 12, .lifeMin = 1200, .lifeMax = 1500, .lifeTicks = 12, .buoyancy = -4};
+        // Exhaust (D21): what burnt fuel leaves -- heavier than air, it pools, and smothers a fire it surrounds; 10-20 s.
+        m[mat::Exhaust] = {.name = "exhaust", .kind = Kind::Gas, .density = 3, .spread = 4, .drag = 40, .cohesion = 64,
+                           .drift = 8, .lifeMin = 600, .lifeMax = 1200, .lifeTicks = 12, .buoyancy = -3, .smothers = true};
         // A spawner's block (the window's spawner tool): static; the window pours its material out round it.
         m[mat::Spawner] = {.name = "spawner", .kind = Kind::Static, .density = 100};
         return m;

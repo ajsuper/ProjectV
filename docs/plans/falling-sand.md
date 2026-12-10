@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2 and F6 built** 2026-12-10; **F9 (compression), F7 (explosions) and F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2, F6 and F9 built** 2026-12-10; **F7 (explosions) and F8 (structure falls) approved**, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -511,3 +511,27 @@ stalls bgfx on Vulkan.
     spike may show as a hitch; spreading the summaries over the four ticks is the fix if it does. The scene with
     the spout already misses 60 Hz without pressure (the same code measured 12 ms in an earlier batch: compare
     within a batch only). `SAND_PRESSURE=0` turns it off in the bench; the dev panel has the switch.
+- **F9: compression and heavy gases** (2026-12-10). D21 as built:
+  - `Cell::amount` (the cell is 14 bytes), 16 an atmosphere. In the sweep (`compress`): a cell of two atmospheres or
+    more gives half its excess to each air side, as a new cell of its gas moving away; half the difference flows to a
+    lower neighbour of its gas (four was a quarter: too slow to drain anything); the differences push it, and push a
+    powder beside it. A compressed gas moves faster (`gasLimit`: its speed limit grows with its amount, to 8 cells a
+    tick). The amount is kept to the unit (a check), but a gas's life still ends it.
+  - **Compressed gas and liquid do not pass through each other** (`canEnter`): water sank through the gas, which
+    bubbled up past it. **A gas presses on liquid through D18**: a liquid cell beside gas over one atmosphere is a
+    top raised by the gas's head (`kHeadPerAmount`: an atmosphere is 10 m of water), so the pressure pass moves the
+    water to the body's lowest opening and the gas expands into the room it leaves. A first cut pushed the liquid
+    cell's velocity: moving water joins no body, and its rest cleared the push each tick -- the column never moved.
+  - **Combustion** (`Reaction::expandSelf`/`expandMeets`): fuel gas and oil burn to fire of four times their amount;
+    a compressed flame going out leaves **exhaust** with its amount (`MaterialProps::exhaustAs`), so a burnt chamber
+    holds its pressure. A flame at one atmosphere (burning wood's) still leaves air: smoke from every flame filled
+    the scene.
+  - **Buoyancy per gas** (`MaterialProps::buoyancy`): fuel gas (density 2) and exhaust (3, `smothers`: not
+    breathable, 10-20 s) sink and are swept bottom up with what falls; steam, fire and oxygen rise.
+  - D21's per-block extras are not needed: every gas has a life, so a block with gas in it never sleeps.
+  - Checks (47): a tank at 4 atm let out through a 4 x 4 hole jets (2.2 cells a tick) and is half empty in 10 s, gas
+    kept to the unit; fuel gas burnt in a sealed chamber holds 3.9 times its gas until opened; exhaust poured over a
+    pit puts out the fire at its bottom (320 cells burn on under air); gas at 8 atm under a column of water pushes it
+    out of its pipe; the same hash with sleep off and on 32 threads.
+  - Measured (one interleaved batch, F6's build against this, 12 threads): 4% more a tick, with the spout pouring
+    water (19.5 to 20.3 ms) and steam (12.7 to 13.2).

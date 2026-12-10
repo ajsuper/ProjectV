@@ -51,6 +51,12 @@ namespace falling_sand {
         uint8_t expiresAs = 0;        // what its life running out leaves, `expiresChance` times in 256 (else air):
         uint8_t expiresChance = 0;    // steam condensing to water
         bool emissive = false;        // drawn as light (F3)
+        // Gases (D21): the pull on it, /256 of a cell a tick^2 -- up (steam, fire) or down (fuel gas, exhaust: heavier
+        // than air, they pool); what a compressed cell of it leaves when it is gone (a flame: its exhaust, with its
+        // amount); and whether it puts out fire it surrounds (not breathable).
+        int8_t buoyancy = 6;
+        uint8_t exhaustAs = 0;
+        bool smothers = false;
         uint8_t shades = 1;           // drawn in this many colours (at most kMaxShades), by age if it has a life: fire
     };
 
@@ -63,8 +69,9 @@ namespace falling_sand {
         uint8_t fraction[3] = {128, 128, 128};  // where in its cell it is, 1/256 a step: a velocity under a cell a
                                                 // tick moves it every so many ticks, the same ones for cells alike
         uint8_t spare = 0;             // liquids: the way it last wandered, + 1 (0: none yet); heat (carriesHeat)
+        uint16_t amount = 0;           // gases (D21): how much gas, kAmbient a cell at one atmosphere
     };
-    static_assert(sizeof(Cell) == 12);
+    static_assert(sizeof(Cell) == 14);
 
     constexpr int kBlock = 16;                       // a block is 16^3 cells, a tile-table block
     constexpr int kBlockCells = kBlock * kBlock * kBlock;
@@ -81,6 +88,9 @@ namespace falling_sand {
     constexpr int kGlide = 80;                       // a resting liquid's or gas's sideways glide: 0.3 cells a tick, 1 m/s
 
     constexpr int kAwakeTicks = 6;
+    constexpr int kAmbient = 16;                     // D21: a gas cell's amount at one atmosphere (air's, always)
+    constexpr int kPressurePush = 3;                 // ... velocity a tick, /256 of a cell, for each 1/16 atm of difference
+    constexpr int kHeadPerAmount = 12;               // ... and cells of water it holds up (1 atm: 10 m, 200 cells at 5 cm)
     constexpr int kPressureEvery = 4;                // D18: the pass runs every this many ticks
     constexpr int kPressureMoves = 256;              // ... moving at most this many cells a body
     constexpr int kResting = 64;                     // a liquid this slow (|vx|+|vy|+|vz|) is part of a body                   // a block runs this many ticks after it, or a neighbour, changed
@@ -116,6 +126,9 @@ namespace falling_sand {
         uint16_t chance, hot;
         uint8_t becomes, leaves;
         int16_t heat = 0;
+        // D21: combustion makes pressure -- the cell that was fuel (the cell itself, or the one it meets) becomes gas
+        // of this many times its amount (a liquid's: one atmosphere's).
+        uint8_t expandSelf = 0, expandMeets = 0;
     };
 
     class Automaton {
@@ -203,6 +216,9 @@ namespace falling_sand {
         // What the world holds: a hash of every cell (for determinism checks) and a count per material.
         uint64_t hash() const;
         std::vector<uint64_t> counts() const;
+        // D21: a gas cell's amount, set (outside a tick), and every cell of one material's amounts summed.
+        void setAmount(core::ivec3 p, int amount);
+        uint64_t amountOf(uint8_t material) const;
         // How many cells moved in the last tick.
         uint64_t movedLastTick() const { return moved_; }
 
@@ -230,6 +246,10 @@ namespace falling_sand {
         bool moveAlongVelocity(core::ivec3& p);
         bool settle(core::ivec3& p);
         bool react(core::ivec3 p);
+        void compress(core::ivec3 p);
+        bool rises(uint8_t material) const { return materials_[material].kind == Kind::Gas && materials_[material].buoyancy > 0; }
+        int pull(const MaterialProps& m) const { return m.kind == Kind::Gas && m.buoyancy > 0 ? 1 : -1; }
+        int gasLimit(const Cell& c) const;
         void become(core::ivec3 p, uint8_t material, int heat = -1);
         void evaporateLone(core::ivec3 p);
         uint64_t random(core::ivec3 p, uint32_t salt) const;
@@ -259,9 +279,13 @@ namespace falling_sand {
         struct Opening {
             core::ivec3 at, away;
         };
+        struct Top {
+            core::ivec3 at;
+            int height;   // its y, or more where compressed gas presses on it (D21: its head)
+        };
         struct LiquidPiece {
             uint8_t material;
-            std::vector<core::ivec3> tops;
+            std::vector<Top> tops;
             std::vector<Opening> openings;
         };
         struct LiquidSummary {
@@ -291,7 +315,7 @@ namespace falling_sand {
     namespace mat {
         constexpr uint8_t Air = 0, Stone = 1, Sand = 2, SandShades = 4, Water = 6, Oil = 7, Lava = 8, Steam = 9,
                           Fire = 10, Wood = 11, Glass = 12, Burning = 13, Ash = 14,
-                          Oxygen = 15, Spawner = 16, FuelGas = 17;
+                          Oxygen = 15, Spawner = 16, FuelGas = 17, Exhaust = 18;
     }
     std::vector<MaterialProps> demoMaterials();
     // The demo's chemistry (D14): oxygen makes fire flare; fire burns oil, lights wood -- which burns where it stands, spreading, sending up
