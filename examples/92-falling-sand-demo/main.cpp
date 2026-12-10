@@ -1,10 +1,11 @@
 // ProjectV falling-sand demo (docs/plans/falling-sand.md): a 3D falling-sand sandbox -- sand, water, oil, lava,
 // steam and fire as cells with a velocity each, falling, splashing, layering by density, rising and fading.
 //
-//   ./falling_sand_demo --headless-check   (or FALLING_SAND_SELFTEST=1) no window: the automaton's checks, F1's
-//                                          scenarios run headless; prints SANDTEST lines, exits 0 or 1
+//   ./falling_sand_demo                    the test scene, drawn with film (window.cpp: its controls)
+//   ./falling_sand_demo --headless-check   (or FALLING_SAND_SELFTEST=1) no window: the automaton's checks, run
+//                                          headless; prints SANDTEST lines, exits 0 or 1
 //
-// F1 is the automaton alone. The window, film and the test scene come in F3, the tools in F4.
+// The tools come in F4.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -12,9 +13,12 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "automaton.h"
+#include "test_scene.h"
+#include "workers.h"
 
 namespace {
 
@@ -83,6 +87,8 @@ namespace {
         }
         const int took = runUntilStill(world, 6000);
         check(took >= 0, "a sand pile comes to rest (" + std::to_string(took) + " ticks after the pour)");
+        run(world, falling_sand::kAwakeTicks + 1);
+        check(world.awakeBlocks() == 0, "at rest, every block is asleep (" + std::to_string(world.awakeBlocks()) + " awake)");
 
         int height = 0, grains = 0, floating = 0;
         double radius = 0.0;
@@ -244,11 +250,15 @@ namespace {
         check(spread[1] > spread[0] * 1.25, line);
     }
 
-    // The same start gives the same world (D3).
+    // The same start gives the same world (D3), and sleeping blocks change nothing (D5): a block asleep is one
+    // that would not have changed had it run.
     void checkDeterminism() {
-        uint64_t hashes[2];
-        for (int i = 0; i < 2; ++i) {
+        uint64_t hashes[4];
+        falling_sand::Workers workers(32);
+        for (int i = 0; i < 4; ++i) {
             Automaton world = makeWorld(ivec3(2, 2, 2));
+            world.setSleep(i != 2);
+            if (i == 3) world.setWorkers(&workers);
             for (int z = 4; z < 28; ++z)
                 for (int y = 10; y < 24; ++y)
                     for (int x = 4; x < 28; ++x) {
@@ -263,6 +273,8 @@ namespace {
         char line[120];
         std::snprintf(line, sizeof line, "two runs of a mixed scene end the same (%016llx)", (unsigned long long)hashes[0]);
         check(hashes[0] == hashes[1], line);
+        check(hashes[0] == hashes[2], "sleeping blocks change nothing: the same end with every block run each tick");
+        check(hashes[0] == hashes[3], "the same end on 32 threads as on one (D7)");
     }
 
     int headlessCheck() {
@@ -279,14 +291,57 @@ namespace {
         return g_failed ? 1 : 0;
     }
 
+    // --bench: the test scene without a window, on one thread and on the pool -- ms a tick and blocks awake over
+    // time, and what is still moving at the end.
+    int bench() {
+        std::vector<unsigned> counts = {1u, falling_sand::automatonThreads()};
+        if (const char* list = std::getenv("SAND_THREADS")) {   // e.g. SAND_THREADS=1,4,8,16
+            counts.clear();
+            for (const char* c = list; *c;) {
+                counts.push_back(unsigned(std::strtoul(c, const_cast<char**>(&c), 10)));
+                if (*c == ',') ++c;
+            }
+        }
+        for (const unsigned threads : counts) {
+            falling_sand::Workers workers(threads);
+            Automaton world(ivec3(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ) / falling_sand::kBlock,
+                            falling_sand::demoMaterials());
+            falling_sand::buildTestScene(world);
+            if (threads > 1) world.setWorkers(&workers);
+            for (int second = 0; second < 30; ++second) {
+                const auto start = std::chrono::steady_clock::now();
+                uint64_t moved = 0;
+                for (int i = 0; i < 60; ++i) {
+                    world.tick();
+                    moved += world.movedLastTick();
+                }
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 60.0;
+                if (second % 5 == 0 || second == 29)
+                    std::printf("SANDBENCH: %2u threads, second %2d: %6.2f ms a tick, %4zu blocks awake, %llu moves a tick\n",
+                                threads, second, ms, world.awakeBlocks(), (unsigned long long)(moved / 60));
+            }
+            world.measure(true);
+            world.tick();
+            const auto& st = world.lastTickStats();
+            for (int ph = 0; ph < 8; ++ph)
+                std::printf("SANDBENCH: %2u threads, phase %d: %3zu blocks, %6.2f ms wall, blocks %6.2f ms summed, %5.2f ms the slowest\n",
+                            threads, ph, st.blocks[ph], st.phaseMs[ph], st.blockSumMs[ph], st.blockMaxMs[ph]);
+            std::printf("SANDBENCH: %2u threads: after 30 s, %llu cells moved in a tick\n", threads,
+                        (unsigned long long)world.movedLastTick());
+        }
+        return 0;
+    }
+
 } // namespace
+
+int runWindow();   // window.cpp
 
 int main(int argc, char** argv) {
     bool headless = std::getenv("FALLING_SAND_SELFTEST") != nullptr;
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
     if (headless) return headlessCheck();
-    std::printf("falling_sand_demo: the automaton only so far (F1); --headless-check runs its checks. The window "
-                "comes in F3 (docs/plans/falling-sand.md).\n");
-    return 0;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--bench") == 0) return bench();
+    return runWindow();
 }

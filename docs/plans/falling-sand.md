@@ -1,6 +1,7 @@
 # Falling sand: a 3D cellular sandbox
 
-Status: **in progress** (approved 2026-12-09; **F1 built**: the automaton, checked headless). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
+phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -181,4 +182,20 @@ stalls bgfx on Vulkan.
     falling columns would stop and lose their speed at every block seam swept in the wrong order.
   - Measured: ~1 ms a tick on one thread for worlds of 32^3-64^3 cells, every cell swept; F2's bench measures it
     properly.
+- **F3, first cut** (2026-12-09). `window.cpp`: the test scene (`test_scene.h`, D9, with its spout), drawn with
+  film; `sand_scene.h` builds one grid component of 2 x 1 x 2 chunks of 128^3 from the cells and writes back the
+  changed blocks each frame (`editBlobTiles` + `editTileBlocks`, 512 blocks a frame). Two pieces of F2 came first,
+  because the whole scene swept on one thread was 40 ms a tick (11 fps, a third of real time):
+  - **Sleep (D5)**, on the dense working blocks (the tile table as the record is still F2): a block runs while it or
+    a neighbour changed (material, velocity or life) in the last 6 ticks. A check runs a mixed scene with sleep on
+    and off: the same hash -- a sleeping block is one that would not have changed.
+  - **Phases on a pool (D7)**: the same hash on 32 threads as on one (a check). The flags a neighbour's thread may
+    set are atomics; what changed is listed after the tick, in block order. `--bench` (the test scene, no window):
+    17 ms a tick on one thread, 3.0 on 8, 2.5 on 16, **6.7 on 32** -- past the 14900K's performance cores every
+    block runs slower -- so the pool is at most 12 threads (`automatonThreads`).
+  - Measured in the window, 1600 x 900: 70-80 fps and 60 ticks a second with the spout on (~1,250 blocks awake,
+    6 ms a tick, write-back 2 ms a frame); ~115 fps with it off.
+  - **The user's look** (2026-12-09): "pretty good", but too messy and noisy: a falling stream has no cohesion,
+    gases are very noisy, "as if the sim is too fast". Next: coherent motion (see the user's notes in the plan's
+    open questions once agreed).
 

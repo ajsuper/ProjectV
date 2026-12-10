@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -52,10 +53,19 @@ namespace falling_sand {
     constexpr int kBuoyancy = 6;                     // gases' upward pull
     constexpr int kLifeTicks = 4;                    // a gas's life counts down one every four ticks (127 * 4 = 8.5 s)
 
+    constexpr int kAwakeTicks = 6;                   // a block runs this many ticks after it, or a neighbour, changed
+
     struct WorkingBlock {
         std::array<Cell, kBlockCells> cells{};
-        bool moved = false;                          // a cell in it moved this tick (F2: what keeps it awake)
+        // Set during a tick, by whichever thread's block moved a cell here (D7: never two at once for one cell,
+        // but a neighbour's thread may set them): a cell changed (material, velocity or life), its material did.
+        std::atomic<bool> active{false}, visible{false};
+        std::atomic<uint32_t> moves{0};              // cells that moved out of it this tick
+        bool drawn = true;                           // its materials match what was last taken for drawing
+        uint8_t awake = kAwakeTicks;                 // ticks left to run (D5): 0 is asleep
     };
+
+    class Workers;
 
     class Automaton {
     public:
@@ -71,8 +81,36 @@ namespace falling_sand {
         // Puts `material` at `p` at rest, its life drawn from its range (by hash). Outside: nothing.
         void set(core::ivec3 p, uint8_t material, core::ivec3 velocity = core::ivec3(0));
 
-        // One tick of 1/60 s: every block, in D7's eight phases.
+        // One tick of 1/60 s: the awake blocks, in D7's eight phases. A block runs while it or a neighbour changed
+        // in the last kAwakeTicks ticks; `sleep` false runs every block (the same result, by design: a check).
         void tick();
+        void setSleep(bool on) { sleep_ = on; }
+        // The pool a phase's blocks run on (D7); none, the calling thread alone. The same result either way.
+        void setWorkers(Workers* workers) { workers_ = workers; }
+        // Where a tick's time went, when asked for (a bench): each phase's wall time, and the time its blocks took
+        // summed and at most.
+        struct TickStats {
+            double phaseMs[8] = {}, blockSumMs[8] = {}, blockMaxMs[8] = {};
+            size_t blocks[8] = {};
+        };
+        void measure(bool on) { measure_ = on; }
+        const TickStats& lastTickStats() const { return stats_; }
+        size_t awakeBlocks() const;
+
+        // Blocks (indices, x fastest) whose materials changed since they were last taken, at most `max`, in
+        // the order they changed: what the program writes back to the voxels it draws (D8).
+        std::vector<uint32_t> takeChanged(size_t max);
+        size_t changedWaiting() const { return changed_.size(); }
+        // Every block to be drawn again (a fresh scene in place of another).
+        void markAllChanged();
+        core::ivec3 blocks() const { return blocks_; }
+        core::ivec3 blockCoord(uint32_t index) const {
+            return core::ivec3(int(index % uint32_t(blocks_.x)), int(index / uint32_t(blocks_.x) % uint32_t(blocks_.y)),
+                               int(index / uint32_t(blocks_.x * blocks_.y)));
+        }
+        // A block's materials as 16-bit cells, x fastest: 0 for air, else slotOf[material] + 1 (a tile table's
+        // dense block, utils/tile_table.h's TileBlockCells).
+        void blockMaterials(uint32_t index, const uint8_t* slotOf, uint16_t* out) const;
 
         // What the world holds: a hash of every cell (for determinism checks) and a count per material.
         uint64_t hash() const;
@@ -98,8 +136,19 @@ namespace falling_sand {
         std::vector<MaterialProps> materials_;
         std::vector<std::unique_ptr<WorkingBlock>> working_;
         uint64_t tick_ = 0;
-        uint64_t moved_ = 0, movedThisTick_ = 0;
+        uint64_t moved_ = 0;
+        Workers* workers_ = nullptr;
+        bool measure_ = false;
+        TickStats stats_;
         Cell wall_;
+        bool sleep_ = true;
+        std::vector<uint32_t> changed_;              // blocks not drawn as they are, in the order they changed
+        size_t blockIndex(core::ivec3 p) const {
+            const core::ivec3 b = p / kBlock;
+            return size_t(b.x) + size_t(blocks_.x) * (size_t(b.y) + size_t(blocks_.y) * size_t(b.z));
+        }
+        void touched(size_t block, bool visible);   // a cell in it changed this tick
+        void wake(size_t block);                    // it and its 26 neighbours run for kAwakeTicks
     };
 
     // The demo's materials (D2), indices fixed: 0 air, 1 stone, 2-5 sand (four shades), 6 water, 7 oil, 8 lava,

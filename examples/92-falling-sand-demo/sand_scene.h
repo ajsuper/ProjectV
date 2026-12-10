@@ -1,0 +1,164 @@
+// The automaton's picture (docs/plans/falling-sand.md, D8): its cells as one grid component of 128^3 chunks whose
+// tile tables are rewritten, a 16^3 block at a time, where the cells changed. The scene draws; the automaton is the
+// truth.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "data_structures/scene.h"
+#include "utils/blob_voxels.h"
+#include "utils/material.h"
+#include "utils/scene_query.h"
+#include "utils/tile_table.h"
+#include "utils/voxel_management.h"
+
+#include "automaton.h"
+
+namespace falling_sand {
+
+    constexpr int kChunk = 128;                // a chunk's cells a side
+    constexpr int kBlocksPerChunk = kChunk / kBlock;
+    constexpr float kVoxel = 0.05f;            // 5 cm
+
+    struct SandScene {
+        projv::ComponentHandle component = projv::INVALID_COMPONENT_HANDLE;
+        int32_t grid = -1;
+        core::ivec3 chunks{0};
+        std::vector<projv::ChunkHandle> chunkOf;          // per chunk cell, x fastest
+        std::array<uint8_t, 256> slotOf{};               // automaton material -> palette slot
+    };
+
+    // What each material looks like (D2): albedo, and film's surface (water: see-through, polished; lava and fire:
+    // emitters).
+    struct Look {
+        float r, g, b;
+        float glossiness = 0.0f, transparency = 0.0f, ior = 1.0f, glow = 0.0f;
+        float er = 0.0f, eg = 0.0f, eb = 0.0f;   // emission colour
+    };
+    inline Look lookOf(uint8_t m) {
+        switch (m) {
+        case mat::Stone: return {0.34f, 0.33f, 0.31f};
+        case mat::Sand + 0: return {0.80f, 0.66f, 0.42f};
+        case mat::Sand + 1: return {0.74f, 0.60f, 0.38f};
+        case mat::Sand + 2: return {0.85f, 0.71f, 0.47f};
+        case mat::Sand + 3: return {0.69f, 0.55f, 0.34f};
+        case mat::Water: return {0.10f, 0.24f, 0.28f, 0.95f, 0.6f, 1.33f};
+        case mat::Oil: return {0.07f, 0.05f, 0.02f, 0.9f, 0.0f, 1.47f};
+        case mat::Lava: return {0.30f, 0.06f, 0.01f, 0.2f, 0.0f, 1.0f, 6.0f, 1.0f, 0.32f, 0.05f};
+        case mat::Steam: return {0.85f, 0.87f, 0.90f, 0.0f, 0.7f, 1.0f};
+        case mat::Fire: return {1.00f, 0.55f, 0.15f, 0.0f, 0.3f, 1.0f, 10.0f, 1.0f, 0.55f, 0.12f};
+        default: return {1.0f, 0.0f, 1.0f};
+        }
+    }
+
+    // The component, its palette, and one chunk per 128^3 of the automaton, made from its cells.
+    inline SandScene buildScene(projv::Scene& scene, const Automaton& world) {
+        SandScene s;
+        s.chunks = world.size() / kChunk;
+        // The grid component.
+        projv::SceneGrid grid;
+        grid.origin = core::vec3(0.0f);
+        grid.cellSize = float(kChunk) * kVoxel;
+        grid.nativeCellSize = grid.cellSize;
+        grid.dims = s.chunks;
+        grid.rotation = projv::core::quat(1, 0, 0, 0);
+        grid.cellToChunk.assign(size_t(s.chunks.x) * size_t(s.chunks.y) * size_t(s.chunks.z), -1);
+        s.grid = int32_t(scene.grids.size());
+        scene.grids.push_back(std::move(grid));
+        projv::ComponentRecord rec;
+        rec.kind = projv::ComponentKind::Grid;
+        rec.gridIndex = s.grid;
+        rec.name = "falling sand";
+        rec.sourcePath = "internal/falling-sand";
+        s.component = projv::utils::reserveComponentSlot(scene);
+        projv::utils::placeComponent(scene, s.component, std::move(rec));
+        scene.grids[size_t(s.grid)].componentHandle = s.component;
+
+        // The palette.
+        const auto& materials = world.materials();
+        for (size_t m = 1; m < materials.size(); ++m) {
+            const Look l = lookOf(uint8_t(m));
+            const uint8_t slot = projv::utils::internMaterial(scene, scene.components[s.component],
+                                                              materials[m].name + std::to_string(m),
+                                                              projv::packRGB10(l.r, l.g, l.b), "");
+            s.slotOf[m] = slot;
+            projv::utils::setMaterialProperties(scene, s.component, slot, projv::packRGB10(l.er, l.eg, l.eb),
+                                                projv::packSurfaceWord(l.glossiness, 0.0f, l.transparency, l.ior),
+                                                projv::packExtraWord(l.glow, 0.0f, 0u));
+        }
+
+        // The chunks, each from its 8^3 blocks.
+        projv::utils::TileBlockCells cells;
+        for (int cz = 0; cz < s.chunks.z; ++cz)
+            for (int cy = 0; cy < s.chunks.y; ++cy)
+                for (int cx = 0; cx < s.chunks.x; ++cx) {
+                    projv::utils::TileTableBuilder builder(kChunk);
+                    for (int bz = 0; bz < kBlocksPerChunk; ++bz)
+                        for (int by = 0; by < kBlocksPerChunk; ++by)
+                            for (int bx = 0; bx < kBlocksPerChunk; ++bx) {
+                                const core::ivec3 b = core::ivec3(cx, cy, cz) * kBlocksPerChunk + core::ivec3(bx, by, bz);
+                                const core::ivec3 n = world.blocks();
+                                world.blockMaterials(uint32_t(b.x + n.x * (b.y + n.y * b.z)), s.slotOf.data(), cells.data());
+                                builder.add(core::ivec3(bx, by, bz), cells);
+                            }
+                    projv::ChunkHeader hdr;
+                    hdr.chunkID = 0;
+                    hdr.position = core::vec3(float(cx), float(cy), float(cz)) * scene.grids[size_t(s.grid)].cellSize;
+                    hdr.scale = scene.grids[size_t(s.grid)].cellSize;
+                    hdr.voxelScale = kVoxel;
+                    hdr.resolution = kChunk;
+                    hdr.rotation = projv::core::quat(1, 0, 0, 0);
+                    projv::Chunk chunk = projv::utils::createChunk(hdr);
+                    const size_t lin = size_t(cx) + size_t(s.chunks.x) * (size_t(cy) + size_t(s.chunks.y) * size_t(cz));
+                    chunk.gridIndex = s.grid;
+                    chunk.cellIndex = int32_t(lin);
+                    chunk.componentHandle = s.component;
+                    chunk.alive = true;
+                    projv::internChunkGeometry(scene, chunk);
+                    if (chunk.geometryPoolIndex >= 0) {
+                        projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
+                        projv::utils::setBlobTiles(blob, builder.finish());
+                        blob.dirty = true;
+                    }
+                    const projv::ChunkHandle h = projv::utils::allocateChunkSlot(scene, std::move(chunk));
+                    scene.grids[size_t(s.grid)].cellToChunk[lin] = int32_t(h);
+                    s.chunkOf.push_back(h);
+                }
+        return s;
+    }
+
+    // D8: up to `budget` blocks whose cells changed, written into their chunks' tile tables (one rebuild a chunk)
+    // and marked for upload. Returns how many were written.
+    inline size_t writeBack(projv::Scene& scene, const SandScene& s, Automaton& world, size_t budget) {
+        const std::vector<uint32_t> blocks = world.takeChanged(budget);
+        if (blocks.empty()) return 0;
+        // By chunk.
+        std::vector<std::vector<core::ivec3>> byChunk(s.chunkOf.size());
+        std::vector<std::vector<uint32_t>> indices(s.chunkOf.size());
+        for (uint32_t b : blocks) {
+            const core::ivec3 bc = world.blockCoord(b), c = bc / kBlocksPerChunk;
+            const size_t lin = size_t(c.x) + size_t(s.chunks.x) * (size_t(c.y) + size_t(s.chunks.y) * size_t(c.z));
+            byChunk[lin].push_back(bc - c * kBlocksPerChunk);
+            indices[lin].push_back(b);
+        }
+        for (size_t lin = 0; lin < byChunk.size(); ++lin) {
+            if (byChunk[lin].empty()) continue;
+            projv::Chunk& chunk = scene.chunks[s.chunkOf[lin]];
+            if (chunk.geometryPoolIndex < 0) continue;
+            projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
+            projv::utils::TileTable& table = projv::utils::editBlobTiles(blob, kChunk);
+            const core::ivec3 base = (world.blockCoord(indices[lin][0]) / kBlocksPerChunk) * kBlocksPerChunk;
+            const core::ivec3 n = world.blocks();
+            projv::utils::editTileBlocks(table, byChunk[lin], [&](core::ivec3 local, projv::utils::TileBlockCells& cells) {
+                const core::ivec3 b = base + local;
+                world.blockMaterials(uint32_t(b.x + n.x * (b.y + n.y * b.z)), s.slotOf.data(), cells.data());
+            });
+            blob.dirty = true;
+            chunk.headerDirty = true;
+        }
+        return blocks.size();
+    }
+
+} // namespace falling_sand

@@ -4,17 +4,36 @@ A 3D falling-sand sandbox: sand, water, oil, lava, steam and fire as cells 5 cm 
 falls accelerate, pours arc, water splashes and finds its level, everything sorts itself by density, steam and
 fire rise and fade. Plan: [falling-sand](../../docs/plans/falling-sand.md).
 
-**So far (F1): the automaton alone**, checked headless. The window, film and the test scene come in F3, the
-tools in F4.
+**So far:** the automaton (F1) and the test scene in a window with a spout (F3, first cut); the tools come in F4.
 
 ```bash
-cd build/examples/falling_sand_demo && ./falling_sand_demo --headless-check   # or FALLING_SAND_SELFTEST=1
+cd build/examples/falling_sand_demo && ./falling_sand_demo   # the test scene, drawn with film
+./falling_sand_demo --headless-check                         # or FALLING_SAND_SELFTEST=1: the automaton's checks, no window
+./falling_sand_demo --bench                                  # the test scene for 30 s without a window: ms a tick by thread count (SAND_THREADS=1,4,8)
 ```
+
+## Controls
+
+| | |
+|---|---|
+| Right or middle drag, wheel | orbit, zoom |
+| W/A/S/D, Q/E | pan, turn |
+| Space | the spout on or off |
+| 1-6 | its material: sand, water, oil, lava, steam, fire |
+| `[` `]` | its speed, 0-8 cells a tick |
+| P, Backspace | pause; start the scene over |
+| Arrows, C | the sun; print the camera (`SAND_LOOK`) |
+
+`SAND_SPOUT=1` starts with the spout on, `SAND_RUN_SECONDS=n` closes after n seconds, `SAND_SIZE=WxH` the window.
 
 | File | What |
 |---|---|
 | `automaton.h/.cpp` | The cells, the materials' kinds and properties, and the tick: velocity first, then the classic rules for a cell at rest |
-| `main.cpp` | The headless scenarios: a sand cone, water levelling in a basin, a mixed tank sorting by density, gases rising and expiring, a splash, determinism |
+| `main.cpp` | The headless scenarios (a sand cone, water levelling in a basin, a mixed tank sorting by density, gases rising and expiring, a splash, determinism on any thread count and with sleep off) and `--bench` |
+| `window.cpp` | The window: camera, spout, the tick at 60 Hz, film |
+| `sand_scene.h` | The cells as a grid component of 128^3 chunks, and the write-back of changed blocks |
+| `test_scene.h` | The test scene: basin, ledge and dune, pool, oil cup, lava pit; the spout |
+| `workers.h` | The thread pool the phases run on |
 
 ## The rules, briefly
 

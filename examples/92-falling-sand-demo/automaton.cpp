@@ -1,7 +1,9 @@
 // The falling-sand automaton (docs/plans/falling-sand.md). See automaton.h.
 #include "automaton.h"
+#include "workers.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 
 namespace falling_sand {
@@ -68,6 +70,60 @@ namespace falling_sand {
             c->state |= uint8_t(std::clamp<uint32_t>(ticks / kLifeTicks, 1, kLife));
         }
         for (int i = 0; i < 3; ++i) c->velocity[i] = int16_t(clampSpeed(velocity[i], kMaxSpeed));
+        const size_t b = blockIndex(p);
+        touched(b, true);
+        wake(b);
+        WorkingBlock& w = *working_[b];   // outside a tick: listed now
+        w.visible = false;
+        if (w.drawn) {
+            w.drawn = false;
+            changed_.push_back(uint32_t(b));
+        }
+    }
+
+    void Automaton::touched(size_t block, bool visible) {
+        WorkingBlock& w = *working_[block];
+        w.active.store(true, std::memory_order_relaxed);
+        if (visible) w.visible.store(true, std::memory_order_relaxed);
+    }
+
+    void Automaton::wake(size_t block) {
+        const core::ivec3 b = blockCoord(uint32_t(block));
+        for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1); ++z)
+            for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1); ++y)
+                for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1); ++x)
+                    working_[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))]->awake =
+                        uint8_t(kAwakeTicks);
+    }
+
+    size_t Automaton::awakeBlocks() const {
+        size_t n = 0;
+        for (const auto& w : working_) n += w->awake > 0;
+        return n;
+    }
+
+    std::vector<uint32_t> Automaton::takeChanged(size_t max) {
+        const size_t n = std::min(max, changed_.size());
+        std::vector<uint32_t> taken(changed_.begin(), changed_.begin() + std::ptrdiff_t(n));
+        changed_.erase(changed_.begin(), changed_.begin() + std::ptrdiff_t(n));
+        for (uint32_t b : taken) working_[b]->drawn = true;
+        return taken;
+    }
+
+    void Automaton::markAllChanged() {
+        for (size_t i = 0; i < working_.size(); ++i)
+            if (working_[i]->drawn) {
+                working_[i]->drawn = false;
+                changed_.push_back(uint32_t(i));
+            }
+    }
+
+    void Automaton::blockMaterials(uint32_t index, const uint8_t* slotOf, uint16_t* out) const {
+        const WorkingBlock& w = *working_[index];
+        for (int i = 0; i < kBlockCells; ++i) {
+            const uint8_t m = w.cells[size_t(i)].material;
+            out[i] = m == mat::Air ? 0 : uint16_t(slotOf[m] + 1);
+        }
     }
 
     bool Automaton::canEnter(const Cell& mover, core::ivec3 target) const {
@@ -100,11 +156,10 @@ namespace falling_sand {
         *to = *from;
         *from = displaced;
         from->state = uint8_t((from->state & kLife) | ((tick_ & 1) << 7));
-        working_[size_t(p.x / kBlock) + size_t(blocks_.x) * (p.y / kBlock + size_t(blocks_.y) * (p.z / kBlock))]->moved = true;
-        working_[size_t(target.x / kBlock) +
-                 size_t(blocks_.x) * (target.y / kBlock + size_t(blocks_.y) * (target.z / kBlock))]->moved = true;
+        touched(blockIndex(p), true);
+        touched(blockIndex(target), true);
+        working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
         p = target;
-        ++movedThisTick_;
         return true;
     }
 
@@ -229,14 +284,28 @@ namespace falling_sand {
         c->state = uint8_t((c->state & kLife) | (parity << 7));
         const MaterialProps& m = materials_[c->material];
         if (m.kind == Kind::Empty || m.kind == Kind::Static) return;
+        // Whether it changed without moving (its velocity, its life): that keeps its block awake too.
+        const Cell before = *c;
+        struct Still {
+            Automaton& a;
+            core::ivec3 p;
+            const Cell& before;
+            ~Still() {
+                const Cell& now = a.cell(p);
+                if (now.material != before.material || ((now.state ^ before.state) & kLife) ||
+                    now.velocity[0] != before.velocity[0] || now.velocity[1] != before.velocity[1] ||
+                    now.velocity[2] != before.velocity[2])
+                    a.touched(a.blockIndex(p), now.material != before.material);
+            }
+        } still{*this, p, before};
 
         if (m.lifeMax > 0 && tick_ % kLifeTicks == 0) {
             const int life = c->state & kLife;
             if (life <= 1) {   // gone
                 *c = Cell{};
                 c->state = uint8_t(parity << 7);
-                working_[size_t(p.x / kBlock) + size_t(blocks_.x) * (p.y / kBlock + size_t(blocks_.y) * (p.z / kBlock))]->moved = true;
-                ++movedThisTick_;
+                touched(blockIndex(p), true);
+                working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
                 return;
             }
             c->state = uint8_t((c->state & kParity) | (life - 1));
@@ -306,14 +375,58 @@ namespace falling_sand {
     }
 
     void Automaton::tick() {
-        movedThisTick_ = 0;
-        for (auto& block : working_) block->moved = false;
-        // D7's eight phases, by the parity of the block coordinates.
-        for (int phase = 0; phase < 8; ++phase)
+        for (auto& block : working_) block->active = false;
+        // Which run is decided before the tick, so the order blocks run in cannot change which do.
+        std::vector<uint8_t> runs(working_.size());
+        for (size_t i = 0; i < working_.size(); ++i) runs[i] = !sleep_ || working_[i]->awake > 0;
+        // D7's eight phases, by the parity of the block coordinates. Within one, no two blocks are nearer than a
+        // block apart and nothing reaches past half a block, so they run on any thread, in any order.
+        std::vector<core::ivec3> phaseBlocks;
+        for (int phase = 0; phase < 8; ++phase) {
+            phaseBlocks.clear();
             for (int z = phase >> 2 & 1; z < blocks_.z; z += 2)
                 for (int y = phase >> 1 & 1; y < blocks_.y; y += 2)
-                    for (int x = phase & 1; x < blocks_.x; x += 2) sweepBlock(core::ivec3(x, y, z));
-        moved_ = movedThisTick_;
+                    for (int x = phase & 1; x < blocks_.x; x += 2) {
+                        const size_t i = size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z));
+                        if (runs[i]) phaseBlocks.push_back(core::ivec3(x, y, z));
+                    }
+            using Clock = std::chrono::steady_clock;
+            const auto phaseStart = Clock::now();
+            std::vector<double> took(measure_ ? phaseBlocks.size() : 0);
+            auto run = [&](size_t i) {
+                if (!measure_) return sweepBlock(phaseBlocks[i]);
+                const auto t0 = Clock::now();
+                sweepBlock(phaseBlocks[i]);
+                took[i] = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            };
+            if (workers_ && phaseBlocks.size() > 1)
+                workers_->forEach(phaseBlocks.size(), run);
+            else
+                for (size_t i = 0; i < phaseBlocks.size(); ++i) run(i);
+            if (measure_) {
+                stats_.phaseMs[phase] = std::chrono::duration<double, std::milli>(Clock::now() - phaseStart).count();
+                stats_.blockSumMs[phase] = stats_.blockMaxMs[phase] = 0.0;
+                for (double ms : took) {
+                    stats_.blockSumMs[phase] += ms;
+                    stats_.blockMaxMs[phase] = std::max(stats_.blockMaxMs[phase], ms);
+                }
+                stats_.blocks[phase] = phaseBlocks.size();
+            }
+        }
+        // D5: what changed wakes itself and its neighbours; the rest count down to sleep. What changed visibly is
+        // listed for drawing, in block order.
+        for (auto& block : working_)
+            if (block->awake > 0) --block->awake;
+        moved_ = 0;
+        for (size_t i = 0; i < working_.size(); ++i) {
+            WorkingBlock& w = *working_[i];
+            moved_ += w.moves.exchange(0);
+            if (w.active) wake(i);
+            if (w.visible.exchange(false) && w.drawn) {
+                w.drawn = false;
+                changed_.push_back(uint32_t(i));
+            }
+        }
         ++tick_;
     }
 
