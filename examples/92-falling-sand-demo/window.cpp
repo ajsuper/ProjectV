@@ -16,6 +16,7 @@
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
 //   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
+//   --world WxHxD, SAND_WORLD    the world's size in cells (D23; each a multiple of 128; 256x128x256 unless asked)
 //   SAND_RUN_SECONDS=n           close after n seconds (an unattended run); SAND_SIZE=WxH the window's size
 #include <algorithm>
 #include <chrono>
@@ -128,6 +129,8 @@ namespace {
     struct Sandbox {
         std::unique_ptr<fs::Workers> workers = std::make_unique<fs::Workers>(fs::automatonThreads());
         std::unique_ptr<fs::Automaton> world;
+        ivec3 cells{fs::kSceneX, fs::kSceneY, fs::kSceneZ};   // D23: the world's size, a run's choice (--world)
+        std::vector<fs::Spout> spouts;                        // the map's (D23: lakes has a dozen)
         fs::SandScene sandScene;
         projv::Scene* scene = nullptr;   // the record's tables (D17)
         std::unique_ptr<fs::Structure> structure;   // D20: what stands and falls
@@ -167,9 +170,8 @@ namespace {
         }
     };
 
-    std::unique_ptr<fs::Automaton> freshWorld(fs::Workers& workers, fs::Map map) {
-        auto world = std::make_unique<fs::Automaton>(ivec3(fs::kSceneX, fs::kSceneY, fs::kSceneZ) / fs::kBlock,
-                                                     fs::demoMaterials());
+    std::unique_ptr<fs::Automaton> freshWorld(fs::Workers& workers, fs::Map map, ivec3 cells) {
+        auto world = std::make_unique<fs::Automaton>(cells / fs::kBlock, fs::demoMaterials());
         fs::buildMap(*world, map);
         world->setWorkers(&workers);
         world->setReactions(fs::demoReactions());
@@ -237,7 +239,7 @@ namespace {
             const float edge = float(c[k] + (step[k] > 0 ? 1 : 0));
             next[k] = std::abs(d[k]) < 1e-8f ? 1e30f : (edge - o[k]) / d[k];
         }
-        for (int i = 0; i < 2048; ++i) {
+        for (int i = 0, n = 4 * (s.world->size().x + s.world->size().y + s.world->size().z); i < n; ++i) {
             if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= s.world->size().x || c.y >= s.world->size().y || c.z >= s.world->size().z)
                 return;
             if (s.world->cell(c).material != mat::Air) {
@@ -470,7 +472,8 @@ namespace {
     void startOver(Sandbox& s, fs::Map map) {
         const bool reacting = s.world->reactionsAreOn();
         s.map = map;
-        s.world = freshWorld(*s.workers, map);
+        s.world = freshWorld(*s.workers, map, s.cells);
+        s.spouts = fs::mapSpouts(map, s.cells);
         s.world->reactionsOn(reacting);
         s.world->markAllChanged();   // its blocks stay its own until drawn over the last map's
         if (s.scene) fs::attachRecord(*s.scene, s.sandScene, *s.world);
@@ -544,7 +547,8 @@ namespace {
         openUi(app, s);
 
         const auto t0 = Clock::now();
-        s.world = freshWorld(*s.workers, s.map);
+        s.world = freshWorld(*s.workers, s.map, s.cells);
+        s.spouts = fs::mapSpouts(s.map, s.cells);
         auto& scene = app.world.ctx().get<projv::Scene>();
         s.sandScene = fs::buildScene(scene, *s.world);
         s.scene = &scene;
@@ -552,15 +556,18 @@ namespace {
         fs::attachRecord(scene, s.sandScene, *s.world);
         s.world->takeStructureChanged();
         s.structure = std::make_unique<fs::Structure>(app, scene, s.sandScene, *s.world);
-        projv::core::info("falling sand: the test scene made in {:.0f} ms ({} x {} x {} cells at 5 cm)",
-                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), fs::kSceneX, fs::kSceneY,
-                          fs::kSceneZ);
+        projv::core::info("falling sand: the {} map made in {:.0f} ms ({} x {} x {} cells at 5 cm)", fs::mapName(s.map),
+                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), s.cells.x, s.cells.y,
+                          s.cells.z);
         projv::graphics::installSceneGpu(app, {.memory = projv::VoxelMemory{0, 256ull << 20}, .retireFrames = 3});
 
         s.filmScene.finest = fs::kVoxel;
-        s.filmScene.radius = 12.0f;
+        const vec3 extent = vec3(s.cells) * fs::kVoxel;   // D23: the scene's reach follows the world's size
+        s.filmScene.radius = std::max(12.0f, 0.5f * std::max(extent.x, extent.z) * 0.94f);
         s.filmScene.ground = 0.0f;
-        s.filmScene.height = float(fs::kSceneY) * fs::kVoxel;
+        s.filmScene.height = extent.y;
+        s.camera.target = vec3(extent.x * 0.5f, 0.9f, extent.z * 0.5f);
+        s.camera.distance = 13.0f * std::max(1.0f, extent.x / 12.8f * 0.6f);
         s.filmSettings.waterClear = !(std::getenv("SAND_CLEAR") && std::string(std::getenv("SAND_CLEAR")) == "0");   // T
         // The indirect light: film's own (ReSTIR GI and DI) -- the user's choice over the probe grid, which L turns on
         // (docs/plans/probe-lighting.md: 20 cm apart, as the ultra-res demo has it). SAND_PROBES=1 starts with it.
@@ -569,8 +576,12 @@ namespace {
             probes.on = std::getenv("SAND_PROBES") && std::string(std::getenv("SAND_PROBES")) == "1";
             probes.spacing = 0.2f;
             probes.origin = vec3(0.0f);
-            const vec3 size = vec3(float(fs::kSceneX), float(fs::kSceneY), float(fs::kSceneZ)) * fs::kVoxel;
-            for (int k = 0; k < 3; ++k) probes.dims[k] = int(std::ceil(size[k] / probes.spacing)) + 1;
+            const vec3 size = vec3(s.cells) * fs::kVoxel;
+            for (;;) {   // D23: coarser in a big world, until the grid fits the atlas
+                for (int k = 0; k < 3; ++k) probes.dims[k] = int(std::ceil(size[k] / probes.spacing)) + 1;
+                if (probes.fits() || probes.spacing > 3.0f) break;
+                probes.spacing *= 1.25f;
+            }
             probes.reach = 6.0f;
             if (!probes.fits()) probes.on = false;
         }
@@ -665,7 +676,8 @@ namespace {
             return;
         }
         if (cam.fixed) return;
-        if (input.scroll.y != 0.0f) cam.distance = std::clamp(cam.distance / std::pow(1.15f, input.scroll.y), 1.5f, 40.0f);
+        if (input.scroll.y != 0.0f) cam.distance = std::clamp(cam.distance / std::pow(1.15f, input.scroll.y), 1.5f,
+                                                                  std::max(40.0f, float(s.cells.x) * fs::kVoxel * 1.5f));
         if (input.down(projv::MouseButton::Middle) || input.down(projv::MouseButton::Right)) {
             cam.yaw += input.cursorDelta.x * 0.005f;
             cam.pitch = std::clamp(cam.pitch - input.cursorDelta.y * 0.005f, -1.5f, -0.05f);
@@ -692,11 +704,12 @@ namespace {
             while (s.behind >= kTickSeconds) {
                 s.behind -= kTickSeconds;
                 const auto t0 = Clock::now();
-                if (s.spout) {
-                    const uint8_t m = kMaterials[s.material].material;
-                    const bool gas = m == mat::Steam || m == mat::Fire;
-                    fs::pour(*s.world, m, gas ? 0 : s.spoutSpeed);
-                }
+                if (s.spout)
+                    for (const fs::Spout& spout : s.spouts) {
+                        const uint8_t m = spout.material >= 0 ? uint8_t(spout.material) : kMaterials[s.material].material;
+                        const bool gas = m == mat::Steam || m == mat::Fire;
+                        fs::pour(*s.world, spout, m, gas ? 0 : s.spoutSpeed);
+                    }
                 runSpawners(s);
                 s.world->tick();
                 const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -862,16 +875,17 @@ namespace {
 
 } // namespace
 
-int runWindow(const char* map) {
+int runWindow(const char* map, ivec3 cells) {
     projv::Application app;
     Sandbox& s = app.world.ctx().emplace<Sandbox>();
+    s.cells = cells;
     if (map && !fs::mapByName(map, s.map)) {
-        std::fprintf(stderr, "falling sand: no map \"%s\" (basin, cascade, empty, grove)\n", map);
+        std::fprintf(stderr, "falling sand: no map \"%s\" (basin, cascade, empty, grove, lakes)\n", map);
         return 1;
     }
     s.hud.map = fs::mapName(s.map);
     app.world.ctx().emplace<projv::Scene>();
-    fs::Structure::install(app, ivec3(fs::kSceneX, fs::kSceneY, fs::kSceneZ));   // D20: physics, before the first frame
+    fs::Structure::install(app, s.cells);   // D20: physics, before the first frame
     app.addSystem(projv::Stage::Startup, "startup", startup);
     app.addSystem(projv::Stage::Update, "controls", controls);
     app.addSystem(projv::Stage::Update, "simulate", simulate, {.before = "", .after = "controls", .group = ""});

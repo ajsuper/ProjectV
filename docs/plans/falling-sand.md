@@ -286,6 +286,44 @@ out of each. Buried (sand poured over it), it rises out at up to 3 m/s. It does 
 falling structure (D20) passes through it. The cells round it are read with `Automaton::peekMaterials`, which
 decodes record blocks for the call only: walking wakes nothing and does not change the simulation.
 
+**D23. A big world, as a stress test** (F11-F12, approved 2026-12-10: 1024 x 256 x 1024, the lakes map, the physics base as a framework option; the user: "work on the speed of it ... a very
+big simulation domain as a stress test for one of the maps"). The sweep already costs what is awake, not the world;
+what does not is everything round it, surveyed at 1024 x 256 x 1024 (51 x 13 x 51 m, 268 M cells, 65,536 blocks,
+32x today's):
+
+| What | Today | At 65,536 blocks |
+|---|---|---|
+| Whole-block scans a tick (`tick`, `putAway`, `workingBlocks`, `awakeBlocks`, `takeStructureChanged`), each through a `unique_ptr` | ~15, cheap | ~1 M pointer reads a tick, serial |
+| `liquid_` (3.1 KB a block, made on the first pressure pass) | 6 MB | 203 MB |
+| Start and map switch: builders `set()` cells (block made working and woken); `Structure::fill` reads every cell with `cell()` | 117 MB dense, briefly | 3.8 GB dense |
+| `counts()`, `hash()` (the dev panel each frame) | decode the world | decode 268 M cells |
+| Physics' anchored base past 2^24 cells (`physics.cpp:2457`) | y = 0 | the lowest row of chunks (6.4 m): nothing under it falls |
+| Probe atlas (2048 x 1024) | fits | does not (off) |
+| Film's `radius` 12 m, the camera, the maps | the basin | built in absolute cells, in a corner |
+
+Proposed:
+- **The size is a run's choice**: `--world 1024x256x1024` (`SAND_WORLD`; each axis a multiple of 128, the sand
+  scene's chunk), the constants out of the code that is not the test scene. Film's radius, the probe spacing (coarser
+  until it fits), the camera's start and range and the walker's spawn follow it.
+- **A big map, `lakes`**, the stress test: the whole floor in rolling sand dunes with a lake over 30 m long in a
+  hollow (one pressure body of tens of millions of cells), the cascade's tower and the grove's trees placed across
+  it, and spouts of water, sand and lava in a dozen places (`--bench --map lakes` turns them on). The existing maps
+  stay as they are, centred in a bigger world.
+- **Measure first** (F11): `--bench --map lakes --world ...` reports start time, memory at rest and pouring, ms a
+  tick by part (sweep by phase, pressure, the scans, put away, write-back), and the same under `perf` for the hot
+  spots. Nothing is optimised before the numbers say where.
+- **Then what is known to scale with the world** (F11): an active list for running, working and changed blocks
+  instead of whole-world scans; `WorkingBlock`s in one array (no pointer per block); `liquid_` only for blocks that
+  hold a liquid; maps built straight into the record (a block's tile table, never woken unless it holds something
+  that moves); `Structure::fill` through the peek; `counts()` kept up as cells change instead of decoded.
+- **Then the tick itself** (F12), from F11's profile: the likely ones are `settle` (36% of a tick in F2's bench),
+  pressure's serial flood, the eight phase barriers and the workers' one lock per block (chunks of blocks a claim).
+- Targets: the lakes map at rest under 1 ms a tick and 1 GB; a start under 10 s; 60 Hz with ~4,000 blocks awake
+  (four times today's busy scene) on 12 threads; the same hash on 1 thread and 32 throughout.
+- **The physics base** past 2^24 cells is the framework's rule (the lowest chunk row is ground). The user chose a
+  framework option: a field saying where the anchored base is (y = 0 for a sandbox), off by default, its own
+  commit with the physics tests.
+
 ## Milestones
 
 | | What | Check |
@@ -300,6 +338,8 @@ decodes record blocks for the call only: walking wakes nothing and does not chan
 | F8 | Structure falls (D20): two components, the collider, supports rechecked, bodies keep their cells and bake back | headless: a tree whose trunk burns through falls, lands, bakes back and lights the tree it lands on; a stone bridge cut in the middle falls in two; no cell lost but what burns; the same hash on 1 thread and 32; windowed: the user's look |
 | F9 | Compression and heavy gases (D21): amounts, pressure pushing, exhaust, buoyancy by gas | headless: a sealed tank of 4 atm let out through a hole empties as a jet and mass is kept to the unit; a chamber burning fuel gas holds pressure until opened; exhaust pools in a pit and puts out a fire in it; a pressurised chamber under a water column lifts it; the same hash on 1 thread and 32 and with sleep off; `--bench`: cost per tick against without |
 | F10 | Walking (D22): the walker, its collision with the cells, the peek | headless: a peek reads every cell as `cell()` does and makes no block working; windowed: how walking, climbing sand and swimming feel (the user) |
+| F11 | The big world (D23): the size a run's choice, the lakes map, the bench by part; then the scans, `liquid_`, building into the record, the peeked fill | headless: `--bench --map lakes --world 1024x256x1024`: start, memory, ms a tick by part, before and after; the same hash on 1 thread and 32; every existing check unchanged at 256 x 128 x 256 |
+| F12 | The tick at size (D23): what F11's profile points at | headless: the bench against F11's numbers, the same hash; windowed: the lakes map poured on, walked in (the user) |
 
 F1-F2 are CPU only. F3-F4 need the GPU. Order from here: F2, F6, F9, F7, F8 -- pressure's fill walks sleeping blocks, which is F2's decode; F9 before
 F7 because a blast's push is better as a burst of pressure than a rule of its own; F8's two components are F2's
@@ -600,3 +640,27 @@ stalls bgfx on Vulkan.
 - **F10: walking** (2026-12-10). D22 as built: `walkFrame` and `setWalking` in `window.cpp`, the crosshair and the
   walking controls in `ui/hud.rml`, `Automaton::peekMaterials` with its headless check (in the cone scenario). The
   numbers (speeds, grip, step, jump 3.6 m/s, about 66 cm) are first guesses, for the user to judge.
+- **F11, first step: the size and the measure** (2026-12-10). `--world WxHxD` (`SAND_WORLD`) sets the world's size;
+  the plot's maps build through a `Canvas` at the plot's place (the middle) on a floor across the world, so at
+  256 x 128 x 256 nothing changes (the same hashes). Spouts are the map's (`mapSpouts`). Film's radius, the probe
+  spacing (coarser until it fits), the camera and the aim's reach follow the size. The `lakes` map (`maps.h`):
+  dunes, a 35 x 20 m lake (~2 M water cells), a reservoir on a plateau spilling down to it, trees, a lava pit, an oil
+  cup, twelve spouts (four water, four sand, two lava, oil, steam). The bench takes `--map` and `--world`, and
+  `SAND_SECONDS`, `SAND_ONLY=<material>` (one material's spouts) and `SAND_AWAKE_MAP=1` (where blocks are awake,
+  from above). Measured at 1024 x 256 x 1024 on 12 threads:
+
+  | | ms a tick | blocks awake | moves a tick |
+  |---|---|---|---|
+  | built | 1.9 s, 600 MB, 10,840 working blocks | | |
+  | no spouts, after 15 s (the reservoir spilling) | 15 | 730 | 3,000 |
+  | all twelve spouts | 140-150 | 20,000 | 73,000 |
+  | water's four alone (the same with pressure off: 112) | 123 | 15,000 | 41,000 |
+  | sand's four / oil / lava's two / steam | 28 / 73 / 71 / 63 | 3,200 / 5,800 / 4,900 / 3,900 | |
+
+  Peak resident memory 3.8 GB (the first ticks: every block a builder set is working and awake). The sweep is
+  nearly all of a busy tick: ~78 us a running block (1.5 s of block time a tick on 12 threads), whatever it
+  holds -- 70,000 moves across 20,000 blocks is three or four a block. The awake map shows why: water falling 12 m
+  from a spout sprays over areas 12 m across, and sheets of it run over the dunes, and each wet cell keeps its block
+  and 26 neighbours running, blocks full of resting sand, stone and lake whose cells each look at 8 diagonals and
+  up to 8 sides through `cell()` to find they cannot move. Next: a CPU profile of the sweep, then the sweep made to
+  cost what moves rather than what a block holds.

@@ -11,7 +11,9 @@ on nothing falls through the engine's physics and is baked back where it lands).
 
 ```bash
 cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, drawn with film
-./falling_sand_demo --map cascade                            # or SAND_MAP: basin, cascade, empty, grove
+./falling_sand_demo --map cascade                            # or SAND_MAP: basin, cascade, empty, grove, lakes
+./falling_sand_demo --map lakes --world 1024x256x1024        # the stress test (D23): a 51 m world; SAND_WORLD too
+./falling_sand_demo --bench --map lakes --world 1024x256x1024   # its ms a tick; SAND_SPOUT=1 pours all twelve spouts
 ./falling_sand_demo --headless-check                         # or FALLING_SAND_SELFTEST=1: the automaton's checks, no window
 ./falling_sand_demo --bench                                  # the test scene for 30 s without a window: ms a tick by thread count (SAND_THREADS=1,4,8),
                                                              # working blocks and memory; SAND_SPOUT=1 pours water all the while,
@@ -32,7 +34,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | W/A/S/D, Q/E | pan, turn |
 | P, N | pause; one tick while paused |
 | R | reactions on or off |
-| M, or the HUD | the map: basin (a pool, a dune, oil, lava), cascade (no pool: a tower, chutes, terraces, a funnel, a house), empty |
+| M, or the HUD | the map: basin (a pool, a dune, oil, lava), cascade (no pool: a tower, chutes, terraces, a funnel, a house), empty, grove, lakes (dunes, a lake, a reservoir, twelve spouts: for a big world) |
 | Backspace | start the map over |
 | K, F1 | fold the controls; the dev panel (figures, switches, film's water) |
 | Arrows, C | the sun; print the camera (`SAND_LOOK`) |
@@ -50,7 +52,7 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | `ui/hud.rml` | The HUD: the tool and material bar, the status, the controls |
 | `sand_scene.h` | The cells as a grid component of 128^3 chunks, the write-back of changed blocks, and those chunks as the automaton's record |
 | `test_scene.h` | The test scene (the basin map): basin, ledge and dune, pool, oil cup, lava pit; the spout |
-| `maps.h` | The maps: the basin, the cascade, the empty one |
+| `maps.h` | The maps: the basin, the cascade, the empty one, the grove, the lakes; the plot's place in a bigger world; each map's spouts |
 | `workers.h` | The thread pool the phases run on |
 
 ## The rules, briefly

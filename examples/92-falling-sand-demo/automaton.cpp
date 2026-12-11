@@ -269,6 +269,12 @@ namespace falling_sand {
                         uint8_t(kAwakeTicks);
     }
 
+    std::vector<uint8_t> Automaton::awakeMask() const {
+        std::vector<uint8_t> out(working_.size());
+        for (size_t i = 0; i < working_.size(); ++i) out[i] = working_[i]->awake > 0;
+        return out;
+    }
+
     size_t Automaton::awakeBlocks() const {
         size_t n = 0;
         for (const auto& w : working_) n += w->awake > 0;

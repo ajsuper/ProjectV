@@ -1153,7 +1153,18 @@ namespace {
 
     // --bench: the test scene without a window, on one thread and on the pool -- ms a tick and blocks awake over
     // time, and what is still moving at the end.
-    int bench() {
+    // Resident memory, in MB (Linux: /proc/self/statm; elsewhere 0).
+    double residentMB() {
+        double mb = 0.0;
+        if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+            unsigned long pages = 0, resident = 0;
+            if (std::fscanf(f, "%lu %lu", &pages, &resident) == 2) mb = double(resident) * 4096.0 / (1024.0 * 1024.0);
+            std::fclose(f);
+        }
+        return mb;
+    }
+
+    int bench(falling_sand::Map map, ivec3 cells) {
         std::vector<unsigned> counts = {1u, falling_sand::automatonThreads()};
         if (const char* list = std::getenv("SAND_THREADS")) {   // e.g. SAND_THREADS=1,4,8,16
             counts.clear();
@@ -1165,19 +1176,34 @@ namespace {
         const bool spout = std::getenv("SAND_SPOUT") != nullptr;   // water poured all the while, as the window's Space
         for (const unsigned threads : counts) {
             falling_sand::Workers workers(threads);
-            Automaton world(ivec3(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ) / falling_sand::kBlock,
-                            falling_sand::demoMaterials());
-            falling_sand::buildTestScene(world);
+            const double before = residentMB();
+            const auto built = std::chrono::steady_clock::now();
+            Automaton world(cells / falling_sand::kBlock, falling_sand::demoMaterials());
+            falling_sand::buildMap(world, map);
             if (threads > 1) world.setWorkers(&workers);
+            const std::vector<falling_sand::Spout> spouts = falling_sand::mapSpouts(map, cells);
+            std::printf("SANDBENCH: %2u threads: the %s map, %d x %d x %d cells, built in %.0f ms; %zu working blocks, "
+                        "%.0f MB resident (%.0f MB more)\n",
+                        threads, falling_sand::mapName(map), cells.x, cells.y, cells.z,
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - built).count(),
+                        world.workingBlocks(), residentMB(), residentMB() - before);
             if (const char* v = std::getenv("SAND_PRESSURE")) world.pressureOn(std::atoi(v) != 0);
-            for (int second = 0; second < 30; ++second) {
+            const int seconds = std::getenv("SAND_SECONDS") ? std::max(1, std::atoi(std::getenv("SAND_SECONDS"))) : 30;
+            const int only = std::getenv("SAND_ONLY") ? std::atoi(std::getenv("SAND_ONLY")) : -1;   // one material's spouts
+            for (int second = 0; second < seconds; ++second) {
                 const auto start = std::chrono::steady_clock::now();
                 uint64_t moved = 0;
                 size_t decoded = 0, putAway = 0, pressureCells = 0, pressureMoved = 0, pressureBig = 0;
                 double pressureMs = 0.0, pressureWorst = 0.0;
                 double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
                 for (int i = 0; i < 60; ++i) {
-                    if (spout) falling_sand::pour(world, std::getenv("SAND_SPOUT_STEAM") ? mat::Steam : mat::Water, std::getenv("SAND_SPOUT_STEAM") ? 0 : 2);
+                    if (spout)
+                        for (const falling_sand::Spout& sp : spouts) {
+                            if (only >= 0 && sp.material != only) continue;
+                            const uint8_t m = sp.material >= 0 ? uint8_t(sp.material)
+                                              : std::getenv("SAND_SPOUT_STEAM") ? mat::Steam : mat::Water;
+                            falling_sand::pour(world, sp, m, m == mat::Steam ? 0 : 2);
+                        }
                     world.tick();
                     moved += world.movedLastTick();
                     const auto& st = world.lastTickStats();
@@ -1189,16 +1215,37 @@ namespace {
                         pressureMoved += pr.moved, pressureBig = pr.summarised;
                 }
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 60.0;
-                if (second % 5 == 0 || second == 29)
+                if (second % 5 == 0 || second == seconds - 1)
                     std::printf("SANDBENCH: %2u threads, second %2d: %6.2f ms a tick, %4zu blocks awake, %llu moves a tick\n",
                                 threads, second, ms, world.awakeBlocks(), (unsigned long long)(moved / 60));
-                if (second % 5 == 0 || second == 29)
-                    std::printf("SANDBENCH:   %zu working (%.1f MB); a tick: %zu decoded (%.2f ms), %zu put away (%.2f ms), normalise %.2f ms\n",
-                                world.workingBlocks(), double(world.workingBytes()) / (1 << 20), decoded / 60, decodeMs / 60,
+                if (second % 5 == 0 || second == seconds - 1)
+                    std::printf("SANDBENCH:   %.0f MB resident; %zu working (%.1f MB); a tick: %zu decoded (%.2f ms), %zu put away (%.2f ms), normalise %.2f ms\n",
+                                residentMB(), world.workingBlocks(), double(world.workingBytes()) / (1 << 20), decoded / 60, decodeMs / 60,
                                 putAway / 60, putAwayMs / 60, normaliseMs / 60);
-                if (second % 5 == 0 || second == 29)
+                if (second % 5 == 0 || second == seconds - 1)
                     std::printf("SANDBENCH:   pressure: %.2f ms a tick (a pass at worst %.2f), %zu blocks in bodies, %zu moved a second, %zu summaries made in the last pass\n",
                                 pressureMs / 60, pressureWorst, pressureCells, pressureMoved, pressureBig);
+            }
+            if (std::getenv("SAND_AWAKE_MAP")) {   // where the awake blocks are: by height, and from above
+                const std::vector<uint8_t> awake = world.awakeMask();
+                const ivec3 b = cells / falling_sand::kBlock;
+                std::vector<int> column(size_t(b.x * b.z), 0), level(size_t(b.y), 0);
+                for (int z = 0; z < b.z; ++z)
+                    for (int y = 0; y < b.y; ++y)
+                        for (int x = 0; x < b.x; ++x)
+                            if (awake[size_t(x) + size_t(b.x) * (size_t(y) + size_t(b.y) * size_t(z))])
+                                ++column[size_t(x + b.x * z)], ++level[size_t(y)];
+                std::printf("SANDBENCH: awake by block row (y):");
+                for (int y = 0; y < b.y; ++y) std::printf(" %d", level[size_t(y)]);
+                std::printf("\nSANDBENCH: awake blocks a column, from above (x across, z down; . none, 1-9, # more):\n");
+                for (int z = 0; z < b.z; ++z) {
+                    std::string row;
+                    for (int x = 0; x < b.x; ++x) {
+                        const int n = column[size_t(x + b.x * z)];
+                        row += n == 0 ? '.' : n > 9 ? '#' : char('0' + n);
+                    }
+                    std::printf("SANDBENCH: %s\n", row.c_str());
+                }
             }
             world.measure(true);
             world.tick();
@@ -1214,7 +1261,7 @@ namespace {
 
 } // namespace
 
-int runWindow(const char* map);   // window.cpp
+int runWindow(const char* map, ivec3 cells);   // window.cpp
 
 int main(int argc, char** argv) {
     bool headless = std::getenv("FALLING_SAND_SELFTEST") != nullptr;
@@ -1222,9 +1269,31 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
     if (headless) return headlessCheck();
     const char* map = std::getenv("SAND_MAP");
+    const char* world = std::getenv("SAND_WORLD");
+    bool benching = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--bench") == 0) return bench();
+        if (std::strcmp(argv[i], "--bench") == 0) benching = true;
         if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) map = argv[++i];
+        if (std::strcmp(argv[i], "--world") == 0 && i + 1 < argc) world = argv[++i];
     }
-    return runWindow(map);
+    // D23: the world's size, each axis a multiple of the sand scene's chunk (128 cells), at least the plot's.
+    ivec3 cells(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ);
+    if (world) {
+        ivec3 c;
+        if (std::sscanf(world, "%dx%dx%d", &c.x, &c.y, &c.z) != 3 || c.x % 128 || c.y % 128 || c.z % 128 ||
+            c.x < falling_sand::kSceneX || c.y < falling_sand::kSceneY || c.z < falling_sand::kSceneZ) {
+            std::fprintf(stderr, "falling sand: --world WxHxD, each a multiple of 128, at least 256x128x256 (not \"%s\")\n", world);
+            return 1;
+        }
+        cells = c;
+    }
+    if (benching) {
+        falling_sand::Map m = falling_sand::Map::Basin;
+        if (map && !falling_sand::mapByName(map, m)) {
+            std::fprintf(stderr, "falling sand: no map \"%s\"\n", map);
+            return 1;
+        }
+        return bench(m, cells);
+    }
+    return runWindow(map, cells);
 }
