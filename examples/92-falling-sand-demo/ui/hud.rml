@@ -52,10 +52,14 @@
         .controls .group { margin-top: 8dp; color: #ffffff70; font-size: 12dp; }
         .controls .c { height: 19dp; white-space: nowrap; overflow: hidden; color: #dfe6ee; }
         .controls .c .key { display: inline-block; width: 110dp; color: #ffd27a; }
+        /* D22: walking, the tools point at the crosshair, the middle of the window. */
+        .cross { position: absolute; left: 50%; top: 50%; width: 2dp; height: 2dp; }
+        .cross .h { position: absolute; left: -9dp; top: 0; width: 20dp; height: 2dp; background-color: #ffffffc0; }
+        .cross .v { position: absolute; left: 0; top: -9dp; width: 2dp; height: 20dp; background-color: #ffffffc0; }
     </style>
 </head>
 <!-- The falling sand's HUD (docs/plans/falling-sand.md, D15). Model "hud": map, tool, material, radius, fps, tick, awake,
-     spout, paused, controls. The bar's slots send "tool n" and "material n" (UiActions) when clicked, the controls'
+     spout, paused, controls, walking. The bar's slots send "tool n" and "material n" (UiActions) when clicked, the controls'
      title "controls". -->
 <body data-model="hud">
     <div class="panel controls">
@@ -66,21 +70,31 @@
             <p class="c"><span class="key">Tab, click</span>the tool: pour, place, erase, spawner, blast</p>
             <p class="c"><span class="key">1 - 9, 0, -, =, G</span>the material</p>
             <p class="c"><span class="key">[ ]</span>the brush's size</p>
-            <p class="c"><span class="key">Space</span>the spout over the pool</p>
+            <p class="c" data-if="!walking"><span class="key">Space</span>the spout over the pool</p>
             <p class="group">World</p>
             <p class="c"><span class="key">P, N</span>pause; one tick while paused</p>
             <p class="c"><span class="key">R</span>reactions on or off</p>
             <p class="c"><span class="key">M, click</span>the map</p>
             <p class="c"><span class="key">Backspace</span>start the map over</p>
             <p class="group">View</p>
+            <p class="c"><span class="key">F</span><span data-if="!walking">walk in the world</span><span data-if="walking">back to the orbit (or Esc)</span></p>
+            <div data-if="!walking">
             <p class="c"><span class="key">right/middle drag</span>turn round</p>
             <p class="c"><span class="key">wheel</span>zoom</p>
             <p class="c"><span class="key">W A S D, Q E</span>move, turn</p>
+            </div>
+            <div data-if="walking">
+            <p class="c"><span class="key">mouse</span>look</p>
+            <p class="c"><span class="key">W A S D, Shift</span>walk, run</p>
+            <p class="c"><span class="key">Space</span>jump; in water, swim up</p>
+            <p class="c"><span class="key">wheel</span>the brush's size</p>
+            </div>
             <p class="c"><span class="key">arrows</span>the sun</p>
             <p class="c"><span class="key">T, V, L</span>water clear, waves, light</p>
             <p class="c"><span class="key">C, F1</span>camera, dev panel</p>
         </div>
     </div>
+    <div class="cross" data-if="walking"><div class="h"></div><div class="v"></div></div>
     <div class="panel status">
         <p class="row"><span class="k">map</span>{{map}}</p>
         <p class="row maps"><span class="pick" data-class-sel="map == 'basin'" onclick="map 0">basin</span><span class="pick" data-class-sel="map == 'cascade'" onclick="map 1">cascade</span><span class="pick" data-class-sel="map == 'empty'" onclick="map 2">empty</span><span class="pick" data-class-sel="map == 'grove'" onclick="map 3">grove</span></p>

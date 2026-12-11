@@ -26,7 +26,8 @@ cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, dr
 | Tab, or the bar | the tool: pour, place, erase, spawner, blast (a click: a blast of the brush's radius) |
 | 1-9, 0, -, =, G, or the bar | the material: sand, water, oil, lava, steam, fire, stone, wood, glass, burning wood, oxygen, fuel gas, gunpowder (stone to burning wood are placed, never poured) |
 | `[` `]` | the brush's radius, 1-16 cells |
-| Space | the spout over the pool, in the current material (its speed in the dev panel) |
+| Space | the spout over the pool, in the current material (its speed in the dev panel); walking, a jump |
+| F, Esc | walk in the world where the orbit looks: the mouse looks, W/A/S/D walk, Shift runs, Space jumps (swims up in water), the wheel sizes the brush, the tools point at the crosshair; F or Esc back to the orbit |
 | Right or middle drag, wheel | orbit, zoom |
 | W/A/S/D, Q/E | pan, turn |
 | P, N | pause; one tick while paused |

@@ -2,7 +2,7 @@
 
 Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
 phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2, F6, F9, F7 and F8 built** 2026-12-10, D17-D21). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+built**; **F2, F6, F9, F7 and F8 built** 2026-12-10, D17-D21; **F10 built**, D22, the feel to be judged). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -276,6 +276,16 @@ pressure"; and "not all gases have to always go up").
 - A turbine (something that turns gas flowing through it into power) is a game's part, not this plan's; what it
   needs from here is the flow through a face, which the sweep can count.
 
+**D22. Walking in the world** (F10, 2026-12-10, the user: "a first person in the world camera"). F drops a person
+where the orbit looks, facing its way; F or Esc goes back. The mouse looks (cursor captured), W/A/S/D walk (Shift
+runs), Space jumps, the wheel sizes the brush, the tools point at a crosshair. The person is a box of cells, 40 cm
+across and 1.7 m tall (eye at 1.6 m), against the cells themselves: static and powder cells are solid, liquids are
+waded and swum (over 45% of the body in one: gravity mostly borne, drag, Space swims up), gases pass. Steps of up to
+8 cells (40 cm) are taken in stride, up and down -- a heap of sand is a slope of one-cell steps -- the eye easing
+out of each. Buried (sand poured over it), it rises out at up to 3 m/s. It does not push cells or bodies, and
+falling structure (D20) passes through it. The cells round it are read with `Automaton::peekMaterials`, which
+decodes record blocks for the call only: walking wakes nothing and does not change the simulation.
+
 ## Milestones
 
 | | What | Check |
@@ -289,6 +299,7 @@ pressure"; and "not all gases have to always go up").
 | F7 | Explosions (D19): the blast, toughness and rubble, particles, gunpowder, the Blast tool | headless: a blast in a stone wall leaves a crater and the rubble lands outside it; no cell is lost (count before = after, less what burns); a pile of gunpowder lit at one grain goes up as one; the same hash on 1 thread and 32; windowed: the user's look |
 | F8 | Structure falls (D20): two components, the collider, supports rechecked, bodies keep their cells and bake back | headless: a tree whose trunk burns through falls, lands, bakes back and lights the tree it lands on; a stone bridge cut in the middle falls in two; no cell lost but what burns; the same hash on 1 thread and 32; windowed: the user's look |
 | F9 | Compression and heavy gases (D21): amounts, pressure pushing, exhaust, buoyancy by gas | headless: a sealed tank of 4 atm let out through a hole empties as a jet and mass is kept to the unit; a chamber burning fuel gas holds pressure until opened; exhaust pools in a pit and puts out a fire in it; a pressurised chamber under a water column lifts it; the same hash on 1 thread and 32 and with sleep off; `--bench`: cost per tick against without |
+| F10 | Walking (D22): the walker, its collision with the cells, the peek | headless: a peek reads every cell as `cell()` does and makes no block working; windowed: how walking, climbing sand and swimming feel (the user) |
 
 F1-F2 are CPU only. F3-F4 need the GPU. Order from here: F2, F6, F9, F7, F8 -- pressure's fill walks sleeping blocks, which is F2's decode; F9 before
 F7 because a blast's push is better as a burst of pressure than a rule of its own; F8's two components are F2's
@@ -586,3 +597,6 @@ stalls bgfx on Vulkan.
     changes.
   - Follow-up (the user): the Terraformer's smaller worlds (a ground box under 2^24 cells) take the whole pass after
     every edit; `wholeIslandCells` would let them search from the change too.
+- **F10: walking** (2026-12-10). D22 as built: `walkFrame` and `setWalking` in `window.cpp`, the crosshair and the
+  walking controls in `ui/hud.rml`, `Automaton::peekMaterials` with its headless check (in the cone scenario). The
+  numbers (speeds, grip, step, jump 3.6 m/s, about 66 cm) are first guesses, for the user to judge.

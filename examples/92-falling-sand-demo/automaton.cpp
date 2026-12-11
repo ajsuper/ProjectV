@@ -184,6 +184,42 @@ namespace falling_sand {
         return c ? *c : wall_;
     }
 
+    void Automaton::peekMaterials(core::ivec3 low, core::ivec3 high, std::vector<uint8_t>& out, uint8_t outside) const {
+        const core::ivec3 n = glm::max(high - low, core::ivec3(0));
+        out.assign(size_t(n.x) * size_t(n.y) * size_t(n.z), outside);
+        if (out.empty()) return;
+        const core::ivec3 lo = glm::max(low, core::ivec3(0)), hi = glm::min(high, size_);
+        if (glm::any(glm::greaterThanEqual(lo, hi))) return;
+        projv::utils::TileBlockCells tiles;
+        const core::ivec3 b0 = lo / kBlock, b1 = (hi - 1) / kBlock;
+        for (int bz = b0.z; bz <= b1.z; ++bz)
+            for (int by = b0.y; by <= b1.y; ++by)
+                for (int bx = b0.x; bx <= b1.x; ++bx) {
+                    const core::ivec3 origin = core::ivec3(bx, by, bz) * kBlock;
+                    const size_t b = blockIndex(origin);
+                    const Cell* cells = cellsOf_[b];
+                    const WorkingBlock& w = *working_[b];
+                    const bool own = w.held || !record_;
+                    if (!cells) {
+                        if (own) projv::utils::readTileBlock(w.own, core::ivec3(0), tiles);
+                        else record_(core::ivec3(bx, by, bz), tiles);
+                    }
+                    const core::ivec3 a = glm::max(lo, origin), e = glm::min(hi, origin + kBlock);
+                    for (int z = a.z; z < e.z; ++z)
+                        for (int y = a.y; y < e.y; ++y)
+                            for (int x = a.x; x < e.x; ++x) {
+                                const size_t k = size_t(x - origin.x) + kBlock * (size_t(y - origin.y) + kBlock * size_t(z - origin.z));
+                                uint8_t m;
+                                if (cells) m = cells[k].material;
+                                else {
+                                    const uint16_t t = tiles[k];
+                                    m = t == 0 ? mat::Air : own ? uint8_t(t) : materialOfSlot_[size_t(t - 1)];
+                                }
+                                out[size_t(x - low.x) + size_t(n.x) * (size_t(y - low.y) + size_t(n.y) * size_t(z - low.z))] = m;
+                            }
+                }
+    }
+
     uint64_t Automaton::random(core::ivec3 p, uint32_t salt) const {
         return mix(positionKey(p) ^ mix(tick_ * 0x2545f4914f6cdd1dull + salt));
     }

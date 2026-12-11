@@ -97,6 +97,25 @@ namespace {
         check(world.workingBlocks() == 0 && world.ownBlocks() > 0,
               "at rest, no block is a working block: all in the record (" + std::to_string(world.workingBlocks()) +
                   " working, " + std::to_string(world.ownBlocks()) + " held encoded)");
+        {   // D22: the walker's peek reads the record as it is, without making a block working; outside is as asked
+            std::vector<uint8_t> peeked;
+            const ivec3 low(-2), high = world.size() + ivec3(2);
+            world.peekMaterials(low, high, peeked, mat::Stone);
+            const size_t working = world.workingBlocks();
+            const ivec3 n = high - low;
+            int wrong = 0;
+            for (int z = low.z; z < high.z; ++z)
+                for (int y = low.y; y < high.y; ++y)
+                    for (int x = low.x; x < high.x; ++x) {
+                        const ivec3 p(x, y, z);
+                        const ivec3 q = p - low;
+                        wrong += peeked[size_t(q.x) + size_t(n.x) * (size_t(q.y) + size_t(n.y) * size_t(q.z))] !=
+                                 world.cell(p).material;
+                    }
+            check(working == 0 && wrong == 0, "a peek at the cells wakes no block and reads them as they are (" +
+                                                  std::to_string(working) + " made working, " + std::to_string(wrong) + " wrong)");
+            run(world, falling_sand::kAwakeTicks + 1);   // what cell() made working, put away again
+        }
 
         int height = 0, grains = 0, floating = 0;
         double radius = 0.0;

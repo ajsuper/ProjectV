@@ -10,7 +10,9 @@
 // one tick while paused, R reactions on or off, M the next map (basin, cascade, empty, grove; --map or SAND_MAP to start
 // on one), Backspace starts the map over. V: the water's waves per voxel,
 // smooth or off. T: the water see-through or opaque. L: the probe grid's indirect light or film's own. K folds the
-// controls, F1 the dev panel. Arrows move the sun. C prints the camera.
+// controls, F1 the dev panel. Arrows move the sun. C prints the camera. F walks in the world (D22): the mouse looks,
+// W/A/S/D walk, Shift runs, Space jumps (in a liquid: swims up), the wheel sizes the brush, the tools point at the
+// crosshair; F or Esc goes back to the orbit.
 //
 //   SAND_LOOK="x,y,z,tx,ty,tz"   a fixed camera
 //   SAND_SPOUT=1                 the spout on from the start; SAND_PROBES=1: the probe grid's indirect light
@@ -63,16 +65,36 @@ namespace {
     constexpr double kTickSeconds = 1.0 / 60.0;
     constexpr size_t kWriteBudget = 512;   // blocks written back a frame (Q2)
 
+    // D22: walking. A person in the world: a box of cells, feet on whatever is solid (stone, wood, glass and the
+    // powders), wading and swimming through liquids, passing through gases; up steps of a few cells as they come
+    // (a heap of sand is a slope of one-cell steps). Sand poured over them buries them and they climb out of it.
+    namespace walk {
+        constexpr int kHalfWidth = 4;        // cells either side of the centre: 40 cm wide
+        constexpr int kHeight = 34;          // 1.7 m
+        constexpr float kEye = 32.0f;        // 1.6 m, in cells above the feet
+        constexpr int kStep = 8;             // the highest step taken in stride: 40 cm
+        constexpr float kSpeed = 3.0f, kRun = 6.0f;   // m/s
+        constexpr float kGrip = 14.0f, kAirGrip = 2.0f, kSwimGrip = 4.0f;
+        constexpr float kGravity = 9.8f, kJump = 3.6f, kSwimUp = 2.5f, kMaxFall = 20.0f;
+        constexpr float kLook = 0.0025f;     // radians per screen unit of mouse
+    }
+
     struct Camera {
         vec3 target{6.4f, 0.9f, 6.4f};
         float yaw = 2.3f, pitch = -0.55f, distance = 13.0f;
         bool fixed = false;
         vec3 fixedPosition{0.0f}, fixedTarget{0.0f};
+        // D22: walking (F). `feet`, in cells: the middle of the box's bottom; `velocity` in m/s.
+        bool walking = false, grounded = false;
+        float swim = 0.0f;                   // how much of the body is in a liquid, 0-1
+        vec3 feet{0.0f}, velocity{0.0f};
+        float eyeLift = 0.0f;                // a step taken, eased out of the eye's height (cells)
         static vec3 dir(float yaw, float pitch) {
             return {std::cos(pitch) * std::cos(yaw), std::sin(pitch), std::cos(pitch) * std::sin(yaw)};
         }
-        vec3 forward() const { return fixed ? glm::normalize(fixedTarget - fixedPosition) : dir(yaw, pitch); }
-        vec3 position() const { return fixed ? fixedPosition : target - dir(yaw, pitch) * distance; }
+        vec3 eye() const { return (feet + vec3(0.0f, walk::kEye - eyeLift, 0.0f)) * fs::kVoxel; }
+        vec3 forward() const { return fixed && !walking ? glm::normalize(fixedTarget - fixedPosition) : dir(yaw, pitch); }
+        vec3 position() const { return walking ? eye() : fixed ? fixedPosition : target - dir(yaw, pitch) * distance; }
     };
 
     // The bar's materials (1-9) and tools (D13).
@@ -110,6 +132,7 @@ namespace {
         projv::Scene* scene = nullptr;   // the record's tables (D17)
         std::unique_ptr<fs::Structure> structure;   // D20: what stands and falls
         Camera camera;
+        std::vector<uint8_t> around;   // D22: the cells round the walker, a frame's peek
         float sunAzimuth = 140.0f, sunElevation = 38.0f;
         fs::Map map = fs::Map::Basin;   // D16: M cycles them
         bool spout = false, paused = false, stepOnce = false;
@@ -164,7 +187,7 @@ namespace {
         projv::ui::user::model(app, "hud")
             .bind("tool", &s.tool).bind("material", &s.material).bind("radius", &s.hud.radius).bind("fps", &s.hud.fps)
             .bind("tick", &s.hud.tick).bind("awake", &s.hud.awake).bind("spout", &s.hud.spout).bind("paused", &s.paused)
-            .bind("controls", &s.hud.controls).bind("map", &s.hud.map);
+            .bind("controls", &s.hud.controls).bind("map", &s.hud.map).bind("walking", &s.camera.walking);
         app.events().on<projv::ui::UiAction>([&app](const projv::ui::UiAction& a) {
             Sandbox& sb = app.world.ctx().get<Sandbox>();
             if (a.name == "controls") sb.hud.controls = !sb.hud.controls;
@@ -228,6 +251,185 @@ namespace {
             c[k] += step[k];
             next[k] += delta[k];
         }
+    }
+
+    // D22: the walker's frame. The cells round it are peeked once (Automaton::peekMaterials: no block woken), then
+    // it moves an axis at a time in steps under half a cell, stopping at what is solid and stepping up what is low.
+    struct Around {
+        const std::vector<uint8_t>& cells;
+        const std::vector<fs::MaterialProps>& materials;
+        ivec3 low, n;
+        uint8_t at(ivec3 p) const {
+            const ivec3 q = p - low;
+            if (glm::any(glm::lessThan(q, ivec3(0))) || glm::any(glm::greaterThanEqual(q, n))) return mat::Stone;
+            return cells[size_t(q.x) + size_t(n.x) * (size_t(q.y) + size_t(n.y) * size_t(q.z))];
+        }
+        bool solid(ivec3 p) const {
+            const fs::Kind k = materials[at(p)].kind;
+            return k == fs::Kind::Static || k == fs::Kind::Powder;
+        }
+        // Whether the walker's box with its feet at `feet` (cells) meets anything solid.
+        bool blocked(vec3 feet) const {
+            const ivec3 a(int(std::floor(feet.x - walk::kHalfWidth + 1e-3f)), int(std::floor(feet.y + 1e-3f)),
+                          int(std::floor(feet.z - walk::kHalfWidth + 1e-3f)));
+            const ivec3 b(int(std::floor(feet.x + walk::kHalfWidth - 1e-3f)), int(std::floor(feet.y + walk::kHeight - 1e-3f)),
+                          int(std::floor(feet.z + walk::kHalfWidth - 1e-3f)));
+            for (int z = a.z; z <= b.z; ++z)
+                for (int y = a.y; y <= b.y; ++y)
+                    for (int x = a.x; x <= b.x; ++x)
+                        if (solid(ivec3(x, y, z))) return true;
+            return false;
+        }
+    };
+
+    void walkFrame(Sandbox& s, const projv::Input& input, float dt) {
+        Camera& cam = s.camera;
+        const fs::Automaton& w = *s.world;
+        dt = std::min(dt, 0.05f);
+        cam.yaw += input.cursorDelta.x * walk::kLook;
+        cam.pitch = std::clamp(cam.pitch - input.cursorDelta.y * walk::kLook, -1.55f, 1.55f);
+
+        // The cells it could reach this frame, above the world open air (the box can stand on the top of it).
+        const int reach = int(std::ceil(glm::length(cam.velocity) * dt / fs::kVoxel)) + walk::kStep + 3;
+        const ivec3 low = ivec3(glm::floor(cam.feet)) - ivec3(walk::kHalfWidth + reach, reach, walk::kHalfWidth + reach);
+        const ivec3 high = ivec3(glm::floor(cam.feet)) + ivec3(walk::kHalfWidth + reach + 1, walk::kHeight + reach + 1,
+                                                              walk::kHalfWidth + reach + 1);
+        w.peekMaterials(low, high, s.around, mat::Stone);
+        for (int z = 0; z < high.z - low.z; ++z)   // over the top of the world is air, not wall
+            for (int y = std::max(0, w.size().y - low.y); y < high.y - low.y; ++y)
+                for (int x = 0; x < high.x - low.x; ++x) {
+                    const ivec3 p = low + ivec3(x, y, z);
+                    if (p.x >= 0 && p.z >= 0 && p.x < w.size().x && p.z < w.size().z)
+                        s.around[size_t(x) + size_t(high.x - low.x) * (size_t(y) + size_t(high.y - low.y) * size_t(z))] = mat::Air;
+                }
+        const Around around{s.around, w.materials(), low, high - low};
+
+        // How much of it is in a liquid: its middle column, every other cell.
+        int wet = 0, samples = 0;
+        for (int y = 0; y < walk::kHeight; y += 2, ++samples)
+            wet += w.materials()[around.at(ivec3(glm::floor(cam.feet)) + ivec3(0, y, 0))].kind == fs::Kind::Liquid;
+        cam.swim = float(wet) / float(samples);
+        const bool swimming = cam.swim > 0.45f;
+
+        // Buried (sand poured over it, a wall placed through it): up out of it, quickly, but not in one jump.
+        if (around.blocked(cam.feet)) {
+            int up = 1;
+            while (up <= reach && around.blocked(cam.feet + vec3(0.0f, float(up), 0.0f))) ++up;
+            const float rise = std::min(float(up), 60.0f * dt);   // 3 m/s at most
+            cam.feet.y = std::floor(cam.feet.y) + rise;
+            cam.eyeLift = std::max(0.0f, cam.eyeLift);
+            cam.velocity = vec3(0.0f);
+            cam.grounded = true;
+            return;
+        }
+
+        // Where it wants to go.
+        const vec3 flat{std::cos(cam.yaw), 0.0f, std::sin(cam.yaw)}, right{-std::sin(cam.yaw), 0.0f, std::cos(cam.yaw)};
+        vec3 want(0.0f);
+        if (input.down(projv::Key::W)) want += flat;
+        if (input.down(projv::Key::S)) want -= flat;
+        if (input.down(projv::Key::D)) want += right;
+        if (input.down(projv::Key::A)) want -= right;
+        const bool run = input.down(projv::Key::LeftShift) || input.down(projv::Key::RightShift);
+        if (glm::length(want) > 0.0f) want = glm::normalize(want) * (run ? walk::kRun : walk::kSpeed) * (swimming ? 0.6f : 1.0f);
+        const float grip = swimming ? walk::kSwimGrip : cam.grounded ? walk::kGrip : walk::kAirGrip;
+        const float g = 1.0f - std::exp(-grip * dt);
+        cam.velocity.x += (want.x - cam.velocity.x) * g;
+        cam.velocity.z += (want.z - cam.velocity.z) * g;
+        if (swimming) {   // floating: gravity mostly borne, the water's drag, Space swims up
+            cam.velocity.y -= walk::kGravity * 0.15f * dt;
+            cam.velocity.y *= std::exp(-3.0f * dt);
+            if (input.down(projv::Key::Space)) cam.velocity.y = std::min(walk::kSwimUp, cam.velocity.y + 12.0f * dt);
+        } else {
+            cam.velocity.y = std::max(-walk::kMaxFall, cam.velocity.y - walk::kGravity * dt);
+            if (cam.grounded && input.pressed(projv::Key::Space)) cam.velocity.y = walk::kJump;
+        }
+
+        // The move, in cells, an axis at a time, in steps under half a cell.
+        const vec3 move = cam.velocity * dt / fs::kVoxel;
+        const int steps = std::max(1, int(std::ceil(glm::length(move) / 0.45f)));
+        const vec3 each = move / float(steps);
+        bool grounded = false;
+        for (int i = 0; i < steps; ++i) {
+            for (int k : {0, 2}) {   // across: stopped by a wall, up a low step when on the ground (or wading out)
+                if (each[k] == 0.0f) continue;
+                vec3 next = cam.feet;
+                next[k] += each[k];
+                if (!around.blocked(next)) { cam.feet = next; continue; }
+                bool stepped = false;
+                if (cam.grounded || swimming)   // swimming: out over a pool's edge
+                    for (int up = 1; up <= walk::kStep * (swimming ? 2 : 1) && !stepped; ++up) {
+                        const vec3 lifted = vec3(next.x, std::floor(cam.feet.y) + float(up), next.z);
+                        if (!around.blocked(lifted) && !around.blocked(vec3(cam.feet.x, lifted.y, cam.feet.z))) {
+                            cam.eyeLift += lifted.y - cam.feet.y;
+                            cam.feet = lifted;
+                            stepped = true;
+                        }
+                    }
+                if (!stepped) cam.velocity[k] = 0.0f;
+            }
+            if (each.y != 0.0f) {
+                vec3 next = cam.feet;
+                next.y += each.y;
+                if (!around.blocked(next)) cam.feet = next;
+                else {
+                    if (each.y < 0.0f) {   // landed: on the top of the cell it met
+                        cam.feet.y = std::floor(next.y) + 1.0f;
+                        grounded = true;
+                    }
+                    cam.velocity.y = 0.0f;
+                }
+            }
+        }
+        // On the ground: something solid just under its feet (a walk off an edge is a fall).
+        if (!grounded && cam.velocity.y <= 0.0f) grounded = around.blocked(cam.feet - vec3(0.0f, 0.05f, 0.0f));
+        if (grounded && cam.velocity.y < 0.0f) cam.velocity.y = 0.0f;
+        // Down a low step in stride rather than a hop off it: a slope of sand walked down stays underfoot.
+        if (!grounded && cam.grounded && cam.velocity.y <= 0.0f && !swimming)
+            for (int down = 1; down <= walk::kStep; ++down) {
+                const vec3 lower = vec3(cam.feet.x, std::floor(cam.feet.y) - float(down), cam.feet.z);
+                if (around.blocked(lower)) break;
+                if (around.blocked(lower - vec3(0.0f, 0.05f, 0.0f))) {
+                    cam.eyeLift += lower.y - cam.feet.y;
+                    cam.feet = lower;
+                    grounded = true;
+                    break;
+                }
+            }
+        cam.grounded = grounded;
+        cam.eyeLift *= std::exp(-14.0f * dt);   // the step eased out of the eye
+    }
+
+    // F: into the world where the orbit looks (dropped onto whatever is there), facing the same way; F or Esc again:
+    // back to the orbit, round where it stood.
+    void setWalking(projv::Application& app, Sandbox& s, bool on) {
+        Camera& cam = s.camera;
+        auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
+        if (on == cam.walking) return;
+        cam.walking = on;
+        projv::graphics::setCursorCaptured(app, renderInstance, on);
+        if (on) {
+            const ivec3 size = s.world->size();
+            vec3 at = glm::clamp(cam.target / fs::kVoxel, vec3(walk::kHalfWidth + 1), vec3(size) - float(walk::kHalfWidth + 1));
+            // The highest place it fits in its column, from the top down.
+            std::vector<uint8_t> column;
+            const ivec3 low(int(at.x) - walk::kHalfWidth, 0, int(at.z) - walk::kHalfWidth);
+            const ivec3 high(int(at.x) + walk::kHalfWidth + 1, size.y + walk::kHeight + 1, int(at.z) + walk::kHalfWidth + 1);
+            s.world->peekMaterials(low, high, column, mat::Air);
+            const Around around{column, s.world->materials(), low, high - low};
+            float y = float(size.y);
+            while (y > 0.0f && !around.blocked(vec3(at.x, y - 1.0f, at.z))) y -= 1.0f;
+            cam.feet = vec3(at.x, y, at.z);
+            cam.velocity = vec3(0.0f);
+            cam.eyeLift = 0.0f;
+            cam.grounded = false;
+            cam.pitch = std::clamp(cam.pitch * 0.3f, -0.4f, 0.4f);
+        } else {
+            cam.target = (cam.feet + vec3(0.0f, walk::kEye, 0.0f)) * fs::kVoxel;
+            cam.pitch = std::clamp(cam.pitch, -1.5f, -0.25f);
+            cam.distance = 4.0f;
+        }
+        projv::core::info("falling sand: {}", on ? "walking (F or Esc: back to the orbit)" : "orbiting");
     }
 
     // The tool at the cursor, once a frame while the left button is down (D13): pour -- a share of the brush's air
@@ -403,7 +605,10 @@ namespace {
         if (input.down(projv::Key::Up)) s.sunElevation = std::min(89.0f, s.sunElevation + 25.0f * dt);
         if (input.down(projv::Key::Down)) s.sunElevation = std::max(2.0f, s.sunElevation - 25.0f * dt);
 
-        if (input.pressed(projv::Key::Space)) s.spout = !s.spout;
+        if (input.pressed(projv::Key::F)) setWalking(app, s, !cam.walking);
+        else if (cam.walking && input.pressed(projv::Key::Escape)) setWalking(app, s, false);
+        if (cam.walking) walkFrame(s, input, dt);   // before the aim: the tool points from where it now stands
+        else if (input.pressed(projv::Key::Space)) s.spout = !s.spout;   // walking, Space jumps
         static const projv::Key keys[] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
                                           projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0,
                                           projv::Key::Minus, projv::Key::Equal, projv::Key::G};
@@ -423,7 +628,8 @@ namespace {
             auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
             int ww = 0, wh = 0;
             glfwGetWindowSize(renderInstance.window, &ww, &wh);
-            aim(s, input.cursor, vec2(float(ww), float(wh)));
+            // Walking, the tools point where it looks: the middle of the window, the crosshair.
+            aim(s, cam.walking ? vec2(float(ww), float(wh)) * 0.5f : input.cursor, vec2(float(ww), float(wh)));
             if (s.aimed && s.tool == Spawn && input.pressed(projv::MouseButton::Left)) placeSpawner(s);
             else if (s.aimed && s.tool == Blast && input.pressed(projv::MouseButton::Left))
                 s.world->blast(s.hit, s.brush, kBlastStrength);   // D19: a click, the brush's radius
@@ -452,6 +658,11 @@ namespace {
         if (input.pressed(projv::Key::C)) {
             const vec3 p = cam.position(), to = p + cam.forward() * 5.0f;
             projv::core::info("falling sand: SAND_LOOK={:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}", p.x, p.y, p.z, to.x, to.y, to.z);
+        }
+        if (cam.walking) {   // the wheel: the brush
+            if (input.scroll.y > 0.0f) s.brush = std::min(16, s.brush + 1);
+            if (input.scroll.y < 0.0f) s.brush = std::max(1, s.brush - 1);
+            return;
         }
         if (cam.fixed) return;
         if (input.scroll.y != 0.0f) cam.distance = std::clamp(cam.distance / std::pow(1.15f, input.scroll.y), 1.5f, 40.0f);

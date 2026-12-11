@@ -161,6 +161,9 @@ namespace falling_sand {
 
         // A cell, or a wall (stone's kind) outside. Material 0 is air.
         const Cell& cell(core::ivec3 p) const;
+        // The materials of the cells in [low, high), x fastest, read without waking a block or making it working
+        // (cell() does): a block in the record is decoded for this call only. Outside the world: `outside`.
+        void peekMaterials(core::ivec3 low, core::ivec3 high, std::vector<uint8_t>& out, uint8_t outside) const;
         // Puts `material` at `p` at rest, its life drawn from its range (by hash). Outside: nothing.
         void set(core::ivec3 p, uint8_t material, core::ivec3 velocity = core::ivec3(0));
 
