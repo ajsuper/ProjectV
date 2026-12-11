@@ -664,3 +664,46 @@ stalls bgfx on Vulkan.
   and 26 neighbours running, blocks full of resting sand, stone and lake whose cells each look at 8 diagonals and
   up to 8 sides through `cell()` to find they cannot move. Next: a CPU profile of the sweep, then the sweep made to
   cost what moves rather than what a block holds.
+- **F12, first steps: where a busy tick goes** (2026-12-10). The user: "this HAS to be real time,
+  capable of doing pipes moving liquids, combustions in closed chambers pushing gas out of a hole ... a 3D
+  sandbox open world game where this automata fluid system is the basis for players' mechanical creations". perf
+  on the lakes bench, every spout pouring: `canEnter` 24%, `at` 17%, `settle` 14%, `share` 14%, the sweep loop 8%,
+  pressure's `summarise` 8%, `update` 5%. Resting cells cost the tick: per tick 42 M cells swept (35 M of them air),
+  7 M handed to `update()` (2.7 M static, 1.9 M powder, 2.3 M liquid) for 74,000 moves; each sand or water cell
+  looks at 8 diagonals and up to 8 sides, and most of a look is a load of a 14-byte cell (for its material) and
+  of its material's properties -- memory stalls, `at()` not inlined.
+  - **Brick sleep** (built): a block's eight 8^3 bricks sleep and wake as blocks did (a change wakes its brick and
+    the 26 round it; the sweep passes sleeping bricks by, in the same order). 20,000 blocks awake to 13,500,
+    143 ms to 107. The same hash on 1 thread and 32 and with either record. **Not the same as sleep off in one
+    check** (the settled pool woken from the record): a chain of wanders along a row in one tick (each cell
+    moving into the one just left) runs on past 8 cells into a brick asleep -- sleep off follows it, brick sleep
+    stops it at the brick; block sleep did too, at 16-31 cells, which that scenario did not reach. Sleep off was
+    never an exact reference for chains longer than the wake margin.
+  - **One scan** (built, exact: the same hashes): the rising gases are noted in the first scan and visited from
+    the list, so the block is read once; inert static cells are passed by without `update()`. 107 to 104 ms.
+  - The rest of a busy tick (104 ms): the phases 73 (843 ms of block time on 12 threads, ~200 ns an update),
+    pressure 13, normalise 9.5, decode and put away 3.
+
+  Proposed next, in order (each measured, each keeping determinism and the machines' rules):
+  1. **Cells by field**: each working block's materials in their own 4 KB array (in L1), the rest beside it;
+     neighbour reads within the block straight from it, `at()` only across blocks. Expected 1.5-2.5x on updates.
+  2. **Activity by cell, not brick**: a bit a cell, set when something within its reach changed (1 cell for
+     powders, 8 sideways for liquids and gases) in the last ticks or earlier in this one, replacing the parity bit
+     with a per-block swept mask. Cuts the 7 M updates toward the few hundred thousand near what moves, and -- as
+     a chain wakes cells ahead of it in the same tick -- makes sleep off an exact reference again.
+  3. Pressure and normalise at size (summaries reused, normalise only bricks that ran).
+  The user (2026-12-10): both, the layout first; brick sleep stays, and the sleep-off check is made exact again by
+  activity per cell (nothing committed until it passes).
+  Beyond that, if the CPU cannot hold 60 Hz with a player's machines running across an open world: the sweep on
+  the GPU (a plan of its own).
+- **F12, per-cell activity** (2026-12-11). A cell runs only when something it reads changed (D23: the 26 round
+  it; for a liquid that last had an open side, a material change within 8 sideways and 1 up or down), or when it
+  moves by itself (a velocity, a gas) or rolled dice. Due bits by row, two ticks' worth; a change marks this tick's
+  too in a block whose phase is still to come, so in-tick chains follow as with every cell run. Swept is a mask by
+  place (the parity bit is gone). Blocks within two of one with cells due are decoded. Exact: the mixed scene
+  ends on d79b4ac61fe05e22, as the committed sweep did, and the settled pool agrees with sleep off again (57
+  checks). Pressure: a summary is made again only when a cell in it or its one-cell shell changed, never for a
+  block holding no liquid, and only the first kPressureMoves tops and openings are sorted. Normalise runs on
+  the workers. Lakes at 1024x256x1024, every spout, 12 threads: 77 ms a tick -> **24 ms** (sweep 13 ms of 8
+  phases, 0.26 M cells updated a tick instead of 7 M). Left: pressure passes still peak at ~25 ms every fourth
+  tick; the wake/put-away bookkeeping over every block (~5 ms); sweep marking cost.

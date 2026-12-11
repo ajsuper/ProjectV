@@ -1120,13 +1120,66 @@ namespace {
         }
     }
 
+    // Debugging aid: the settled-pool scenario with sleep on and off in lockstep; the first tick they differ and where.
+    void checkDiverge() {
+        Automaton a = makeWorld(ivec3(3, 2, 3)), b = makeWorld(ivec3(3, 2, 3));
+        b.setSleep(false);
+        if (const char* v = std::getenv("SAND_PRESSURE")) a.pressureOn(std::atoi(v) != 0), b.pressureOn(std::atoi(v) != 0);
+        for (Automaton* w : {&a, &b})
+            for (int z = 4; z < 44; ++z)
+                for (int x = 4; x < 44; ++x)
+                    for (int y = 1; y < 5; ++y)
+                        w->set(ivec3(x, y, z), x < 20 ? falling_sand::sandAt(ivec3(x, y + 3 * (x % 5), z)) : mat::Water);
+        for (int t = 0; t < 12000; ++t) {
+            if (t == 4000)
+                for (Automaton* w : {&a, &b})
+                    for (int z = 28; z < 34; ++z)
+                        for (int y = 20; y < 26; ++y)
+                            for (int x = 28; x < 34; ++x) w->set(ivec3(x, y, z), falling_sand::sandAt(ivec3(x, y, z)));
+            run(a, 1);
+            run(b, 1);
+            {
+                const auto ma = a.awakeMask(), mb = b.awakeMask();
+                int n = 0;
+                for (size_t i = 0; i < ma.size(); ++i) n += ma[i] != mb[i];
+                if (n) std::printf("SANDTEST: tick %d: %d blocks awake in one and not the other (%zu on, %zu off)\n", t, n,
+                                   a.awakeBlocks(), b.awakeBlocks());
+            }
+            int diffs = 0;
+            forEachCell(a, [&](ivec3 p, uint8_t m) {
+                const falling_sand::Cell& ca = a.cell(p);
+                const falling_sand::Cell& cb = b.cell(p);
+                const bool lifeDiffers = (ca.state & 0x7f) != (cb.state & 0x7f);
+                if (m != cb.material || ca.velocity[0] != cb.velocity[0] || ca.velocity[1] != cb.velocity[1] ||
+                    ca.velocity[2] != cb.velocity[2] || lifeDiffers || ca.spare != cb.spare || ca.amount != cb.amount ||
+                    ca.fraction[0] != cb.fraction[0] || ca.fraction[1] != cb.fraction[1] || ca.fraction[2] != cb.fraction[2]) {
+                    if (diffs < 12)
+                        std::printf("SANDTEST:   life %d/%d spare %d/%d amount %d/%d fraction %d,%d,%d/%d,%d,%d\n", ca.state & 0x7f,
+                                    cb.state & 0x7f, ca.spare, cb.spare, ca.amount, cb.amount, ca.fraction[0], ca.fraction[1],
+                                    ca.fraction[2], cb.fraction[0], cb.fraction[1], cb.fraction[2]);
+                    if (diffs++ < 12)
+                        std::printf("SANDTEST: tick %d: at %d,%d,%d (block %d,%d,%d) on %d v %d,%d,%d off %d v %d,%d,%d; awake on %zu\n", t,
+                                    p.x, p.y, p.z, p.x >> 4, p.y >> 4, p.z >> 4, m, ca.velocity[0], ca.velocity[1], ca.velocity[2],
+                                    cb.material, cb.velocity[0], cb.velocity[1], cb.velocity[2], a.awakeBlocks());
+                }
+            });
+            if (diffs) {
+                std::printf("SANDTEST: %d cells differ at tick %d\n", diffs, t);
+                return;
+            }
+        }
+        std::printf("SANDTEST: no difference in 12000 ticks\n");
+    }
+
     int headlessCheck() {
-        if (const char* only = std::getenv("SAND_CHECK_ONLY")) {   // one group: structure, blasts, compression, pressure
+        if (const char* only = std::getenv("SAND_CHECK_ONLY")) {   // one group: structure, blasts, compression, pressure, determinism
             const std::string o = only;
             if (o == "structure") checkStructure();
             else if (o == "blasts") checkBlasts();
             else if (o == "compression") checkCompression();
             else if (o == "pressure") checkPressure();
+            else if (o == "determinism") checkDeterminism();
+            else if (o == "diverge") checkDiverge();
             std::printf("SANDTEST: %s (%d checks, %d failed)\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
             return g_failed ? 1 : 0;
         }
@@ -1194,8 +1247,9 @@ namespace {
                 const auto start = std::chrono::steady_clock::now();
                 uint64_t moved = 0;
                 size_t decoded = 0, putAway = 0, pressureCells = 0, pressureMoved = 0, pressureBig = 0;
-                double pressureMs = 0.0, pressureWorst = 0.0;
-                double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
+                double pressureMs = 0.0, pressureWorst = 0.0, pressureSummarise = 0.0, pressureFlood = 0.0;
+                double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0, startMs = 0.0, phasesMs = 0.0, afterMs = 0.0, wakeMs = 0.0;
+                double blocksRun = 0.0, updated[5] = {};
                 for (int i = 0; i < 60; ++i) {
                     if (spout)
                         for (const falling_sand::Spout& sp : spouts) {
@@ -1209,10 +1263,14 @@ namespace {
                     const auto& st = world.lastTickStats();
                     decoded += st.decoded, putAway += st.putAway;
                     decodeMs += st.decodeMs, putAwayMs += st.putAwayMs, normaliseMs += st.normaliseMs;
+                    startMs += st.startMs, phasesMs += st.phasesMs, afterMs += st.afterMs, wakeMs += st.wakeMs;
+                    blocksRun += double(st.blocksRun);
+                    for (int k = 0; k < 5; ++k) updated[k] += double(st.updated[k]);
                     const auto& pr = world.lastPressure();
                     if (world.tickCount() % falling_sand::kPressureEvery == 1)
                         pressureMs += pr.ms, pressureWorst = std::max(pressureWorst, pr.ms), pressureCells = pr.blocks,
-                        pressureMoved += pr.moved, pressureBig = pr.summarised;
+                        pressureMoved += pr.moved, pressureBig = pr.summarised, pressureSummarise += pr.summariseMs,
+                        pressureFlood += pr.floodMs;
                 }
                 const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 60.0;
                 if (second % 5 == 0 || second == seconds - 1)
@@ -1223,8 +1281,14 @@ namespace {
                                 residentMB(), world.workingBlocks(), double(world.workingBytes()) / (1 << 20), decoded / 60, decodeMs / 60,
                                 putAway / 60, putAwayMs / 60, normaliseMs / 60);
                 if (second % 5 == 0 || second == seconds - 1)
-                    std::printf("SANDBENCH:   pressure: %.2f ms a tick (a pass at worst %.2f), %zu blocks in bodies, %zu moved a second, %zu summaries made in the last pass\n",
-                                pressureMs / 60, pressureWorst, pressureCells, pressureMoved, pressureBig);
+                    std::printf("SANDBENCH:   a tick's parts: start %.2f ms (decode in it), phases %.2f, blasts to pressure %.2f, wake %.2f, normalise %.2f, put away %.2f\n",
+                                startMs / 60, phasesMs / 60, afterMs / 60, wakeMs / 60, normaliseMs / 60, putAwayMs / 60);
+                if (second % 5 == 0 || second == seconds - 1)
+                    std::printf("SANDBENCH:   a tick: %.0f blocks run; cells updated: %.3f M static, %.3f M powder, %.3f M liquid, %.3f M gas\n",
+                                blocksRun / 60, updated[1] / 60e6, updated[2] / 60e6, updated[3] / 60e6, updated[4] / 60e6);
+                if (second % 5 == 0 || second == seconds - 1)
+                    std::printf("SANDBENCH:   pressure: %.2f ms a tick (a pass at worst %.2f; summaries %.2f, flood %.2f a tick), %zu blocks in bodies, %zu moved a second, %zu summaries made in the last pass\n",
+                                pressureMs / 60, pressureWorst, pressureSummarise / 60, pressureFlood / 60, pressureCells, pressureMoved, pressureBig);
             }
             if (std::getenv("SAND_AWAKE_MAP")) {   // where the awake blocks are: by height, and from above
                 const std::vector<uint8_t> awake = world.awakeMask();

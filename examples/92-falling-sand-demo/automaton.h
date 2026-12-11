@@ -112,14 +112,31 @@ namespace falling_sand {
         // with an empty table: air.
         projv::utils::TileTable own;
         bool held = true;
-        bool ran = false;                            // it ran last tick (else its parity bits are stale)
         uint8_t rest = 0;                            // asleep and in normal form: 1, and can be put away; 2, must stay (a life)
         // Set during a tick, by whichever thread's block moved a cell here (D7: never two at once for one cell,
         // but a neighbour's thread may set them): a cell changed (material, velocity or life), its material did.
         std::atomic<bool> active{false}, visible{false};
         std::atomic<uint32_t> moves{0};              // cells that moved out of it this tick
         bool drawn = true;                           // its materials match what was last taken for drawing
-        uint8_t awake = kAwakeTicks;                 // ticks left to run (D5): 0 is asleep
+        uint8_t awake = kAwakeTicks;                 // ticks of life left (D5: put away, pressure's bodies): 0 is asleep
+        // D23: which cells run. A cell runs in a tick when something it reads changed: the 26 round it, for every
+        // cell; and for a liquid that last looked sideways for a drop (`far`: it had an open side), any cell within 8
+        // sideways and 1 up or down whose material (or gas amount) changed. Otherwise it would do what it did last
+        // time -- nothing -- unless it moves by itself (a velocity, a gas) or rolled dice: those run again. Rows of 16
+        // cells (x), by y then z. `due` is two ticks' (by tick parity): a change marks the next tick's and, in a
+        // block whose phase is still to come, this one's -- so a cell later in the order follows it at once, as it
+        // would with every cell run (sleep off). `swept`: the cells run, moved or made this tick.
+        std::array<std::atomic<uint16_t>, kBlock * kBlock> due[2];
+        std::atomic<bool> anyDue[2] = {false, false};
+        std::array<std::atomic<uint16_t>, kBlock * kBlock> swept;
+        std::array<std::atomic<uint16_t>, kBlock * kBlock> far;
+        std::array<std::atomic<uint16_t>, kBlock> farRows;   // by y: the rows (bit z) with a far reader in them
+        std::atomic<bool> anyFar{false};
+        std::atomic<bool> anySwept{false};
+        bool safe = false;                           // its 26 neighbours are working blocks: it may run in this tick
+        std::atomic<bool> summaryStale{true};        // D18: a cell in it or its one-cell shell changed since its summary
+        std::atomic<bool> mayHoldLiquid{true};       // D18: liquid came into it since a summary found none
+        uint8_t hold = 0;                            // ticks it stays working once decoded, whatever (no churn at the edge)
     };
 
     class Workers;
@@ -169,8 +186,8 @@ namespace falling_sand {
         // Puts `material` at `p` at rest, its life drawn from its range (by hash). Outside: nothing.
         void set(core::ivec3 p, uint8_t material, core::ivec3 velocity = core::ivec3(0));
 
-        // One tick of 1/60 s: the awake blocks, in D7's eight phases. A block runs while it or a neighbour changed
-        // in the last kAwakeTicks ticks; `sleep` false runs every block (the same result, by design: a check).
+        // One tick of 1/60 s, in D7's eight phases: the cells something they read changed for (D23); `sleep` false
+        // runs every cell (the same result, by design: a check). A block lives kAwakeTicks after a change near it (D5).
         void tick();
         void setSleep(bool on) { sleep_ = on; }
         // The pool a phase's blocks run on (D7); none, the calling thread alone. The same result either way.
@@ -183,7 +200,7 @@ namespace falling_sand {
         bool pressureIsOn() const { return pressureOn_; }
         struct PressureStats {
             size_t bodies = 0, blocks = 0, summarised = 0, moved = 0;   // the last pass: blocks visited, summaries made
-            double ms = 0.0;
+            double ms = 0.0, summariseMs = 0.0, floodMs = 0.0;   // the pass; its summaries on the workers; the flood
         };
         const PressureStats& lastPressure() const { return pressureStats_; }
         // A cell's heat (Cell::spare, or its material's fixed heat), and setting it (a cell that carries heat).
@@ -198,6 +215,10 @@ namespace falling_sand {
             // D17: blocks decoded from the record before the phases, put away after, and the time each took.
             size_t decoded = 0, putAway = 0;
             double decodeMs = 0.0, putAwayMs = 0.0, normaliseMs = 0.0;
+            double startMs = 0.0, phasesMs = 0.0, afterMs = 0.0, wakeMs = 0.0;   // before the phases (decode too); them; blasts to pressure; the wake loop
+            // D23: the blocks run, and the cells handed to update() by kind (Kind's order).
+            size_t blocksRun = 0;
+            uint64_t updated[5] = {};
         };
         void measure(bool on) { measure_ = on; }
         const TickStats& lastTickStats() const { return stats_; }
@@ -265,6 +286,7 @@ namespace falling_sand {
         // A cell of a working block. Outside a tick a block in the record is decoded first; inside one, every
         // block a running block can reach is a working block already (tick), and anything else is null.
         Cell* at(core::ivec3 p);
+        const Cell& look(core::ivec3 p) const;   // cell(), inlined within the automaton (D23)
         Cell* atRecord(size_t block, core::ivec3 p);   // at()'s slow path: a block in the record
         void setCells(size_t block, std::unique_ptr<BlockCells> cells);
         // D17: a block's cells as the record holds them -- each cell at rest, in its normal form.
@@ -273,7 +295,7 @@ namespace falling_sand {
         void makeWorking(size_t block);
         // A block gone to sleep: its cells to their normal form (both with sleep on and off, so the two agree);
         // whether it can be put away (no cell with a life or heat, which the record cannot hold).
-        bool normalise(size_t block);
+        uint8_t normalise(size_t block);   // kNormal* bits; safe on the workers, block by block
         void putAway();
         void sweepBlock(core::ivec3 block);
         void update(core::ivec3 p);
@@ -314,6 +336,8 @@ namespace falling_sand {
         core::ivec3 blocks_;
         core::ivec3 size_;
         std::vector<MaterialProps> materials_;
+        std::array<Cell, 256> normal_{};             // a material's normal cell, where it does not depend on the place
+        std::array<uint8_t, 256> plainNormal_{};
         std::vector<std::unique_ptr<WorkingBlock>> working_;
         std::vector<Cell*> cellsOf_;                 // each block's working cells, or null: at()'s one load
         RecordReader record_;                        // the program's record; none: only the automaton's own
@@ -343,6 +367,7 @@ namespace falling_sand {
         };
         struct LiquidSummary {
             bool valid = false;
+            bool anyLiquid = false;                     // a liquid cell, resting or not
             std::vector<LiquidPiece> pieces;
             std::array<uint16_t, 6 * kBlock * kBlock> face{};   // piece + 1 on each face cell (-x +x -y +y -z +z)
         };
@@ -352,6 +377,7 @@ namespace falling_sand {
         std::vector<Reaction> reactions_;
         std::array<std::vector<uint16_t>, 256> rulesOf_;   // by material: its reactions' indices
         TickStats stats_;
+        std::unique_ptr<std::array<std::atomic<uint64_t>, 5>> updatedByKind_ = std::make_unique<std::array<std::atomic<uint64_t>, 5>>();
         Cell wall_;
         bool sleep_ = true;
         std::vector<uint32_t> changed_;              // blocks not drawn as they are, in the order they changed
@@ -359,8 +385,20 @@ namespace falling_sand {
             const core::ivec3 b = p / kBlock;
             return size_t(b.x) + size_t(blocks_.x) * (size_t(b.y) + size_t(blocks_.y) * size_t(b.z));
         }
-        void touched(size_t block, bool visible);   // a cell in it changed this tick
-        void wake(size_t block);                    // it and its 26 neighbours run for kAwakeTicks
+        // The cell at p changed this tick: the 26 round it run (D23), and if its material (or a gas's amount) did,
+        // the far readers near it; the block lives on (D5).
+        void touched(core::ivec3 p, bool visible, bool material = true);
+        void touchedBlock(size_t block, bool visible);   // a cell somewhere in it did: all of it runs
+        void wake(size_t block);                    // it and its 26 neighbours live for kAwakeTicks (D5)
+        // D23: marks cells (cell.x .. x1, cell.y, cell.z) due -- this tick's too, in a block whose phase is to come.
+        void markRow(core::ivec3 cell, int x1);
+        void markSelf(core::ivec3 p);               // p runs next tick too (a roll that missed, a lava tick skipped)
+        bool isSwept(core::ivec3 p) const;
+        void setSwept(core::ivec3 p);
+        void setFar(core::ivec3 p, bool on);
+        void noteLiquid(core::ivec3 p);             // D18: liquid came into p's block
+        bool tickRunning_ = false;                  // from tick()'s start to its end: marks are for the next tick
+        int phaseNow_ = 8;                          // D7's phase running (8: none): a mark in a later one runs at once
     };
 
     // The demo's materials (D2), indices fixed: 0 air, 1 stone, 2-5 sand (four shades), 6 water, 7 oil, 8 lava,

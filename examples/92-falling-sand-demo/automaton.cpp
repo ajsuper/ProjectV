@@ -3,9 +3,19 @@
 #include "workers.h"
 
 #include <algorithm>
+#include <cstring>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+
+// D23: the cell lookups are the sweep's innermost work (perf: canEnter and at were 40% of a busy tick, called
+// rather than inlined).
+#if defined(_MSC_VER)
+#define SAND_INLINE __forceinline
+#else
+#define SAND_INLINE inline __attribute__((always_inline))
+#endif
 
 namespace falling_sand {
 
@@ -36,13 +46,35 @@ namespace falling_sand {
         for (auto& block : working_) block = std::make_unique<WorkingBlock>();   // all air, in its own record
         cellsOf_.assign(working_.size(), nullptr);
         wall_.material = mat::Stone;
+        for (size_t m = 0; m < materials_.size() && m < 256; ++m)
+            if (materials_[m].lifeMax == 0) {
+                normal_[m] = normalCell(uint8_t(m), core::ivec3(0));
+                plainNormal_[m] = 1;
+            }
     }
 
-    bool Automaton::inside(core::ivec3 p) const {
+    SAND_INLINE bool Automaton::inside(core::ivec3 p) const {
         return p.x >= 0 && p.y >= 0 && p.z >= 0 && p.x < size_.x && p.y < size_.y && p.z < size_.z;
     }
 
-    inline Cell* Automaton::at(core::ivec3 p) {
+    // D23: the block this thread is sweeping, so a look within it (most are) goes straight to its cells.
+    namespace {
+        struct Sweeping {
+            core::ivec3 origin{INT32_MIN / 2};
+            Cell* cells = nullptr;
+            WorkingBlock* block = nullptr;   // written by this thread alone while it sweeps (D7)
+        };
+        thread_local Sweeping tSweeping;
+        // D23: what the cell being updated found, for whether it runs again: it must whatever it reads (a roll of the
+        // dice, a tick it skips), and it looked sideways past its neighbours for a drop.
+        thread_local bool tAgain = false, tLookedFar = false;
+    }
+
+    SAND_INLINE Cell* Automaton::at(core::ivec3 p) {
+        const uint32_t lx = uint32_t(p.x - tSweeping.origin.x), ly = uint32_t(p.y - tSweeping.origin.y),
+                       lz = uint32_t(p.z - tSweeping.origin.z);
+        if ((lx | ly | lz) < uint32_t(kBlock)) [[likely]]
+            return tSweeping.cells + (lx + uint32_t(kBlock) * (ly + uint32_t(kBlock) * lz));
         if (!inside(p)) return nullptr;
         const uint32_t x = uint32_t(p.x), y = uint32_t(p.y), z = uint32_t(p.z);   // inside: not negative
         const size_t b = size_t(x >> 4) + size_t(blocks_.x) * (size_t(y >> 4) + size_t(blocks_.y) * size_t(z >> 4));
@@ -60,7 +92,42 @@ namespace falling_sand {
 
     void Automaton::setCells(size_t b, std::unique_ptr<BlockCells> cells) {
         cellsOf_[b] = cells ? cells->data() : nullptr;
-        working_[b]->cells = std::move(cells);
+        WorkingBlock& w = *working_[b];
+        w.cells = std::move(cells);
+        w.summaryStale = true;
+        w.mayHoldLiquid.store(true, std::memory_order_relaxed);
+        // D23: until a cell has run, a liquid may be one that looks sideways for a drop if a side of it is open -- or
+        // may be, in the next block (a gas runs every tick, so never needs to be). One with every side shut reads
+        // only its neighbours, and runs when one changes.
+        bool any = false;
+        for (size_t row = 0; row < size_t(kBlock * kBlock); ++row) {
+            uint16_t bits = 0;
+            if (w.cells) {
+                const int y = int(row / kBlock), z = int(row % kBlock);
+                for (int x = 0; x < kBlock; ++x) {
+                    const Cell& c = (*w.cells)[size_t(x) + kBlock * (size_t(y) + kBlock * size_t(z))];
+                    const MaterialProps& m = materials_[c.material];
+                    if (m.kind != Kind::Liquid) continue;
+                    bool open = false;
+                    for (const auto& h : kHorizontal) {
+                        const int nx = x + h[0], nz = z + h[1];
+                        if (nx < 0 || nz < 0 || nx >= kBlock || nz >= kBlock) { open = true; break; }
+                        const MaterialProps& n = materials_[(*w.cells)[size_t(nx) + kBlock * (size_t(y) + kBlock * size_t(nz))].material];
+                        if (n.kind == Kind::Empty || n.kind == Kind::Gas || (n.kind != Kind::Static && n.density < m.density)) { open = true; break; }
+                    }
+                    if (open) bits = uint16_t(bits | (1u << x));
+                }
+            }
+            w.far[row].store(bits, std::memory_order_relaxed);
+            any = any || bits;
+        }
+        for (int y = 0; y < kBlock; ++y) {
+            uint16_t rows = 0;
+            for (int z = 0; z < kBlock; ++z)
+                if (w.far[size_t(y) * kBlock + size_t(z)].load(std::memory_order_relaxed)) rows = uint16_t(rows | (1u << z));
+            w.farRows[size_t(y)].store(rows, std::memory_order_relaxed);
+        }
+        w.anyFar.store(any, std::memory_order_relaxed);
     }
 
     // D17. A cell as the record gives it back: at rest, not yet swept this tick; a life or heat drawn as set() draws
@@ -68,7 +135,6 @@ namespace falling_sand {
     Cell Automaton::normalCell(uint8_t material, core::ivec3 p) const {
         Cell c{};
         c.material = material;
-        c.state = uint8_t(((tick_ & 1) ^ 1) << 7);
         const MaterialProps& m = materials_[material];
         if (m.lifeMax > 0) {
             const uint32_t span = uint32_t(m.lifeMax - m.lifeMin) + 1;
@@ -90,7 +156,8 @@ namespace falling_sand {
         for (int i = 0; i < kBlockCells; ++i) {
             const uint16_t t = tiles[size_t(i)];
             const uint8_t material = t == 0 ? mat::Air : own ? uint8_t(t) : materialOfSlot_[size_t(t - 1)];
-            cells[size_t(i)] = normalCell(material, origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock)));
+            cells[size_t(i)] = plainNormal_[material] ? normal_[material]
+                                                      : normalCell(material, origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock)));
         }
     }
 
@@ -120,33 +187,45 @@ namespace falling_sand {
         return n;
     }
 
-    bool Automaton::normalise(size_t index) {
+    namespace {
+        constexpr uint8_t kNormalKeep = 1, kNormalRedraw = 2, kNormalChanged = 4;
+    }
+
+    // D17: a block gone to sleep takes its normal form (a life or a heat stays: kNormalKeep). Its own cells only.
+    uint8_t Automaton::normalise(size_t index) {
         WorkingBlock& w = *working_[index];
-        const core::ivec3 origin = blockCoord(uint32_t(index)) * kBlock;
-        bool keep = false, redraw = false;
+        uint8_t out = 0;
         for (int i = 0; i < kBlockCells; ++i) {
             Cell& c = (*w.cells)[size_t(i)];
             const MaterialProps& m = materials_[c.material];
             if (m.lifeMax > 0 || m.carriesHeat) {
-                keep = true;
+                out |= kNormalKeep;
                 continue;
             }
-            Cell n = normalCell(c.material, origin + core::ivec3(i % kBlock, (i / kBlock) % kBlock, i / (kBlock * kBlock)));
-            n.state = uint8_t((n.state & kLife) | (c.state & kParity));
-            redraw = redraw || rushing(c) != rushing(n);
+            const Cell& n = normal_[c.material];   // no life: the same everywhere
+            if (std::memcmp(&c, &n, sizeof(Cell)) == 0) continue;
+            if (rushing(c) != rushing(n)) out |= kNormalRedraw;
+            out |= kNormalChanged;
             c = n;
         }
-        if (redraw && w.drawn) {
-            w.drawn = false;
-            changed_.push_back(uint32_t(index));
-        }
-        return !keep;
+        return out;
     }
 
     // D17: working blocks asleep, with no running neighbour, go back to the record: to the program's when it has
     // drawn them (it holds them as they are), else to the automaton's own copy. Own copies of blocks drawn since are
     // dropped.
     void Automaton::putAway() {
+        // D23: nor one the next tick decodes again -- within two of a block with cells due.
+        std::vector<uint8_t> soon(working_.size(), 0);
+        for (size_t i = 0; i < working_.size(); ++i) {
+            const WorkingBlock& w = *working_[i];
+            if (!w.anyDue[0].load(std::memory_order_relaxed) && !w.anyDue[1].load(std::memory_order_relaxed)) continue;
+            const core::ivec3 b = blockCoord(uint32_t(i));
+            for (int z = std::max(0, b.z - 2); z <= std::min(blocks_.z - 1, b.z + 2); ++z)
+                for (int y = std::max(0, b.y - 2); y <= std::min(blocks_.y - 1, b.y + 2); ++y)
+                    for (int x = std::max(0, b.x - 2); x <= std::min(blocks_.x - 1, b.x + 2); ++x)
+                        soon[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))] = 1;
+        }
         for (size_t i = 0; i < working_.size(); ++i) {
             WorkingBlock& w = *working_[i];
             if (!w.cells) {
@@ -156,7 +235,7 @@ namespace falling_sand {
                 }
                 continue;
             }
-            if (w.awake > 0 || w.rest != 1) continue;
+            if (w.awake > 0 || w.rest != 1 || w.hold > 0 || soon[i]) continue;
             const core::ivec3 b = blockCoord(uint32_t(i));
             bool needed = false;
             for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1) && !needed; ++z)
@@ -179,7 +258,9 @@ namespace falling_sand {
         }
     }
 
-    const Cell& Automaton::cell(core::ivec3 p) const {
+    const Cell& Automaton::cell(core::ivec3 p) const { return look(p); }
+
+    SAND_INLINE const Cell& Automaton::look(core::ivec3 p) const {
         const Cell* c = const_cast<Automaton*>(this)->at(p);
         return c ? *c : wall_;
     }
@@ -230,10 +311,8 @@ namespace falling_sand {
         noteStructure(p, c->material, material);
         *c = Cell{};
         c->material = material;
-        // Not yet swept in the tick about to run.
-        c->state = uint8_t(((tick_ & 1) ^ 1) << 7);
         const MaterialProps& m = materials_[material];
-        if (m.kind == Kind::Liquid) c->state |= kLife;   // a new liquid cell is restless (settle)
+        if (m.kind == Kind::Liquid) c->state |= kLife, noteLiquid(p);   // a new liquid cell is restless (settle)
         if (m.lifeMax > 0) {
             const uint32_t span = uint32_t(m.lifeMax - m.lifeMin) + 1;
             const uint32_t ticks = m.lifeMin + uint32_t(mix(positionKey(p) ^ 0x51f3u) % span);
@@ -243,7 +322,7 @@ namespace falling_sand {
         if (m.carriesHeat) c->spare = std::max<uint8_t>(m.heat, 1);
         if (m.kind == Kind::Gas) c->amount = kAmbient;
         const size_t b = blockIndex(p);
-        touched(b, true);
+        touched(p, true);
         wake(b);
         WorkingBlock& w = *working_[b];   // outside a tick: listed now
         w.visible = false;
@@ -254,10 +333,143 @@ namespace falling_sand {
         }
     }
 
-    void Automaton::touched(size_t block, bool visible) {
+    void Automaton::touched(core::ivec3 p, bool visible, bool material) {
+        if (!inside(p)) return;
+        WorkingBlock& w = *working_[blockIndex(p)];
+        w.active.store(true, std::memory_order_relaxed);
+        if (visible) w.visible.store(true, std::memory_order_relaxed);
+        // D18: the summaries that read it -- its block's, and a neighbour's whose one-cell shell it is in.
+        {
+            const core::ivec3 lo = glm::max(p - 1, core::ivec3(0)) >> 4, hi = glm::min(p + 1, size_ - 1) >> 4;
+            for (int bz = lo.z; bz <= hi.z; ++bz)
+                for (int by = lo.y; by <= hi.y; ++by)
+                    for (int bx = lo.x; bx <= hi.x; ++bx) {
+                        std::atomic<bool>& s = working_[size_t(bx) + size_t(blocks_.x) * (size_t(by) + size_t(blocks_.y) * size_t(bz))]->summaryStale;
+                        if (!s.load(std::memory_order_relaxed)) s.store(true, std::memory_order_relaxed);
+                    }
+        }
+        // D23: what reads it runs -- the 26 round it; and, if what is there changed, a liquid or gas within 8 sideways
+        // (and 1 up or down) that last looked sideways for a drop. All 27 within the block being swept (most often):
+        // its thread alone writes its marks, and it runs now.
+        const core::ivec3 l = p - tSweeping.origin;
+        if (tSweeping.block && l.x >= 1 && l.y >= 1 && l.z >= 1 && l.x <= kBlock - 2 && l.y <= kBlock - 2 && l.z <= kBlock - 2) {
+            WorkingBlock& s = *tSweeping.block;
+            const int now = int(tick_ & 1), next = now ^ 1;
+            const uint16_t bits = uint16_t(7u << (l.x - 1));
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const size_t row = size_t(l.y + dy) * kBlock + size_t(l.z + dz);
+                    for (int t : {now, next}) s.due[t][row].store(uint16_t(s.due[t][row].load(std::memory_order_relaxed) | bits), std::memory_order_relaxed);
+                }
+            s.anyDue[now].store(true, std::memory_order_relaxed);
+            s.anyDue[next].store(true, std::memory_order_relaxed);
+        } else
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dy = -1; dy <= 1; ++dy) markRow(p + core::ivec3(-1, dy, dz), p.x + 1);
+        if (!material) return;
+        // The far readers: by block, only the rows that hold one.
+        const core::ivec3 lo = glm::max(p - core::ivec3(8, 1, 8), core::ivec3(0)), hi = glm::min(p + core::ivec3(8, 1, 8), size_ - 1);
+        const int now = int(tick_ & 1), next = int((tick_ & 1) ^ (tickRunning_ ? 1u : 0u));
+        for (int bz = lo.z >> 4; bz <= hi.z >> 4; ++bz)
+            for (int by = lo.y >> 4; by <= hi.y >> 4; ++by)
+                for (int bx = lo.x >> 4; bx <= hi.x >> 4; ++bx) {
+                    WorkingBlock& b = *working_[size_t(bx) + size_t(blocks_.x) * (size_t(by) + size_t(blocks_.y) * size_t(bz))];
+                    if (!b.anyFar.load(std::memory_order_relaxed)) continue;
+                    const int x0 = std::max(lo.x - (bx << 4), 0), x1 = std::min(hi.x - (bx << 4), kBlock - 1);
+                    const int y0 = std::max(lo.y - (by << 4), 0), y1 = std::min(hi.y - (by << 4), kBlock - 1);
+                    const int z0 = std::max(lo.z - (bz << 4), 0), z1 = std::min(hi.z - (bz << 4), kBlock - 1);
+                    const uint16_t xs = uint16_t(((1u << (x1 - x0 + 1)) - 1u) << x0), zs = uint16_t(((1u << (z1 - z0 + 1)) - 1u) << z0);
+                    const bool alsoNow = inTick_ && ((bx & 1) | (by & 1) << 1 | (bz & 1) << 2) >= phaseNow_ && b.safe;
+                    for (int y = y0; y <= y1; ++y) {
+                        unsigned zMask = b.farRows[size_t(y)].load(std::memory_order_relaxed) & zs;
+                        while (zMask) {
+                            const int z = std::countr_zero(zMask);
+                            zMask &= zMask - 1;
+                            const size_t row = size_t(y) * kBlock + size_t(z);
+                            const uint16_t bits = uint16_t(b.far[row].load(std::memory_order_relaxed) & xs);
+                            if (!bits) continue;
+                            b.due[next][row].fetch_or(bits, std::memory_order_relaxed);
+                            if (!b.anyDue[next].load(std::memory_order_relaxed)) b.anyDue[next].store(true, std::memory_order_relaxed);
+                            if (alsoNow) {
+                                b.due[now][row].fetch_or(bits, std::memory_order_relaxed);
+                                if (!b.anyDue[now].load(std::memory_order_relaxed)) b.anyDue[now].store(true, std::memory_order_relaxed);
+                            }
+                        }
+                    }
+                }
+    }
+
+    void Automaton::markRow(core::ivec3 cell, int x1) {
+        if (cell.y < 0 || cell.z < 0 || cell.y >= size_.y || cell.z >= size_.z) return;
+        int x = std::max(cell.x, 0);
+        x1 = std::min(x1, size_.x - 1);
+        const size_t row = size_t(cell.y & (kBlock - 1)) * kBlock + size_t(cell.z & (kBlock - 1));
+        const int next = int((tick_ & 1) ^ (tickRunning_ ? 1u : 0u)), now = int(tick_ & 1);
+        while (x <= x1) {
+            const int bx = x >> 4, l0 = x & (kBlock - 1), l1 = std::min(kBlock - 1, x1 - (bx << 4));
+            const uint16_t bits = uint16_t(((1u << (l1 - l0 + 1)) - 1u) << l0);
+            x = (bx + 1) << 4;
+            WorkingBlock& w = *working_[size_t(bx) + size_t(blocks_.x) * (size_t(cell.y >> 4) + size_t(blocks_.y) * size_t(cell.z >> 4))];
+            w.due[next][row].fetch_or(bits, std::memory_order_relaxed);
+            if (!w.anyDue[next].load(std::memory_order_relaxed)) w.anyDue[next].store(true, std::memory_order_relaxed);
+            const int phase = (bx & 1) | ((cell.y >> 4) & 1) << 1 | ((cell.z >> 4) & 1) << 2;
+            if (inTick_ && phase >= phaseNow_ && w.safe) {   // later in this tick's order: it runs now, as with every cell run
+                w.due[now][row].fetch_or(bits, std::memory_order_relaxed);
+                if (!w.anyDue[now].load(std::memory_order_relaxed)) w.anyDue[now].store(true, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    void Automaton::markSelf(core::ivec3 p) {
+        const int next = int((tick_ & 1) ^ (tickRunning_ ? 1u : 0u));
+        WorkingBlock& w = *working_[blockIndex(p)];
+        w.due[next][size_t(p.y & (kBlock - 1)) * kBlock + size_t(p.z & (kBlock - 1))].fetch_or(
+            uint16_t(1u << (p.x & (kBlock - 1))), std::memory_order_relaxed);
+        if (!w.anyDue[next].load(std::memory_order_relaxed)) w.anyDue[next].store(true, std::memory_order_relaxed);
+    }
+
+    bool Automaton::isSwept(core::ivec3 p) const {
+        const WorkingBlock& w = *working_[blockIndex(p)];
+        return (w.swept[size_t(p.y & (kBlock - 1)) * kBlock + size_t(p.z & (kBlock - 1))].load(std::memory_order_relaxed) >>
+                (p.x & (kBlock - 1))) & 1u;
+    }
+
+    void Automaton::setSwept(core::ivec3 p) {
+        WorkingBlock& w = *working_[blockIndex(p)];
+        w.swept[size_t(p.y & (kBlock - 1)) * kBlock + size_t(p.z & (kBlock - 1))].fetch_or(uint16_t(1u << (p.x & (kBlock - 1))),
+                                                                                           std::memory_order_relaxed);
+        if (!w.anySwept.load(std::memory_order_relaxed)) w.anySwept.store(true, std::memory_order_relaxed);
+    }
+
+    void Automaton::setFar(core::ivec3 p, bool on) {
+        WorkingBlock& w = *working_[blockIndex(p)];
+        auto& row = w.far[size_t(p.y & (kBlock - 1)) * kBlock + size_t(p.z & (kBlock - 1))];
+        const uint16_t bit = uint16_t(1u << (p.x & (kBlock - 1)));
+        // Set only by the block's own sweep; cleared by moves in its neighbours' too, but never while it sets (D7).
+        auto& rows = w.farRows[size_t(p.y & (kBlock - 1))];
+        const uint16_t zBit = uint16_t(1u << (p.z & (kBlock - 1)));
+        if (on) {
+            if (row.load(std::memory_order_relaxed) & bit) return;
+            row.fetch_or(bit, std::memory_order_relaxed);
+            if (!(rows.load(std::memory_order_relaxed) & zBit)) rows.fetch_or(zBit, std::memory_order_relaxed);
+            if (!w.anyFar.load(std::memory_order_relaxed)) w.anyFar.store(true, std::memory_order_relaxed);
+        } else if (row.load(std::memory_order_relaxed) & bit) {
+            if ((row.fetch_and(uint16_t(~bit), std::memory_order_relaxed) & uint16_t(~bit)) == 0) rows.fetch_and(uint16_t(~zBit), std::memory_order_relaxed);
+        }
+    }
+
+    void Automaton::noteLiquid(core::ivec3 p) {
+        WorkingBlock& w = *working_[blockIndex(p)];
+        if (!w.mayHoldLiquid.load(std::memory_order_relaxed)) w.mayHoldLiquid.store(true, std::memory_order_relaxed);
+    }
+
+    void Automaton::touchedBlock(size_t block, bool visible) {
         WorkingBlock& w = *working_[block];
         w.active.store(true, std::memory_order_relaxed);
         if (visible) w.visible.store(true, std::memory_order_relaxed);
+        const core::ivec3 o = blockCoord(uint32_t(block)) * kBlock;
+        for (int y = 0; y < kBlock; ++y)
+            for (int z = 0; z < kBlock; ++z) markRow(o + core::ivec3(0, y, z), o.x + kBlock - 1);
     }
 
     void Automaton::wake(size_t block) {
@@ -344,9 +556,9 @@ namespace falling_sand {
         return std::clamp((most - life) * n / most + jitter, 0, n - 1);
     }
 
-    bool Automaton::canEnter(const Cell& mover, core::ivec3 target) const {
+    SAND_INLINE bool Automaton::canEnter(const Cell& mover, core::ivec3 target) const {
         if (!inside(target)) return false;
-        const Cell& t = cell(target);
+        const Cell& t = look(target);
         const MaterialProps& tm = materials_[t.material];
         if (tm.kind == Kind::Empty) return true;
         if (tm.kind == Kind::Static) return false;
@@ -364,10 +576,10 @@ namespace falling_sand {
     bool Automaton::restsOn(const Cell& mover, core::ivec3 ahead, int dirY) const {
         if (canEnter(mover, ahead)) return false;
         if (!inside(ahead)) return true;
-        const Cell& a = cell(ahead);
+        const Cell& a = look(ahead);
         const Kind ak = materials_[a.material].kind;
         if (ak == Kind::Static || ak == Kind::Empty) return true;
-        const bool unswept = (a.state >> 7) != (tick_ & 1);
+        const bool unswept = !isSwept(ahead);
         const bool sameWay = dirY < 0 ? a.velocity[1] < 0 : a.velocity[1] > 0;
         return !(unswept && sameWay);
     }
@@ -377,14 +589,21 @@ namespace falling_sand {
         Cell* from = at(p);
         Cell* to = at(target);
         const Cell displaced = *to;
+        if (materials_[from->material].kind == Kind::Liquid || materials_[displaced.material].kind == Kind::Liquid) {
+            noteLiquid(p);   // D18: either block may hold liquid now
+            noteLiquid(target);
+        }
         *to = *from;
         *from = displaced;
-        from->state = uint8_t((from->state & kLife) | ((tick_ & 1) << 7));
+        setSwept(p);   // D23: by place -- the mover, swept, is at target; what it displaced, at p
+        setSwept(target);
+        setFar(p, false);   // what is at either now runs next tick (touched), and finds out again
+        setFar(target, false);
         // A liquid pushed aside (sand sinking through it) is restless again, as one that falls is: it regroups
         // where it was put rather than standing alone (a settled pool's cells have spent their restlessness).
         if (materials_[from->material].kind == Kind::Liquid) from->state |= kLife;
-        touched(blockIndex(p), true);
-        touched(blockIndex(target), true);
+        touched(p, true);
+        touched(target, true);
         working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
         p = target;
         return true;
@@ -419,7 +638,7 @@ namespace falling_sand {
         static const core::ivec3 sides[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         int sum[3] = {0, 0, 0}, n = 0;
         for (const core::ivec3& s : sides) {
-            const Cell& o = cell(p + s);
+            const Cell& o = look(p + s);
             const bool like = o.material == c.material ||
                               (m.kind == Kind::Powder && materials_[o.material].kind == Kind::Powder);
             if (!like || !inside(p + s)) continue;
@@ -438,11 +657,11 @@ namespace falling_sand {
     // spreads; a film one cell thick beads up). Other kinds always may.
     bool Automaton::cohesive(const Cell& c, core::ivec3 from, core::ivec3 target) const {
         if (materials_[c.material].kind != Kind::Liquid) return true;
-        if (cell(from + core::ivec3(0, 1, 0)).material == c.material) return true;
-        if (cell(target + core::ivec3(0, -1, 0)).material == c.material) return true;
+        if (look(from + core::ivec3(0, 1, 0)).material == c.material) return true;
+        if (look(target + core::ivec3(0, -1, 0)).material == c.material) return true;
         for (const auto& h : kHorizontal) {
             const core::ivec3 q = target + core::ivec3(h[0], 0, h[1]);
-            if (q != from && cell(q).material == c.material) return true;
+            if (q != from && look(q).material == c.material) return true;
         }
         return false;
     }
@@ -557,7 +776,9 @@ namespace falling_sand {
             const int d = int((start + i) & 7);
             const auto& h = kHorizontal[d];
             const core::ivec3 next = p + core::ivec3(h[0], 0, h[1]);
-            if (!canEnter(c, next) || !cohesive(c, p, next)) continue;
+            if (!canEnter(c, next)) continue;
+            tLookedFar = true;   // D23: it reads past its neighbours now
+            if (!cohesive(c, p, next)) continue;
             if (open < 0) open = d;
             for (int s = 1; s <= reach; ++s) {
                 const core::ivec3 target = p + core::ivec3(h[0] * s, 0, h[1] * s);
@@ -583,7 +804,7 @@ namespace falling_sand {
             // as that is open (Cell::spare keeps it), until a drop is in reach.
             auto likeAround = [&](core::ivec3 q) {
                 int n = 0;
-                for (const auto& h : kHorizontal) n += cell(q + core::ivec3(h[0], 0, h[1])).material == c.material;
+                for (const auto& h : kHorizontal) n += look(q + core::ivec3(h[0], 0, h[1])).material == c.material;
                 return n;
             };
             const int here = likeAround(p);
@@ -623,10 +844,7 @@ namespace falling_sand {
     }
 
     void Automaton::update(core::ivec3 p) {
-        Cell* c = at(p);
-        const uint8_t parity = uint8_t(tick_ & 1);
-        if ((c->state >> 7) == parity) return;   // swept already this tick (moved here, or displaced)
-        c->state = uint8_t((c->state & kLife) | (parity << 7));
+        Cell* c = at(p);   // not swept yet this tick, and now it is (sweepBlock)
         const MaterialProps& m = materials_[c->material];
         if (m.kind == Kind::Empty) return;
         // A static cell does nothing -- unless it has a life or reactions (burning wood): those run, and it stays put.
@@ -639,19 +857,31 @@ namespace falling_sand {
             core::ivec3 p;
             const Cell& before;
             ~Still() {
-                const Cell& now = a.cell(p);
-                bool same = now.material == before.material && !((now.state ^ before.state) & kLife) &&
+                const Cell& now = a.look(p);
+                // A gas's amount is read as its material is (whether a liquid may enter it).
+                const bool sameMaterial = now.material == before.material && now.amount == before.amount;
+                bool same = sameMaterial && !((now.state ^ before.state) & kLife) &&
                             (!a.materials_[now.material].carriesHeat || now.spare == before.spare);
                 for (int i = 0; i < 3; ++i)
                     same = same && now.velocity[i] == before.velocity[i] && now.fraction[i] == before.fraction[i];
-                if (!same)
-                    a.touched(a.blockIndex(p), now.material != before.material || a.rushing(now) != a.rushing(before) ||
-                                                   a.shade(now, p) != a.shade(before, p));
+                if (!same) {
+                    a.touched(p, now.material != before.material || a.rushing(now) != a.rushing(before) ||
+                                     a.shade(now, p) != a.shade(before, p),
+                              !sameMaterial);
+                    return;
+                }
+                // D23: it did nothing, and does nothing again until something it reads changes -- unless it moves on
+                // its own (a velocity, a gas's drift) or rolled dice.
+                const Kind k = a.materials_[now.material].kind;
+                if (tAgain || k == Kind::Gas || now.velocity[0] != 0 || now.velocity[1] != 0 || now.velocity[2] != 0)
+                    a.markSelf(p);
+                if (k == Kind::Liquid) a.setFar(p, tLookedFar);
             }
         } still{*this, p, before};
+        tAgain = tLookedFar = false;
 
         if (reactionsOn_ && !rulesOf_[c->material].empty() && react(p)) return;   // D14
-        if (m.lifeMax > 0) touched(blockIndex(p), false);   // its life counts down, perhaps slower than sleep comes
+        if (m.lifeMax > 0) touched(p, false, false);   // its life counts down, perhaps slower than sleep comes
         if (m.carriesHeat && m.cool > 0) {   // a flame cools as it goes; cold, it is gone
             if (int(c->spare) <= int(m.cool)) {
                 const uint16_t amount = c->amount;
@@ -669,7 +899,7 @@ namespace falling_sand {
             int like = 0, breathes = 0, wet = 0;
             for (const auto& s : sides) {
                 if (!inside(p + s)) continue;
-                const uint8_t n = cell(p + s).material;
+                const uint8_t n = look(p + s).material;
                 like += n == c->material;
                 breathes += (materials_[n].kind == Kind::Gas && !materials_[n].smothers) || n == mat::Air || n == mat::Ash;   // air, flame, oxygen; ash is porous
                 wet += materials_[n].kind == Kind::Liquid && n != mat::Oil && n != mat::Lava;
@@ -705,7 +935,10 @@ namespace falling_sand {
             c->state = uint8_t((c->state & kParity) | (life - 1));
         }
         if (m.kind == Kind::Static) return;
-        if (m.moveEvery > 1 && tick_ % m.moveEvery != 0) return;
+        if (m.moveEvery > 1 && tick_ % m.moveEvery != 0) {
+            tAgain = true;
+            return;
+        }
 
         const bool gas = m.kind == Kind::Gas;
         if (gas) compress(p);   // D21: spreads by amount, pushed by the difference
@@ -756,15 +989,13 @@ namespace falling_sand {
         if ((c.state & kLife) != 0 || c.velocity[0] != 0 || c.velocity[1] != 0 || c.velocity[2] != 0) return;
         auto likeAround = [&](core::ivec3 q) {
             int n = 0;
-            for (const auto& h : kHorizontal) n += cell(q + core::ivec3(h[0], 0, h[1])).material == c.material;
+            for (const auto& h : kHorizontal) n += look(q + core::ivec3(h[0], 0, h[1])).material == c.material;
             return n;
         };
-        const uint8_t parity = uint8_t(tick_ & 1);
-        if (cell(p + core::ivec3(0, 1, 0)).material == 0 && cell(p - core::ivec3(0, 1, 0)).material == c.material &&
+        if (look(p + core::ivec3(0, 1, 0)).material == 0 && look(p - core::ivec3(0, 1, 0)).material == c.material &&
             likeAround(p) <= 1) {
             c = Cell{};
-            c.state = uint8_t(parity << 7);
-            touched(blockIndex(p), true);
+            touched(p, true);
             working_[blockIndex(p)]->moves.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -775,40 +1006,71 @@ namespace falling_sand {
         const core::ivec3 origin = block * kBlock;
         WorkingBlock& working =
             *working_[size_t(block.x) + size_t(blocks_.x) * (block.y + size_t(blocks_.y) * block.z)];
-        auto pass = [&](bool gases) {
+        struct Within {   // D23: looks within this block go straight to its cells (at())
+            Within(core::ivec3 o, Cell* c, WorkingBlock* w) { tSweeping = {o, c, w}; }
+            ~Within() { tSweeping = {}; }
+        } within(origin, working.cells->data(), &working);
+        uint64_t byKind[5] = {};
+        // D23: the cells due (all of them, sleep off), in D7's order; due bits are read as it goes, since a cell that
+        // changes marks those after it in the order. Falling cells (and heavy gases, D21) bottom up; then the rising
+        // gases top down, as a second scan would have met them (by row, then the scan's order within it). A cell
+        // swept already (moved here, displaced, made) is passed by. A static cell with no life and no reactions
+        // does nothing, and is passed by without update().
+        const int now = int(tick_ & 1);
+        auto& due = working.due[now];
+        auto& swept = working.swept;
+        const bool all = !sleep_;
+        BlockCells& cells = *working.cells;
+        auto run = [&](int x, int y, int z, size_t row, bool gasPass) {
+            const uint16_t bit = uint16_t(1u << x);
+            if (!all && !(due[row].load(std::memory_order_relaxed) & bit)) return;
+            if (swept[row].load(std::memory_order_relaxed) & bit) return;
+            const Cell& c = cells[size_t(x + kBlock * (y + kBlock * z))];
+            if (c.material == mat::Air || rises(c.material) != gasPass) return;
+            const MaterialProps& m = materials_[c.material];
+            ++byKind[int(m.kind)];
+            if (m.kind == Kind::Static && m.lifeMax == 0 && (!reactionsOn_ || rulesOf_[c.material].empty())) return;
+            swept[row].fetch_or(bit, std::memory_order_relaxed);
+            if (!working.anySwept.load(std::memory_order_relaxed)) working.anySwept.store(true, std::memory_order_relaxed);
+            update(origin + core::ivec3(x, y, z));
+        };
+        for (int pass = 0; pass < 2; ++pass)
             for (int yi = 0; yi < kBlock; ++yi) {
-                const int y = gases ? kBlock - 1 - yi : yi;   // bottom up; gases top down
+                const int y = pass == 0 ? yi : kBlock - 1 - yi;
                 for (int zi = 0; zi < kBlock; ++zi) {
                     const int z = flipZ ? kBlock - 1 - zi : zi;
-                    for (int xi = 0; xi < kBlock; ++xi) {
-                        const int x = flipX ? kBlock - 1 - xi : xi;
-                        const Cell& c = (*working.cells)[size_t(x) + kBlock * (y + kBlock * z)];
-                        if (c.material == mat::Air) continue;
-                        if (rises(c.material) != gases) continue;   // heavy gases (D21) bottom up, as what falls
-                        update(origin + core::ivec3(x, y, z));
-                    }
+                    const size_t row = size_t(y) * kBlock + size_t(z);
+                    if (!all && due[row].load(std::memory_order_relaxed) == 0) continue;
+                    for (int xi = 0; xi < kBlock; ++xi) run(flipX ? kBlock - 1 - xi : xi, y, z, row, pass == 1);
                 }
             }
-        };
-        pass(false);
-        pass(true);
+        for (int k = 0; k < 5; ++k)
+            if (byKind[k]) (*updatedByKind_)[size_t(k)].fetch_add(byKind[k], std::memory_order_relaxed);
     }
 
     void Automaton::tick() {
+        using TickClock = std::chrono::steady_clock;
+        auto since = [](TickClock::time_point t) { return std::chrono::duration<double, std::milli>(TickClock::now() - t).count(); };
+        const auto tickStart = TickClock::now();
+        stats_.blocksRun = 0;
+        for (int k = 0; k < 5; ++k) stats_.updated[k] = (*updatedByKind_)[size_t(k)].exchange(0);   // the last tick's
         for (auto& block : working_) block->active = false;
-        // Which run is decided before the tick, so the order blocks run in cannot change which do.
+        tickRunning_ = true;
+        const int now = int(tick_ & 1);
+        // D23: the blocks with cells due run; a block a cell's change reaches during the tick runs too, in its phase.
         std::vector<uint8_t> runs(working_.size());
-        for (size_t i = 0; i < working_.size(); ++i) runs[i] = !sleep_ || working_[i]->awake > 0;
-        // D17: every block a running block can reach (its 26 neighbours: a move reaches half a block) is a working
-        // block, decoded from the record on the workers.
+        for (size_t i = 0; i < working_.size(); ++i) runs[i] = !sleep_ || working_[i]->anyDue[now].load(std::memory_order_relaxed);
+        // D17: every block within two of a running block is a working block, decoded from the record on the workers:
+        // those a move reaches (its 26 neighbours: a move reaches half a block), and theirs, so a neighbour a change
+        // reaches can run in the same tick.
         {
             std::vector<uint8_t> needed(working_.size(), 0);
             for (size_t i = 0; i < working_.size(); ++i) {
                 if (!runs[i]) continue;
                 const core::ivec3 b = blockCoord(uint32_t(i));
-                for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1); ++z)
-                    for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1); ++y)
-                        for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1); ++x)
+                for (int z = std::max(0, b.z - 2); z <= std::min(blocks_.z - 1, b.z + 2); ++z)
+                    for (int y = std::max(0, b.y - 2); y <= std::min(blocks_.y - 1, b.y + 2); ++y)
+                        for (int x = std::max(0, b.x - 2); x <= std::min(blocks_.x - 1, b.x + 2); ++x)
                             needed[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))] = 1;
             }
             const auto decodeStart = std::chrono::steady_clock::now();
@@ -825,29 +1087,39 @@ namespace falling_sand {
             for (size_t k = 0; k < wake.size(); ++k) {
                 setCells(wake[k], std::move(decoded[k]));
                 working_[wake[k]]->rest = 1;
+                working_[wake[k]]->hold = 120;
             }
             stats_.decoded = wake.size();
             stats_.decodeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decodeStart).count();
         }
-        // A block that did not run last tick has stale parity bits: none of its cells is swept yet this tick.
+        // D23: a block may run in this tick when all it reaches is working.
         for (size_t i = 0; i < working_.size(); ++i) {
             WorkingBlock& w = *working_[i];
-            if (runs[i] && !w.ran)
-                for (Cell& c : *w.cells) c.state = uint8_t((c.state & kLife) | (((tick_ & 1) ^ 1) << 7));
-            w.ran = runs[i] != 0;
+            w.safe = w.cells != nullptr;
+            if (!w.safe) continue;
+            const core::ivec3 b = blockCoord(uint32_t(i));
+            for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1) && w.safe; ++z)
+                for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1) && w.safe; ++y)
+                    for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1) && w.safe; ++x)
+                        w.safe = cellsOf_[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))] != nullptr;
         }
+        stats_.startMs = since(tickStart);
+        const auto phasesStart = TickClock::now();
         inTick_ = true;
         // D7's eight phases, by the parity of the block coordinates. Within one, no two blocks are nearer than a
         // block apart and nothing reaches past half a block, so they run on any thread, in any order.
         std::vector<core::ivec3> phaseBlocks;
         for (int phase = 0; phase < 8; ++phase) {
+            phaseNow_ = phase;
             phaseBlocks.clear();
             for (int z = phase >> 2 & 1; z < blocks_.z; z += 2)
                 for (int y = phase >> 1 & 1; y < blocks_.y; y += 2)
                     for (int x = phase & 1; x < blocks_.x; x += 2) {
                         const size_t i = size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z));
-                        if (runs[i]) phaseBlocks.push_back(core::ivec3(x, y, z));
+                        const WorkingBlock& w = *working_[i];
+                        if (w.safe && (!sleep_ || w.anyDue[now].load(std::memory_order_relaxed))) phaseBlocks.push_back(core::ivec3(x, y, z));
                     }
+            stats_.blocksRun += phaseBlocks.size();
             using Clock = std::chrono::steady_clock;
             const auto phaseStart = Clock::now();
             std::vector<double> took(measure_ ? phaseBlocks.size() : 0);
@@ -872,18 +1144,37 @@ namespace falling_sand {
             }
         }
         inTick_ = false;
+        phaseNow_ = 8;
+        stats_.phasesMs = since(phasesStart);
+        const auto afterStart = TickClock::now();
         applyBlasts();   // D19, then what is in flight
         stepParticles();
         if (pressureOn_ && tick_ % kPressureEvery == 0) pressure();   // D18, before what changed is counted
         // D5: what changed wakes itself and its neighbours; the rest count down to sleep. What changed visibly is
         // listed for drawing, in block order.
-        for (auto& block : working_)
+        stats_.afterMs = since(afterStart);
+        const auto wakeStart = TickClock::now();
+        for (auto& block : working_) {
             if (block->awake > 0) --block->awake;
+            if (block->hold > 0) --block->hold;
+        }
         moved_ = 0;
         for (size_t i = 0; i < working_.size(); ++i) {
             WorkingBlock& w = *working_[i];
             moved_ += w.moves.exchange(0);
-            if (w.active) wake(i);
+            if (w.active) {
+                wake(i);
+                w.active = false;
+            }
+            // D23: this tick's due and swept cells are done with.
+            if (w.anyDue[now].load(std::memory_order_relaxed)) {
+                for (auto& row : w.due[now]) row.store(0, std::memory_order_relaxed);
+                w.anyDue[now] = false;
+            }
+            if (w.anySwept.load(std::memory_order_relaxed)) {
+                for (auto& row : w.swept) row.store(0, std::memory_order_relaxed);
+                w.anySwept = false;
+            }
             if (w.visible.exchange(false) && w.drawn) {
                 w.drawn = false;
                 changed_.push_back(uint32_t(i));
@@ -891,11 +1182,35 @@ namespace falling_sand {
         }
         // D17: a block that has gone to sleep takes its normal form -- with sleep on or off alike, so they agree --
         // and, with sleep on, goes back to the record once nothing near it runs.
+        stats_.wakeMs = since(wakeStart);
         const auto normaliseStart = std::chrono::steady_clock::now();
-        for (size_t i = 0; i < working_.size(); ++i) {
-            WorkingBlock& w = *working_[i];
-            if (w.awake > 0) w.rest = 0;
-            else if (w.rest == 0 && w.cells) w.rest = normalise(i) ? 1 : 2;
+        {
+            std::vector<size_t> sleeping;
+            for (size_t i = 0; i < working_.size(); ++i) {
+                WorkingBlock& w = *working_[i];
+                if (w.awake > 0) w.rest = 0;
+                else if (w.rest == 0 && w.cells) sleeping.push_back(i);
+            }
+            std::vector<uint8_t> result(sleeping.size());
+            auto one = [&](size_t k) { result[k] = normalise(sleeping[k]); };
+            if (workers_ && sleeping.size() > 1) workers_->forEach(sleeping.size(), one);
+            else for (size_t k = 0; k < sleeping.size(); ++k) one(k);
+            for (size_t k = 0; k < sleeping.size(); ++k) {   // in block order
+                const size_t i = sleeping[k];
+                WorkingBlock& w = *working_[i];
+                w.rest = (result[k] & kNormalKeep) ? 2 : 1;
+                if ((result[k] & kNormalRedraw) && w.drawn) {
+                    w.drawn = false;
+                    changed_.push_back(uint32_t(i));
+                }
+                if (result[k] & kNormalChanged) {   // D18: what a summary reads, in it or beside it
+                    const core::ivec3 b = blockCoord(uint32_t(i));
+                    for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1); ++z)
+                        for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1); ++y)
+                            for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1); ++x)
+                                working_[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))]->summaryStale = true;
+                }
+            }
         }
         const auto putAwayStart = std::chrono::steady_clock::now();
         const size_t before = workingBlocks();
@@ -904,6 +1219,7 @@ namespace falling_sand {
         stats_.normaliseMs = std::chrono::duration<double, std::milli>(putAwayStart - normaliseStart).count();
         stats_.putAwayMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - putAwayStart).count();
         ++tick_;
+        tickRunning_ = false;
     }
 
     // D18: pressure, as communicating vessels. A body is a 6-connected set of one liquid's resting cells (moving ones
@@ -918,6 +1234,24 @@ namespace falling_sand {
     namespace {
         constexpr core::ivec3 kSides[6] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
         // A face cell's index: face f (axis f / 2, side f % 2), the cell's two other coordinates in the block.
+        // The first kPressureMoves tops (highest first) and openings (lowest first, one a cell), in order: all a pass
+        // takes. A partial sort; an opening is in the list at most once a side, so 6 times as many hold enough.
+        template <typename V, typename Linear> void firstTops(V& tops, const Linear& linear) {
+            const size_t n = std::min(tops.size(), size_t(kPressureMoves));
+            std::partial_sort(tops.begin(), tops.begin() + ptrdiff_t(n), tops.end(), [&](const auto& a, const auto& b) {
+                return a.height != b.height ? a.height > b.height : linear(a.at) < linear(b.at);
+            });
+            tops.resize(n);
+        }
+        template <typename V, typename Linear> void firstOpenings(V& opens, const Linear& linear) {
+            const size_t n = std::min(opens.size(), size_t(6 * kPressureMoves));
+            std::partial_sort(opens.begin(), opens.begin() + ptrdiff_t(n), opens.end(), [&](const auto& a, const auto& b) {
+                return a.at.y != b.at.y ? a.at.y < b.at.y : linear(a.at) != linear(b.at) ? linear(a.at) < linear(b.at) : linear(a.away) < linear(b.away);
+            });
+            opens.resize(n);
+            opens.erase(std::unique(opens.begin(), opens.end(), [](const auto& a, const auto& b) { return a.at == b.at; }), opens.end());
+            if (opens.size() > size_t(kPressureMoves)) opens.resize(size_t(kPressureMoves));
+        }
         size_t faceIndex(int f, core::ivec3 l) {
             const int axis = f / 2;
             const int u = axis == 0 ? l.y : l.x, v = axis == 2 ? l.y : l.z;
@@ -933,12 +1267,20 @@ namespace falling_sand {
         auto open = [&](const Cell& c) { return materials_[c.material].kind == Kind::Empty; };
         auto resting = [&](const Cell& c) { return materials_[c.material].kind == Kind::Liquid && speed(c) < kResting; };
         auto linear = [&](core::ivec3 p) { return size_t(p.x) + size_t(size_.x) * (size_t(p.y) + size_t(size_.y) * size_t(p.z)); };
+        // D23: the block's own cells read directly, its neighbours' through peek.
+        const Cell* own = &peek(origin);
+        if (own == &wall_) own = nullptr;
+        auto get = [&](core::ivec3 l) -> const Cell& {
+            if (own && (unsigned(l.x) | unsigned(l.y) | unsigned(l.z)) < unsigned(kBlock)) return own[l.x + kBlock * (l.y + kBlock * l.z)];
+            return peek(origin + l);
+        };
         std::array<uint16_t, kBlockCells> label{};
         std::vector<int> stack;
         for (int k = 0; k < kBlockCells; ++k) {
             if (label[size_t(k)]) continue;
             const core::ivec3 l0(k % kBlock, (k / kBlock) % kBlock, k / (kBlock * kBlock));
-            const Cell& c0 = peek(origin + l0);
+            const Cell& c0 = own ? own[k] : peek(origin + l0);
+            if (materials_[c0.material].kind == Kind::Liquid) out.anyLiquid = true;
             if (!resting(c0)) continue;
             out.pieces.push_back({c0.material, {}, {}});
             const uint16_t id = uint16_t(out.pieces.size());
@@ -950,9 +1292,11 @@ namespace falling_sand {
                 stack.pop_back();
                 const core::ivec3 l(q % kBlock, (q / kBlock) % kBlock, q / (kBlock * kBlock)), p = origin + l;
                 // A top: air over it, or compressed gas pressing on it from any side, its head added (D21).
-                int height = open(peek(p + core::ivec3(0, 1, 0))) ? p.y : INT32_MIN;
+                const Cell* side[6];
+                for (int f = 0; f < 6; ++f) side[f] = &get(l + kSides[f]);
+                int height = open(*side[3]) ? p.y : INT32_MIN;   // kSides[3]: up
                 for (int f = 0; f < 6; ++f) {
-                    const Cell& g = peek(p + kSides[f]);
+                    const Cell& g = *side[f];
                     if (materials_[g.material].kind == Kind::Gas && g.amount > kAmbient + 8)
                         height = std::max(height, p.y + (int(g.amount) - kAmbient) * kHeadPerAmount);
                 }
@@ -961,7 +1305,7 @@ namespace falling_sand {
                     const core::ivec3 n = l + kSides[f];
                     const bool within = n.x >= 0 && n.y >= 0 && n.z >= 0 && n.x < kBlock && n.y < kBlock && n.z < kBlock;
                     if (!within) out.face[faceIndex(f, l)] = id;
-                    const Cell& c = peek(origin + n);
+                    const Cell& c = *side[f];
                     if (within && c.material == piece.material && resting(c)) {
                         const int nk = n.x + kBlock * (n.y + kBlock * n.z);
                         if (!label[size_t(nk)]) {
@@ -969,21 +1313,15 @@ namespace falling_sand {
                             stack.push_back(nk);
                         }
                     } else if (kSides[f].y >= 0 && open(c)) {   // beside or above, with something under it
-                        const Cell& under = peek(origin + n + core::ivec3(0, -1, 0));
+                        const Cell& under = get(n + core::ivec3(0, -1, 0));
                         if (!open(under) && materials_[under.material].kind != Kind::Gas) piece.openings.push_back({origin + n, kSides[f]});
                     }
                 }
             }
-            auto& tops = piece.tops;
-            std::sort(tops.begin(), tops.end(), [&](const Top& a, const Top& b) { return a.height != b.height ? a.height > b.height : linear(a.at) < linear(b.at); });
-            if (tops.size() > size_t(kPressureMoves)) tops.resize(size_t(kPressureMoves));
-            auto& opens = piece.openings;
-            std::sort(opens.begin(), opens.end(), [&](const Opening& a, const Opening& b) {
-                return a.at.y != b.at.y ? a.at.y < b.at.y : linear(a.at) != linear(b.at) ? linear(a.at) < linear(b.at) : linear(a.away) < linear(b.away);
-            });
-            opens.erase(std::unique(opens.begin(), opens.end(), [](const Opening& a, const Opening& b) { return a.at == b.at; }), opens.end());
-            if (opens.size() > size_t(kPressureMoves)) opens.resize(size_t(kPressureMoves));
+            firstTops(piece.tops, linear);
+            firstOpenings(piece.openings, linear);
         }
+        if (out.pieces.empty()) return;   // face all zero
         // A face cell counts only where the piece's cell is on that face (set above for every face it touches).
         for (int f = 0; f < 6; ++f)
             for (int v = 0; v < kBlock; ++v)
@@ -1012,28 +1350,47 @@ namespace falling_sand {
             }
             return (*peeked[b])[k];
         };
-        // Awake blocks' summaries, made again on the workers: they and their neighbours are working blocks.
-        std::vector<size_t> awake;
-        for (size_t i = 0; i < working_.size(); ++i)
-            if (working_[i]->awake > 0) {
-                liquid_[i].valid = false;
-                awake.push_back(i);
+        // Awake blocks' summaries, made again where a cell in them or their one-cell shell changed since (touched(); the
+        // rest would come out the same): on the workers where they and their neighbours are working blocks.
+        std::vector<size_t> awake, remake, serial;
+        for (size_t i = 0; i < working_.size(); ++i) {
+            WorkingBlock& w = *working_[i];
+            if (w.awake == 0) continue;
+            awake.push_back(i);
+            if (!w.summaryStale && liquid_[i].valid) continue;
+            w.summaryStale = false;
+            if (!w.mayHoldLiquid.load(std::memory_order_relaxed)) {   // no liquid: an empty summary, whatever is beside it
+                liquid_[i] = LiquidSummary{};
+                liquid_[i].valid = true;
+                continue;
             }
+            liquid_[i].valid = false;
+            bool around = w.cells != nullptr;
+            const core::ivec3 b = blockCoord(uint32_t(i));
+            for (int z = std::max(0, b.z - 1); z <= std::min(blocks_.z - 1, b.z + 1) && around; ++z)
+                for (int y = std::max(0, b.y - 1); y <= std::min(blocks_.y - 1, b.y + 1) && around; ++y)
+                    for (int x = std::max(0, b.x - 1); x <= std::min(blocks_.x - 1, b.x + 1) && around; ++x)
+                        around = cellsOf_[size_t(x) + size_t(blocks_.x) * (size_t(y) + size_t(blocks_.y) * size_t(z))] != nullptr;
+            (around ? remake : serial).push_back(i);
+        }
         auto peekWorking = [&](core::ivec3 p) -> const Cell& {
             if (!inside(p)) return wall_;
             const size_t b = blockIndex(p);
             const core::ivec3 l = p % kBlock;
             return cellsOf_[b] ? cellsOf_[b][size_t(l.x) + kBlock * (size_t(l.y) + kBlock * size_t(l.z))] : wall_;
         };
-        bool allWorking = true;
-        for (size_t i : awake) allWorking = allWorking && cellsOf_[i] != nullptr;
-        auto one = [&](size_t k) { summarise(awake[k], peekWorking, liquid_[awake[k]]); };
-        if (allWorking && workers_ && awake.size() > 1) workers_->forEach(awake.size(), one);
-        else for (size_t k = 0; k < awake.size(); ++k) summarise(awake[k], peekSerial, liquid_[awake[k]]);
-        pressureStats_.summarised = awake.size();
+        auto one = [&](size_t k) { summarise(remake[k], peekWorking, liquid_[remake[k]]); };
+        if (workers_ && remake.size() > 1) workers_->forEach(remake.size(), one);
+        else for (size_t k = 0; k < remake.size(); ++k) one(k);
+        for (size_t i : serial) summarise(i, peekSerial, liquid_[i]);
+        for (size_t i : remake) working_[i]->mayHoldLiquid.store(liquid_[i].anyLiquid, std::memory_order_relaxed);
+        for (size_t i : serial) working_[i]->mayHoldLiquid.store(liquid_[i].anyLiquid, std::memory_order_relaxed);
+        pressureStats_.summarised = remake.size() + serial.size();
+        pressureStats_.summariseMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         auto summary = [&](size_t b) -> const LiquidSummary& {
             if (!liquid_[b].valid) {
                 summarise(b, peekSerial, liquid_[b]);
+                working_[b]->summaryStale = false;
                 ++pressureStats_.summarised;
             }
             return liquid_[b];
@@ -1084,6 +1441,8 @@ namespace falling_sand {
             }
         }
         pressureStats_.blocks = blocks.size();
+        pressureStats_.floodMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() - pressureStats_.summariseMs;
         // Each body: its pieces' tops and openings merged, the highest to the lowest.
         struct Body {
             bool awake = false;
@@ -1111,12 +1470,9 @@ namespace falling_sand {
             if (body.tops.empty()) continue;
             ++pressureStats_.bodies;
             if (!body.awake || body.openings.empty()) continue;
-            std::sort(body.tops.begin(), body.tops.end(), [&](const Top& a, const Top& b) { return a.height != b.height ? a.height > b.height : linear(a.at) < linear(b.at); });
+            firstTops(body.tops, linear);
+            firstOpenings(body.openings, linear);
             auto& opens = body.openings;
-            std::sort(opens.begin(), opens.end(), [&](const Opening& a, const Opening& b) {
-                return a.at.y != b.at.y ? a.at.y < b.at.y : linear(a.at) != linear(b.at) ? linear(a.at) < linear(b.at) : linear(a.away) < linear(b.away);
-            });
-            opens.erase(std::unique(opens.begin(), opens.end(), [](const Opening& a, const Opening& b) { return a.at == b.at; }), opens.end());
             for (size_t i = 0; i < body.tops.size() && i < opens.size() && i < size_t(kPressureMoves); ++i) {
                 if (body.tops[i].height <= opens[i].at.y) break;   // an opening is the air over a level: one under the top is level
                 if (body.tops[i].at.y < opens[i].at.y && body.tops[i].height == body.tops[i].at.y) break;
@@ -1124,8 +1480,8 @@ namespace falling_sand {
             }
         }
         for (const Move& mv : moves) {
-            const Cell& top = cell(mv.top);
-            if (materials_[top.material].kind != Kind::Liquid || cell(mv.at).material != mat::Air) continue;   // taken by another body
+            const Cell& top = look(mv.top);
+            if (materials_[top.material].kind != Kind::Liquid || look(mv.at).material != mat::Air) continue;   // taken by another body
             const uint8_t m = top.material;
             become(mv.top, mat::Air);
             become(mv.at, m);
@@ -1210,7 +1566,7 @@ namespace falling_sand {
                         } else if (now.kind == Kind::Gas) {   // blown away
                             for (int a = 0; a < 3; ++a) c->velocity[a] = int16_t(clampSpeed(c->velocity[a] + v[a], kMaxSpeed));
                         }
-                        if (d2 * 9 <= r * r && cell(p).material == mat::Air) {   // the core: a hot burst of gas
+                        if (d2 * 9 <= r * r && look(p).material == mat::Air) {   // the core: a hot burst of gas
                             become(p, mat::Fire, 220);
                             at(p)->amount = uint16_t(kAmbient * 4);
                             for (int a = 0; a < 3; ++a) at(p)->velocity[a] = int16_t(clampSpeed(v[a], kMaxSpeed));
@@ -1241,10 +1597,9 @@ namespace falling_sand {
             if (k != Kind::Empty && k != Kind::Gas) continue;   // it lands through gas, which it puts out of the way
             noteStructure(q, c->material, pa.cell.material);
             *c = pa.cell;
-            c->state = uint8_t((c->state & kLife) | ((tick_ & 1) << 7));   // swept this tick: it runs from the next
             for (int a = 0; a < 3; ++a) c->velocity[a] = int16_t(std::clamp(pa.velocity[a], -kMaxSpeed, kMaxSpeed));
-            if (materials_[c->material].kind == Kind::Liquid) c->state |= kLife;
-            touched(blockIndex(q), true);
+            if (materials_[c->material].kind == Kind::Liquid) c->state |= kLife, noteLiquid(q);
+            touched(q, true);
             return true;
         }
         return false;
@@ -1267,7 +1622,7 @@ namespace falling_sand {
                 for (int a = 0; a < 3; ++a) next[a] = pa.position[a] + pa.velocity[a] / steps;
                 const core::ivec3 q(next[0] >> 8, next[1] >> 8, next[2] >> 8);
                 const bool passable = inside(q) && next[0] >= 0 && next[1] >= 0 && next[2] >= 0 &&
-                                      (materials_[cell(q).material].kind == Kind::Empty || materials_[cell(q).material].kind == Kind::Gas);
+                                      (materials_[look(q).material].kind == Kind::Empty || materials_[look(q).material].kind == Kind::Gas);
                 if (q != here && !passable) {
                     landed = true;
                     if (!land(pa, here)) {}   // lost: nowhere to go (a sealed pocket filled while it flew)
@@ -1284,8 +1639,8 @@ namespace falling_sand {
         // Blocks a particle is drawn in now, or was last tick, are drawn again.
         std::sort(drawn.begin(), drawn.end());
         drawn.erase(std::unique(drawn.begin(), drawn.end()), drawn.end());
-        for (uint32_t b : particleBlocks_) touched(b, true);
-        for (uint32_t b : drawn) touched(b, true);
+        for (uint32_t b : particleBlocks_) touchedBlock(b, true);
+        for (uint32_t b : drawn) touchedBlock(b, true);
         particleBlocks_ = std::move(drawn);
     }
 
@@ -1363,7 +1718,7 @@ namespace falling_sand {
                     const uint16_t give = uint16_t(std::max(1, (c->amount - n->amount) / 2));   // level in a step
                     c->amount = uint16_t(c->amount - give);
                     n->amount = uint16_t(n->amount + give);
-                    touched(blockIndex(q), false);
+                    touched(q, false);
                 }
             } else {
                 around[f] = c->amount;
@@ -1373,7 +1728,7 @@ namespace falling_sand {
                     const int axis = f / 2;
                     const int push = kPressurePush * (c->amount - kAmbient) / 2;
                     n->velocity[axis] = int16_t(clampSpeed(n->velocity[axis] + sides[f][axis] * push, kMaxSpeed));
-                    touched(blockIndex(q), false);
+                    touched(q, false);
                 }
             }
         }
@@ -1388,7 +1743,7 @@ namespace falling_sand {
         Cell* c = at(p);
         if (!c || materials_[c->material].kind != Kind::Gas) return;
         c->amount = uint16_t(std::clamp(amount, 1, 65535));
-        touched(blockIndex(p), true);
+        touched(p, true);
         wake(blockIndex(p));
     }
 
@@ -1465,7 +1820,7 @@ namespace falling_sand {
         Cell* c = at(p);
         if (!c || !materials_[c->material].carriesHeat) return;
         c->spare = uint8_t(std::clamp(heat, 1, 255));
-        touched(blockIndex(p), true);
+        touched(p, true);
         wake(blockIndex(p));
     }
 
@@ -1475,9 +1830,9 @@ namespace falling_sand {
         noteStructure(p, c->material, material);
         *c = Cell{};
         c->material = material;
-        c->state = uint8_t((tick_ & 1) << 7);
+        setSwept(p);   // swept already this tick
         const MaterialProps& m = materials_[material];
-        if (m.kind == Kind::Liquid) c->state |= kLife;
+        if (m.kind == Kind::Liquid) c->state |= kLife, noteLiquid(p);
         if (m.lifeMax > 0) {
             const uint32_t span = uint32_t(m.lifeMax - m.lifeMin) + 1;
             const uint32_t ticks = m.lifeMin + uint32_t(random(p, 91) % span);
@@ -1486,7 +1841,7 @@ namespace falling_sand {
         if (m.carriesHeat) c->spare = uint8_t(std::clamp(heat < 0 ? int(m.heat) : heat, 1, 255));
         if (m.kind == Kind::Gas) c->amount = kAmbient;
         const size_t b = blockIndex(p);
-        touched(b, true);
+        touched(p, true);
         working_[b]->moves.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -1494,13 +1849,14 @@ namespace falling_sand {
     // neighbour and itself. Whether the cell itself changed (then it is done this tick).
     bool Automaton::react(core::ivec3 p) {
         static const core::ivec3 sides[6] = {{0, 1, 0}, {0, -1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}};
-        const uint8_t self = cell(p).material;
+        const uint8_t self = look(p).material;
         for (uint16_t r : rulesOf_[self]) {
             const Reaction& rule = reactions_[r];
             for (int s = 0; s < 6; ++s) {
                 const core::ivec3 q = p + sides[s];
-                if (!inside(q) || cell(q).material != rule.meets) continue;
-                const int h = std::max(heatOf(cell(p)), heatOf(cell(q)));
+                if (!inside(q) || look(q).material != rule.meets) continue;
+                tAgain = true;   // D23: dice rolled; it rolls again next tick
+                const int h = std::max(heatOf(look(p)), heatOf(look(q)));
                 const int chance = int(rule.chance) + (int(rule.hot) - int(rule.chance)) * h * h / (255 * 255);
                 if (int(random(p, 101 + uint32_t(r) * 8 + uint32_t(s)) & 0xffff) >= chance) continue;
                 if (rule.becomes == kDetonate) {   // D19: the explosive of the two goes off, in the serial part of the tick
@@ -1513,7 +1869,7 @@ namespace falling_sand {
                 const int to = std::clamp(h + rule.heat, 1, 255);
                 // D21: the fuel's amount (a liquid's: one atmosphere's), times the rule's expansion.
                 auto fuel = [&](const Cell& was) { return materials_[was.material].kind == Kind::Gas ? int(was.amount) : kAmbient; };
-                const int selfFuel = fuel(cell(p)), meetsFuel = fuel(cell(q));
+                const int selfFuel = fuel(look(p)), meetsFuel = fuel(look(q));
                 auto expand = [&](core::ivec3 at, int amount, uint8_t times) {
                     Cell* made = this->at(at);
                     if (times && materials_[made->material].kind == Kind::Gas) made->amount = uint16_t(std::min(amount * times, 65535));
