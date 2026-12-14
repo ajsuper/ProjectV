@@ -4,10 +4,7 @@ A 3D falling-sand sandbox: sand, water, oil, lava, steam and fire as cells 5 cm 
 falls accelerate, pours arc, water splashes and finds its level, everything sorts itself by density, steam and
 fire rise and fade, and they react: fire burns oil and wood, lava and water make stone and steam. Plan: [falling-sand](../../docs/plans/falling-sand.md).
 
-**So far:** the automaton (F1), the record (F2: only moving blocks are dense cells, the rest live in the scene's tile
-tables), the test scene in a window (F3, first cut), the tools, HUD and dev panel (F4) and the reactions (F5), pressure (F6: connected water finds one level, through pipes of any length) and compression (F9: gases carry an
-amount, burning makes pressure, some gases sink) blasts (F7: the Blast tool and gunpowder; what breaks is flung) and structure that falls (F8: what stands
-on nothing falls through the engine's physics and is baked back where it lands). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
+**Built** (the plan is done): the automaton (F1), the record (F2: only moving blocks are dense cells, the rest live in the scene's tile tables), the test scene in a window (F3), the tools, HUD and dev panel (F4), the reactions (F5), pressure (F6: connected water finds one level, through pipes of any length), blasts (F7: the Blast tool and gunpowder; what breaks is flung), structure that falls (F8: what stands on nothing falls through the engine's physics and is baked back where it lands), compression (F9: gases carry an amount, burning makes pressure, some gases sink), walking (F10) and a big world (F11-F12: `--world`, the lakes map, cells run only when something they read changed). Needs `PROJV_BUILD_UI` (on by default): the HUD is RmlUi.
 
 ```bash
 cd build/examples/falling_sand_demo && ./falling_sand_demo   # the basin map, drawn with film

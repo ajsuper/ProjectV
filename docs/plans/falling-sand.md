@@ -1,8 +1,6 @@
 # Falling sand: a 3D cellular sandbox
 
-Status: **in progress** (approved 2026-12-09; **F1 built**; **F3 first cut**: the window, with D5's sleep and D7's
-phases brought forward; the user's first look asked for coherence -- streams, gases -- see As built; **F4 and F5
-built**; **F2, F6, F9, F7 and F8 built** 2026-12-10, D17-D21; **F10 built**, D22, the feel to be judged). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
+Status: **done** (approved 2026-12-09; F1-F10 built 2026-12-09..10, D17-D22; F11 and F12 built as far as the lakes map at 24 ms a tick, 2026-12-11; closed 2026-12-13 on the user's look: "it all looks good" -- see Closed, at the end, for what was left out). In short: a falling-sand sandbox in the spirit of The Powder Toy, in
 3D, with its own materials, look and tools. Asked for: "3D noita style game with automata water and sand in a small test
 scene", with these answers: **a sandbox first** (a camera and tools; a player later), **seven materials with
 their basic properties and no reactions yet** (stone, sand, water, oil, lava, steam, fire), **~13 m at 5 cm**,
@@ -347,17 +345,17 @@ record split, and blasts (F7) are what most often cut a structure loose.
 
 ## Open questions
 
-- **Q1. Impact rules.** D4's friction and damping are first guesses; tuned in F3 by eye.
-- **Q2. Write-back budget.** Proposed: 512 blocks a frame (about 2 M voxels), measured in F3 and set from that.
-- **Q3. Number.** `92-falling-sand-demo` proposed.
-- **Q4. Decoding a block.** Built in F2: `utils::readTileBlock`, with a unit test. As first asked: Writing back exists: `editTileBlocks` hands each listed 16^3 block to a callback as
+- **Q1. Impact rules.** D4's friction and damping are first guesses; tuned in F3 by eye. *Settled*: as tuned, accepted at close.
+- **Q2. Write-back budget.** Proposed: 512 blocks a frame (about 2 M voxels), measured in F3 and set from that. *Settled*: 512 (F3).
+- **Q3. Number.** `92-falling-sand-demo` proposed. *Settled*: `92`.
+- **Q4. Decoding a block.** *Settled*, built in F2: `utils::readTileBlock`, with a unit test. As first asked: Writing back exists: `editTileBlocks` hands each listed 16^3 block to a callback as
   `TileBlockCells` and rebuilds the table once -- D8's write-back is one call a chunk a tick, the working cells
   copied in. Reading one out without a rebuild (waking a block) does not: `tileTableVoxel` is a walk a voxel.
   Proposed: a small framework addition, `readTileBlock(table, block, cells)` -- the decode `editTileBlocks`
   already does, without the rebuild -- in F2, with a test; a mechanism any block-wise program can use.
-- **Q5. Pressure.** Now D18. Open: the rate (D18's `pressureRate`), judged by eye; and whether oil and lava take part
+- **Q5. Pressure.** Now D18. *Settled* by eye at close; was open: the rate (D18's `pressureRate`), judged by eye; and whether oil and lava take part
   (proposed: every liquid, each with its own bodies).
-- **Q6. Flung particles.** Now D19. Open: whether fuel gas in a closed space should blast (proposed: not yet);
+- **Q6. Flung particles.** Now D19. *Left as proposed* at close (no fuel-gas blast; chunks not knocked loose); was open: whether fuel gas in a closed space should blast (proposed: not yet);
   whether a blast should knock physics-free chunks loose (whole pieces of wall falling as one) -- out of scope.
 
 ## Out of scope
@@ -707,3 +705,18 @@ stalls bgfx on Vulkan.
   the workers. Lakes at 1024x256x1024, every spout, 12 threads: 77 ms a tick -> **24 ms** (sweep 13 ms of 8
   phases, 0.26 M cells updated a tick instead of 7 M). Left: pressure passes still peak at ~25 ms every fourth
   tick; the wake/put-away bookkeeping over every block (~5 ms); sweep marking cost.
+- **Closed** (2026-12-13). The user, after a windowed run: "it all looks good, except transparency needs work in
+  general, but that's a separate thing from this one demo" -- so the windowed checks left to the user's look (F3's
+  falls and splashes, F4's tools, F5, F7 and F8's look, F10's walking, F12's lakes map) are taken as passed, and
+  transparency (water and glass in film) is film's, not this plan's. `--headless-check`: PASS, 57 checks.
+  Not built, and not needed for the demo as it stands; the starting points if the automaton grows into the
+  open-world game ([D23](#decisions), the user's goal in F12):
+  - D23's scaling with the world: an active list instead of whole-world scans, `WorkingBlock`s in one array
+    (still a `unique_ptr` each), `liquid_` only for blocks holding a liquid (still one a working block), maps built
+    straight into the record, `Structure::fill` through the peek, `counts()` kept up instead of decoded.
+  - D23's physics base past 2^24 cells (a framework option, its own commit with the physics tests): on the lakes
+    map nothing under the lowest chunk row falls.
+  - D23's targets not met: 60 Hz with every lakes spout pouring (24 ms a tick); pressure passes peaking at ~25 ms
+    every fourth tick; ~5 ms of wake/put-away bookkeeping over every block; peak memory 3.8 GB on the first ticks.
+  - F12's further steps: cells by field (each block's materials in their own array), and the sweep on the GPU
+    (a plan of its own).
