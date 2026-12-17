@@ -26,6 +26,9 @@
 #if defined(PJV_NO_ANIMATION)
 #error PJV_NO_ANIMATION is gone: animation is compiled in only by defining PJV_SCENE_ANIMATION
 #endif
+#if defined(PJV_PEEL_TILE_SKIP) && !defined(PJV_PEEL_INTERFACE_BUDGET)
+#error PJV_PEEL_TILE_SKIP needs PJV_PEEL_INTERFACE_BUDGET (its segments integrate glow by length)
+#endif
 #if defined(PJV_SCENE_REFRACTION) && !defined(PJV_SCENE_TRANSPARENCY)
 #error PJV_SCENE_REFRACTION needs PJV_SCENE_TRANSPARENCY: only a transparent layer can bend a ray
 #endif
@@ -93,6 +96,10 @@ USAMPLER2D(looseList, 11);
 // appearing means the geometry never had anywhere to be drawn in the first place. The two look
 // identical on screen -- a hole with the background through it -- and are nowhere near each other.
 #define PJV_Q_ANIM_DEBUG_SOLID 0x20u
+// LAB (transparency lab): decide every interface by its expected attenuation, as a shadow ray does, instead of a
+// random choice per ray. What a camera ray wants when it shades the surface behind and composites rather than
+// picking one of the two; and what makes the lab's check against the CPU reference exact.
+#define PJV_Q_ANALYTIC 0x40u
 
 // A starting LOD no ordinary ramp can mean; selects footprint mode in pjvComputeTargetLOD, which
 // reinterprets finishLOD and distanceToFinishLOD. Defined here so pjvQueryLODFootprint can name it;
@@ -833,7 +840,11 @@ struct PjvPeelAccum {
     // is what made depth read as darkness (transparency^N goes black within a few voxels).
     bool  inMedium;
     float previousExit;
+#ifdef PJV_PEEL_LEAN
+    vec4  previousKey;   // LAB: albedo and transparency, all pjvSameMedium compares -- not the whole material
+#else
     PjvVoxelMaterial previous;
+#endif
     // Was the layer just consumed an INTERFACE rather than another voxel of the body already being
     // crossed? Reported rather than recomputed because the test is not trivial (same material AND
     // beginning where the previous one ended) and the caller needs the same answer the peel used:
@@ -871,12 +882,38 @@ PjvPeelAccum pjvNoPeel() {
     a.active = false; a.analytic = false;
     a.maxLayers = 0u; a.layers = 0u; a.seed = 0u; a.minTransmittance = 0.002;
     a.transmittance = vec3(1.0); a.emission = vec3(0.0);
-    a.inMedium = false; a.previousExit = 0.0; a.previous = pjvEmptyVoxelMaterial();
+    a.inMedium = false; a.previousExit = 0.0;
+#ifdef PJV_PEEL_LEAN
+    a.previousKey = vec4(-1.0, -1.0, -1.0, -1.0);
+#else
+    a.previous = pjvEmptyVoxelMaterial();
+#endif
     a.stopped = false; a.stopReason = PJV_STOP_OPAQUE;
     a.hitMaterial = pjvEmptyVoxelMaterial(); a.hitMaterialValid = false; a.wantMaterial = false;
     a.crossedInterface = false; a.refracting = false;
     return a;
 }
+
+#ifdef PJV_PEEL_INTERFACE_BUDGET
+// LAB: `length` world units through one material's interior: its absorption, and its glow integrated along
+// the way. Emission is radiance per voxel of path -- a voxel crossed through its middle glows as much as
+// the base rule's flat "+emission per voxel visited" did, a corner clipped glows by the sliver it is -- and
+// it is attenuated by the medium in front of each point of the segment, exactly: the integral of
+// e * exp(-k l) over the segment, per channel. That is what lets a whole uniform tile be one segment
+// (PJV_PEEL_TILE_SKIP) and come out the same as its voxels one by one.
+void pjvPeelSegment(inout PjvPeelAccum peel, PjvVoxelMaterial m, float length, float voxelSize) {
+    vec3 absorb = pjvMediumAbsorption(m, length, voxelSize);
+    float opticalLength = max(length / max(voxelSize, 1e-9), 0.0);   // in voxels
+    // -ln(absorb) is k * length; the glow integral over the segment, in voxels, is (1 - absorb) / k.
+    vec3 k = -log(max(absorb, vec3(1e-30, 1e-30, 1e-30)));
+    vec3 glow = vec3(
+        k.x > 1e-4 ? (1.0 - absorb.x) / k.x * opticalLength : opticalLength,
+        k.y > 1e-4 ? (1.0 - absorb.y) / k.y * opticalLength : opticalLength,
+        k.z > 1e-4 ? (1.0 - absorb.z) / k.z * opticalLength : opticalLength);
+    peel.emission += peel.transmittance * m.emission * glow;
+    peel.transmittance *= absorb;
+}
+#endif
 
 // Decide what the march should do with a voxel it has just landed on.
 //
@@ -899,17 +936,35 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
     // Because the depth at which the budget runs out varies per ray, those dark faces land on
     // different voxel boundaries per pixel, which is what makes the inside of a thick transparent
     // object read as a lattice of dark squares.
+#ifndef PJV_PEEL_INTERFACE_BUDGET
     if (peel.layers >= peel.maxLayers) {
         peel.stopped = true;
         peel.stopReason = PJV_STOP_LAYER_BUDGET;
         return PJV_PEEL_ABORT;
     }
+#endif
 
     // Interface or interior? A hit continues the previous body only if it is the same material AND
     // begins where the previous one ended.
+#ifdef PJV_PEEL_LEAN
+    bool entering = !peel.inMedium || any(notEqual(peel.previousKey, vec4(m.albedo, m.transparency))) ||
+                    rayT > peel.previousExit + max(cellSize, 1e-9) * 0.5;
+#else
     bool entering = !peel.inMedium || !pjvSameMedium(peel.previous, m) ||
                     rayT > peel.previousExit + max(cellSize, 1e-9) * 0.5;
+#endif
     peel.crossedInterface = entering;
+#ifdef PJV_PEEL_INTERFACE_BUDGET
+    // LAB: a layer is a SURFACE crossed. Counting voxels made the budget a depth limit: sixteen layers
+    // ran out sixteen voxels into a body of water, and the ray came back as a miss -- sky through the
+    // pool, no shadow under it. The interior is bounded by the march's step budget instead, which is
+    // what bounds every other walk through a chunk.
+    if (entering && peel.layers >= peel.maxLayers) {
+        peel.stopped = true;
+        peel.stopReason = PJV_STOP_LAYER_BUDGET;
+        return PJV_PEEL_ABORT;
+    }
+#endif
 
     // ---- A REFRACTING INTERFACE IS NOT THIS FUNCTION'S TO CONSUME ---------------------------
     //
@@ -947,11 +1002,20 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
     }
 
     float segmentLength = clamp(exitT - rayT, 0.0, 1.7320508 * max(cellSize, 1e-9));
+#ifdef PJV_PEEL_INTERFACE_BUDGET
+    pjvPeelSegment(peel, m, segmentLength, cellSize);
+    if (entering) peel.layers++;
+#else
     // Emission first: a layer's own glow is dimmed by what is in FRONT of it, not by itself.
     peel.emission += peel.transmittance * m.emission;
     peel.transmittance *= pjvMediumAbsorption(m, segmentLength, cellSize);
     peel.layers++;
+#endif
+#ifdef PJV_PEEL_LEAN
+    peel.previousKey = vec4(m.albedo, m.transparency);
+#else
     peel.previous = m;
+#endif
     peel.previousExit = exitT;
     peel.inMedium = true;
 
@@ -1593,6 +1657,9 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                 if (pastTMin && cellExitT > rayT) {
                     uint leafOffset = pjvLeafMaterialListOffset(leaf, zVoxel);
                     int verdict = PJV_PEEL_STOP_HERE;
+#ifdef PJV_PEEL_TILE_SKIP
+                    bool consumedHere = false;
+#endif
                     // Held locally until the verdict is known -- see the tree march's note on why.
                     PjvVoxelMaterial leafMaterial = pjvEmptyVoxelMaterial();
 #ifdef PJV_SCENE_LEAF_MATERIAL
@@ -1612,6 +1679,9 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
 #ifdef PJV_SCENE_TRANSPARENCY
                             verdict = pjvPeelConsume(peel, leafMaterial, rayT * localToWorld,
                                                      cellExitT * localToWorld, localToWorld, limitT);
+#ifdef PJV_PEEL_TILE_SKIP
+                            consumedHere = verdict == PJV_PEEL_CONTINUE;
+#endif
 #endif
                         }
                     }
@@ -1621,8 +1691,12 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                         return returnData;
                     }
                     if (verdict == PJV_PEEL_STOP_HERE) {
+#ifdef PJV_PEEL_LEAN
+                        peel.hitMaterialValid = false;   // LAB: the caller fetches it from the hit (two texels)
+#else
                         peel.hitMaterial = leafMaterial;
                         peel.hitMaterialValid = needMaterial;
+#endif
                         returnData.foundBox.position = vec3(cell);
                         returnData.voxelCoord = cell;
                         returnData.foundBox.size = 1.0;
@@ -1633,6 +1707,33 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                         return returnData;
                     }
                     // Consumed as a transparent layer, or stepped through as animated: walk on.
+#ifdef PJV_PEEL_TILE_SKIP
+                    // LAB: a voxel of a TILE -- a 16^3 block or a 4^3 brick that is all one material -- was
+                    // just consumed. The rest of the tile along the ray is the same medium with no
+                    // surface in it, so it is one segment: its absorption and glow at once, and the
+                    // march leaves the whole tile in one step rather than one voxel at a time. Inside
+                    // the granted interval only; past it the per-voxel path hands back as before.
+                    if (consumedHere) {
+                        bool fullBrick = !solidBlock && pjvCheckZOrderInValidMasks(block.z, block.w, zBrick);
+                        if (solidBlock || fullBrick) {
+                            int tileShift = solidBlock ? 4 : 2;
+                            ivec3 tileLo = (cell >> tileShift) << tileShift;
+                            float tileExitT = pjvCellExitDistance(ray, invRayDir, tileLo, uint(1 << tileShift));
+                            if (tileExitT > cellExitT && tileExitT * localToWorld <= limitT) {
+                                pjvPeelSegment(peel, leafMaterial, (tileExitT - cellExitT) * localToWorld, localToWorld);
+                                peel.previousExit = tileExitT * localToWorld;
+                                shift = tileShift;
+                                if (max(peel.transmittance.r, max(peel.transmittance.g, peel.transmittance.b))
+                                        < peel.minTransmittance) {
+                                    peel.stopped = true;
+                                    peel.stopReason = PJV_STOP_ABSORBED;
+                                    peel.hitMaterialValid = false;
+                                    return returnData;
+                                }
+                            }
+                        }
+                    }
+#endif
                 }
             }
         }
@@ -3167,6 +3268,32 @@ float pjvGridEntryT(PjvRay ray, int gridIndex) {
     return max(tEnter, 0.0);
 }
 
+#ifdef PJV_PEEL_SOLO_FROM_TMIN
+// LAB: where the ray is inside a component's box, (entry, exit); exit < entry when it never is.
+vec2 pjvSlabSpan(vec3 lo, vec3 ld, vec3 boxMax) {
+    float eps = 1e-6;
+    if (abs(ld.x) < eps) ld.x = ld.x < 0.0 ? -eps : eps;
+    if (abs(ld.y) < eps) ld.y = ld.y < 0.0 ? -eps : eps;
+    if (abs(ld.z) < eps) ld.z = ld.z < 0.0 ? -eps : eps;
+    vec3 invD = 1.0 / ld;
+    vec3 t0 = -lo * invD;
+    vec3 t1 = (boxMax - lo) * invD;
+    vec3 a = min(t0, t1), b = max(t0, t1);
+    return vec2(max(max(max(a.x, a.y), a.z), 0.0), min(min(b.x, b.y), b.z));
+}
+vec2 pjvLooseSpanT(PjvRay ray, uint headerIndex) {
+    PjvChunkHeader h = pjvHeader(int(headerIndex));
+    if (h.scale <= 0.0) return vec2(1.0, -1.0);
+    mat3 Rinv = transpose(pjvRotationFromQuat(h.rotation));
+    return pjvSlabSpan(Rinv * (ray.origin - vec3(h.positionX, h.positionY, h.positionZ)), Rinv * ray.direction, vec3(h.scale, h.scale, h.scale));
+}
+vec2 pjvGridSpanT(PjvRay ray, int gridIndex) {
+    PjvGrid g = pjvGetGrid(gridIndex);
+    mat3 Rinv = transpose(pjvRotationFromQuat(g.rotation));
+    return pjvSlabSpan(Rinv * (ray.origin - g.origin), Rinv * ray.direction, vec3(g.dims) * g.cellSize);
+}
+#endif
+
 // Every grid volume (top-level uniform-grid DDA), pruned by and updating the closest hit so far. Called
 // once from pjvRaySceneIntersectFrom: after the loose chunks by default, before them with
 // PJV_SCENE_GRIDS_FIRST. Grids first suits a scene of many small loose chunks over grid terrain (props
@@ -3232,16 +3359,34 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
         float bestEntry = 1e30;
         float secondEntry = 1e30;
         for (int i = 0; i < looseCount; i++) {
+#ifdef PJV_PEEL_SOLO_FROM_TMIN
+            // LAB: measured from where this pass starts, not from the ray's origin. A box the ray has
+            // already LEFT cannot interleave with anything ahead, and one it entered before tMin is live
+            // from tMin. Taking entries from the origin instead made any ray that had passed through a
+            // second component's box (or started inside a big one) give up the solo interval for the
+            // rest of its length -- every transparent voxel after that a whole-scene restart, capped at
+            // PJV_MAX_PEEL_ITERATIONS, and the rest of a volume drawn as a miss.
+            vec2 span = pjvLooseSpanT(ray, pjvLooseListValue(uint(i)));
+            if (span.y < max(span.x, tMin)) continue;
+            float e = max(span.x, tMin);
+#else
             float e = pjvLooseEntryT(ray, pjvLooseListValue(uint(i)));
             if (e < 0.0) continue;
             e = max(e, 0.0);
+#endif
             if (e < bestEntry) { secondEntry = bestEntry; bestEntry = e; soloKind = 0; soloIndex = i; }
             else if (e < secondEntry) { secondEntry = e; }
         }
         for (int gi = 0; gi < gridCount; gi++) {
+#ifdef PJV_PEEL_SOLO_FROM_TMIN
+            vec2 span = pjvGridSpanT(ray, gi);
+            if (span.y < max(span.x, tMin)) continue;
+            float e = max(span.x, tMin);
+#else
             float e = pjvGridEntryT(ray, gi);
             if (e < 0.0) continue;
             e = max(e, 0.0);
+#endif
             if (e < bestEntry) { secondEntry = bestEntry; bestEntry = e; soloKind = 1; soloIndex = gi; }
             else if (e < secondEntry) { secondEntry = e; }
         }
@@ -3440,7 +3585,7 @@ PjvSceneHit pjvRaySceneIntersect(PjvRay ray, PjvRayQuery rayQueryIn) {
 #endif
     // A shadow ray wants the EXPECTED attenuation. Multiplying by `transparency` once per interface is
     // exactly that, with none of the variance a random choice would add to every shadow in the image.
-    peel.analytic = (q.flags & PJV_Q_OCCLUSION_ONLY) != 0u;
+    peel.analytic = (q.flags & (PJV_Q_OCCLUSION_ONLY | PJV_Q_ANALYTIC)) != 0u;
     peel.maxLayers = q.maxTransparentLayers;
     peel.seed = q.seed;
     peel.minTransmittance = q.minTransmittance;
@@ -3547,6 +3692,9 @@ PjvSceneHit pjvRaySceneIntersect(PjvRay ray, PjvRayQuery rayQueryIn) {
 #if defined(PJV_SCENE_TRANSPARENCY) || defined(PJV_SCENE_MATERIAL)
         else if (peel.active || peel.wantMaterial) {
             m = pjvFetchVoxelMaterialFromHit(hit);
+#ifdef PJV_PEEL_LEAN
+            peel.hitMaterialValid = true;   // LAB: fetched here, once; the caller need not again
+#endif
         }
 #endif
 
