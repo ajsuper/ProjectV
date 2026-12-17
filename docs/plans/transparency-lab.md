@@ -92,7 +92,8 @@ Shader sizes: off 189 KB, gate 190 KB, base 285 KB, budget 288 KB, skip 298 KB, 
 1. **The tile skip is the win**: 2-2.4x faster than base at the same (correct) answer; surface counting alone is
    not faster. Counting surfaces is what makes the answer correct.
 2. **Asking for transparency costs ~60% on a scene with none** (1.9 -> 3.1 ms), in every variant; the gate
-   compiled in but unasked costs nothing. It is the bigger shader (occupancy), not work. Fix by policy: a
+   compiled in but unasked costs nothing. Likely the bigger shader (occupancy) rather than work -- not yet
+   measured (an opaque ray does one material decode more, at its hit). Fix by policy: a
    renderer picks the binary by whether the scene has see-through materials (the editor's albedo_lean pattern).
 3. Solo-from-tMin helps correctness a little (mixed down: 4.4% -> 2.5%), not speed. Lean state: nothing measurable.
    Cutting the peel passes to 4 is wrong.
