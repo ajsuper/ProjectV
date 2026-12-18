@@ -20,7 +20,9 @@ namespace projv::gpu::vk {
             return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
 
-        constexpr uint32_t QUERIES = 2 * VIEWS + 2;
+        // Two a view, then the frame's start and end and the end of its uploads.
+        constexpr uint32_t FRAME_START = 2 * VIEWS, FRAME_END = FRAME_START + 1, UPLOADS_END = FRAME_START + 2;
+        constexpr uint32_t QUERIES = FRAME_START + 3;
 
         // What a command does with an image (V3.1): the layout it needs, the stages and accesses it uses, and
         // whether it writes. Sampling is the one read in a shader; drawing into an attachment loads, blends
@@ -314,14 +316,15 @@ namespace projv::gpu::vk {
                 const uint32_t used = f.timedViews.back().second + 2;
                 if (vkGetQueryPoolResults(st.device, f.timestamps, 0, used, used * sizeof(uint64_t), ticks.data(),
                                           sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-                    vkGetQueryPoolResults(st.device, f.timestamps, QUERIES - 2, 2, 2 * sizeof(uint64_t), ticks.data() + QUERIES - 2,
+                    vkGetQueryPoolResults(st.device, f.timestamps, FRAME_START, 3, 3 * sizeof(uint64_t), ticks.data() + FRAME_START,
                                           sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
                     const double toMs = double(st.timestampPeriod) / 1e6;
                     FrameStats& stats = st.stats;
                     stats.passes.clear();
                     for (const auto& [view, query] : f.timedViews)
                         stats.passes.push_back({view, st.views[view].name, double(ticks[query + 1] - ticks[query]) * toMs});
-                    stats.gpuMs = double(ticks[QUERIES - 1] - ticks[QUERIES - 2]) * toMs;
+                    stats.gpuMs = double(ticks[FRAME_END] - ticks[FRAME_START]) * toMs;
+                    stats.uploadGpuMs = double(ticks[UPLOADS_END] - ticks[FRAME_START]) * toMs;
                     stats.gpuFrame = f.number;
                     stats.gpuTimed = true;
                 }
@@ -402,6 +405,7 @@ namespace projv::gpu::vk {
             vkCreateFence(st.device, &fence, nullptr, &f.fence);
             VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
             vkCreateSemaphore(st.device, &semaphore, nullptr, &f.acquired);
+            vkCreateSemaphore(st.device, &semaphore, nullptr, &f.bound);
             VkQueryPoolCreateInfo query{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             query.queryType = VK_QUERY_TYPE_TIMESTAMP;
             query.queryCount = QUERIES;
@@ -418,6 +422,7 @@ namespace projv::gpu::vk {
             destroyBuffer(f.readback);
             if (f.timestamps != VK_NULL_HANDLE) vkDestroyQueryPool(st.device, f.timestamps, nullptr);
             if (f.acquired != VK_NULL_HANDLE) vkDestroySemaphore(st.device, f.acquired, nullptr);
+            if (f.bound != VK_NULL_HANDLE) vkDestroySemaphore(st.device, f.bound, nullptr);
             if (f.fence != VK_NULL_HANDLE) vkDestroyFence(st.device, f.fence, nullptr);
             if (f.pool != VK_NULL_HANDLE) vkDestroyCommandPool(st.device, f.pool, nullptr);
             f = Frame{};
@@ -505,7 +510,7 @@ namespace projv::gpu {
         const bool timed = st.profiling && st.properties.limits.timestampComputeAndGraphics;
         if (timed) {
             vkCmdResetQueryPool(cmd, f.timestamps, 0, QUERIES);
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.timestamps, QUERIES - 2);
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.timestamps, FRAME_START);
         }
 
         // Uploads, before every pass: one batch of barriers for every texture they write, then the copies. Two
@@ -557,7 +562,12 @@ namespace projv::gpu {
                 vkCmdCopyBufferToImage(cmd, u.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             }
         }
+        uint64_t uploadBytes = 0;
+        for (const Upload& u : st.uploads)
+            if (const TextureVk* t = texture(u.texture)) uploadBytes += uint64_t(u.width) * u.height * bytesPerTexel(t->format);
+        st.stats.counts.uploadBytes = int64_t(uploadBytes);
         st.uploads.clear();
+        if (timed) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.timestamps, UPLOADS_END);
 
         uint32_t draws = 0, copies = 0, query = 0;
         VkImageLayout noWindow = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -589,7 +599,7 @@ namespace projv::gpu {
                 v.touched = false;
                 continue;
             }
-            if (timed && query + 2 <= QUERIES - 2) {
+            if (timed && query + 2 <= FRAME_START) {
                 vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.timestamps, query);
                 f.timedViews.push_back({ViewId(vi), query});
             }
@@ -755,20 +765,31 @@ namespace projv::gpu {
         for (const std::string& path : st.screenshotRequests)
             if (!st.imageAcquired) core::warn("vulkan: no window image this frame, so no screenshot {}", path);
         st.screenshotRequests.clear();
-        if (timed) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, f.timestamps, QUERIES - 1);
+        if (timed) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, f.timestamps, FRAME_END);
         vkEndCommandBuffer(cmd);
 
-        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-        wait.semaphore = f.acquired;
-        wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        // Sparse memory bound this frame (V4), before any of its commands run.
+        std::array<VkSemaphoreSubmitInfo, 2> waits{};
+        uint32_t waitCount = 0;
+        if (st.imageAcquired) {
+            waits[waitCount] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+            waits[waitCount].semaphore = f.acquired;
+            waits[waitCount++].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        }
+        if (bindSparse(f.bound)) {
+            waits[waitCount] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+            waits[waitCount].semaphore = f.bound;
+            waits[waitCount++].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        }
         VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         signal.semaphore = st.imageAcquired ? st.presented[st.imageIndex] : VK_NULL_HANDLE;
         signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
         cmdInfo.commandBuffer = cmd;
         VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        submit.waitSemaphoreInfoCount = st.imageAcquired ? 1 : 0;
-        submit.pWaitSemaphoreInfos = &wait;
+        retireTextures();
+        submit.waitSemaphoreInfoCount = waitCount;
+        submit.pWaitSemaphoreInfos = waits.data();
         submit.commandBufferInfoCount = 1;
         submit.pCommandBufferInfos = &cmdInfo;
         submit.signalSemaphoreInfoCount = st.imageAcquired ? 1 : 0;

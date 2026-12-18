@@ -118,6 +118,10 @@ namespace projv::graphics {
     // a page -- a page is one layer of a texture array, so a range that crossed one would not be
     // contiguous in any texture. Geometry and materials allocate from the same pages, so neither has a
     // share of the pool to outgrow. First fit, page by page. Pure CPU bookkeeping, unit-tested headlessly.
+    //
+    // A page can be absent: taken out (dropPage) when its memory is given back, so nothing is allocated in
+    // it until it is put back (restorePage). An absent page is a RangeAllocator of no capacity: it has no
+    // free texels and keeps its place, so every other page keeps its index.
     struct PagedAllocator {
         static constexpr uint32_t INVALID = RangeAllocator::INVALID;
 
@@ -157,7 +161,38 @@ namespace projv::graphics {
         void free(uint32_t global, uint32_t length) {
             if (length == 0) return;
             const uint32_t p = global >> pageShift;
-            if (p < pages.size()) pages[p].free(global & (pageTexels() - 1u), length);
+            if (present(p)) pages[p].free(global & (pageTexels() - 1u), length);
+        }
+
+        bool present(uint32_t p) const { return p < pages.size() && pages[p].capacity > 0; }
+        uint32_t presentCount() const {
+            uint32_t n = 0;
+            for (const RangeAllocator& page : pages) n += page.capacity > 0;
+            return n;
+        }
+        uint64_t pageFreeTexels(uint32_t p) const {
+            uint64_t n = 0;
+            if (p < pages.size())
+                for (const RangeAllocator::FreeRange& fr : pages[p].freeList) n += fr.length;
+            return n;
+        }
+        // Takes page p out, whatever it holds (the caller has checked it holds nothing).
+        void dropPage(uint32_t p) {
+            if (p < pages.size()) pages[p].reset(0);
+        }
+        // Puts page p back, empty, adding absent pages before it if there are fewer.
+        void restorePage(uint32_t p) {
+            while (pages.size() <= p) {
+                pages.emplace_back();
+                pages.back().reset(0);
+            }
+            pages[p].reset(pageTexels());
+        }
+        // The first absent page, or pageCount() when every page is there.
+        uint32_t firstAbsent() const {
+            for (uint32_t p = 0; p < pages.size(); ++p)
+                if (pages[p].capacity == 0) return p;
+            return pageCount();
         }
 
         // Marks a range in use (seeding from a packed layout); false when it is not free or crosses a page.

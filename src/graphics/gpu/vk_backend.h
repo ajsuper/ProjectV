@@ -54,6 +54,11 @@ namespace projv::gpu::vk {
         VkPipelineStageFlags2 readStages = 0;
         int64_t bytes = 0;
         std::string name;
+        // A Sparse texture's (V4): each layer's memory (null: none), what a layer takes, and what it may be.
+        bool sparse = false;
+        std::vector<VmaAllocation> layerMemory;
+        VkDeviceSize layerBytes = 0, sparseAlignment = 0;
+        uint32_t memoryTypeBits = 0;
     };
 
     struct TargetVk {
@@ -188,6 +193,7 @@ namespace projv::gpu::vk {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
+        VkSemaphore bound = VK_NULL_HANDLE;   // its sparse binds are done (waited on by its commands)
         Buffer staging;           // uploads
         VkDeviceSize stagingUsed = 0;
         Buffer uniforms;          // uniform blocks
@@ -251,6 +257,21 @@ namespace projv::gpu::vk {
         std::array<View, VIEWS> views;
         std::array<Binding, STAGES> pending{};   // setTexture since the last draw
         std::vector<Upload> uploads;             // this frame's, before its passes
+        // Sparse memory (V4): binds and unbinds, made before the frame's commands run; and layers to take
+        // memory from once no frame in flight may read them (requested in an earlier frame than this one).
+        struct SparseBind {
+            Texture texture;
+            uint32_t layer = 0;
+            VmaAllocation memory = nullptr;   // null: unbind
+        };
+        std::vector<SparseBind> sparseBinds;
+        struct SparseRelease {
+            Texture texture;
+            uint32_t layer = 0;
+            uint32_t requested = 0;          // the frame number it was asked in
+        };
+        std::vector<SparseRelease> sparseReleases;
+        std::vector<Texture> doomedTextures;   // destroyed while the frame was built: gone once it is submitted
     std::vector<Texture> clears;             // render targets made since the last frame: cleared to zero first
 
         Buffer quad;                              // the fullscreen quad's vertices, then its indices
@@ -277,6 +298,11 @@ namespace projv::gpu::vk {
     void destroyNow(TextureVk& texture);
     void destroyProgramNow(ProgramVk& program);
     VkFormat toVk(Format format);
+    // This frame's sparse binds, with the releases now safe (vk_resources.cpp). True when anything was bound:
+    // the frame's commands then wait on `signal`.
+    bool bindSparse(VkSemaphore signal);
+    // The textures destroyed while the frame was built, once it has recorded everything that uses them.
+    void retireTextures();
     Buffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, bool readback = false);
     void destroyBuffer(Buffer& buffer);
     // Space in a frame's growing host buffer; grows it (the old one retired with the frame) when full.

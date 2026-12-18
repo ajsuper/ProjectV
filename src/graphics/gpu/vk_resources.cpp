@@ -163,8 +163,112 @@ namespace projv::gpu::vk {
         State& st = state();
         for (VkImageView v : {t.view2D, t.viewArray, t.viewOpaque})
             if (v != VK_NULL_HANDLE) vkDestroyImageView(st.device, v, nullptr);
-        if (t.image != VK_NULL_HANDLE) vmaDestroyImage(st.allocator, t.image, t.allocation);
+        if (t.sparse) {
+            if (t.image != VK_NULL_HANDLE) vkDestroyImage(st.device, t.image, nullptr);
+            for (VmaAllocation a : t.layerMemory)
+                if (a != nullptr) vmaFreeMemory(st.allocator, a);
+        } else if (t.image != VK_NULL_HANDLE) {
+            vmaDestroyImage(st.allocator, t.image, t.allocation);
+        }
         t = TextureVk{};
+    }
+
+    // A sparse image (V4): the image alone, its layers bound one at a time (commitLayers). False, logged, where the
+    // device cannot make it.
+    static bool createSparseImage(TextureVk& t, const VkImageCreateInfo& info) {
+        State& st = state();
+        if (!st.caps.sparseTextures) {
+            core::error("vulkan: this device has no sparse textures (caps().sparseTextures)");
+            return false;
+        }
+        uint32_t n = 0;
+        vkGetPhysicalDeviceSparseImageFormatProperties(st.physical, info.format, info.imageType, info.samples, info.usage,
+                                                       info.tiling, &n, nullptr);
+        if (n == 0) {
+            core::error("vulkan: no sparse residency for {} textures on this device", formatName(t.format));
+            return false;
+        }
+        if (!check(vkCreateImage(st.device, &info, nullptr, &t.image), "vkCreateImage (sparse)")) return false;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(st.device, t.image, &req);
+        uint32_t count = 0;
+        vkGetImageSparseMemoryRequirements(st.device, t.image, &count, nullptr);
+        std::vector<VkSparseImageMemoryRequirements> sparse(count);
+        vkGetImageSparseMemoryRequirements(st.device, t.image, &count, sparse.data());
+        const VkSparseImageMemoryRequirements* colour = nullptr;
+        bool metadata = false;
+        for (const VkSparseImageMemoryRequirements& r : sparse) {
+            if (r.formatProperties.aspectMask & VK_IMAGE_ASPECT_METADATA_BIT) metadata = true;
+            if (r.formatProperties.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) colour = &r;
+        }
+        // Whole layers bound one by one: level 0 must be outside the mip tail, and nothing bound beside them.
+        if (colour == nullptr || metadata || colour->imageMipTailFirstLod == 0) {
+            core::error("vulkan: a sparse {}x{} {} texture cannot be bound a layer at a time here", info.extent.width,
+                        info.extent.height, formatName(t.format));
+            vkDestroyImage(st.device, t.image, nullptr);
+            t.image = VK_NULL_HANDLE;
+            return false;
+        }
+        const VkExtent3D g = colour->formatProperties.imageGranularity;
+        t.sparse = true;
+        t.sparseAlignment = req.alignment;
+        t.memoryTypeBits = req.memoryTypeBits;
+        t.layerBytes = VkDeviceSize((info.extent.width + g.width - 1) / g.width) * ((info.extent.height + g.height - 1) / g.height) *
+                       req.alignment;
+        t.layerMemory.assign(info.arrayLayers, nullptr);
+        return true;
+    }
+
+    bool bindSparse(VkSemaphore signal) {
+        State& st = state();
+        // Releases asked for in an earlier frame: every frame that could read the layer is done (the CPU took its
+        // last reference before asking, and the frame before this one has finished). The memory is freed once
+        // this frame is, which waits on the unbind.
+        std::erase_if(st.sparseReleases, [&](const State::SparseRelease& r) {
+            if (r.requested >= st.frameNumber) return false;
+            TextureVk* t = texture(r.texture);
+            if (t == nullptr || !t->sparse || r.layer >= t->layerMemory.size() || t->layerMemory[r.layer] == nullptr) return true;
+            VmaAllocation memory = t->layerMemory[r.layer];
+            t->layerMemory[r.layer] = nullptr;
+            t->bytes -= int64_t(t->layerBytes);
+            st.sparseBinds.push_back({r.texture, r.layer, nullptr});
+            deferDestroy([memory]() { vmaFreeMemory(state().allocator, memory); });
+            return true;
+        });
+        if (st.sparseBinds.empty()) return false;
+        std::stable_sort(st.sparseBinds.begin(), st.sparseBinds.end(),
+                         [](const State::SparseBind& a, const State::SparseBind& b) { return a.texture.id < b.texture.id; });
+        std::vector<VkSparseImageMemoryBind> binds;
+        binds.reserve(st.sparseBinds.size());
+        std::vector<VkSparseImageMemoryBindInfo> images;
+        for (size_t i = 0; i < st.sparseBinds.size();) {
+            const Texture tex = st.sparseBinds[i].texture;
+            const size_t first = binds.size();
+            TextureVk* t = texture(tex);
+            for (; i < st.sparseBinds.size() && st.sparseBinds[i].texture == tex; i++) {
+                if (t == nullptr) continue;
+                VkSparseImageMemoryBind b{};
+                b.subresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, st.sparseBinds[i].layer};
+                b.extent = {uint32_t(t->width), uint32_t(t->height), 1};
+                if (st.sparseBinds[i].memory != nullptr) {
+                    VmaAllocationInfo info;
+                    vmaGetAllocationInfo(st.allocator, st.sparseBinds[i].memory, &info);
+                    b.memory = info.deviceMemory;
+                    b.memoryOffset = info.offset;
+                }
+                binds.push_back(b);
+            }
+            if (t != nullptr && binds.size() > first)
+                images.push_back({t->image, uint32_t(binds.size() - first), binds.data() + first});
+        }
+        st.sparseBinds.clear();
+        if (images.empty()) return false;
+        VkBindSparseInfo info{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
+        info.imageBindCount = uint32_t(images.size());
+        info.pImageBinds = images.data();
+        info.signalSemaphoreCount = 1;
+        info.pSignalSemaphores = &signal;
+        return check(vkQueueBindSparse(st.queue, 1, &info, VK_NULL_HANDLE), "vkQueueBindSparse");
     }
 
     void destroyProgramNow(ProgramVk& p) {
@@ -202,6 +306,7 @@ namespace projv::gpu::vk {
 
     void destroyResources() {
         State& st = state();
+        st.doomedTextures.clear();   // alive still: destroyed below with the rest
         for (ProgramVk& p : st.programs)
             if (p.alive) destroyProgramNow(p);
         for (ShaderVk& s : st.shaders)
@@ -243,8 +348,16 @@ namespace projv::gpu {
 
         const uint32_t id = allocate(st.textures, st.freeTextures);
         TextureVk& t = st.textures[id];
+        t.format = desc.format;
         VmaAllocationInfo result{};
-        if (vmaCreateImage(st.allocator, &info, &alloc, &t.image, &t.allocation, &result) != VK_SUCCESS) {
+        if (desc.flags & Sparse) {
+            info.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
+            if (depth || desc.mips || !createSparseImage(t, info)) {
+                t = TextureVk{};
+                st.freeTextures.push_back(id);
+                return {};
+            }
+        } else if (vmaCreateImage(st.allocator, &info, &alloc, &t.image, &t.allocation, &result) != VK_SUCCESS) {
             // Logged, not asserted (known-latent #32, #33 were bgfx not checking this).
             core::error("vulkan: no memory for a {}x{}x{} {} texture", desc.width, desc.height, info.arrayLayers,
                         formatName(desc.format));
@@ -260,7 +373,7 @@ namespace projv::gpu {
         t.height = desc.height;
         t.layers = uint16_t(info.arrayLayers);
         t.flags = desc.flags;
-        t.bytes = int64_t(result.size);
+        t.bytes = t.sparse ? 0 : int64_t(result.size);
         t.view2D = makeView(t.image, format, t.aspect, VK_IMAGE_VIEW_TYPE_2D, 1);
         t.viewArray = makeView(t.image, format, t.aspect, VK_IMAGE_VIEW_TYPE_2D_ARRAY, t.layers);
         const Texture handle{id};
@@ -285,6 +398,10 @@ namespace projv::gpu {
             core::error("vulkan: an update outside texture {} ({}x{}x{})", handle.id, t->width, t->height, t->layers);
             return;
         }
+        if (t->sparse && t->layerMemory[layer] == nullptr) {
+            core::error("vulkan: an update to layer {} of sparse texture {}, which has no memory", layer, handle.id);
+            return;
+        }
         const uint32_t rowBytes = pitch != 0 ? pitch : uint32_t(width) * texel;
         const size_t need = size_t(rowBytes) * (height - 1) + size_t(width) * texel;
         if (data.size() < need) {
@@ -306,6 +423,52 @@ namespace projv::gpu {
         u.rowTexels = pitch != 0 ? pitch / texel : 0;
         u.buffer = f.staging.buffer;
         st.uploads.push_back(u);
+    }
+
+    bool commitLayers(Texture handle, uint16_t first, uint16_t count, bool resident) {
+        State& st = state();
+        TextureVk* t = texture(handle);
+        if (t == nullptr || !t->sparse || uint32_t(first) + count > t->layers) return false;
+        auto pendingRelease = [&](uint32_t layer) {
+            return std::find_if(st.sparseReleases.begin(), st.sparseReleases.end(), [&](const State::SparseRelease& r) {
+                return r.texture == handle && r.layer == layer;
+            });
+        };
+        if (!resident) {
+            for (uint32_t l = first; l < uint32_t(first) + count; l++)
+                if (t->layerMemory[l] != nullptr && pendingRelease(l) == st.sparseReleases.end())
+                    st.sparseReleases.push_back({handle, l, st.frameNumber});
+            return true;
+        }
+        std::vector<uint32_t> made;
+        for (uint32_t l = first; l < uint32_t(first) + count; l++) {
+            if (t->layerMemory[l] != nullptr) {
+                // Still bound: a release not yet made is called off.
+                if (auto it = pendingRelease(l); it != st.sparseReleases.end()) st.sparseReleases.erase(it);
+                continue;
+            }
+            const VkMemoryRequirements req{t->layerBytes, t->sparseAlignment, t->memoryTypeBits};
+            VmaAllocationCreateInfo create{};
+            // Its own allocation, so taking it back frees it; within the budget the driver reports, so a layer the
+            // GPU has no room for fails here rather than spilling into system memory.
+            create.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT | VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+            create.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            VmaAllocation memory = nullptr;
+            if (vmaAllocateMemory(st.allocator, &req, &create, &memory, nullptr) != VK_SUCCESS) {
+                for (uint32_t m : made) {
+                    std::erase_if(st.sparseBinds, [&](const State::SparseBind& b) { return b.texture == handle && b.layer == m; });
+                    vmaFreeMemory(st.allocator, t->layerMemory[m]);
+                    t->layerMemory[m] = nullptr;
+                    t->bytes -= int64_t(t->layerBytes);
+                }
+                return false;
+            }
+            t->layerMemory[l] = memory;
+            t->bytes += int64_t(t->layerBytes);
+            st.sparseBinds.push_back({handle, l, memory});
+            made.push_back(l);
+        }
+        return true;
     }
 
     void copyTexture(ViewId view, Texture dst, uint16_t dstLayer, int dstX, int dstY, Texture src, uint16_t srcLayer, int srcX,
@@ -554,13 +717,28 @@ namespace projv::gpu {
         TextureVk* t = texture(handle);
         if (t == nullptr) return;
         for (auto& onDestroyed : st.textureDestroyed) onDestroyed(handle);
-        TextureVk doomed = *t;
-        *t = TextureVk{};   // the handle is dead now; its id is free once the GPU is done with the image
-        const uint32_t id = handle.id;
-        deferDestroy([doomed, id]() mutable {
-            destroyNow(doomed);
-            state().freeTextures.push_back(id);
-        });
+        // As bgfx: what the frame being built has recorded with it still happens -- the uploads, a copy out of it
+        // (the voxel pool grows a bank by copying the old one and destroying it in the same frame), the draws.
+        // The handle dies when the frame is submitted (retireTextures).
+        if (std::find(st.doomedTextures.begin(), st.doomedTextures.end(), handle) == st.doomedTextures.end())
+            st.doomedTextures.push_back(handle);
+        if (!st.running) retireTextures();
+    }
+
+    void vk::retireTextures() {
+        State& st = state();
+        for (Texture handle : st.doomedTextures) {
+            TextureVk* t = texture(handle);
+            if (t == nullptr) continue;
+            TextureVk doomed = *t;
+            *t = TextureVk{};   // the handle is dead now; its id is free once the GPU is done with the image
+            const uint32_t id = handle.id;
+            deferDestroy([doomed, id]() mutable {
+                destroyNow(doomed);
+                state().freeTextures.push_back(id);
+            });
+        }
+        st.doomedTextures.clear();
     }
 
     void destroy(Target handle) {

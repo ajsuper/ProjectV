@@ -199,6 +199,21 @@ namespace projv::gpu::vk {
             if (chosen == nullptr) chosen = &usable.front();
 
             st.physical = chosen->device;
+            // Sparse residency (D10), where the device and its queue have it: the voxel pool's banks bind their
+            // pages as they fill. PROJV_VK_SPARSE=0 leaves it off, to run the pool's fallback (growth by copy).
+            {
+                VkPhysicalDeviceFeatures f;
+                vkGetPhysicalDeviceFeatures(chosen->device, &f);
+                uint32_t qn = 0;
+                vkGetPhysicalDeviceQueueFamilyProperties(chosen->device, &qn, nullptr);
+                std::vector<VkQueueFamilyProperties> families(qn);
+                vkGetPhysicalDeviceQueueFamilyProperties(chosen->device, &qn, families.data());
+                const char* env = std::getenv("PROJV_VK_SPARSE");
+                st.caps.sparseTextures = f.sparseBinding && f.sparseResidencyImage2D &&
+                                         (families[chosen->family].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) &&
+                                         !(env != nullptr && std::strcmp(env, "0") == 0);
+                st.caps.sparseAddressBytes = st.caps.sparseTextures ? chosen->props.limits.sparseAddressSpaceSize : 0;
+            }
             st.properties = chosen->props;
             st.queueFamily = chosen->family;
             for (size_t i = 0; i < usable.size(); i++)
@@ -228,6 +243,8 @@ namespace projv::gpu::vk {
             f12.timelineSemaphore = VK_TRUE;
             f12.hostQueryReset = VK_TRUE;
             VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
+            features.features.sparseBinding = st.caps.sparseTextures;
+            features.features.sparseResidencyImage2D = st.caps.sparseTextures;
 
             VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
             info.queueCreateInfoCount = 1;

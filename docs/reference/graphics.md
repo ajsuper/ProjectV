@@ -31,14 +31,15 @@ its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vu
 |---|---|
 | `gpu::Texture`, `Target`, `Shader`, `Program`, `Uniform` | Handles: values, invalid when default-made (`{}`); `.valid()`, `gpu::isValid(h)` |
 | `gpu::Format`, `bytesPerTexel`, `formatName` | Texture formats |
-| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `readTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`) and how it samples (`SamplePoint`, `SampleClamp`) |
+| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `readTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
+| `commitLayers(texture, first, count, resident)` | Give a `Sparse` array's layers memory, or take it back (a frame later); false when the GPU has none. Where `caps().sparseTextures` (Vulkan; never bgfx) |
 | `createTarget(textures)`, `targetTexture` | Colour attachments drawn into together; an invalid target is the window |
 | `createShader(bytes)`, `createProgram`, `shaderUniforms` | Compiled shaders (`projv_compile_shaders`) |
 | `createUniform(name, type, count)`, `setUniform`, `uniformInfo` | Uniforms and samplers by name; a set value holds for every later draw |
 | `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
 | `caps()` | Renderer name, shader profile (`spirv`, `metal`), the compiled shaders' file extension (`.bin`, `.spv`), limits, what works |
-| `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling), memory, counts |
+| `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling; `uploadGpuMs`, the texture uploads before them), memory, counts (`barriers`, `uploadBytes`: Vulkan) |
 | `requestScreenshot(path)` | The window's next frame as `path.tga` |
 | `initDevice`, `shutdownDevice`, `resetBackBuffer`, `frame()` | The device: `RenderInstance` calls these |
 
@@ -211,7 +212,7 @@ mirror, and setting uniforms and textures.
 | `flushSceneUpdates(scene, gpu)` | Incremental: dirty blobs (at most `uploadBytesPerFrame` of them and never over three quarters of bgfx's per-frame staging buffer -- 96 MB of 128, `PROJV_BGFX_STAGING_MB`; 24 MB of an installed bgfx's 32 -- which keeps a flush inside it ([known-latent-issues](../plans/known-latent-issues.md) #45), nearest first; a blob whose table is 2 MB or more is sealed and packed on a thread of its own, four at once, and uploaded by a later flush once ready), dirty headers (a row's consecutive slots in one update), small tables. A streaming program flushes every frame while `gpu.pendingBlobs`. A grid cell or single-block component holding both a full-detail and a coarse chunk (`LoaderConfig::holdUntilUploaded`) draws the coarse one until the full detail's voxels are uploaded |
 | `setVoxelMemory(gpu, VoxelMemory)` | The pool's budget and upload rate |
 | `setVoxelStreamingFocus(gpu, position)` | Where streamed uploads start |
-| `voxelMemoryStats(gpu)` → `VoxelMemoryStats` | Pages, allocated/free bytes and fragmentation per bank, bytes per level, pending blobs, grows, repacks |
+| `voxelMemoryStats(gpu)` → `VoxelMemoryStats` | Pages, allocated/free bytes and fragmentation per bank, bytes per level, pending blobs, grows, repacks; on sparse banks (`sparse`), the pages given memory and given back |
 | `blobPoolBytes(gpu, poolIndex)` | What the pool holds for one blob, padding included; 0 while it is not uploaded. A `SceneLoader`'s budget counts it through `LoaderConfig::poolBytes` |
 | `rebuildSceneTextures(scene, gpu)` | Full repack, samplers kept |
 | `updateChunkHeader(scene, gpu, chunk)` | One header row |

@@ -12,6 +12,11 @@ Plan: [`docs/plans/vulkan-backend.md`](../../docs/plans/vulkan-backend.md) (D13,
 | `fast`, `pt-reference` | `build*/examples/renderer_gallery` | the renderer gallery's folders |
 | `voxel` | `build*/examples/voxel_mayhem_demo` | `examples/shared/voxelRenderer` |
 
+`--pool` checks the voxel pool as well (`gpu_pool`, and `gpu_pool_copied` with `PROJV_VK_SPARSE=0`): six chunks
+out of view added after the first build, each filling pages of its own (`PROJV_POOL_TEST_PAGE_TEXELS`), then
+deleted. The frame must still match, and on sparse banks the pages must have been given memory one by one and
+given back; elsewhere the banks must have grown by copy.
+
 ```bash
 ctest --preset gpu          # the Vulkan build (build-vk/)
 ctest --preset gpu-bgfx     # the bgfx build (build/)

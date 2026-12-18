@@ -65,6 +65,7 @@ namespace projv::gpu {
         SampleClampV     = 1u << 5,
         SampleClampW     = 1u << 6,
         SampleClamp      = SampleClampU | SampleClampV,
+        Sparse           = 1u << 7,   // its layers have no memory until committed (commitLayers; caps().sparseTextures)
     };
 
     struct TextureDesc {
@@ -78,6 +79,12 @@ namespace projv::gpu {
     // `initial` (optional) is the whole texture's texels, copied. A texture made with initial data and
     // without CopyDst may be immutable: update it only if it was made without.
     Texture createTexture(const TextureDesc& desc, std::span<const uint8_t> initial = {});
+    // Gives layers [first, first + count) of a Sparse texture memory (`resident`), or takes it back. A layer is
+    // updated and sampled only while it has memory; what it held is gone once taken back. Memory is given at
+    // once, before anything the frame records reads it; taken back after the GPU is done with the frames that
+    // may have read it. False when the GPU has no memory for them (then none is given), or the texture is not
+    // Sparse.
+    bool commitLayers(Texture texture, uint16_t first, uint16_t count, bool resident);
     // Copies `data` (rows of `pitch` bytes; 0: tightly packed) into the rectangle of one layer.
     void updateTexture(Texture texture, uint16_t layer, int x, int y, int width, int height,
                        std::span<const uint8_t> data, uint32_t pitch = 0);
@@ -157,6 +164,8 @@ namespace projv::gpu {
         bool originBottomLeft = false;   // a render target's row 0 is its bottom (texture UVs flip)
         bool textureCopy = false;        // copyTexture works
         bool textureReadBack = false;    // readTexture works
+        bool sparseTextures = false;     // Sparse textures work (2D arrays, a layer at a time)
+        uint64_t sparseAddressBytes = 0; // what the device's Sparse textures may span in all, memory or not
     };
     const Caps& caps();
 
@@ -177,6 +186,7 @@ namespace projv::gpu {
         bool gpuTimed = false;
         uint32_t gpuFrame = 0;        // which frame the GPU times are of
         double gpuMs = 0.0;
+        double uploadGpuMs = 0.0;     // the frame's texture uploads, before its passes (Vulkan; 0 on bgfx)
         std::vector<PassTime> passes; // those drawn, in view order
         core::ivec2 backBuffer{0, 0};
         int64_t gpuMemoryUsed = 0;    // bytes; 0 when the backend cannot tell
@@ -185,6 +195,7 @@ namespace projv::gpu {
         struct Counts {
             uint32_t draws = 0, computes = 0, copies = 0;
             uint32_t barriers = 0;                         // image barriers issued (Vulkan; 0 on bgfx)
+            int64_t uploadBytes = 0;                       // texture bytes uploaded this frame (Vulkan; 0 on bgfx)
             uint32_t textures = 0, targets = 0, programs = 0, uniforms = 0;
             int64_t textureMemory = 0, targetMemory = 0;   // bytes
             uint32_t gpuLatency = 0;                       // frames the GPU ran behind, at most

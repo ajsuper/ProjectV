@@ -39,6 +39,28 @@ TEST_CASE("paged allocator: full, then freed, then grown") {
     CHECK(a.pageCount() == 3u);
 }
 
+TEST_CASE("paged allocator: a dropped page is skipped and keeps its place until restored") {
+    PagedAllocator a;
+    a.reset(3, 8);
+    CHECK(a.alloc(256) == 0u);
+    a.dropPage(1);
+    CHECK_FALSE(a.present(1));
+    CHECK(a.presentCount() == 2u);
+    CHECK(a.firstAbsent() == 1u);
+    CHECK(a.alloc(10) == 512u);   // page 1 is absent: page 2
+    CHECK(a.freeTexels() == 246u);
+    CHECK_FALSE(a.reserve(256, 1));
+    a.free(300, 5);               // in an absent page: nothing
+    CHECK(a.pageFreeTexels(1) == 0u);
+    a.restorePage(1);
+    CHECK(a.alloc(10) == 256u);
+    a.restorePage(5);             // past the end: pages 3 and 4 come absent
+    CHECK(a.pageCount() == 6u);
+    CHECK(a.presentCount() == 4u);
+    CHECK(a.firstAbsent() == 3u);
+    CHECK(a.alloc(256) == 5u * 256u);
+}
+
 TEST_CASE("paged allocator: reserve seeds a packed layout and refuses a range across a page") {
     PagedAllocator a;
     a.reset(2, 8);

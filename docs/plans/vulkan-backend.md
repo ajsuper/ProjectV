@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 to V3 done 2026-12-18; V4 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 to V4 done 2026-12-18; V5 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -269,6 +269,23 @@ Synchronization validation over all twelve renderers reported nothing. What V3 a
 | V3.3 | **D6's own set for the scene, and bindless, wait.** While bgfx compiles the same shaders it binds them at its 16 stages, so a scene set would lift no limit; with the pool a sparse image array (Q3) the scene is still seven textures. The limits (16 stages, `PROJV_MAX_PASS_SAMPLERS`) go at V7, the engine's uniform block with V7's dialect. A new render target starts at zero | D6's gains need the shaders to change, which is V7's step. Zeroed targets: a renderer's first frame reads its histories, and only some drivers zero new memory |
 | V3.4 | **`ctest --preset gpu`** (D13): `projv_gpu_check` draws basic, fast, pt-reference and the voxel renderer headless (`RenderInstance::initializeHeadless`) on a scene it builds, at 320x180 then resized to 256x144, and compares with committed references the bgfx backend made (`tests/gpu/refs/`). `gpu-bgfx` runs the same on bgfx | Committed references are what D13 needs after V7 anyway, and bgfx can draw headless too, so neither backend needs a display |
 
+### V4 in detail (decided 2026-12-18, as V4 starts)
+
+Measured first, on the ultra-res demo (the sway layer and the streamed 1 mm diorama, the engine's heaviest
+uploads): V1's staging -- a host buffer per frame in flight, kept at the most a frame has needed -- uploads at
+about 22 GB/s, 0.32 ms of GPU a frame in steady state (7.2 MB) and 2 ms at the peak of streaming (44 MB); the
+sway layer's rate is the bgfx backend's (494 and 486 MB/s). The budget has come from `VK_EXT_memory_budget`
+since V1. So what V4 does is the pool:
+
+| | Decision | Why |
+|---|---|---|
+| V4.1 | **Sparse textures** (`gpu::Sparse`, `gpu::commitLayers`, `caps().sparseTextures`): a 2D array made with no memory, given it a layer at a time. A commit is bound by `vkQueueBindSparse` before the frame's commands, which wait on it; a release is unbound a frame later, when no frame in flight can read the layer, and its memory freed when that frame is done. Each layer its own allocation, within the driver's budget, so a commit the GPU has no room for fails rather than spilling to system memory | D10. Binding is a queue operation with no copy: the pool can grow by a page in the flush that needs it |
+| V4.2 | **The pool on sparse banks**: each bank made once at the most pages the device lets it span (a texel index's 256 pages, `maxImageArrayLayers`, half the sparse address space, the GPU's memory), given memory a page at a time as it fills, within the budget (both banks' pages together), and a page that has held nothing for 60 flushes gives its memory back. Either bank can take the whole budget: no split, no budget shares, no copy | The cap that started this plan ([world-scale](world-scale.md) S2, scene-optimization D10 revised): growth by copy stopped at two thirds of free memory, and a set budget was held whether the scene filled it or not |
+| V4.3 | **Growth by copy stays** where there is no sparse residency, or where the sparse address space holds fewer pages a bank than a copied bank grows to (lavapipe: 2 GB, four pages a bank); `PROJV_VK_SPARSE=0` forces it, `PROJV_POOL_SPARSE=0` for the pool alone | MoltenVK (D15) and software devices |
+| V4.4 | **A destroyed texture lasts until its frame is submitted**, as on bgfx: what the frame has recorded with it (uploads, a copy out of it, draws) still happens | The copy path grows a bank by copying the old one and destroying it in the same frame; V1 dropped that copy, and every upload to the old bank that frame (the pool check found it) |
+| V4.5 | **No transfer queue, and workers do not write into staging, for now** | The uploads cost 0.3 ms a frame (2 ms at most): a transfer queue would hide that much, for queue ownership transfers on every bank. Writing in place saves the one copy into staging that is left (bgfx had two). Both stay D8's, for when a measurement asks for them |
+| V4.6 | **`ctest --preset gpu` checks the pool**: `projv_gpu_check --pool` adds six chunks after the first build, each a page of its own (pages squeezed by `PROJV_POOL_TEST_PAGE_TEXELS`), deletes them, flushes past the release, and compares the frame; on sparse banks the pages must have been given memory and given back, elsewhere grown by copy (`gpu_pool`, `gpu_pool_copied`) | "The pool shrinks when the camera leaves", made exact and fast; the camera path is the ultra-res demo's |
+
 ## Testing
 
 | What | How |
@@ -429,3 +446,22 @@ render targets (V3.3). `RenderInstance::initializeHeadless` starts either backen
 - The five self-tests pass on Vulkan with validation clean; `ctest` passes in both trees.
 - A pass that samples a texture it draws into (undefined in Vulkan) is warned about; none does.
 - Not done here, as decided: the scene's own descriptor set and bindless arrays (V3.3).
+
+**V4 (2026-12-18).** The voxel pool on sparse banks (V4.1-V4.3), a destroyed texture kept to the end of its frame
+(V4.4), the pool check in `ctest --preset gpu` (V4.6), and the frame's upload time and bytes in
+`gpu::frameStats()` (`uploadGpuMs`, `counts.uploadBytes`).
+
+- **The ultra-res demo** at its default view holds 1.5 GB of pool, six pages given memory as it streamed in, where
+  the bgfx backend held 5.5 GB (its banks grown by copy to the budget's shares). With `--vram-gb 1` the pool takes
+  four pages, the budget, with no copy, and the loader draws coarser where the budget says.
+- **The pool check**: sparse banks on the RTX 3070 and the Intel iGPU (84 pages a bank: its memory is the
+  system's) grow to nine pages and give seven back, and the frame matches exactly; under synchronization
+  validation too. lavapipe grows by copy, and matches. The copy path on Vulkan failed it first (V4.4).
+- **Cost**: none measurable. Film and restir-pt bench the same on sparse and copied banks (2.98-3.00 and
+  3.30-3.32 ms), the ultra-res demo's frame too (15.5-16.8 ms against 15.0-17.1), and the sway layer's rate is
+  unchanged (494 MB/s).
+- Every renderer under synchronization validation: nothing reported; the same as V3 but for the three whose
+  captures run on a clock (night, santa_fe, voxel), which differ from V4 run to run as much (1.6-5.9%). The
+  lifecycle, world loading, ultra-res, logo and falling-sand checks, and the physics, sandbox, Mayhem and island
+  self-tests pass on Vulkan with validation clean.
+

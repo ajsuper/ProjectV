@@ -149,11 +149,15 @@ namespace projv::graphics {
         // before taking the fraction, so the budget does not shrink every time we regrow into it. (Until
         // 2026-12 gpuMemoryMax was taken as the free bytes, which counted the pool twice: the budget grew
         // with the pool, past the card -- docs/plans/known-latent-issues.md #32.)
+        // The most pages a bank can have: a sparse bank's reserve, else the 3 GB a texture bgfx can address.
+        uint32_t maxBankPages(const GPUData& g) { return g.sparseBanks ? g.bankReserve : GPU_POOL_MAX_BANK_PAGES; }
+        uint32_t maxPoolPages(const GPUData& g) { return maxBankPages(g) * GPU_POOL_BANKS; }
+
         uint64_t dataTextureBudget(const GPUData& gpuData, bool quiet = false) {
             // The program's, when it set one (D10): at least a page a bank, at most every page there is.
             if (gpuData.memory.budgetBytes)
                 return std::clamp<uint64_t>(gpuData.memory.budgetBytes, uint64_t(GPU_POOL_BANKS) * GPU_POOL_PAGE_BYTES,
-                                            uint64_t(GPU_POOL_MAX_PAGES) * GPU_POOL_PAGE_BYTES);
+                                            uint64_t(maxPoolPages(gpuData)) * GPU_POOL_PAGE_BYTES);
             const uint64_t ours = gpuData.poolBytes();
             const int64_t freeNow = gpuFreeNow();
             const uint64_t budget = defaultPoolBudget(freeNow, ours, kVramFraction, kVramFallbackBytes, kVramFloorBytes);
@@ -448,8 +452,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             }
             for (const Span& sp : spans) {
                 if ((sp.lo >> GPU_POOL_PAGE_SHIFT) != ((sp.hi - 1u) >> GPU_POOL_PAGE_SHIFT) ||
-                    (sp.lo >> GPU_POOL_PAGE_SHIFT) >= gpuData.bankPages[bank])
-                    core::error("{}: blob {} range [{},{}) crosses a page or lies past bank {}'s {} pages",
+                    !gpuData.bankAlloc[bank].present(sp.lo >> GPU_POOL_PAGE_SHIFT))
+                    core::error("{}: blob {} range [{},{}) crosses a page or lies in none of bank {}'s {} pages",
                                 where, sp.blob, sp.lo, sp.hi, bank, gpuData.bankPages[bank]);
             }
             }
@@ -1183,20 +1187,95 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // `count` more pages for a bank's allocator. Testing growth without GBs of scene:
         // PROJV_POOL_TEST_PAGE_TEXELS=n offers only the last n texels of each page, so a small scene
         // fills pages, and banks grow, as a big one would.
-        void addPoolPages(PagedAllocator& alloc, uint32_t count) {
+        uint32_t squeezedTexels() {
             static const uint32_t squeeze = envPages("PROJV_POOL_TEST_PAGE_TEXELS", 0u);
+            return squeeze == 0 || squeeze >= GPU_POOL_PAGE_TEXELS ? GPU_POOL_PAGE_TEXELS : squeeze;
+        }
+        void squeezePage(PagedAllocator& alloc, uint32_t p) {
+            if (squeezedTexels() < GPU_POOL_PAGE_TEXELS)
+                (void)alloc.reserve(p << GPU_POOL_PAGE_SHIFT, GPU_POOL_PAGE_TEXELS - squeezedTexels());
+        }
+        void addPoolPages(PagedAllocator& alloc, uint32_t count) {
             const uint32_t first = alloc.pageCount();
             alloc.addPages(count);
-            if (squeeze == 0 || squeeze >= GPU_POOL_PAGE_TEXELS) return;
-            for (uint32_t p = first; p < first + count; ++p)
-                (void)alloc.reserve(p << GPU_POOL_PAGE_SHIFT, GPU_POOL_PAGE_TEXELS - squeeze);
+            for (uint32_t p = first; p < first + count; ++p) squeezePage(alloc, p);
+        }
+        // A page there and holding nothing (all it offers free).
+        bool poolPageEmpty(const PagedAllocator& alloc, uint32_t p) {
+            return alloc.present(p) && alloc.pageFreeTexels(p) == squeezedTexels();
         }
 
-        // A bank of `pages` pages. A blit destination, so a bank can grow by copy (growBank).
-        gpu::Texture createBank(uint32_t pages) {
+        // A bank of `pages` pages. A blit destination, so a bank can grow by copy (growBank); or sparse, its pages
+        // without memory until committed.
+        gpu::Texture createBank(uint32_t pages, bool sparse = false) {
             return gpu::createTexture({.width = int(GPU_POOL_WIDTH), .height = int(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH),
                                        .layers = uint16_t(pages), .format = gpu::Format::RGBA32U,
-                                       .flags = gpu::SamplePoint | gpu::CopyDst});
+                                       .flags = gpu::SamplePoint | gpu::CopyDst | (sparse ? gpu::Sparse : 0u)});
+        }
+
+        // Pages a flush finds a sparse page empty before it gives the page's memory back: about a second, so a
+        // page emptied and filled again from one moment to the next keeps it.
+        constexpr uint16_t kReleaseFlushes = 60;
+
+        // Sparse banks (D10 of docs/plans/vulkan-backend.md), where the device has them: each bank made once, at
+        // the most pages the device lets it span, then given memory a page at a time. A bank can hold the whole
+        // budget, so there is no split between the two and no copy. False: the banks are made as before.
+        bool makeSparseBanks(GPUData& g) {
+            if (g.sparseBanks) return true;
+            const gpu::Caps& caps = gpu::caps();
+            if (!caps.sparseTextures) return false;
+            const char* env = std::getenv("PROJV_POOL_SPARSE");
+            if (env != nullptr && std::strcmp(env, "0") == 0) return false;
+            // A texel index addresses 256 pages; a texture array, maxTextureLayers; the device's sparse address
+            // space holds both banks; and no bank needs more pages than the GPU has memory.
+            const int64_t vram = gpu::frameStats().gpuMemoryMax;
+            const uint64_t vramPages = vram > 0 ? (uint64_t(vram) + GPU_POOL_PAGE_BYTES - 1) / GPU_POOL_PAGE_BYTES : 64u;
+            const uint64_t reserve = std::min<uint64_t>({256u, caps.maxTextureLayers, caps.sparseAddressBytes / GPU_POOL_BANKS /
+                                                         GPU_POOL_PAGE_BYTES, vramPages});
+            // Less than a copied bank could grow to (lavapipe's 2 GB of sparse address space is 4 pages a bank): copy.
+            if (reserve < std::min<uint64_t>(GPU_POOL_MAX_BANK_PAGES, vramPages)) {
+                static bool logged = false;
+                if (!logged)
+                    core::info("voxel pool: the device's sparse address space holds {} pages a bank, fewer than a bank "
+                               "grown by copy: the banks grow by copy", reserve);
+                logged = true;
+                return false;
+            }
+            gpu::Texture banks[GPU_POOL_BANKS];
+            for (uint32_t b = 0; b < GPU_POOL_BANKS; ++b) banks[b] = createBank(uint32_t(reserve), true);
+            if (!gpu::isValid(banks[0]) || !gpu::isValid(banks[1])) {
+                for (gpu::Texture t : banks)
+                    if (gpu::isValid(t)) gpu::destroy(t);
+                core::warn("voxel pool: sparse banks could not be made; the banks grow by copy");
+                return false;
+            }
+            for (uint32_t b = 0; b < GPU_POOL_BANKS; ++b) {
+                if (gpu::isValid(g.voxelBanks[b])) gpu::destroy(g.voxelBanks[b]);
+                g.voxelBanks[b] = banks[b];
+                g.bankPages[b] = 0;
+                g.pageResident[b].assign(reserve, 0);
+                g.emptyFlushes[b].assign(reserve, 0);
+            }
+            g.sparseBanks = true;
+            g.bankReserve = uint32_t(reserve);
+            core::info("voxel pool: sparse banks of {} pages each ({:.1f} GB), given memory a page at a time", reserve,
+                       double(reserve * GPU_POOL_PAGE_BYTES) / double(1ull << 30));
+            return true;
+        }
+
+        // Gives sparse page `p` of `bank` memory (true), or takes it back. Its allocator's page comes and goes with it.
+        bool commitPage(GPUData& g, uint32_t bank, uint32_t p, bool resident) {
+            if (!gpu::commitLayers(g.voxelBanks[bank], uint16_t(p), 1, resident)) return false;
+            g.pageResident[bank][p] = resident;
+            g.emptyFlushes[bank][p] = 0;
+            if (resident) {
+                g.bankPages[bank]++;
+                g.commits++;
+            } else {
+                g.bankPages[bank]--;
+                g.releases++;
+            }
+            return true;
         }
 
         // Makes each bank hold `pages[bank]` pages, keeping a bank whose layer count is unchanged. bgfx
@@ -1204,6 +1283,24 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // one that keeps its size costs nothing.
         bool resizeBanks(GPUData& g, const uint32_t (&pages)[GPU_POOL_BANKS]) {
             bool ok = true;
+            if (makeSparseBanks(g)) {
+                // Pages [0, pages[bank]) with memory and the rest without, so bankPages[bank] of them from page 0 (fewer
+                // when the GPU has no memory for one: then the pages from it on have none).
+                for (uint32_t b = 0; b < GPU_POOL_BANKS; ++b) {
+                    const uint32_t want = std::clamp(pages[b], 1u, g.bankReserve);
+                    bool failed = false;
+                    for (uint32_t p = 0; p < g.bankReserve; ++p) {
+                        const bool wanted = p < want && !failed;
+                        if (wanted == bool(g.pageResident[b][p])) continue;
+                        if (commitPage(g, b, p, wanted)) continue;
+                        failed = true;
+                        ok = false;
+                        core::error("voxel pool: page {} of bank {} could not be given memory -- out of VRAM? Its chunks will "
+                                    "not render.", p, b);
+                    }
+                }
+                return ok;
+            }
             for (uint32_t b = 0; b < GPU_POOL_BANKS; ++b) {
                 const uint32_t want = std::clamp(pages[b], 1u, GPU_POOL_MAX_BANK_PAGES);
                 if (want == g.bankPages[b] && gpu::isValid(g.voxelBanks[b])) continue;
@@ -1245,13 +1342,62 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // dirty). Updates already sent to the old array this frame are copied with it.
         // Bytes in a bank's ranges, padding included: its pages less their free runs.
         uint64_t bankUsedBytes(const PagedAllocator& alloc) {
-            uint64_t freeTexels = 0;
-            for (const RangeAllocator& page : alloc.pages)
-                for (const RangeAllocator::FreeRange& fr : page.freeList) freeTexels += fr.length;
-            return uint64_t(alloc.pageCount()) * GPU_POOL_PAGE_BYTES - freeTexels * 16u;
+            return uint64_t(alloc.presentCount()) * GPU_POOL_PAGE_BYTES - alloc.freeTexels() * 16u;
+        }
+
+        // A sparse bank grows by a page given memory (D10 of docs/plans/vulkan-backend.md): its first absent page,
+        // nothing copied, so the blob that needed it takes its room in the same flush. NoRoom: the budget is spent;
+        // Deferred: the GPU has no memory for it now.
+        Grow growSparseBank(GPUData& g, uint32_t bank) {
+            const char* kind = bank == GPU_POOL_GEOMETRY ? "geometry" : "material";
+            const uint32_t budgetPages = uint32_t(std::min<uint64_t>(maxPoolPages(g), dataTextureBudget(g, true) / GPU_POOL_PAGE_BYTES));
+            PagedAllocator& alloc = g.bankAlloc[bank];
+            const uint32_t p = alloc.firstAbsent();
+            if (g.poolPages() + 1 > budgetPages || p >= g.bankReserve) {
+                core::error("voxel pool: the {} bank is full at {} pages and the budget ({:.2f} GB) has no room for more", kind,
+                            g.bankPages[bank], double(uint64_t(budgetPages) * GPU_POOL_PAGE_BYTES) / double(1ull << 30));
+                return Grow::NoRoom;
+            }
+            if (!commitPage(g, bank, p, true)) {
+                if (!g.commitFailedLogged)
+                    core::error("voxel pool: the GPU has no memory for another page of the {} bank ({:.2f} GB held); the blobs "
+                                "that do not fit wait", kind, double(g.poolBytes()) / double(1ull << 30));
+                g.commitFailedLogged = true;
+                return Grow::Deferred;
+            }
+            alloc.restorePage(p);
+            squeezePage(alloc, p);
+            g.commitFailedLogged = false;
+            core::info("voxel pool: {} page {} given memory ({:.2f} GB in all)", kind, p, double(g.poolBytes()) / double(1ull << 30));
+            return Grow::Grown;
+        }
+
+        // Sparse pages that have held nothing for kReleaseFlushes flushes give their memory back; a bank keeps one.
+        void releaseEmptyPages(GPUData& g) {
+            if (!g.sparseBanks) return;
+            uint32_t released = 0;
+            for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
+                PagedAllocator& alloc = g.bankAlloc[bank];
+                for (uint32_t p = 0; p < alloc.pageCount(); ++p) {
+                    if (!alloc.present(p)) continue;
+                    if (!poolPageEmpty(alloc, p)) {
+                        g.emptyFlushes[bank][p] = 0;
+                        continue;
+                    }
+                    if (++g.emptyFlushes[bank][p] < kReleaseFlushes || g.bankPages[bank] <= 1) continue;
+                    if (commitPage(g, bank, p, false)) {
+                        alloc.dropPage(p);
+                        released++;
+                    }
+                }
+            }
+            if (released)
+                core::info("voxel pool: {} empty page{} gave {} memory back ({:.2f} GB in all)", released, released == 1 ? "" : "s",
+                           released == 1 ? "its" : "their", double(g.poolBytes()) / double(1ull << 30));
         }
 
         Grow growBank(GPUData& g, uint32_t bank) {
+            if (g.sparseBanks) return growSparseBank(g, bank);
             if (!gpu::caps().textureCopy || !gpu::isValid(g.voxelBanks[bank])) return Grow::NoRoom;
             // Quiet: a grow put off for want of memory asks again every flush.
             const uint32_t budgetPages = uint32_t(std::min<uint64_t>(GPU_POOL_MAX_PAGES, dataTextureBudget(g, true) / GPU_POOL_PAGE_BYTES));
@@ -1533,14 +1679,16 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         refreshSealable(scene, gpuData);
         const std::vector<std::bitset<256>> sealable = blobSealable(scene, gpuData);
 
+        makeSparseBanks(gpuData);
+        const uint32_t bankMax = maxBankPages(gpuData);
         PagedAllocator alloc[GPU_POOL_BANKS];
         static const uint32_t skipPages = std::min(envPages("PROJV_POOL_SKIP_PAGES", 0u), GPU_POOL_MAX_BANK_PAGES - 1u);
         std::vector<std::vector<uint32_t>> stage[GPU_POOL_BANKS];   // each page's texels, as far as used
         for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
             alloc[bank].reset(0, GPU_POOL_PAGE_SHIFT);
-            addPoolPages(alloc[bank], GPU_POOL_MAX_BANK_PAGES);
+            addPoolPages(alloc[bank], bankMax);
             for (uint32_t p = 0; p < skipPages; ++p) (void)alloc[bank].reserve(p << GPU_POOL_PAGE_SHIFT, GPU_POOL_PAGE_TEXELS);
-            stage[bank].resize(GPU_POOL_MAX_BANK_PAGES);
+            stage[bank].resize(bankMax);
         }
         auto put = [&](uint32_t bank, uint32_t at, const std::vector<uint32_t>& words) {
             if (words.empty()) return;
@@ -1566,7 +1714,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             if (allocBlobRanges(alloc, p, r) >= 0) {
                 if (dropped++ < 4)
                     core::error("voxel pool: blob {} ({} texels) fits nowhere in {} pages a bank -- it will not render",
-                                b, p.geomTexels() + p.matTexels(), GPU_POOL_MAX_BANK_PAGES);
+                                b, p.geomTexels() + p.matTexels(), bankMax);
                 continue;
             }
             recordPrepared(blob, p, r);
@@ -1581,20 +1729,22 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         // Each bank's pages: those holding data, the headroom it is given, then the budget's say.
         const uint32_t budgetPages = std::max<uint32_t>(GPU_POOL_BANKS, uint32_t(std::min<uint64_t>(
-            GPU_POOL_MAX_PAGES, dataTextureBudget(gpuData) / GPU_POOL_PAGE_BYTES)));
+            maxPoolPages(gpuData), dataTextureBudget(gpuData) / GPU_POOL_PAGE_BYTES)));
         const uint64_t paddedAll = std::max<uint64_t>(1, padded[0] + padded[1]);
         uint32_t want[GPU_POOL_BANKS];
         for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
-            for (uint32_t p = 0; p < GPU_POOL_MAX_BANK_PAGES; ++p)
+            for (uint32_t p = 0; p < bankMax; ++p)
                 if (!stage[bank][p].empty()) pagesUsed[bank] = p + 1;
             pagesUsed[bank] = std::max(pagesUsed[bank], skipPages);
-            if (firstBuild) {
+            if (gpuData.sparseBanks) {
+                want[bank] = pagesUsed[bank];   // room past them is a page given memory when needed
+            } else if (firstBuild) {
                 const uint64_t floorShare = uint64_t(double(kVramFloorBytes) * double(padded[bank]) / double(paddedAll));
                 want[bank] = pagesFor(std::max(padded[bank] * 16u * kFirstBuildHeadroom, floorShare));
             } else {
                 want[bank] = std::max({gpuData.bankPages[bank], pagesUsed[bank] * 2u, pagesUsed[bank] + 1u});
             }
-            want[bank] = std::clamp(std::max(want[bank], pagesUsed[bank]), 1u, GPU_POOL_MAX_BANK_PAGES);
+            want[bank] = std::clamp(std::max(want[bank], pagesUsed[bank]), 1u, bankMax);
         }
         // Past the budget, the bank with the most room to spare gives a page back, down to what it holds.
         while (want[0] + want[1] > budgetPages) {
@@ -1636,6 +1786,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // would give them, before sealing shrinks anything), every live blob dirty, nothing uploaded. The
     // flushes that follow upload them at the program's rate, nearest first.
     static void startStreamedPool(projv::Scene& scene, GPUData& gpuData) {
+        makeSparseBanks(gpuData);
         gpuData.blobRanges.assign(scene.geometryPool.size(), GPUBlobRange{});
         uint64_t estimate[GPU_POOL_BANKS] = {0, 0};
         uint32_t live = 0;
@@ -1649,10 +1800,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             estimate[GPU_POOL_MATERIALS] += uint64_t(paddedAlloc(uint32_t(((t.materials.size() + 15) / 16) >> shift))) * 16u;
         }
         const uint32_t budgetPages = std::max<uint32_t>(GPU_POOL_BANKS, uint32_t(std::min<uint64_t>(
-            GPU_POOL_MAX_PAGES, dataTextureBudget(gpuData) / GPU_POOL_PAGE_BYTES)));
+            maxPoolPages(gpuData), dataTextureBudget(gpuData) / GPU_POOL_PAGE_BYTES)));
         uint32_t want[GPU_POOL_BANKS];
         for (uint32_t bank = 0; bank < GPU_POOL_BANKS; ++bank) {
-            want[bank] = std::clamp(pagesFor(estimate[bank]), 1u, GPU_POOL_MAX_BANK_PAGES);
+            // Sparse: a page each, the rest given memory as the stream fills them.
+            want[bank] = gpuData.sparseBanks ? 1u : std::clamp(pagesFor(estimate[bank]), 1u, GPU_POOL_MAX_BANK_PAGES);
             gpuData.bankAlloc[bank].reset(0, GPU_POOL_PAGE_SHIFT);
         }
         while (want[0] + want[1] > budgetPages && (want[0] > 1 || want[1] > 1)) want[want[0] >= want[1] ? 0 : 1]--;
@@ -1883,7 +2035,15 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 // The new ranges first, the old freed after: a blob that does not fit keeps drawing what
                 // it had until there is room.
                 const GPUBlobRange old = r;
-                const int full = allocBlobRanges(gpuData.bankAlloc, p, r);
+                int full = allocBlobRanges(gpuData.bankAlloc, p, r);
+                // A sparse bank grows by a page, nothing copied, and the blob takes its room at once (each bank at most
+                // once: a range larger than a page fits in none).
+                Grow sparseGrow = Grow::Grown;
+                for (uint32_t tries = 0; full >= 0 && gpuData.sparseBanks && tries < GPU_POOL_BANKS; ++tries) {
+                    sparseGrow = growBank(gpuData, uint32_t(full));
+                    if (sparseGrow != Grow::Grown) break;
+                    full = allocBlobRanges(gpuData.bankAlloc, p, r);
+                }
                 if (full >= 0) {
                     // Once per wait: while a grow is put off, every blob that does not fit meets the same full bank.
                     if (!gpuData.growDeferredLogged)
@@ -1891,7 +2051,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                                    full, b, p.geomTexels(), p.matTexels(), p.envTexels(), p.envMotTexels());
                     // Grown by copy: nothing more this frame (see growBank); the rest stay dirty. Deferred (no
                     // GPU memory for the copy): this blob waits and keeps drawing what it had; the next may fit.
-                    const Grow grow = growBank(gpuData, uint32_t(full));
+                    const Grow grow = gpuData.sparseBanks ? (sparseGrow == Grow::Grown ? Grow::NoRoom : sparseGrow)
+                                                          : growBank(gpuData, uint32_t(full));
                     if (grow == Grow::Grown) {
                         requeueReady(i);
                         break;
@@ -2135,6 +2296,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         // 2. Incremental header row rewrite.
         updateDirtyHeaders(scene, gpuData, uploadedPools);
+        releaseEmptyPages(gpuData);
 
         // 3. Rebuild small scene tables (full rebuild — they are tiny).
         syncSceneTables(scene, gpuData);
@@ -2203,7 +2365,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 largest = std::max<uint64_t>(largest, page.largestFreeRun());
             }
             st.freeBytes[bank] = freeTexels * 16u;
-            st.allocatedBytes[bank] = uint64_t(alloc.pageCount()) * GPU_POOL_PAGE_BYTES - st.freeBytes[bank];
+            st.allocatedBytes[bank] = uint64_t(alloc.presentCount()) * GPU_POOL_PAGE_BYTES - st.freeBytes[bank];
             st.largestFreeRunBytes[bank] = largest * 16u;
             st.fragmentation[bank] = freeTexels ? 1.0 - double(runs) / double(freeTexels) : 0.0;
         }
@@ -2216,6 +2378,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         st.pendingBlobs = gpuData.pendingBlobs;
         st.grows = gpuData.grows;
         st.repacks = gpuData.repacks;
+        st.sparse = gpuData.sparseBanks;
+        st.maxBankPages = maxBankPages(gpuData);
+        st.commits = gpuData.commits;
+        st.releases = gpuData.releases;
         return st;
     }
 

@@ -35,3 +35,14 @@ foreach(entry IN LISTS gpuCheckDirs)
              WORKING_DIRECTORY "${dir}")
     set_tests_properties(gpu_${renderer} PROPERTIES LABELS gpu TIMEOUT 120)
 endforeach()
+
+# The voxel pool filling and emptying (V4): sparse banks where the device has them, and growth by copy, which
+# PROJV_VK_SPARSE=0 forces on Vulkan (bgfx has only that). Drawn with basic, against its reference.
+add_test(NAME gpu_pool
+         COMMAND projv_gpu_check basic --pool --compare "${CMAKE_CURRENT_SOURCE_DIR}/refs/basic.tga"
+         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME gpu_pool_copied
+         COMMAND projv_gpu_check basic --pool --compare "${CMAKE_CURRENT_SOURCE_DIR}/refs/basic.tga"
+         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set_tests_properties(gpu_pool gpu_pool_copied PROPERTIES LABELS gpu TIMEOUT 120)
+set_tests_properties(gpu_pool_copied PROPERTIES ENVIRONMENT "PROJV_VK_SPARSE=0")

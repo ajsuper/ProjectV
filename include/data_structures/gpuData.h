@@ -20,7 +20,8 @@ namespace projv {
         // its old copy too for one frame while it copies: near the budget it grows by less, and never past
         // what the GPU reports free (graphics/voxel_pool_sizing.h). Set, each bank's first grow goes to its
         // share of it at once (graphics::budgetShare), so the pool can reach it: the pool then holds the
-        // budget's pages whether or not the scene fills them.
+        // budget's pages whether or not the scene fills them. On sparse banks (GPUData::sparseBanks) none of
+        // that: the banks have the pages the scene fills, given memory one at a time, up to the budget.
         uint64_t budgetBytes = 0;
         // Bytes of voxels (geometry and materials, before padding) a flush uploads at most, nearest the
         // streaming focus first (graphics::setVoxelStreamingFocus); the rest wait for later flushes.
@@ -47,6 +48,11 @@ namespace projv {
         uint32_t pendingBlobs = 0;             // dirty, waiting for a flush with upload room
         uint32_t grows = 0;                    // banks grown by GPU copy, since the first build
         uint32_t repacks = 0;                  // full CPU repacks, since the first build
+        // Sparse banks (docs/plans/vulkan-backend.md D10, where gpu::caps().sparseTextures): each bank is reserved
+        // at its largest and holds memory only for the pages it has; `pages` and `reservedBytes` count those.
+        bool sparse = false;
+        uint32_t maxBankPages = 0;             // what a bank can have, either way
+        uint32_t commits = 0, releases = 0;    // sparse pages given memory, and given it back
     };
 
     // ---- The voxel pool (docs/plans/scene-optimization.md D8, D9) --------------------------------------
@@ -126,9 +132,19 @@ namespace projv {
         // frames -- a history, reservoirs -- starts again when it changes (graphics/scene_gpu.h).
         uint64_t generation = 0;
 
-        // The voxel pool's banks (see GPU_POOL_BANKS): [GPU_POOL_GEOMETRY], [GPU_POOL_MATERIALS].
+        // The voxel pool's banks (see GPU_POOL_BANKS): [GPU_POOL_GEOMETRY], [GPU_POOL_MATERIALS]. bankPages: the
+        // pages each has memory for.
         gpu::Texture voxelBanks[GPU_POOL_BANKS] = {};
         uint32_t bankPages[GPU_POOL_BANKS] = {0, 0};
+        // Sparse banks (docs/plans/vulkan-backend.md D10): each made at its largest, `bankReserve` pages, and given
+        // memory a page at a time as it fills (an absent page in its allocator has none). A page that stays empty
+        // for kReleaseFlushes flushes gives its memory back.
+        bool sparseBanks = false;
+        uint32_t bankReserve = 0;
+        std::vector<uint8_t> pageResident[GPU_POOL_BANKS];   // which pages have memory
+        std::vector<uint16_t> emptyFlushes[GPU_POOL_BANKS];
+        uint32_t commits = 0, releases = 0;
+        bool commitFailedLogged = false;
         gpu::Texture materialPaletteTexture {};
         gpu::Texture headerTexture {};
         gpu::Texture gridInfoTexture {};

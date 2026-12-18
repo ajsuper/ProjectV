@@ -124,6 +124,8 @@ namespace projv::gpu {
                                               toBgfx(desc.format), textureFlags(desc.flags), mem));
     }
 
+    bool commitLayers(Texture, uint16_t, uint16_t, bool) { return false; }   // no Sparse textures on bgfx
+
     void updateTexture(Texture texture, uint16_t layer, int x, int y, int width, int height, std::span<const uint8_t> data,
                        uint32_t pitch) {
         if (!texture.valid() || data.empty()) return;
