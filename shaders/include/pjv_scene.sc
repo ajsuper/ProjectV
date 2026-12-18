@@ -902,6 +902,9 @@ struct PjvPeelAccum {
     // wants to know if anything is there) leaves this false and the traversal skips two texel fetches
     // per hit, which is what it has always cost.
     bool  wantMaterial;
+    // How far the ray has gone through see-through voxels, world units: every segment applied. For a caller
+    // with its own model of a medium (film's water fades by its own absorption over this length).
+    float mediumLength;
 #ifdef PJV_PEEL_RUN
     // LAB: the body being crossed, not yet applied. Its voxels are one material, so their absorption and
     // glow are one segment of the summed length -- the same numbers as voxel by voxel, with one pow/exp/log
@@ -933,7 +936,7 @@ struct PjvPeelAccum {
 PjvPeelAccum pjvNoPeel() {
     PjvPeelAccum a;
     a.active = false; a.analytic = false;
-    a.maxLayers = 0u; a.layers = 0u; a.seed = 0u; a.minTransmittance = 0.002;
+    a.maxLayers = 0u; a.layers = 0u; a.seed = 0u; a.minTransmittance = 0.002; a.mediumLength = 0.0;
     a.transmittance = vec3(1.0); a.emission = vec3(0.0);
     a.inMedium = false; a.previousExit = 0.0;
 #ifdef PJV_PEEL_LEAN
@@ -972,6 +975,7 @@ void pjvPeelSegment(inout PjvPeelAccum peel, PjvVoxelMaterial m, float length, f
         k.z > 1e-4 ? (1.0 - absorb.z) / k.z * opticalLength : opticalLength);
     peel.emission += peel.transmittance * m.emission * glow;
     peel.transmittance *= absorb;
+    peel.mediumLength += max(length, 0.0);
 }
 #endif
 
@@ -1135,6 +1139,7 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
     // Emission first: a layer's own glow is dimmed by what is in FRONT of it, not by itself.
     peel.emission += peel.transmittance * m.emission;
     peel.transmittance *= pjvMediumAbsorption(m, segmentLength, cellSize);
+    peel.mediumLength += segmentLength;
     peel.layers++;
 #endif
 #ifdef PJV_PEEL_LEAN

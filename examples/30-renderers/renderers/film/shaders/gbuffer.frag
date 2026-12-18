@@ -36,6 +36,7 @@ SAMPLER2D(prevPoses, 0);
 #define PJV_SCENE_TRANSPARENCY   // see-through water (film-water D3): the march peels it
 #include "film_trace.sc"
 
+#define FILM_UNDER_FOG 0.6    // how bright the water's own colour is under water: of the sky straight up's radiance
 #define FILM_WATER_STEPS 4   // the most times the camera's ray is asked again through water (film-water D3): the march
                              // peels a body of water whole, so more only where other components' bounds overlap it
 
@@ -127,6 +128,23 @@ void main() {
     float traceFrom = 0.0;    // the water's next ray: the distance its hit must lie beyond
     vec3 waterAlbedo = vec3(0.0, 0.0, 0.0);
     float waterClarity = 1.0;   // film-water D7: the absorption's scale, from the water's transparency
+    // Under water (the camera starts inside a water voxel): the camera's ray goes on through the water, and the first
+    // thing it meets that is not water -- the bottom, a plant, a hull -- is the surface drawn, faded by the water's
+    // length on the way (FilmHit::water, what the march crossed) into the water's own colour, lit by the sky above
+    // (FILM_UNDER_FOG). Its sun ray crosses water too (FILM_KIND_SHADOW_WATER), the light tinted by its way down.
+    // Past the surface into air, the sky: faded the same. (No refraction, no light from below the surface.)
+    vec3 waterCentre = vec3(0.0, 0.0, 0.0);   // the water voxel the camera's ray hit: its centre
+    bool under = false;
+    float underWater = 0.0;   // world units of water the camera's ray crossed
+    PjvVoxelMaterial cameraIn;
+    if (waterRays > 0 && filmPointInWater(origin, cameraIn)) {
+        under = true;
+        waterAlbedo = cameraIn.albedo;
+        float murk = 0.3 / max(cameraIn.transparency - 0.3, 0.01);
+        waterClarity = murk * murk;
+        traceFrom = 0.0;
+        kind = FILM_KIND_WATER;
+    }
     for (int i = 0; i < rays; i++) {   // one call site: the camera's ray, through water, then the sun's
         FilmHit hit = filmTrace(origin, rayDir, kind, kind == FILM_KIND_WATER ? traceFrom : 1e30);
         if (kind == FILM_KIND_CAMERA) {
@@ -136,6 +154,12 @@ void main() {
             albedo = hit.albedo;
             direct = hit.emission;
             bool water = filmIsWaterMaterial(hit.transparency, hit.glossiness);
+            // Water: one normal a voxel, from the water's shape round it (film_trace.sc's filmWaterNormal), lit as a
+            // whole voxel (its sun ray from the face's centre, below): smooth slopes, voxel-sized facets.
+            if (water) {
+                waterCentre = hit.face.xyz - normal * (hit.face.w * 0.5);   // (normal: still the face's here)
+                normal = filmWaterNormal(hit.header, hit.voxel, normal);
+            }
             float glossiness = hit.glossiness;
             float metallic = hit.metallic;
             if (!water && hit.transparency <= 0.0) filmWetGround(position.xyz, normal, 20.0 * filmSettings.y, albedo, glossiness, metallic);
@@ -174,6 +198,40 @@ void main() {
             visible = 1.0;
             continue;
         }
+        if (kind == FILM_KIND_WATER && under) {
+            peeled++;
+            underWater += hit.water;
+            if (hit.hit && filmIsWaterMaterial(hit.transparency, hit.glossiness) && peeled < waterRays) {
+                // More water (another component's, or past the march's interval): on from past this voxel.
+                underWater += max(hit.exit - hit.t, 0.0);
+                traceFrom = hit.t + max(min(hit.edge * 0.01, max(hit.exit - hit.t, 0.0) * 0.5), max(hit.t, 1.0) * 1.0e-6);
+                continue;
+            }
+            vec3 absorb = filmWater.xyz * waterClarity;
+            vec3 through = exp(-absorb * underWater);
+            vec3 fog = waterAlbedo * pathSkyView(vec3(0.0, 1.0, 0.0)) * FILM_UNDER_FOG;
+            if (!hit.hit) {   // up through the surface: the sky, through the water
+                direct = direct * through + fog * (vec3(1.0, 1.0, 1.0) - through);
+                break;
+            }
+            normal = dot(hit.normal, hit.normal) > 0.5 ? normalize(hit.normal) : -direction;
+            position = vec4(pjvViewPosition() + direction * hit.t, hit.t);
+            albedo = hit.albedo * through;
+            direct = hit.emission * through + fog * (vec3(1.0, 1.0, 1.0) - through);
+            float transmission = filmLook.w > 0.0 ? hit.transmission : 0.0;
+            material = filmPackMaterial(max(hit.glossiness, filmPreset.w), hit.metallic) + filmPackTransmission(transmission);
+            face = hit.face;
+            rotation = hit.rotation;
+            previous = hit.previous;
+            withCamera = hit.withCamera ? 1.0 : 0.0;
+            facing = dot(normal, toSun);
+            if (facing <= 0.0 || sunRays == 0) break;
+            origin = position.xyz + normal * filmSettings.y;
+            rayDir = toSun;
+            kind = FILM_KIND_SHADOW_WATER;
+            visible = 1.0;
+            continue;
+        }
         if (kind == FILM_KIND_WATER) {
             // In water: past its box. Out of it into air and back into water (a stream's far side): on past the
             // gap, which does not count. Anything else is the bottom; nothing, or too far in water, is deep.
@@ -201,11 +259,19 @@ void main() {
             vec3 down = exp(-absorb * inWater * abs(direction.y));
             albedo = waterAlbedo * (vec3(1.0, 1.0, 1.0) - through) + bottom * through * down;
             if ((facing <= 0.0 && !leaf) || sunRays == 0) break;
-            origin = position.xyz + normal * filmSettings.y;
+            // Per voxel: the sun's ray from the voxel's centre, across any water over it (a step's riser lies under
+            // the next voxel's water: lit through it, not shadowed by it).
+            origin = waterCentre + normal * (face.w * 0.5);
             rayDir = toSun;
-            kind = FILM_KIND_SHADOW;
+            kind = FILM_KIND_SHADOW_WATER;
             visible = 1.0;
             continue;
+        }
+        if (kind == FILM_KIND_SHADOW_WATER) {   // the sun's light under water: tinted by its way down, then as any sun ray
+            albedo *= exp(-filmWater.xyz * waterClarity * hit.water);
+            blocker = hit.hit ? hit.t : -1.0;
+            if (hit.hit) visible = 0.0;
+            break;
         }
         float t = hit.hit ? hit.t : 0.0;
         if (sun == 0) blocker = hit.hit ? hit.t : -1.0;

@@ -341,6 +341,41 @@ struct OceanMaterials {
 
 bool g_dry = false;
 bool g_filmMode = false;   // --renderer film*: the water as film's water
+
+// The ocean's moving surface (--still: none). Three travelling waves; each frame every column's height is worked
+// out again, the voxels between its old and new height turned to water or air, and the 16^3 blocks that changed
+// written back into their chunks' tile tables (editTileBlocks) and uploaded (flushSceneUpdates). Each wave is
+// sin(phase - speed t) = sin(phase) cos(speed t) - cos(phase) sin(speed t), its sin and cos of phase kept a column,
+// so a frame costs six multiply-adds a column. Only water and air change: kelp, coral and hulls stay.
+constexpr int WAVES = 3;
+constexpr float WAVE_AMP[WAVES] = {1.6f, 1.3f, 0.8f};
+constexpr float WAVE_SPEED[WAVES] = {1.1f, 0.8f, 1.9f};
+struct OceanWaves {
+    std::shared_ptr<Grid> grid;   // null: still
+    int water = 0;
+    int lo = 0, hi = 0;           // the slab the surface moves in: [lo, hi)
+    std::vector<int16_t> height;  // a column's surface now: water below it
+    std::vector<float> sinPhase, cosPhase;   // WAVES a column
+    std::vector<uint8_t> dirty;   // a 16^3 block of the grid: changed this frame
+    std::vector<int> dirtyList;
+    double seconds = 0.0;
+    double editMs = 0.0, flushMs = 0.0;
+    int frames = 0, blocks = 0;
+};
+OceanWaves g_waves;
+bool g_still = false;
+float wavePhase(int w, int x, int z) {
+    switch (w) {
+        case 0: return x * 0.045f + z * 0.013f;
+        case 1: return z * 0.061f - x * 0.02f;
+        default: return x * 0.11f + z * 0.087f;
+    }
+}
+int waveHeight(int x, int z, float t) {
+    float h = 0.0f;
+    for (int w = 0; w < WAVES; ++w) h += WAVE_AMP[w] * std::sin(wavePhase(w, x, z) - WAVE_SPEED[w] * t);
+    return int(std::lround(h));
+}
 LabMap buildOcean(int split, int gridCell, bool objects) {
     const bool dry = g_dry;
     OceanMaterials M{};
@@ -400,7 +435,7 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
             if (dd < 48) h = h + (40 - h) * smooth01(48, 36, dd);   // the habitat's flat pad
             const int hi = std::clamp(int(h), 4, SEA - 30);
             F(x, z) = hi;
-            S(x, z) = SEA + int(std::lround(1.6f * std::sin(x * 0.045f + z * 0.013f) + 1.3f * std::sin(z * 0.061f - x * 0.02f)));
+            S(x, z) = SEA + waveHeight(x, z, 0.0f);
             const bool rocky = fbm2(x / 38.0f, z / 38.0f, 3) > 0.6f;
             for (int y = 0; y < hi; ++y) g->at(x, y, z) = uint8_t(y < hi - 5 ? M.stone : (rocky ? M.rock : M.sand));
             for (int y = hi; y < S(x, z); ++y) g->at(x, y, z) = uint8_t(M.water);
@@ -559,6 +594,26 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
             if (v == M.water) v = 0;
     }
 
+    if (!g_still && !dry) {
+        g_waves.grid = g;
+        g_waves.water = M.water;
+        g_waves.lo = SEA - 4;
+        g_waves.hi = SEA + 5;
+        g_waves.height.assign(size_t(OW) * OW, 0);
+        g_waves.sinPhase.resize(size_t(OW) * OW * WAVES);
+        g_waves.cosPhase.resize(size_t(OW) * OW * WAVES);
+        for (int z = 0; z < OW; ++z)
+            for (int x = 0; x < OW; ++x) {
+                const size_t c = size_t(z) * OW + x;
+                g_waves.height[c] = int16_t(S(x, z));
+                for (int w = 0; w < WAVES; ++w) {
+                    g_waves.sinPhase[c * WAVES + w] = WAVE_AMP[w] * std::sin(wavePhase(w, x, z));
+                    g_waves.cosPhase[c * WAVES + w] = WAVE_AMP[w] * std::cos(wavePhase(w, x, z));
+                }
+            }
+        g_waves.dirty.assign(size_t(OW / 16) * (OH / 16) * (OW / 16), 0);
+    }
+
     // Views (world). Found from what was built, so they keep looking at something.
     LabMap map;
     const float kx = kelpView.target.x, kz = kelpView.target.z;
@@ -683,8 +738,14 @@ uint32_t markUniformRegions(projv::utils::TileTable& t) {
 }
 uint32_t g_regionsMarked = 0;
 
+// Where each of the map's parts went in the last scene built: its grid (-1: a chunk component) and component.
+// slotOf: the lab's material -> the component's palette slot (a grid component's numbering is not a chunk's).
+struct PartInScene { int32_t grid = -1; projv::ComponentHandle component = projv::INVALID_COMPONENT_HANDLE; std::vector<uint8_t> slotOf; };
+std::vector<PartInScene> g_partScene;
+
 projv::Scene buildScene(const LabMap& map, bool opaque) {
     projv::Scene scene;
+    g_partScene.assign(map.parts.size(), PartInScene{});
     std::vector<uint8_t> slotOf(g_materials.size(), 0);
     bool decoded = false;
     // A chunk's tile table from `res`^3 voxels of the part, from voxel `at`; empty when nothing is there.
@@ -717,6 +778,7 @@ projv::Scene buildScene(const LabMap& map, bool opaque) {
         return table;
     };
     for (const Part& part : map.parts) {
+        const size_t partIndex = size_t(&part - map.parts.data());
         projv::ComponentHandle h = projv::INVALID_COMPONENT_HANDLE;
         int32_t gi = -1;
         if (part.gridCell > 0) {
@@ -751,6 +813,7 @@ projv::Scene buildScene(const LabMap& map, bool opaque) {
                                                 projv::packExtraWord(m.emission, opaque ? 0.0f : m.transmission, 0u));
             slotOf[i] = slot;
         }
+        g_partScene[partIndex] = {gi, h, slotOf};
         if (!decoded) {
             g_decoded.assign(g_materials.size(), DecodedMaterial{});
             for (size_t i = 1; i < g_materials.size(); ++i) g_decoded[i] = decode(scene.components[h].materialPalette[slotOf[i]]);
@@ -1072,6 +1135,103 @@ void lookAt(Camera& c, vec3 position, vec3 target) {
     c.pitch = std::asin(std::clamp(f.y, -1.0f, 1.0f));
 }
 
+// One frame of the ocean's waves (OceanWaves): the grid's columns moved to their new height, and the blocks that
+// changed written into every part that covers them. True when anything changed (the GPU needs a flush).
+bool stepWaves(projv::Scene& scene, const LabMap& map, double dt) {
+    OceanWaves& W = g_waves;
+    if (!W.grid) return false;
+    const auto start = std::chrono::steady_clock::now();
+    W.seconds += dt;
+    const float t = float(W.seconds);
+    float cw[WAVES], sw[WAVES];
+    for (int w = 0; w < WAVES; ++w) { cw[w] = std::cos(WAVE_SPEED[w] * t); sw[w] = std::sin(WAVE_SPEED[w] * t); }
+    Grid& g = *W.grid;
+    const int bx = OW / 16, by = OH / 16;
+    W.dirtyList.clear();
+    const uint8_t water = uint8_t(W.water);
+    for (int z = 0; z < OW; ++z)
+        for (int x = 0; x < OW; ++x) {
+            const size_t c = size_t(z) * OW + x;
+            const float* sp = &W.sinPhase[c * WAVES];
+            const float* cp = &W.cosPhase[c * WAVES];
+            float h = 0.0f;
+            for (int w = 0; w < WAVES; ++w) h += sp[w] * cw[w] - cp[w] * sw[w];
+            const int now = std::clamp(SEA + int(std::lround(h)), W.lo, W.hi - 1);
+            const int was = W.height[c];
+            if (now == was) continue;
+            W.height[c] = int16_t(now);
+            bool changed = false;
+            for (int y = std::min(now, was); y < std::max(now, was); ++y) {
+                uint8_t& v = g.at(x, y, z);
+                if (y < now && v == 0) { v = water; changed = true; }
+                else if (y >= now && v == water) { v = 0; changed = true; }
+            }
+            if (!changed) continue;
+            for (int y = std::min(now, was); y < std::max(now, was); y += 1) {
+                const size_t b = size_t(x / 16) + size_t(bx) * (size_t(y / 16) + size_t(by) * size_t(z / 16));
+                if (!W.dirty[b]) { W.dirty[b] = 1; W.dirtyList.push_back(int(b)); }
+            }
+        }
+    if (W.dirtyList.empty()) return false;
+    // By chunk: each part over this grid, its chunks' blocks.
+    struct ChunkEdit { int part = 0; ivec3 base{0}; std::vector<ivec3> blocks; };   // base: the chunk's first voxel in the part
+    std::map<projv::ChunkHandle, ChunkEdit> byChunk;
+    for (size_t pi = 0; pi < map.parts.size(); ++pi) {
+        const Part& part = map.parts[pi];
+        if (part.grid.get() != W.grid.get() || pi >= g_partScene.size()) continue;
+        const PartInScene& in = g_partScene[pi];
+        if (in.component == projv::INVALID_COMPONENT_HANDLE) continue;
+        for (int b : W.dirtyList) {
+            const ivec3 block(b % bx, (b / bx) % by, b / (bx * by));
+            const ivec3 v = block * 16 - part.offset;   // the block's first voxel in the part
+            if (glm::any(glm::lessThan(v, ivec3(0))) || glm::any(glm::greaterThanEqual(v, part.size))) continue;
+            projv::ChunkHandle ch;
+            ivec3 local, base(0);
+            if (in.grid >= 0) {
+                const projv::SceneGrid& grid = scene.grids[size_t(in.grid)];
+                const ivec3 cell = v / part.gridCell;
+                const int32_t h = grid.cellToChunk[size_t(cell.x) + size_t(grid.dims.x) * (size_t(cell.y) + size_t(grid.dims.y) * size_t(cell.z))];
+                if (h < 0) continue;   // never made: nothing was there (the slab is never all air, so not ours)
+                ch = projv::ChunkHandle(h);
+                local = (v - cell * part.gridCell) / 16;
+                base = cell * part.gridCell;
+            } else {
+                ch = scene.components[in.component].chunkHandle;
+                local = v / 16;
+            }
+            ChunkEdit& entry = byChunk[ch];
+            entry.part = int(pi);
+            entry.base = base;
+            entry.blocks.push_back(local);
+        }
+    }
+    for (auto& [ch, entry] : byChunk) {
+        projv::Chunk& chunk = scene.chunks[ch];
+        if (chunk.geometryPoolIndex < 0) continue;
+        const Part& part = map.parts[size_t(entry.part)];
+        const int res = part.gridCell > 0 ? part.gridCell : part.resolution;
+        projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
+        projv::utils::TileTable& table = projv::utils::editBlobTiles(blob, uint32_t(res));
+        const ivec3 base = entry.base;
+        const std::vector<uint8_t>& slotOf = g_partScene[size_t(entry.part)].slotOf;
+        projv::utils::editTileBlocks(table, entry.blocks, [&](ivec3 local, projv::utils::TileBlockCells& cells) {
+            for (int z = 0; z < 16; ++z)
+                for (int y = 0; y < 16; ++y)
+                    for (int x = 0; x < 16; ++x) {
+                        const ivec3 p = base + local * 16 + ivec3(x, y, z);
+                        const uint8_t m = part.voxel(p.x, p.y, p.z);
+                        cells[size_t(x + 16 * (y + 16 * z))] = m ? uint16_t(slotOf[m] + 1) : uint16_t(0);
+                    }
+        });
+        blob.dirty = true;
+        chunk.headerDirty = true;
+    }
+    for (int b : W.dirtyList) W.dirty[size_t(b)] = 0;
+    W.blocks += int(W.dirtyList.size());
+    W.editMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return true;
+}
+
 void moveCamera(projv::Application& app) {
     if (g_options.check || g_options.bench || !g_options.shot.empty()) return;
     auto& ri = app.world.ctx().get<projv::graphics::RenderInstance>();
@@ -1191,6 +1351,7 @@ void startup(projv::Application& app) {
         // ponds and streams), faded as the lab's water fades (film scales waterAbsorb by (0.3 / (t - 0.3))^2: 0.25
         // at the water's transparency 0.9).
         lab.filmSettings.waterReach = 30.0f;
+        lab.filmSettings.waterWaves = false;   // the water's shape is its normal (filmWaterNormal); the waves move the voxels
         lab.filmSettings.waterAbsorb = vec3(0.88f, 0.5f, 0.25f);
         lab.filmScale.finest = VOX;
         lab.filmScale.radius = 0.5f * glm::length(lab.map.orthoCentre * 2.0f);
@@ -1307,6 +1468,7 @@ void compareChecks(Lab& lab) {
 void render(projv::Application& app) {
     auto& ri = app.world.ctx().get<projv::graphics::RenderInstance>();
     auto& gpu = app.world.ctx().get<projv::GPUData>();
+    auto& scene = app.world.ctx().get<projv::Scene>();
     auto& camera = app.world.ctx().get<Camera>();
     auto& lab = app.world.ctx().get<Lab>();
     const float aspect = 1.0f;   // the shader scales U by the real target's aspect
@@ -1386,6 +1548,24 @@ void render(projv::Application& app) {
         }
     }
 
+    if (g_waves.grid) {   // the ocean's waves: this frame's surface, edited in and uploaded
+        static auto lastWave = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        const double dt = std::min(std::chrono::duration<double>(now - lastWave).count(), 0.1);
+        lastWave = now;
+        if (stepWaves(scene, lab.map, dt)) {
+            const auto flushStart = std::chrono::steady_clock::now();
+            projv::graphics::flushSceneUpdates(scene, gpu);
+            g_waves.flushMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - flushStart).count();
+        }
+        if (++g_waves.frames == 300) {
+            projv::core::info("waves: {:.2f} ms editing, {:.2f} ms flushing, {:.0f} blocks a frame (300 frames)", g_waves.editMs / 300.0,
+                              g_waves.flushMs / 300.0, g_waves.blocks / 300.0);
+            g_waves.frames = 0;
+            g_waves.blocks = 0;
+            g_waves.editMs = g_waves.flushMs = 0.0;
+        }
+    }
     projv::CameraView view;
     view.position = camera.position;
     view.forward = {std::cos(camera.pitch) * std::cos(camera.yaw), std::sin(camera.pitch), std::cos(camera.pitch) * std::sin(camera.yaw)};
@@ -1432,6 +1612,7 @@ void shutdown(projv::Application& app) {
 }
 
 bool parse(int argc, char** argv) {
+    bool cellGiven = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -1439,7 +1620,7 @@ bool parse(int argc, char** argv) {
         else if (a == "--split") g_options.split = std::atoi(next().c_str());
         else if (a == "--objects") g_options.objects = true;
         else if (a == "--dry") g_dry = true;
-        else if (a == "--cell") g_options.cell = std::atoi(next().c_str());
+        else if (a == "--cell") { g_options.cell = std::atoi(next().c_str()); cellGiven = true; }
         else if (a == "--opaque") g_options.opaque = true;
         else if (a == "--variant") g_options.variant = std::atoi(next().c_str());
         else if (a == "--check") g_options.check = true;
@@ -1453,6 +1634,7 @@ bool parse(int argc, char** argv) {
         else if (a == "--shot") g_options.shot = next();
         else if (a == "--auto") g_options.autoPick = true;
         else if (a == "--renderer") { g_options.renderer = next(); g_filmMode = true; }
+        else if (a == "--still") g_still = true;
         else if (a == "--out") g_options.out = next();
         else if (a == "--variants") {
             std::stringstream ss(next());
@@ -1473,6 +1655,10 @@ bool parse(int argc, char** argv) {
         std::fprintf(stderr, "--split takes 64 or 256 (a chunk's resolution is a power of four)\n");
         return false;
     }
+    // The waves move the ocean only when it is looked at: the checks, benches and shots measure it still.
+    if (g_options.check || g_options.bench || (!g_options.shot.empty() && !g_filmMode) || std::getenv("LAB_REF_IMAGE") || std::getenv("LAB_COMPARE")) g_still = true;
+    // Moving, in 64^3 cells: a frame re-uploads the cells the surface crosses, and a 256^3 one is the whole sea bed.
+    if (!g_still && g_options.map == "ocean" && g_options.split <= 0 && !cellGiven) g_options.cell = 64;
     return true;
 }
 
