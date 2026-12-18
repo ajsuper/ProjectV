@@ -27,6 +27,7 @@ $input v_texcoord0
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <grr_common.sc>
+#include <pjv_random.sc>
 
 SAMPLER2D(histR,    0);
 SAMPLER2D(histG,    1);
@@ -49,8 +50,6 @@ SAMPLER2D(giPacked, 4);
 bool isMiss(PjvSceneIntersectData h) {
     return h.foundBox.size < 0.0 || h.rayT <= 0.0 || dot(h.normal, h.normal) < 0.5;
 }
-
-float hash11(float p) { return fract(sin(p * 127.1) * 43758.5453); }
 
 // Ray i of n on a spherical Fibonacci lattice, the lattice turned by `turn`.
 vec3 rayDirection(int i, int n, vec3 turn) {
@@ -89,7 +88,13 @@ void main() {
     float spacing = giParams.y;
     vec3 probe = (vec3(cell) + 0.5) * spacing;
     vec3 sun = normalize(sunDir.xyz);
-    vec3 turn = vec3(hash11(float(frame) * 0.618 + 0.1), hash11(float(frame) * 0.371 + 0.7), hash11(float(frame) * 0.853 + 0.3));
+    // The lattice's turn this update, from an integer hash: a sin() hash's ulp differences between vendors
+    // (NVIDIA, Mesa) became different turns, so the GI differed by device.
+    uint seed = pjvHashSeed(uvec3(uint(frame), 17u, 29u));
+    float t0 = pjvRandomUnit24(seed);
+    float t1 = pjvRandomUnit24(seed);
+    float t2 = pjvRandomUnit24(seed);
+    vec3 turn = vec3(t0, t1, t2);
 
     vec4 shR = vec4(0.0, 0.0, 0.0, 0.0), shG = shR, shB = shR;
     float inside = 0.0;
