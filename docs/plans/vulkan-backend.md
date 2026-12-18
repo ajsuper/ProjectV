@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0, V1 and V2 done 2026-12-18; V3 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 to V3 done 2026-12-18; V4 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -256,6 +256,19 @@ renderer is ported. What it does, where the decisions above leave room:
 | V2.6 | `u_viewRect` gives way to `passTargetRes` in both display shaders, for both backends | The plan's V2 row |
 | V2.7 | No spirv-opt performance passes unless measured to help (film, restir-pt) | shaderc ran only the HLSL legalization passes, which GLSL does not need; drivers optimize. Measured: none needed (as built) |
 
+### V3 in detail (decided 2026-12-18, as V3 starts)
+
+V1 already draws every renderer, MRT, ping-pong pairs, relative sizes and resizes included, with V1.5's
+conservative barriers (each an all-commands barrier, only where a layout changes) and V1.3's descriptor pools.
+Synchronization validation over all twelve renderers reported nothing. What V3 adds:
+
+| | Decision | Why |
+|---|---|---|
+| V3.1 | **Barriers derived per pass from what the frame records** (D5): each image's layout, its last write's stages and accesses, and the stages that have read it since; before each pass one `vkCmdPipelineBarrier2` with every barrier it needs, at the exact stages. Same-layout hazards count: a target drawn by two passes in a row (write after write), and a write after reads. Uploads to one texture are ordered only where their rectangles overlap | The graph is render.json, as constructed into passes and recorded as views: a renderer never writes a barrier. The scene's many small uploads to one bank run together |
+| V3.2 | **Each draw's bindings are push descriptors** (`VK_KHR_push_descriptor`, required: 18 at least): the uniform blocks and every stage's sampler, in one set. V1.3's per-frame descriptor pools go | Nothing to allocate or reset per frame; NVIDIA, Intel and lavapipe all allow 32 |
+| V3.3 | **D6's own set for the scene, and bindless, wait.** While bgfx compiles the same shaders it binds them at its 16 stages, so a scene set would lift no limit; with the pool a sparse image array (Q3) the scene is still seven textures. The limits (16 stages, `PROJV_MAX_PASS_SAMPLERS`) go at V7, the engine's uniform block with V7's dialect. A new render target starts at zero | D6's gains need the shaders to change, which is V7's step. Zeroed targets: a renderer's first frame reads its histories, and only some drivers zero new memory |
+| V3.4 | **`ctest --preset gpu`** (D13): `projv_gpu_check` draws basic, fast, pt-reference and the voxel renderer headless (`RenderInstance::initializeHeadless`) on a scene it builds, at 320x180 then resized to 256x144, and compares with committed references the bgfx backend made (`tests/gpu/refs/`). `gpu-bgfx` runs the same on bgfx | Committed references are what D13 needs after V7 anyway, and bgfx can draw headless too, so neither backend needs a display |
+
 ## Testing
 
 | What | How |
@@ -393,3 +406,26 @@ vulkan-sdk-1.4.370.0); shaderc's table is gone from it. A sampler is one combine
   match V0's after the shader edits.
 - Windows CI gains a `vulkan` job (preset `windows-vulkan`): the library, every example and its shaders
   built with MSVC on the Vulkan backend, and the unit tests run. Its first run comes with the next push.
+
+**V3 (2026-12-18).** The frame derives its barriers (V3.1), pushes each draw's bindings (V3.2), and zeroes new
+render targets (V3.3). `RenderInstance::initializeHeadless` starts either backend with no window (bgfx takes a
+0x0 back buffer then), and `ctest --preset gpu` checks four renderers headless against references (V3.4,
+`tests/gpu/`).
+
+- **The check**: on the RTX 3070 the Vulkan backend matches bgfx's references exactly (0 of 36,864 pixels
+  differ) on all four, with validation and with synchronization validation. On the Intel iGPU (which can draw
+  headless, though it cannot present on this desktop: V1) basic, fast and voxel pass; on lavapipe basic and
+  fast. pt-reference differs on both in its clouds, a float hash that rounds differently on Mesa
+  ([known-latent-issues](known-latent-issues.md) #48); voxel on lavapipe is at the tolerance's edge (0.16%).
+- **A defect it found**: the voxel renderer's GI turned its probes' rays by a `sin()` hash, so the GI differed
+  by vendor (31% of pixels between NVIDIA and Intel in the GI view). Fixed before V3, in its own commit
+  (an integer hash): 0.06%.
+- **Every renderer** (`tools/render_refs/capture.sh`) under `PROJV_VK_VALIDATION=sync`: no message in any of
+  the twelve. Against V2's captures: the same, and mountains within its own run-to-run noise (the run that
+  was not -- 0.96% at a fixed frame -- was one of mountains' occasional outliers: three more runs gave
+  0.01-0.04% against V2).
+- **Speed** (`renderer_gallery --bench`, 1280x720): film 3.34 → 2.95 ms, restir-pt 3.64 → 3.28 ms, fast
+  1.26 → 1.21 ms against V2 (bgfx: 3.83, 3.98, 1.28): the all-commands barriers had been serializing passes.
+- The five self-tests pass on Vulkan with validation clean; `ctest` passes in both trees.
+- A pass that samples a texture it draws into (undefined in Vulkan) is warned about; none does.
+- Not done here, as decided: the scene's own descriptor set and bindless arrays (V3.3).

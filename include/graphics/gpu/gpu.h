@@ -184,6 +184,7 @@ namespace projv::gpu {
         // What the backend holds and did, for the dev layer.
         struct Counts {
             uint32_t draws = 0, computes = 0, copies = 0;
+            uint32_t barriers = 0;                         // image barriers issued (Vulkan; 0 on bgfx)
             uint32_t textures = 0, targets = 0, programs = 0, uniforms = 0;
             int64_t textureMemory = 0, targetMemory = 0;   // bytes
             uint32_t gpuLatency = 0;                       // frames the GPU ran behind, at most

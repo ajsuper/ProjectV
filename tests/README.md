@@ -4,6 +4,8 @@ Two kinds:
 
 - **`unit/`**: CPU only, [doctest](https://github.com/doctest/doctest), built in the `dev` preset (`PROJV_BUILD_TESTS`).
 - **`manual/`**: need a display and a GPU.
+- **`gpu/`**: renderers drawn headless and compared with references; a GPU, no display (`ctest --preset gpu`,
+  [`gpu/README.md`](gpu/README.md)).
 
 ```bash
 cmake --preset dev && cmake --build --preset dev && ctest --preset dev

@@ -118,15 +118,25 @@ namespace projv::graphics {
                                    .vendorId = gpuVendorId, .deviceId = gpuDeviceId});
     }
 
+    bool RenderInstance::initializeHeadless(int width, int height) {
+        window = nullptr;
+        headlessSize = core::ivec2(std::max(width, 1), std::max(height, 1));
+        running = gpu::initDevice({.window = nullptr, .size = headlessSize, .vsync = false,
+                                   .vendorId = gpuVendorId, .deviceId = gpuDeviceId});
+        return running;
+    }
+
     void RenderInstance::setVsync(bool on) {
         if (on == vsync) return;
         vsync = on;
+        if (window == nullptr) return;
         int width = 0, height = 0;
         glfwGetWindowSize(this->window, &width, &height);
         gpu::resetBackBuffer({width, height}, vsync);
     }
 
     core::ivec2 RenderInstance::getWindowResolution() {
+        if (window == nullptr) return headlessSize;
         int width;
         int height;
         glfwGetWindowSize(this->window, &width, &height);

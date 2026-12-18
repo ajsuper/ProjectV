@@ -303,6 +303,9 @@ namespace projv::gpu {
         State& st = state();
         GLFWwindow* window = desc.window;
         bgfx::PlatformData platformData;
+        if (window == nullptr) {
+            // Headless: bgfx's Vulkan renderer makes no swapchain without a native window (D13).
+        } else {
 #if defined(__APPLE__)
         platformData.nwh = glfwGetCocoaWindow(window);
         platformData.type = bgfx::NativeWindowHandleType::Default;
@@ -320,8 +323,9 @@ namespace projv::gpu {
         platformData.type = bgfx::NativeWindowHandleType::Wayland;
     #endif
 #endif
-        platformData.context = nullptr;
         if (platformData.nwh == nullptr) core::error("ERROR: GLFW native window handle returned NULL.");
+        }
+        platformData.context = nullptr;
         bgfx::setPlatformData(platformData);
 
         bgfx::Init init;
@@ -334,8 +338,9 @@ namespace projv::gpu {
 #endif
         init.vendorId = desc.vendorId;
         init.deviceId = desc.deviceId;
-        init.resolution.width = uint32_t(std::max(desc.size.x, 1));
-        init.resolution.height = uint32_t(std::max(desc.size.y, 1));
+        // Headless, bgfx takes no back buffer: 0x0 (bgfx::init refuses any other size then).
+        init.resolution.width = window == nullptr ? 0u : uint32_t(std::max(desc.size.x, 1));
+        init.resolution.height = window == nullptr ? 0u : uint32_t(std::max(desc.size.y, 1));
         init.resolution.reset = desc.vsync ? BGFX_RESET_VSYNC : BGFX_RESET_NONE;
         init.platformData = platformData;
 

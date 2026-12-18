@@ -1,12 +1,14 @@
-// The Vulkan backend's frame (docs/plans/vulkan-backend.md, V1): views recorded through the frame and run
-// in order at frame() (V1.4), images moved between layouts as they are used (V1.5), two frames in flight
-// (D7), timestamps per view while profiling, readbacks and screenshots that never wait (V1.6).
+// The Vulkan backend's frame (docs/plans/vulkan-backend.md, V1, V3): views recorded through the frame and
+// run in order at frame() (V1.4); before each, one batch of barriers derived from what it reads and writes
+// (V3.1); each draw's bindings pushed (V3.2); two frames in flight (D7), timestamps per view while
+// profiling, readbacks and screenshots that never wait (V1.6).
 #include "vk_backend.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 #include "core/log.h"
 
@@ -20,35 +22,84 @@ namespace projv::gpu::vk {
 
         constexpr uint32_t QUERIES = 2 * VIEWS + 2;
 
-        VkDescriptorPool newDescriptorPool() {
-            const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
-                                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192}};
-            VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            info.maxSets = 1024;
-            info.poolSizeCount = uint32_t(std::size(sizes));
-            info.pPoolSizes = sizes;
-            VkDescriptorPool pool = VK_NULL_HANDLE;
-            check(vkCreateDescriptorPool(state().device, &info, nullptr, &pool), "vkCreateDescriptorPool");
-            return pool;
-        }
+        // What a command does with an image (V3.1): the layout it needs, the stages and accesses it uses, and
+        // whether it writes. Sampling is the one read in a shader; drawing into an attachment loads, blends
+        // and stores, so it reads and writes.
+        struct Use {
+            VkImageLayout layout;
+            VkPipelineStageFlags2 stages;
+            VkAccessFlags2 access;
+            bool write;
+        };
+        constexpr Use SAMPLED{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                              VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false};
+        constexpr Use ATTACHMENT{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, true};
+        constexpr Use COPY_SRC{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, false};
+        constexpr Use COPY_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
+        constexpr Use CLEAR_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
 
-        VkDescriptorSet allocateSet(Frame& f, VkDescriptorSetLayout layout) {
-            for (;;) {
-                if (f.descriptorPoolUsed == f.descriptorPools.size()) f.descriptorPools.push_back(newDescriptorPool());
-                VkDescriptorSetAllocateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-                info.descriptorPool = f.descriptorPools[f.descriptorPoolUsed];
-                info.descriptorSetCount = 1;
-                info.pSetLayouts = &layout;
-                VkDescriptorSet set = VK_NULL_HANDLE;
-                const VkResult r = vkAllocateDescriptorSets(state().device, &info, &set);
-                if (r == VK_SUCCESS) return set;
-                if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) {
-                    check(r, "vkAllocateDescriptorSets");
-                    return VK_NULL_HANDLE;
+        // The barriers a pass needs before it starts, gathered from each use of each image and issued as one
+        // vkCmdPipelineBarrier2 (D5). An image is ordered after its last write (a read after write, or a
+        // write after write), after its reads since (a write after read: execution only), and moved to the
+        // layout the use needs. Reads in the layout they already have, by stages already ordered, need nothing.
+        class Barriers {
+        public:
+            void need(TextureVk& t, const Use& use) {
+                const bool relayout = t.layout != use.layout;
+                VkPipelineStageFlags2 src = 0;
+                VkAccessFlags2 srcAccess = 0;
+                if (relayout || use.write) {
+                    src = t.writeStages | t.readStages;
+                    srcAccess = t.writeAccess;
+                } else if (t.writeStages != 0 && (t.readStages & use.stages) != use.stages) {
+                    src = t.writeStages;
+                    srcAccess = t.writeAccess;
                 }
-                f.descriptorPoolUsed++;
+                if (relayout || src != 0) {
+                    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                    b.srcStageMask = src != 0 ? src : VK_PIPELINE_STAGE_2_NONE;
+                    b.srcAccessMask = srcAccess;
+                    b.dstStageMask = use.stages;
+                    b.dstAccessMask = use.access;
+                    b.oldLayout = t.layout;
+                    b.newLayout = use.layout;
+                    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    b.image = t.image;
+                    b.subresourceRange = {t.aspect, 0, 1, 0, t.layers};
+                    list_.push_back(b);
+                }
+                if (use.write) {
+                    t.writeStages = use.stages;
+                    t.writeAccess = use.access;
+                    t.readStages = 0;
+                } else if (relayout) {
+                    // The layout change is the last write; this barrier ordered it before these stages.
+                    t.writeStages = 0;
+                    t.writeAccess = 0;
+                    t.readStages = use.stages;
+                } else {
+                    t.readStages |= use.stages;
+                }
+                t.layout = use.layout;
             }
-        }
+            // Issues what was gathered, if anything.
+            void flush(VkCommandBuffer cmd) {
+                if (list_.empty()) return;
+                VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dep.imageMemoryBarrierCount = uint32_t(list_.size());
+                dep.pImageMemoryBarriers = list_.data();
+                vkCmdPipelineBarrier2(cmd, &dep);
+                issued_ += uint32_t(list_.size());
+                list_.clear();
+            }
+            uint32_t issued() const { return issued_; }
+
+        private:
+            std::vector<VkImageMemoryBarrier2> list_;
+            uint32_t issued_ = 0;
+        };
 
         // 0xRRGGBBAA as the attachment's clear value.
         VkClearValue clearValue(uint32_t rgba, Format format) {
@@ -279,19 +330,15 @@ namespace projv::gpu::vk {
 
             for (auto& fn : f.destroys) fn();
             f.destroys.clear();
-            for (VkDescriptorPool pool : f.descriptorPools) vkResetDescriptorPool(st.device, pool, 0);
-            f.descriptorPoolUsed = 0;
             f.stagingUsed = f.uniformsUsed = f.readbackUsed = 0;
             f.submitted = false;
         }
 
-        void recordDraw(VkCommandBuffer cmd, Frame& f, const Draw& d, const PipelineKey& key, core::ivec2 size) {
+        void recordDraw(VkCommandBuffer cmd, const Draw& d, const PipelineKey& key) {
             State& st = state();
             ProgramVk& p = st.programs[d.program.id];
             const VkPipeline pipe = pipeline(p, key);
             if (pipe == VK_NULL_HANDLE) return;
-            const VkDescriptorSet set = allocateSet(f, p.setLayout);
-            if (set == VK_NULL_HANDLE) return;
 
             std::vector<VkWriteDescriptorSet> writes;
             std::vector<VkDescriptorBufferInfo> buffers;
@@ -303,7 +350,6 @@ namespace projv::gpu::vk {
             auto block = [&](uint32_t binding, VkDeviceSize offset, uint16_t bytes) {
                 buffers.push_back({d.blocks, offset, bytes});
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                w.dstSet = set;
                 w.dstBinding = binding;
                 w.descriptorCount = 1;
                 w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -318,22 +364,19 @@ namespace projv::gpu::vk {
                 images.push_back({sampler(flags), u.texDimension == 0x03 ? t.viewArray : t.view2D,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                w.dstSet = set;
                 w.dstBinding = u.regIndex;
                 w.descriptorCount = 1;
                 w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 w.pImageInfo = &images.back();
                 writes.push_back(w);
             });
-            vkUpdateDescriptorSets(st.device, uint32_t(writes.size()), writes.data(), 0, nullptr);
-
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, 1, &set, 0, nullptr);
+            if (!writes.empty())
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, uint32_t(writes.size()), writes.data());
             const VkBuffer buffers2[2] = {st.quad.buffer, st.quad.buffer};
             const VkDeviceSize offsets[2] = {0, QUAD_ZEROS};
             vkCmdBindVertexBuffers(cmd, 0, 2, buffers2, offsets);
             vkCmdBindIndexBuffer(cmd, st.quad.buffer, QUAD_INDICES, VK_INDEX_TYPE_UINT16);
-            (void)size;
             vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
         }
     }
@@ -370,7 +413,6 @@ namespace projv::gpu::vk {
         State& st = state();
         for (Frame& f : st.frames) {
             finish(f);
-            for (VkDescriptorPool pool : f.descriptorPools) vkDestroyDescriptorPool(st.device, pool, nullptr);
             destroyBuffer(f.staging);
             destroyBuffer(f.uniforms);
             destroyBuffer(f.readback);
@@ -466,18 +508,54 @@ namespace projv::gpu {
             vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, f.timestamps, QUERIES - 2);
         }
 
-        // Uploads, before every pass.
-        for (const Upload& u : st.uploads) {
-            TextureVk* t = texture(u.texture);
+        // Uploads, before every pass: one batch of barriers for every texture they write, then the copies. Two
+        // to one texture are ordered only where they overlap (a later one must win), so the scene's many
+        // small writes to one bank run together.
+        Barriers barriers;
+        // New render targets, cleared to zero before anything reads them (V3.3).
+        for (Texture c : st.clears)
+            if (TextureVk* t = texture(c)) barriers.need(*t, CLEAR_DST);
+        barriers.flush(cmd);
+        for (Texture c : st.clears) {
+            TextureVk* t = texture(c);
             if (t == nullptr) continue;
-            transition(cmd, *t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            VkBufferImageCopy region{};
-            region.bufferOffset = u.offset;
-            region.bufferRowLength = u.rowTexels;
-            region.imageSubresource = {t->aspect, 0, u.layer, 1};
-            region.imageOffset = {u.x, u.y, 0};
-            region.imageExtent = {uint32_t(u.width), uint32_t(u.height), 1};
-            vkCmdCopyBufferToImage(cmd, u.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            const VkImageSubresourceRange range{t->aspect, 0, 1, 0, t->layers};
+            if (t->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
+                const VkClearColorValue zero{};
+                vkCmdClearColorImage(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            } else {
+                const VkClearDepthStencilValue zero{};
+                vkCmdClearDepthStencilImage(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            }
+        }
+        st.clears.clear();
+        {
+            std::unordered_map<uint32_t, std::vector<const Upload*>> written;
+            for (const Upload& u : st.uploads)
+                if (TextureVk* t = texture(u.texture); t != nullptr && written.emplace(u.texture.id, std::vector<const Upload*>{}).second)
+                    barriers.need(*t, COPY_DST);
+            barriers.flush(cmd);
+            for (const Upload& u : st.uploads) {
+                TextureVk* t = texture(u.texture);
+                if (t == nullptr) continue;
+                std::vector<const Upload*>& before = written[u.texture.id];
+                for (const Upload* o : before)
+                    if (o->layer == u.layer && o->x < u.x + u.width && u.x < o->x + o->width && o->y < u.y + u.height &&
+                        u.y < o->y + o->height) {
+                        barriers.need(*t, COPY_DST);
+                        barriers.flush(cmd);
+                        before.clear();
+                        break;
+                    }
+                before.push_back(&u);
+                VkBufferImageCopy region{};
+                region.bufferOffset = u.offset;
+                region.bufferRowLength = u.rowTexels;
+                region.imageSubresource = {t->aspect, 0, u.layer, 1};
+                region.imageOffset = {u.x, u.y, 0};
+                region.imageExtent = {uint32_t(u.width), uint32_t(u.height), 1};
+                vkCmdCopyBufferToImage(cmd, u.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+            }
         }
         st.uploads.clear();
 
@@ -521,8 +599,10 @@ namespace projv::gpu {
                 TextureVk* dst = texture(c.dst);
                 TextureVk* src = texture(c.src);
                 if (dst == nullptr || src == nullptr || c.srcLayer >= src->layers || c.dstLayer >= dst->layers) continue;
-                transition(cmd, *src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-                transition(cmd, *dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                if (src == dst) continue;   // one layout at a time: a copy within an image is not offered
+                barriers.need(*src, COPY_SRC);
+                barriers.need(*dst, COPY_DST);
+                barriers.flush(cmd);
                 const int w = std::min(c.width > 0 ? c.width : src->width - c.srcX, dst->width - c.dstX);
                 const int h = std::min(c.height > 0 ? c.height : src->height - c.srcY, dst->height - c.dstY);
                 const uint32_t layers = std::min<uint32_t>({c.layers, uint32_t(src->layers - c.srcLayer), uint32_t(dst->layers - c.dstLayer)});
@@ -546,16 +626,18 @@ namespace projv::gpu {
                 bool ok = true;
                 const TargetVk* target = v.target.valid() && v.target.id < st.targets.size() && st.targets[v.target.id].alive
                                              ? &st.targets[v.target.id] : nullptr;
-                // What its draws sample, made readable before it starts.
+                // What its draws sample, and (below) what it draws into: one batch of barriers before it starts.
+                std::vector<uint32_t> sampledHere;
                 for (const Draw& d : v.draws) {
                     if (!st.programs[d.program.id].alive) continue;
                     forEachSampler(st.programs[d.program.id], [&](uint32_t stage, const ShaderUniform& u) {
-                        transition(cmd, st.textures[sampledTexture(d, stage, u).id], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        sampledHere.push_back(sampledTexture(d, stage, u).id);
+                        barriers.need(st.textures[sampledTexture(d, stage, u).id], SAMPLED);
                     });
                 }
                 for (const Callback& c : v.callbacks)
                     for (Texture t : c.sampled)
-                        if (TextureVk* tv = texture(t)) transition(cmd, *tv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        if (TextureVk* tv = texture(t)) barriers.need(*tv, SAMPLED);
 
                 if (target != nullptr) {
                     for (Texture c : target->colour) {
@@ -564,7 +646,12 @@ namespace projv::gpu {
                             ok = false;
                             break;
                         }
-                        transition(cmd, *t, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+                        // Sampling what the pass draws into is undefined in Vulkan (and in bgfx): said, a few times.
+                        if (std::find(sampledHere.begin(), sampledHere.end(), c.id) != sampledHere.end()) {
+                            static int told = 0;
+                            if (told++ < 8) core::warn("vulkan: view {} ({}) samples texture {} and draws into it", vi, v.name, c.id);
+                        }
+                        barriers.need(*t, ATTACHMENT);
                         VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
                         a.imageView = t->view2D;
                         a.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -593,6 +680,7 @@ namespace projv::gpu {
                     ok = false;   // the window, with none this frame (headless, or minimised)
                 }
 
+                barriers.flush(cmd);
                 if (ok && extent.width > 0 && extent.height > 0) {
                     const VkExtent2D area{v.size.x > 0 ? std::min(extent.width, uint32_t(v.size.x)) : extent.width,
                                           v.size.y > 0 ? std::min(extent.height, uint32_t(v.size.y)) : extent.height};
@@ -610,7 +698,7 @@ namespace projv::gpu {
                         vkCmdSetViewport(cmd, 0, 1, &viewport);
                         vkCmdSetScissor(cmd, 0, 1, &scissor);
                         key.blend = d.blend;
-                        recordDraw(cmd, f, d, key, v.size);
+                        recordDraw(cmd, d, key);
                         draws++;
                     }
                     for (const Callback& c : v.callbacks) c.record(cmd);
@@ -628,10 +716,12 @@ namespace projv::gpu {
         }
 
         // Readbacks, after every pass.
+        for (Readback& r : f.readbacks)
+            if (TextureVk* t = texture(r.texture)) barriers.need(*t, COPY_SRC);
+        barriers.flush(cmd);
         for (Readback& r : f.readbacks) {
             TextureVk* t = texture(r.texture);
             if (t == nullptr) continue;
-            transition(cmd, *t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             const VkDeviceSize at = reserve(f.readback, f.readbackUsed, r.bytes, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
             r.mapped = f.readback.mapped + at;
             VkBufferImageCopy region{};
@@ -700,6 +790,7 @@ namespace projv::gpu {
         f.submitted = true;
         st.stats.counts.draws = draws;
         st.stats.counts.copies = copies;
+        st.stats.counts.barriers = barriers.issued();
         st.stats.cpuSubmitMs = nowMs() - start;
 
         // The next frame's slot: wait for the GPU to finish what it last held (D7), then free it.

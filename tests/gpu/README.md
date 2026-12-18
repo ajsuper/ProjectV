@@ -1,0 +1,32 @@
+# The GPU check
+
+`projv_gpu_check` ([`gpu_check.cpp`](gpu_check.cpp)) draws one renderer with no window, on a scene it builds
+(a floor, a hollow sphere, a pillar, a block) from a fixed camera, and compares the frame with
+[`refs/`](refs/)`<renderer>.tga` within `projv_imgdiff`'s tolerance. It draws twelve frames: three at 320x180,
+then nine at 256x144, so each renderer's relative targets are made and then resized.
+Plan: [`docs/plans/vulkan-backend.md`](../../docs/plans/vulkan-backend.md) (D13, V3.4).
+
+| Renderer | Runs in | From |
+|---|---|---|
+| `basic` | anywhere | the library's own |
+| `fast`, `pt-reference` | `build*/examples/renderer_gallery` | the renderer gallery's folders |
+| `voxel` | `build*/examples/voxel_mayhem_demo` | `examples/shared/voxelRenderer` |
+
+```bash
+ctest --preset gpu          # the Vulkan build (build-vk/)
+ctest --preset gpu-bgfx     # the bgfx build (build/)
+```
+
+Both need a GPU (or Mesa's lavapipe, `PROJV_VK_DEVICE=llvmpipe`) and no display. The other presets leave the
+label `gpu` out.
+
+**The references are the bgfx backend's**, made on an NVIDIA GPU, while the bgfx backend lasts. A change that
+is meant to change a renderer's image makes them again, from the folder in the table:
+
+```bash
+<build>/bin/projv_gpu_check <renderer> --write <repo>/tests/gpu/refs/<renderer>.tga
+```
+
+On Mesa (the Intel iGPU, lavapipe) `pt-reference` differs in its clouds (a float hash that rounds
+differently: [known-latent-issues](../../docs/plans/known-latent-issues.md) #48), and `voxel` sits at the edge
+of the tolerance on lavapipe; `basic` and `fast` match.

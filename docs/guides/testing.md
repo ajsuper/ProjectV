@@ -9,6 +9,7 @@ Folders: [tests/README.md](../../tests/README.md). Coverage wishlist:
 | Physics soak (2000 bodies, ten simulated minutes, ~30 s) | `ctest --preset soak` | After changing physics |
 | Real sockets: ENet, the multiplayer, party and playground examples as headless processes, a hundred bot clients | `ctest --preset net` | Localhost |
 | The tests on a second compiler (the golden recording must replay bit for bit) | `ctest --preset clang` | Clang |
+| Renderers drawn headless on a fixed scene, against references ([`tests/gpu/`](../../tests/gpu/README.md)) | `ctest --preset gpu` (Vulkan), `gpu-bgfx` | A GPU, no display |
 | One test case, verbose | `build/bin/projv_unit_tests -tc="*fixed step*" -s` | |
 | Sandbox self-test | `cd build/examples/sandbox && SANDBOX_SELFTEST=600 ./sandbox` | A display |
 | Physics demos self-test | `cd build/examples/physics && DEMOS_SELFTEST=1 ./physics` | A display |

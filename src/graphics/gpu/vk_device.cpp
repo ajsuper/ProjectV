@@ -153,6 +153,12 @@ namespace projv::gpu::vk {
                 vkGetPhysicalDeviceFeatures2(d, &f);
                 if (!f13.dynamicRendering || !f13.synchronization2 || !f13.shaderDemoteToHelperInvocation) continue;
                 if (st.surface != VK_NULL_HANDLE && !hasDeviceExtension(d, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
+                // Push descriptors (V3.2): a draw's two uniform blocks and every stage's sampler.
+                if (!hasDeviceExtension(d, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) continue;
+                VkPhysicalDevicePushDescriptorPropertiesKHR push{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR};
+                VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &push};
+                vkGetPhysicalDeviceProperties2(d, &props2);
+                if (push.maxPushDescriptors < TEXTURE_BINDING + STAGES) continue;
                 uint32_t qn = 0;
                 vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, nullptr);
                 std::vector<VkQueueFamilyProperties> families(qn);
@@ -169,8 +175,8 @@ namespace projv::gpu::vk {
                 }
             }
             if (usable.empty()) {
-                core::error("vulkan: no device with Vulkan 1.3, dynamic rendering, synchronization2 and demote to helper invocation{}",
-                            st.surface != VK_NULL_HANDLE ? " that can present to the window" : "");
+                core::error("vulkan: no device with Vulkan 1.3, dynamic rendering, synchronization2, demote to helper invocation and {} push descriptors{}",
+                            TEXTURE_BINDING + STAGES, st.surface != VK_NULL_HANDLE ? " that can present to the window" : "");
                 return false;
             }
 
@@ -210,6 +216,7 @@ namespace projv::gpu::vk {
 
             std::vector<const char*> extensions;
             if (st.surface != VK_NULL_HANDLE) extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
             st.memoryBudget = hasDeviceExtension(st.physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             if (st.memoryBudget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 

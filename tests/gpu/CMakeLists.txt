@@ -1,0 +1,37 @@
+# The GPU check (docs/plans/vulkan-backend.md, D13, V3.4): each renderer drawn headless on a fixed scene and
+# compared with a reference in refs/. `ctest --preset gpu` (the Vulkan build) and `--preset gpu-bgfx` run it;
+# it is left out of the other presets, which need no GPU. A reference is made with
+#   cd <the folder the test runs in> && <build>/bin/projv_gpu_check <renderer> --write tests/gpu/refs/<renderer>.tga
+# from the bgfx build while there is one (README.md beside this file).
+add_executable(projv_gpu_check gpu_check.cpp)
+target_link_libraries(projv_gpu_check PRIVATE ProjectV::projectV)
+target_include_directories(projv_gpu_check PRIVATE "${PROJV_STB_DIR}" "${PROJECT_SOURCE_DIR}/tools/imgdiff"
+                           "${PROJECT_SOURCE_DIR}/examples/shared")
+target_compile_options(projv_gpu_check PRIVATE ${PROJV_OPTIMISED_BUILD_FLAGS})
+target_compile_features(projv_gpu_check PRIVATE cxx_std_20)
+set_target_properties(projv_gpu_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+projv_copy_runtime_dlls(projv_gpu_check)
+
+# Where each renderer is staged: its resources.json names its shaders from there.
+set(gpuCheckDirs
+    "basic=${CMAKE_CURRENT_BINARY_DIR}"
+    "fast=${CMAKE_BINARY_DIR}/examples/renderer_gallery"
+    "pt-reference=${CMAKE_BINARY_DIR}/examples/renderer_gallery"
+    "voxel=${CMAKE_BINARY_DIR}/examples/voxel_mayhem_demo")
+foreach(entry IN LISTS gpuCheckDirs)
+    string(REPLACE "=" ";" pair "${entry}")
+    list(GET pair 0 renderer)
+    list(GET pair 1 dir)
+    if(renderer STREQUAL "fast" OR renderer STREQUAL "pt-reference")
+        if(NOT TARGET renderer_gallery)
+            continue()
+        endif()
+    elseif(renderer STREQUAL "voxel" AND NOT TARGET voxel_mayhem_demo)
+        continue()
+    endif()
+    add_test(NAME gpu_${renderer}
+             COMMAND projv_gpu_check ${renderer} --compare "${CMAKE_CURRENT_SOURCE_DIR}/refs/${renderer}.tga"
+                     --out "${CMAKE_CURRENT_BINARY_DIR}/${renderer}.tga"
+             WORKING_DIRECTORY "${dir}")
+    set_tests_properties(gpu_${renderer} PROPERTIES LABELS gpu TIMEOUT 120)
+endforeach()

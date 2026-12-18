@@ -864,6 +864,12 @@ if((PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES) AND EXISTS "${PROJV_STB_DIR}/stb_
     target_compile_features(projv_imgdiff PRIVATE cxx_std_20)
 endif()
 
+# The GPU check (tests/gpu): renderers drawn headless and compared with references. Needs the examples, whose
+# renderer folders it draws, and the stb_image the comparison reads with.
+if(PROJV_BUILD_TESTS AND PROJV_BUILD_EXAMPLES AND EXISTS "${PROJV_STB_DIR}/stb_image.h")
+    add_subdirectory(tests/gpu)
+endif()
+
 # projv_voxel_report: what a scene's voxels cost in the data textures (docs/plans/scene-optimization.md).
 if(PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES)
     add_executable(projv_voxel_report tools/voxel_report/main.cpp)

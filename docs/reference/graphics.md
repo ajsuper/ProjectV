@@ -50,6 +50,7 @@ the GPU device, and the active renderer.
 | Name | What |
 |---|---|
 | `RenderInstance::initialize(w, h, name)` | Open the window, start the GPU device |
+| `RenderInstance::initializeHeadless(w, h)` | Start the GPU device with no window: draw into targets of your own (`setFrameOutput`) and read them back (`tests/gpu/`) |
 | `shutdown()`, `isRunning()` | Stop the device and GLFW, once (nothing before `initialize` or the second time). The platform module calls it at the application's end; a program without it calls it in its `"shutdown"` |
 | `getWindowResolution()` | |
 | `addRendererSpecification(id, spec)`, `getRendererSpecification(id)`, `removeRendererSpecification(id)` | Keep renderer descriptions by id |

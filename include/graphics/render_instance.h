@@ -88,6 +88,13 @@ namespace projv::graphics {
             * @param name The name of the window.
             */
             void initialize(int width, int height, std::string name);
+            /**
+            * Initializes the GPU device with no window (docs/plans/vulkan-backend.md, D13): nothing is
+            * presented, and the passes that write the window draw nothing unless they are redirected
+            * (setFrameOutput). For checks and tools that draw into targets of their own and read them
+            * back. getWindowResolution() is the size given. False (logged) when the device would not start.
+            */
+            bool initializeHeadless(int width, int height);
 
             /**
             * Stops the GPU device (every GPU object freed) and GLFW (the window closed).
@@ -205,6 +212,7 @@ namespace projv::graphics {
             gpu::Program frameCopy;
             gpu::Uniform frameSampler;
             gpu::Target outputTarget;
+            core::ivec2 headlessSize{0, 0};   // initializeHeadless's size
             gpu::Texture outputMirror;
 
             std::unordered_map<uint32_t, RendererSpecification> renderers;

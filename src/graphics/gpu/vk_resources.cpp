@@ -159,25 +159,6 @@ namespace projv::gpu::vk {
         st.frames[st.frameIndex].destroys.push_back(std::move(fn));
     }
 
-    void transition(VkCommandBuffer cmd, TextureVk& t, VkImageLayout layout) {
-        if (t.layout == layout) return;
-        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
-        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        barrier.oldLayout = t.layout;
-        barrier.newLayout = layout;
-        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = t.image;
-        barrier.subresourceRange = {t.aspect, 0, 1, 0, t.layers};
-        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dep.imageMemoryBarrierCount = 1;
-        dep.pImageMemoryBarriers = &barrier;
-        vkCmdPipelineBarrier2(cmd, &dep);
-        t.layout = layout;
-    }
-
     void destroyNow(TextureVk& t) {
         State& st = state();
         for (VkImageView v : {t.view2D, t.viewArray, t.viewOpaque})
@@ -287,6 +268,9 @@ namespace projv::gpu {
             const size_t layerBytes = size_t(desc.width) * desc.height * bytesPerTexel(desc.format);
             for (uint16_t layer = 0; layer < t.layers && size_t(layer + 1) * layerBytes <= initial.size(); layer++)
                 updateTexture(handle, layer, 0, 0, desc.width, desc.height, initial.subspan(size_t(layer) * layerBytes, layerBytes));
+        } else if (desc.flags & RenderTarget) {
+            // A target starts at zero, on every device (V3.3): a renderer's first frame reads its histories.
+            st.clears.push_back(handle);
         }
         return handle;
     }
@@ -495,6 +479,7 @@ namespace projv::gpu {
             }
         ProgramVk p;
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
         setInfo.bindingCount = uint32_t(bindings.size());
         setInfo.pBindings = bindings.data();
         check(vkCreateDescriptorSetLayout(st.device, &setInfo, nullptr, &p.setLayout), "vkCreateDescriptorSetLayout");

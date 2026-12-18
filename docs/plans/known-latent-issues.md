@@ -749,3 +749,14 @@ how often. Not hit by the examples: the island's Graphics menu switches between 
 destructor (or a `destroy`) that releases what `constructRendererSpecification` made, guarded for after
 `bgfx::shutdown` (`RenderInstance::isRunning`), with a test that makes and drops one many times.
 
+## 48. The gallery's clouds differ between NVIDIA and Mesa
+
+Found 2026-12-18 by the GPU check (`tests/gpu/`, [vulkan-backend](vulkan-backend.md) V3). `pathHash`
+(`examples/30-renderers/sharedShaders/pjv_path_light.sc`) hashes the cloud layer's lattice with `fract` of
+floats in the hundreds, and the last bits round differently on NVIDIA and on Mesa (the Intel iGPU, lavapipe):
+pt-reference's sky differs on 2.5% of pixels, by up to 47/255, the clouds the same shapes with other texture.
+Everything that draws the gallery's sky (restir-pt, film, pt-reference, the demos that use them) looks a little
+different by vendor; the GPU check's pt-reference passes on NVIDIA only. Fix: an integer hash of the lattice
+cell (`pjvHashSeed`), as the voxel renderer's probes now use -- which changes the clouds' texture, so it is the
+look's owner's call.
+

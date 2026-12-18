@@ -19,7 +19,8 @@ namespace projv::gpu::vk {
     constexpr uint32_t VIEWS = 256;
     constexpr uint32_t STAGES = 16;         // texture stages, as bgfx's binding model has them (V1.2)
 
-    // shaderc's binding model (V1.2): one set; the uniform blocks, then stage s's texture and sampler.
+    // The binding model (V1.2, V2.4): one set, pushed each draw (V3.2); the uniform blocks, then stage s's
+    // combined image sampler.
     constexpr uint32_t VERTEX_UBO_BINDING = 0, FRAGMENT_UBO_BINDING = 1;
     constexpr uint32_t TEXTURE_BINDING = 2;   // stage s's combined image sampler: TEXTURE_BINDING + s
     // The fullscreen quad's buffer: four vertices (position, UV), six indices, then zeros.
@@ -45,7 +46,12 @@ namespace projv::gpu::vk {
         int width = 0, height = 0;
         uint16_t layers = 1;
         uint32_t flags = 0;
+        // Where the image stands in the frame being recorded (V3.1): its layout, the stages and accesses of
+        // its last write, and the stages that have read it since (each already ordered after that write).
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkPipelineStageFlags2 writeStages = 0;
+        VkAccessFlags2 writeAccess = 0;
+        VkPipelineStageFlags2 readStages = 0;
         int64_t bytes = 0;
         std::string name;
     };
@@ -102,7 +108,7 @@ namespace projv::gpu::vk {
         bool alive = false;
         Shader vertex, fragment;
         bool destroyShaders = false;
-        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;   // pushed each draw (V3.2)
         VkPipelineLayout layout = VK_NULL_HANDLE;
         std::unordered_map<PipelineKey, VkPipeline, PipelineKeyHash> pipelines;
     };
@@ -182,8 +188,6 @@ namespace projv::gpu::vk {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
-        std::vector<VkDescriptorPool> descriptorPools;
-        size_t descriptorPoolUsed = 0;
         Buffer staging;           // uploads
         VkDeviceSize stagingUsed = 0;
         Buffer uniforms;          // uniform blocks
@@ -247,6 +251,7 @@ namespace projv::gpu::vk {
         std::array<View, VIEWS> views;
         std::array<Binding, STAGES> pending{};   // setTexture since the last draw
         std::vector<Upload> uploads;             // this frame's, before its passes
+    std::vector<Texture> clears;             // render targets made since the last frame: cleared to zero first
 
         Buffer quad;                              // the fullscreen quad's vertices, then its indices
         std::array<VkSampler, 16> samplers{};     // by SamplePoint and SampleClamp* bits
@@ -280,8 +285,6 @@ namespace projv::gpu::vk {
     // Run `fn` once the frame being built has finished on the GPU.
     void deferDestroy(std::function<void()> fn);
 
-    // Moves the texture's whole image to `layout`, with a full barrier.
-    void transition(VkCommandBuffer cmd, TextureVk& texture, VkImageLayout layout);
 
     // Recording (vk_frame.cpp): adds `callback` to `view`'s work this frame.
     void addCallback(ViewId view, Callback callback);
