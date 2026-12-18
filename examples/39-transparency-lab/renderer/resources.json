@@ -13,7 +13,10 @@
         {"shaderID": 3, "path": "./renderer/shaders/lab_v2.bin"},
         {"shaderID": 4, "path": "./renderer/shaders/lab_v3.bin"},
         {"shaderID": 5, "path": "./renderer/shaders/lab_v4.bin"},
-        {"shaderID": 6, "path": "./renderer/shaders/lab_v5.bin"}
+        {"shaderID": 6, "path": "./renderer/shaders/lab_v5.bin"},
+        {"shaderID": 7, "path": "./renderer/shaders/lab_v6.bin"},
+        {"shaderID": 8, "path": "./renderer/shaders/lab_v7.bin"},
+        {"shaderID": 9, "path": "./renderer/shaders/lab_v8.bin"}
     ],
     "textures": [],
     "framebuffers": []

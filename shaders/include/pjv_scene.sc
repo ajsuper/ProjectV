@@ -29,6 +29,12 @@
 #if defined(PJV_PEEL_TILE_SKIP) && !defined(PJV_PEEL_INTERFACE_BUDGET)
 #error PJV_PEEL_TILE_SKIP needs PJV_PEEL_INTERFACE_BUDGET (its segments integrate glow by length)
 #endif
+#if defined(PJV_PEEL_RUN) && !(defined(PJV_PEEL_TILE_SKIP) && defined(PJV_PEEL_LEAN))
+#error PJV_PEEL_RUN needs PJV_PEEL_TILE_SKIP and PJV_PEEL_LEAN (LAB)
+#endif
+#if defined(PJV_PEEL_GRANT) && !defined(PJV_PEEL_RUN)
+#error PJV_PEEL_GRANT needs PJV_PEEL_RUN (LAB)
+#endif
 #if defined(PJV_SCENE_REFRACTION) && !defined(PJV_SCENE_TRANSPARENCY)
 #error PJV_SCENE_REFRACTION needs PJV_SCENE_TRANSPARENCY: only a transparent layer can bend a ray
 #endif
@@ -870,6 +876,27 @@ struct PjvPeelAccum {
     // wants to know if anything is there) leaves this false and the traversal skips two texel fetches
     // per hit, which is what it has always cost.
     bool  wantMaterial;
+#ifdef PJV_PEEL_RUN
+    // LAB: the body being crossed, not yet applied. Its voxels are one material, so their absorption and
+    // glow are one segment of the summed length -- the same numbers as voxel by voxel, with one pow/exp/log
+    // per body (or per PJV_PEEL_RUN_FLUSH voxels, so a deep body still stops when it has absorbed the ray)
+    // instead of per voxel.
+    float runLength;     // world units
+    float runVoxel;      // the body's voxel size, world
+    vec3  runAlbedo;
+    vec3  runEmission;
+    float runTransmission;
+    uint  runPalette;    // the palette entry the body's last voxel came from (0xFFFFFFFF: unknown)
+#endif
+#ifdef PJV_PEEL_GRANT
+    // LAB: the component that won the last pass, and how far it may consume in place on this one: up to
+    // the nearest content of any OTHER component the last pass saw (or a bound on it).
+    uint  grantHeader;   // a loose chunk's header index, or 0x80000000 | a grid's index
+    float grantLimit;
+    // ...and this pass's working values: the winner so far, and the nearest content of any other component.
+    uint  passWinner;
+    float passOther;
+#endif
 };
 
 // What the march should do with the voxel it just landed on.
@@ -891,6 +918,13 @@ PjvPeelAccum pjvNoPeel() {
     a.stopped = false; a.stopReason = PJV_STOP_OPAQUE;
     a.hitMaterial = pjvEmptyVoxelMaterial(); a.hitMaterialValid = false; a.wantMaterial = false;
     a.crossedInterface = false; a.refracting = false;
+#ifdef PJV_PEEL_RUN
+    a.runLength = 0.0; a.runVoxel = 1.0; a.runAlbedo = vec3(1.0, 1.0, 1.0); a.runEmission = vec3(0.0, 0.0, 0.0);
+    a.runTransmission = 0.0; a.runPalette = 0xFFFFFFFFu;
+#endif
+#ifdef PJV_PEEL_GRANT
+    a.grantHeader = 0xFFFFFFFFu; a.grantLimit = -1.0; a.passWinner = 0xFFFFFFFFu; a.passOther = 1e30;
+#endif
     return a;
 }
 
@@ -912,6 +946,32 @@ void pjvPeelSegment(inout PjvPeelAccum peel, PjvVoxelMaterial m, float length, f
         k.z > 1e-4 ? (1.0 - absorb.z) / k.z * opticalLength : opticalLength);
     peel.emission += peel.transmittance * m.emission * glow;
     peel.transmittance *= absorb;
+}
+#endif
+
+#ifdef PJV_PEEL_RUN
+#ifndef PJV_PEEL_RUN_FLUSH
+#define PJV_PEEL_RUN_FLUSH 32.0
+#endif
+// LAB: apply the body crossed so far (see PjvPeelAccum::runLength). Sets `stopped` when that absorbed the ray.
+void pjvPeelFlush(inout PjvPeelAccum peel) {
+    if (peel.runLength <= 0.0) return;
+    PjvVoxelMaterial m = pjvEmptyVoxelMaterial();
+    m.albedo = peel.runAlbedo;
+    m.emission = peel.runEmission;
+    m.transmission = peel.runTransmission;
+    pjvPeelSegment(peel, m, peel.runLength, peel.runVoxel);
+    peel.runLength = 0.0;
+    if (max(peel.transmittance.r, max(peel.transmittance.g, peel.transmittance.b)) < peel.minTransmittance) {
+        peel.stopped = true;
+        peel.stopReason = PJV_STOP_ABSORBED;
+    }
+}
+// LAB: `length` more world units of the body being crossed; applied every PJV_PEEL_RUN_FLUSH voxels.
+void pjvPeelExtend(inout PjvPeelAccum peel, float length, float exitT) {
+    peel.runLength += length;
+    peel.previousExit = exitT;
+    if (peel.runLength >= PJV_PEEL_RUN_FLUSH * peel.runVoxel) pjvPeelFlush(peel);
 }
 #endif
 
@@ -987,6 +1047,17 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
     if (peel.refracting && entering && abs(m.ior - 1.0) > 1.0 / 256.0) return PJV_PEEL_STOP_HERE;
 #endif
 
+#ifdef PJV_PEEL_RUN
+    // LAB: another voxel of the body being crossed only lengthens it. A new body finishes the one before,
+    // which is applied before this surface's alpha (its glow is dimmed by what is in front of it, not by this).
+    if (!entering) {
+        pjvPeelExtend(peel, clamp(exitT - rayT, 0.0, 1.7320508 * max(cellSize, 1e-9)), exitT);
+        return peel.stopped ? PJV_PEEL_ABORT : PJV_PEEL_CONTINUE;
+    }
+    pjvPeelFlush(peel);
+    if (peel.stopped) return PJV_PEEL_ABORT;
+#endif
+
     if (entering) {
         if (peel.analytic) {
             // Expected attenuation, no variance.
@@ -1002,7 +1073,16 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
     }
 
     float segmentLength = clamp(exitT - rayT, 0.0, 1.7320508 * max(cellSize, 1e-9));
-#ifdef PJV_PEEL_INTERFACE_BUDGET
+#ifdef PJV_PEEL_RUN
+    // (Only an entering voxel gets here.) It starts the new body.
+    peel.runAlbedo = m.albedo;
+    peel.runEmission = m.emission;
+    peel.runTransmission = m.transmission;
+    peel.runVoxel = cellSize;
+    peel.runLength = segmentLength;
+    peel.runPalette = 0xFFFFFFFFu;
+    peel.layers++;
+#elif defined(PJV_PEEL_INTERFACE_BUDGET)
     pjvPeelSegment(peel, m, segmentLength, cellSize);
     if (entering) peel.layers++;
 #else
@@ -1664,6 +1744,20 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                     PjvVoxelMaterial leafMaterial = pjvEmptyVoxelMaterial();
 #ifdef PJV_SCENE_LEAF_MATERIAL
                     if (needMaterial) {
+#ifdef PJV_PEEL_RUN
+                        // LAB: the palette entry the body being crossed came from, touching it: another voxel
+                        // of that body, known without fetching or decoding the material.
+                        uint paletteIndex = pjvMaterialID(materialIDStart, leafOffset) + paletteOffsetIn;
+                        if (peel.inMedium && paletteIndex == peel.runPalette && !skipAnimated && limitT >= 0.0 &&
+                            cellExitT * localToWorld <= limitT &&
+                            rayT * localToWorld <= peel.previousExit + localToWorld * 0.5) {
+                            peel.crossedInterface = false;
+                            pjvPeelExtend(peel, (cellExitT - rayT) * localToWorld, cellExitT * localToWorld);
+                            verdict = peel.stopped ? PJV_PEEL_ABORT : PJV_PEEL_CONTINUE;
+                            consumedHere = verdict == PJV_PEEL_CONTINUE;
+                        } else
+#endif
+                        {
                         leafMaterial = pjvDecodeMaterial(pjvMaterialPaletteTexel(
                             pjvMaterialID(materialIDStart, leafOffset) + paletteOffsetIn));
 #ifdef PJV_SCENE_ANIMATION
@@ -1682,7 +1776,11 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
 #ifdef PJV_PEEL_TILE_SKIP
                             consumedHere = verdict == PJV_PEEL_CONTINUE;
 #endif
+#ifdef PJV_PEEL_RUN
+                            if (verdict == PJV_PEEL_CONTINUE) peel.runPalette = paletteIndex;
 #endif
+#endif
+                        }
                         }
                     }
 #endif
@@ -1720,7 +1818,12 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                             ivec3 tileLo = (cell >> tileShift) << tileShift;
                             float tileExitT = pjvCellExitDistance(ray, invRayDir, tileLo, uint(1 << tileShift));
                             if (tileExitT > cellExitT && tileExitT * localToWorld <= limitT) {
+#ifdef PJV_PEEL_RUN
+                                // LAB: the rest of the tile lengthens the body; nothing is applied here.
+                                pjvPeelExtend(peel, (tileExitT - cellExitT) * localToWorld, tileExitT * localToWorld);
+#else
                                 pjvPeelSegment(peel, leafMaterial, (tileExitT - cellExitT) * localToWorld, localToWorld);
+#endif
                                 peel.previousExit = tileExitT * localToWorld;
                                 shift = tileShift;
                                 if (max(peel.transmittance.r, max(peel.transmittance.g, peel.transmittance.b))
@@ -1782,6 +1885,11 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
         cell = next;
         if (any(lessThan(cell, boxLo)) || any(greaterThanEqual(cell, boxHi))) return returnData;
     }
+#ifdef PJV_PEEL_GRANT
+    // LAB: out of steps without an answer -- content may begin here. A miss that says where it gave up,
+    // so the grant below this pass is bounded by it (exitT of a miss is otherwise negative).
+    returnData.exitT = rayT;
+#endif
     return returnData;
 }
 
@@ -2736,8 +2844,13 @@ PjvSceneIntersectData pjvCastRayThroughTree64(PjvRay ray, PjvRayQuery rayQuery, 
         float contentEnter = max(max(max(near3.x, near3.y), near3.z), 0.0);
         float contentExit = min(min(far3.x, far3.y), far3.z);
         // Missed, wholly behind tMin, or no nearer than what the scene already holds.
-        if (contentExit < contentEnter || contentExit < localTMin || contentEnter * localToWorld >= nearestSoFar)
+        if (contentExit < contentEnter || contentExit < localTMin || contentEnter * localToWorld >= nearestSoFar) {
+#ifdef PJV_PEEL_GRANT
+            // LAB: skipped for being no nearer than the best so far -- its content may start at its entry.
+            if (!(contentExit < contentEnter || contentExit < localTMin)) tree64Intersect.exitT = contentEnter * localToWorld;
+#endif
             return tree64Intersect;
+        }
     }
 
     if(rootIntersect.distance >= 0){
@@ -3176,7 +3289,11 @@ PjvSceneIntersectData pjvMarchGrid(PjvRay ray, PjvRayQuery rayQuery, int gridInd
     int maxSteps = g.dims.x + g.dims.y + g.dims.z + 3;
     for (int i = 0; i < maxSteps; i++) {
         // No cell entered beyond the closest hit so far can improve on it.
+#ifdef PJV_PEEL_GRANT
+        if (tCurrent >= maxDistance) { miss.exitT = miss.exitT > 0.0 ? min(miss.exitT, tCurrent) : tCurrent; break; }
+#else
         if (tCurrent >= maxDistance) break;
+#endif
         #ifdef PJV_MARCH_STATS
         pjvStatVisit();
         #endif
@@ -3199,6 +3316,11 @@ PjvSceneIntersectData pjvMarchGrid(PjvRay ray, PjvRayQuery rayQuery, int gridInd
                     // Front-to-back: the first occupied cell with a hit holds this grid's nearest hit.
                     return hit;
                 }
+#ifdef PJV_PEEL_GRANT
+                // LAB: a cell passed over for being no nearer, or out of steps: where its content may begin.
+                float cellBound = (hit.foundBox.size > 0.0 && hit.rayT >= 0.0) ? hit.rayT : hit.exitT;
+                if (cellBound > 0.0) miss.exitT = miss.exitT > 0.0 ? min(miss.exitT, cellBound) : cellBound;
+#endif
             }
         }
 
@@ -3311,8 +3433,27 @@ void pjvSceneMarchGrids(PjvRay ray, PjvRayQuery rayQuery, float tMin, int gridCo
     for(int gi = 0; gi < gridCount; gi++){
         if (peel.stopped) break;
         float limitT = (soloKind == 1 && soloIndex == gi) ? soloLimit : -1.0;
+#ifdef PJV_PEEL_GRANT
+        if (peel.grantHeader == (0x80000000u | uint(gi))) limitT = max(limitT, min(peel.grantLimit, rayQuery.maxDistance));
+#endif
         PjvSceneIntersectData gh = pjvMarchGrid(ray, rayQuery, gi, closestDistance, tMin, limitT, peel);
-        if(gh.foundBox.size > 0 && gh.rayT >= 0 && gh.rayT < closestDistance){
+        bool found = gh.foundBox.size > 0.0 && gh.rayT >= 0.0;
+        bool better = found && gh.rayT < closestDistance;
+#ifdef PJV_PEEL_TIE_OPAQUE
+        if (found && !better && sceneIntersect.foundBox.size > 0.0 &&
+            abs(gh.rayT - closestDistance) <= 1e-5 * max(closestDistance, 1.0)) {
+            PjvVoxelMaterial mine = pjvFetchVoxelMaterialFromHit(gh);
+            PjvVoxelMaterial held = winnerMaterialValid ? winnerMaterial : pjvFetchVoxelMaterialFromHit(sceneIntersect);
+            better = mine.transparency <= 0.0 && held.transparency > 0.0;
+        }
+#endif
+#ifdef PJV_PEEL_GRANT
+        if (better) { if (sceneIntersect.foundBox.size > 0.0) peel.passOther = min(peel.passOther, closestDistance); }
+        else if (found) peel.passOther = min(peel.passOther, gh.rayT);
+        else if (gh.exitT > 0.0) peel.passOther = min(peel.passOther, gh.exitT);
+        if (better) peel.passWinner = 0x80000000u | uint(gi);
+#endif
+        if(better){
             sceneIntersect = gh;
             closestDistance = gh.rayT;
             winnerMaterial = peel.hitMaterial;
@@ -3403,6 +3544,16 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
     PjvVoxelMaterial winnerMaterial = pjvEmptyVoxelMaterial();
     bool winnerMaterialValid = false;
 
+#ifdef PJV_PEEL_GRANT
+    // LAB: what the last pass granted (read once: this pass writes the next one's), and the nearest content
+    // of any component other than this pass's winner -- a hit, or a bound where a component or BVH node was
+    // passed over unmarched. Everything in front of that belongs to the winner alone, so next pass it may
+    // consume up to there in place, however many other boxes the ray is inside.
+    // (peel.grantHeader / grantLimit are only written at the end of the pass, so they are last pass's here.)
+    peel.passWinner = 0xFFFFFFFFu;
+    peel.passOther = 1e30;
+#endif
+
 #ifdef PJV_SCENE_GRIDS_FIRST
     // The grids first, so the loose walk below is cut off at the ground (see pjvSceneMarchGrids).
     pjvSceneMarchGrids(ray, rayQuery, tMin, gridCount, soloKind, soloIndex, soloLimit, closestDistance, sceneIntersect,
@@ -3432,6 +3583,9 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
             #endif
             PjvLooseBVHNode node = pjvLooseBVHNode(bvhStack[stackTop], looseCount);
             float entry = pjvLooseBVHEntry(ray.origin, inverseDirection, node.boxMin, node.boxMax);
+#ifdef PJV_PEEL_GRANT
+            if (entry >= closestDistance && entry < rayQuery.looseMaxDistance) peel.passOther = min(peel.passOther, entry);
+#endif
             if (entry < 0.0 || entry >= min(closestDistance, rayQuery.looseMaxDistance)) continue;
             if ((node.a & 0x80000000u) != 0u) {
                 rangeNext = int(node.a & 0x7FFFFFFFu);
@@ -3449,7 +3603,13 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
             float nearEntry = rightFirst ? rightEntry : leftEntry;
             float farEntry  = rightFirst ? leftEntry : rightEntry;
             if (farEntry >= 0.0 && farEntry < min(closestDistance, rayQuery.looseMaxDistance) && stackTop < PJV_LOOSE_BVH_STACK) bvhStack[stackTop++] = farChild;
+#ifdef PJV_PEEL_GRANT
+            else if (farEntry >= 0.0 && farEntry < rayQuery.looseMaxDistance) peel.passOther = min(peel.passOther, farEntry);
+#endif
             if (nearEntry >= 0.0 && nearEntry < min(closestDistance, rayQuery.looseMaxDistance) && stackTop < PJV_LOOSE_BVH_STACK) bvhStack[stackTop++] = nearChild;
+#ifdef PJV_PEEL_GRANT
+            else if (nearEntry >= 0.0 && nearEntry < rayQuery.looseMaxDistance) peel.passOther = min(peel.passOther, nearEntry);
+#endif
         }
         if (rangeNext >= rangeEnd) break;
         int i = rangeNext++;
@@ -3467,16 +3627,44 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
         tree64BoundingBox.position = vec3(0.0);
         tree64BoundingBox.size = h.scale;
         float tBB = pjvGetRayBoxEntryDistance(localRay, tree64BoundingBox);
+#ifdef PJV_PEEL_GRANT
+        if (tBB >= closestDistance && tBB < rayQuery.looseMaxDistance) peel.passOther = min(peel.passOther, tBB);
+#endif
         if(tBB < 0 || tBB >= min(closestDistance, rayQuery.looseMaxDistance)) continue;
 
         float limitT = (soloKind == 0 && soloIndex == i) ? soloLimit : -1.0;
+#ifdef PJV_PEEL_GRANT
+        if (headerIndex == peel.grantHeader) limitT = max(limitT, min(peel.grantLimit, rayQuery.maxDistance));
+#endif
         PjvSceneIntersectData tree64Intersect = pjvCastRayThroughTree64(ray, rayQuery, tMin, int(headerIndex), limitT, closestDistance, peel);
         #ifdef PJV_MARCH_STATS
         pjvStatMarch(tree64Intersect.steps);
         #endif
         // Rank by the march's own rayT (re-intersecting foundBox analytically flips
         // boundary-exact hits into misses by ULPs). rayT == 0 is a real hit.
-        if(tree64Intersect.foundBox.size > 0 && tree64Intersect.rayT >= 0 && tree64Intersect.rayT < closestDistance){
+        bool found = tree64Intersect.foundBox.size > 0.0 && tree64Intersect.rayT >= 0.0;
+        bool better = found && tree64Intersect.rayT < closestDistance;
+#ifdef PJV_PEEL_TIE_OPAQUE
+        // LAB: two components' voxels at the same distance (an object on the ocean's voxel lattice, its hull
+        // where the water is). The opaque one is the surface. Left to marching order, the water could win,
+        // be consumed, and the resume floor then passes the hull's voxel by: a hole in the hull.
+        if (found && !better && sceneIntersect.foundBox.size > 0.0 &&
+            abs(tree64Intersect.rayT - closestDistance) <= 1e-5 * max(closestDistance, 1.0)) {
+            tree64Intersect.headerIndex = headerIndex;
+            PjvVoxelMaterial mine = pjvFetchVoxelMaterialFromHit(tree64Intersect);
+            PjvVoxelMaterial held = winnerMaterialValid ? winnerMaterial : pjvFetchVoxelMaterialFromHit(sceneIntersect);
+            better = mine.transparency <= 0.0 && held.transparency > 0.0;
+        }
+#endif
+#ifdef PJV_PEEL_GRANT
+        if (better) { if (sceneIntersect.foundBox.size > 0.0) peel.passOther = min(peel.passOther, closestDistance); }
+        else if (found) peel.passOther = min(peel.passOther, tree64Intersect.rayT);
+        else if (tree64Intersect.exitT > 0.0) peel.passOther = min(peel.passOther, tree64Intersect.exitT);
+#endif
+        if(better){
+#ifdef PJV_PEEL_GRANT
+            peel.passWinner = headerIndex;
+#endif
             sceneIntersect = tree64Intersect;
             sceneIntersect.headerIndex = headerIndex;
             closestDistance = tree64Intersect.rayT;
@@ -3491,6 +3679,13 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
                        winnerMaterial, winnerMaterialValid, peel);
 #endif
 
+#ifdef PJV_PEEL_RUN
+    pjvPeelFlush(peel);   // LAB: whatever body this pass was crossing, applied before anyone reads the peel
+#endif
+#ifdef PJV_PEEL_GRANT
+    peel.grantHeader = sceneIntersect.foundBox.size > 0.0 ? peel.passWinner : 0xFFFFFFFFu;
+    peel.grantLimit = peel.passOther;
+#endif
     peel.hitMaterial = winnerMaterial;
     peel.hitMaterialValid = winnerMaterialValid;
     return sceneIntersect;
@@ -3863,6 +4058,9 @@ PjvSceneHit pjvRaySceneIntersect(PjvRay ray, PjvRayQuery rayQueryIn) {
             // refracted surface -- and `pjvSameMedium` still separates different materials, which is
             // the case that actually carries the image.
             peel.previousExit = 1e30;
+#ifdef PJV_PEEL_GRANT
+            peel.grantHeader = 0xFFFFFFFFu;   // LAB: granted along the old ray
+#endif
             segments++;
             continue;
         }
@@ -3882,6 +4080,9 @@ PjvSceneHit pjvRaySceneIntersect(PjvRay ray, PjvRayQuery rayQueryIn) {
         stop = PJV_STOP_SEGMENTS;
     }
 
+#ifdef PJV_PEEL_RUN
+    pjvPeelFlush(peel);   // LAB: a body the outer loop's own consume lengthened last
+#endif
     result.transmittance = peel.transmittance;
     result.emission = peel.emission;
     result.layers = peel.layers;

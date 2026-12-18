@@ -22,3 +22,13 @@ run bench-mixed       --bench --map mixed
 run bench-volumes     --bench --map volumes
 run bench-panes       --bench --map panes
 run bench-mixed-stoch --bench --map mixed --stochastic
+# The ocean: one grid volume, the same cut into 16 / ~900 loose components, objects standing in the water.
+run check-ocean       --check --map ocean --out "$out/cap-ocean"
+run check-ocean-split --check --map ocean --split 256 --out "$out/cap-ocean-split"
+run check-ocean-obj   --check --map ocean --objects --out "$out/cap-ocean-obj"
+run bench-ocean       --bench --map ocean
+run bench-ocean-cell64 --bench --map ocean --cell 64
+run bench-ocean-split --bench --map ocean --split 256
+run bench-ocean-split64 --bench --map ocean --split 64
+run bench-ocean-obj   --bench --map ocean --objects
+run bench-ocean-opaque --bench --map ocean --opaque

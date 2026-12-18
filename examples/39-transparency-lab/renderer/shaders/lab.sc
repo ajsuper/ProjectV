@@ -13,6 +13,11 @@ $input v_texcoord0
 //                            (16 scene-level peel passes, as base: 4 was tried and lost layers)
 //   LAB_VARIANT 4  gate      gate on, the query does NOT ask: what compiling it in costs by itself
 //   LAB_VARIANT 5  budget    base + layers count surfaces only (no tile skip): what the skip itself buys
+//   LAB_VARIANT 6  run       lean + a body's voxels summed and applied once, not per voxel; the same palette
+//                            entry recognised without decoding it (PJV_PEEL_RUN)
+//   LAB_VARIANT 7  grant     run + the component that won a pass consumes up to the next OTHER component's
+//                            content, and ties between components go to the opaque voxel (PJV_PEEL_GRANT)
+//   LAB_VARIANT 8  notie     grant without the tie rule (PJV_MAX_PEEL_ITERATIONS 4 was tried here: same binary)
 //
 // One primary ray, one sun shadow ray through the same transparency, flat sky. labParams.x picks a view:
 //   0 shaded, 1 transmittance (raw, for the check), 2 hit distance / stop reason / layers (raw, for the check),
@@ -25,17 +30,31 @@ $input v_texcoord0
 #if LAB_VARIANT >= 1
 #define PJV_SCENE_TRANSPARENCY
 #endif
+#if LAB_VARIANT != 0 && LAB_VARIANT != 4
+#define LAB_ASKS 1
+#else
+#define LAB_ASKS 0
+#endif
 #if LAB_VARIANT == 5
 #define PJV_PEEL_INTERFACE_BUDGET
 #endif
-#if LAB_VARIANT == 2 || LAB_VARIANT == 3
+#if LAB_VARIANT == 2 || LAB_VARIANT == 3 || LAB_VARIANT >= 6
 #define PJV_PEEL_INTERFACE_BUDGET
 #define PJV_PEEL_TILE_SKIP
 #endif
-#if LAB_VARIANT == 3
+#if LAB_VARIANT == 3 || LAB_VARIANT >= 6
 #define PJV_PEEL_SOLO_FROM_TMIN
 #define PJV_PEEL_LEAN
-// (4 scene-level passes measured worse: mixed map 9-15% wrong from PJV_STOP_ITERATIONS; 16 kept)
+// (4 scene-level passes measured worse for lean: mixed map 9-15% wrong from PJV_STOP_ITERATIONS; 16 kept)
+#endif
+#if LAB_VARIANT >= 6
+#define PJV_PEEL_RUN
+#endif
+#if LAB_VARIANT >= 7
+#define PJV_PEEL_GRANT
+#endif
+#if LAB_VARIANT == 7
+#define PJV_PEEL_TIE_OPAQUE
 #endif
 #define PJV_SCENE_MATERIAL
 
@@ -82,7 +101,7 @@ void main() {
 
     PjvRayQuery q = pjvPrimaryQuery(uint(labParams2.w));
     q.maxRaySteps = uint(labParams2.w);
-#if (LAB_VARIANT >= 1 && LAB_VARIANT <= 3) || LAB_VARIANT == 5
+#if LAB_ASKS
     pjvQueryTransparency(q, uint(labParams2.y), seed);
     if (labParams2.x < 0.5) q.flags |= PJV_Q_ANALYTIC;
 #endif
@@ -133,7 +152,7 @@ void main() {
             shadowRay.origin = position + normal * 1e-3;
             shadowRay.direction = SUN;
             PjvRayQuery sq = pjvShadowQuery(uint(labParams2.w), 1.0e4);
-#if (LAB_VARIANT >= 1 && LAB_VARIANT <= 3) || LAB_VARIANT == 5
+#if LAB_ASKS
             pjvQueryTransparency(sq, uint(labParams2.z), seed);
 #endif
             sunLight = pjvRaySceneTransmittance(shadowRay, sq);
