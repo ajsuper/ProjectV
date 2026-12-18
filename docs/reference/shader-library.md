@@ -137,6 +137,15 @@ Off, a feature's code is not in the shader at all: a shader's size costs speed, 
 never asks for used to be compiled in anyway (the editor's viewport and path tracer carried the
 animated march, 200 kB each). Asking for one that is off is a compile error.
 
+How the peel crosses what it sees through ([plan](../plans/transparency-lab.md)):
+
+| | |
+|---|---|
+| A layer | A **surface** entered (a body begins), not a voxel: `maxLayers` 16 is sixteen surfaces, however thick each body is. A body's depth is bounded by `maxRaySteps`. |
+| A body | Its voxels summed and its absorption and glow applied once, exactly as voxel by voxel; a uniform 16^3 block or 4^3 brick of it is one step. It stops where it has absorbed the ray below `minTransmittance`. |
+| Several components | The component a pass reaches first consumes in place up to the next other component's voxels, not just its box: an object standing in water does not restart the query per voxel. |
+| `PJV_PEEL_CLASSIC` | Defined before the include: the peel before this (each voxel a layer), for comparing against. |
+
 Fields: `flags`, `startLOD`, `finishLOD`, `distanceToFinishLOD`, `maxRaySteps`,
 `maxTransparentLayers`, `maxRefractionSegments`, `maxDistance`, `animResolveDistance`, `seed`,
 `minTransmittance` (default 0.002).

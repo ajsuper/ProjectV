@@ -31,6 +31,7 @@ $input v_texcoord0
 #if LAB_VARIANT >= 1
 #define PJV_SCENE_TRANSPARENCY
 #endif
+#define PJV_PEEL_CLASSIC   // the variants below choose the peel's parts themselves
 #if LAB_VARIANT != 0 && LAB_VARIANT != 4
 #define LAB_ASKS 1
 #else

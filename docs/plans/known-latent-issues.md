@@ -749,3 +749,14 @@ how often. Not hit by the examples: the island's Graphics menu switches between 
 destructor (or a `destroy`) that releases what `constructRendererSpecification` made, guarded for after
 `bgfx::shutdown` (`RenderInstance::isRunning`), with a test that makes and drops one many times.
 
+
+---
+
+## 48. Film draws a black line along every step of a stepped water surface
+
+Film's see-through water (`docs/plans/film-water.md`) on water whose surface is not flat -- the transparency
+lab's ocean, waves a voxel or more high -- draws the side faces of the steps black, a contour line along
+every terrace. The same with the old peel and the new (`PJV_PEEL_CLASSIC`), so it is film's water, not the
+peel; flat water (the island's sea) never shows it. Seen with `transparency_lab --map ocean --renderer
+film-fast`. Film's water also cannot start a camera ray inside water: underwater the view is the water's
+colour and nothing else.

@@ -26,6 +26,26 @@
 #if defined(PJV_NO_ANIMATION)
 #error PJV_NO_ANIMATION is gone: animation is compiled in only by defining PJV_SCENE_ANIMATION
 #endif
+// ---- The peel (docs/plans/transparency-lab.md) ------------------------------------------------
+//
+// A shader with PJV_SCENE_TRANSPARENCY gets the peel the transparency lab measured, all of it:
+//   PJV_PEEL_INTERFACE_BUDGET  a layer is a SURFACE crossed, not a voxel (a body's depth is bounded by steps)
+//   PJV_PEEL_TILE_SKIP         a uniform 16^3 block or 4^3 brick of the medium being crossed is one step
+//   PJV_PEEL_SOLO_FROM_TMIN    the component that owns the ray from where a pass starts, not from its origin
+//   PJV_PEEL_LEAN              no decoded material carried through the march
+//   PJV_PEEL_RUN               a body's voxels summed and applied once; extending one is an add and a compare
+//   PJV_PEEL_GRANT             the winner of a pass consumes up to the next OTHER component's content
+// Against the peel before it: 3-4x faster through water, right where it was 30-98% wrong (thick bodies, a
+// ray through several components' boxes), and on a scene with little to see through no slower than it.
+// PJV_PEEL_CLASSIC keeps the old peel, for comparing against (the lab's variants set their own).
+#if defined(PJV_SCENE_TRANSPARENCY) && !defined(PJV_PEEL_CLASSIC)
+#define PJV_PEEL_INTERFACE_BUDGET
+#define PJV_PEEL_TILE_SKIP
+#define PJV_PEEL_SOLO_FROM_TMIN
+#define PJV_PEEL_LEAN
+#define PJV_PEEL_RUN
+#define PJV_PEEL_GRANT
+#endif
 #if defined(PJV_PEEL_TILE_SKIP) && !defined(PJV_PEEL_INTERFACE_BUDGET)
 #error PJV_PEEL_TILE_SKIP needs PJV_PEEL_INTERFACE_BUDGET (its segments integrate glow by length)
 #endif

@@ -213,6 +213,22 @@ deep water went black. It now glows per voxel of path (the weakest emission the 
 chosen so that deep water converges to about (0.015, 0.07, 0.13) linear), which is constant in-scatter, and it
 absorbs less (1/e in 4.6 / 8 / 16 units for red / green / blue). Content only, no shader change.
 
+## In the renderers (2026-12-18)
+
+`pjv_scene.sc` turns the `notie` path on for every shader that compiles `PJV_SCENE_TRANSPARENCY` (the six
+`PJV_PEEL_*` above; the region skip and the tie rule stay off). `PJV_PEEL_CLASSIC` keeps the old peel; the lab
+defines it and picks its variants' parts itself. Every user of the peel builds with it: the advanced renderer's
+G-buffer, film (its G-buffer's water, through film_trace.sc), the scene editor's albedo, shade, GI and path
+tracer (compiled by hand here: the editor's submodules are not in this worktree). Their shaders grow 8-18%.
+
+Checked against the old peel, the same capture each: the advanced renderer on SmallerVox, 0.002% of pixels
+different; the island under film from above, the same image (its waves and clouds move between runs);
+film-fast over the lab's ocean, the same image (both draw film's black step lines on a wavy surface:
+known-latent-issues 48).
+
+`transparency_lab --renderer film-fast` (or `film`) draws any map with the gallery's film; on the ocean the water
+is film's water (sea blue, glossy, no glow; seen through up to 30 units), and film cannot draw from inside it.
+
 ## Open questions
 
 - Tint is applied per *voxel* (`tint ^ voxels`), so a volume's colour depends on its resolution, not its

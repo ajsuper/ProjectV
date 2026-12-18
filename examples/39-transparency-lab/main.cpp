@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -67,6 +68,8 @@
 #include "utils/blob_voxels.h"
 #include "utils/material.h"
 #include "utils/scene_query.h"
+
+#include "film.h"   // --renderer film-fast: the gallery's film (examples/shared)
 #include "utils/tile_table.h"
 #include "utils/voxel_management.h"
 
@@ -337,6 +340,7 @@ struct OceanMaterials {
 };
 
 bool g_dry = false;
+bool g_filmMode = false;   // --renderer film*: the water as film's water
 LabMap buildOcean(int split, int gridCell, bool objects) {
     const bool dry = g_dry;
     OceanMaterials M{};
@@ -348,6 +352,14 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
     // weakest strength the byte holds (raw 1), in a colour picked so that limit is about (0.015, 0.07, 0.13)
     // linear. Constant with depth (real in-scatter dims with the light that reaches it): a look, not physics.
     if (!dry) g_materials[size_t(M.water)].glow = {88, 142, 136};
+    if (g_filmMode) {
+        // Film's own water (docs/plans/film-water.md): water is a see-through material with glossiness 0.85 and up,
+        // drawn in its albedo where it is deep, the bottom showing through within Settings::waterReach.
+        g_materials[size_t(M.water)].colour = {38, 104, 128};
+        g_materials[size_t(M.water)].glossiness = 0.9f;
+        g_materials[size_t(M.water)].emission = 0.0f;   // film lights it; a glowing voxel is one of its lamps
+        g_materials[size_t(M.water)].glow = {0, 0, 0};
+    }
     M.sand = addMaterial("sand", {196, 180, 132}, 0);
     M.rock = addMaterial("rock", {104, 100, 96}, 0);
     M.stone = addMaterial("stone deep", {70, 66, 64}, 0);
@@ -1018,6 +1030,7 @@ struct Options {
     float cutPrimary = 0.002f, cutShadow = 0.002f;   // --cutoff p,s: the transmittance a ray is taken as absorbed at
     bool opaqueShadows = false;   // --opaque-shadows: shadow rays do not ask for transparency (experiment)
     bool autoPick = false;        // --auto: a map with nothing see-through draws with the off shader
+    std::string renderer;         // --renderer film | film-fast: draw with the gallery's film instead of the lab's pass
 } g_options;
 
 std::vector<int> benchVariants() {   // 0-based
@@ -1044,6 +1057,11 @@ struct Lab {
     bool stochastic = false;
     bool check = false;
     OrthoGrid ortho{};
+    // --renderer film / film-fast
+    std::shared_ptr<projv::ConstructedRenderer> film;
+    film::Settings filmSettings;
+    film::SceneScale filmScale;
+    vec3 lastPosition{0.0f}, lastForward{0.0f};
     std::map<std::pair<int, int>, std::vector<double>> times;   // (variant, view) -> ms per frame
 };
 
@@ -1154,6 +1172,34 @@ void startup(projv::Application& app) {
     }
     ri.setActiveRenderer(lab.renderers[lab.variant]);
     gpu = projv::graphics::createTexturesForScene(scene);
+
+    if (!g_options.renderer.empty()) {
+        // The gallery's film, staged beside the binary (CMakeLists.txt); film-fast is its lean light (film::makeLean).
+        const bool lean = g_options.renderer == "film-fast";
+        if (!lean && g_options.renderer != "film") projv::core::error("--renderer takes film or film-fast");
+        projv::RendererSpecification filmSpec = projv::graphics::loadRendererSpecification("./renderers/film/");
+        if (lean && !film::makeLean(filmSpec)) projv::core::error("film: could not make it lean");
+        ri.addRendererSpecification(uint32_t(VARIANTS + 1), filmSpec);
+        lab.film = projv::graphics::constructRendererSpecification(ri.getRendererSpecification(uint32_t(VARIANTS + 1)), vs);
+        if (lean) {
+            film::leanSettings(lab.filmSettings);
+            const film::FloodLight flood = film::buildFloodLight(scene);
+            film::logFloodLight(flood);
+            film::uploadFloodLight(lab.film, flood);
+        }
+        // The ocean's water through film's model: the bottom seen through up to 30 world units of it (film's 3 is for
+        // ponds and streams), faded as the lab's water fades (film scales waterAbsorb by (0.3 / (t - 0.3))^2: 0.25
+        // at the water's transparency 0.9).
+        lab.filmSettings.waterReach = 30.0f;
+        lab.filmSettings.waterAbsorb = vec3(0.88f, 0.5f, 0.25f);
+        lab.filmScale.finest = VOX;
+        lab.filmScale.radius = 0.5f * glm::length(lab.map.orthoCentre * 2.0f);
+        lab.filmScale.ground = 0.0f;
+        lab.filmScale.height = 2.0f * lab.map.orthoCentre.y;
+        ri.setActiveRenderer(lab.film);
+        if (g_options.map == "ocean") lookAt(camera, lab.map.views[0].position, lab.map.views[0].target);   // the surface
+        projv::core::info("drawing with {}", g_options.renderer);
+    }
 
     if (g_options.bench) {
         if (lab.autoPick) projv::core::info("BENCH --auto: the map is {}see-through", lab.seeThrough ? "" : "not ");
@@ -1340,13 +1386,35 @@ void render(projv::Application& app) {
         }
     }
 
+    projv::CameraView view;
+    view.position = camera.position;
+    view.forward = {std::cos(camera.pitch) * std::cos(camera.yaw), std::sin(camera.pitch), std::cos(camera.pitch) * std::sin(camera.yaw)};
+    if (lab.film) {
+        static auto lastFrame = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        film::Frame frame;
+        frame.position = view.position;
+        frame.direction = view.forward;
+        frame.sunDirection = glm::normalize(vec3(0.35f, 0.85f, 0.4f));   // the lab pass's sun
+        frame.first = app.frameCount <= 1;
+        frame.moved = glm::length(view.position - lab.lastPosition) > 1e-5f || glm::dot(view.forward, lab.lastForward) < 0.999999f;
+        frame.count = int(app.frameCount);
+        const projv::core::ivec2 window = ri.getWindowResolution();
+        frame.window = projv::core::vec2(window);
+        frame.seconds = std::chrono::duration<float>(now - lastFrame).count();
+        lastFrame = now;
+        lab.lastPosition = view.position;
+        lab.lastForward = view.forward;
+        ri.setActiveRenderer(lab.film);
+        projv::graphics::setCamera(*lab.film, view);
+        film::upload(lab.film, frame, lab.filmScale, lab.filmSettings, &app.world);
+        projv::graphics::renderConstructedRenderer(ri, lab.film, &gpu);
+        return;
+    }
     const bool asks = lab.variant != 0 && lab.variant != 4;
     const int drawn = (lab.autoPick && !lab.seeThrough && asks) ? 0 : lab.variant;
     ri.setActiveRenderer(lab.renderers[drawn]);
     auto renderer = ri.getActiveRenderer();
-    projv::CameraView view;
-    view.position = camera.position;
-    view.forward = {std::cos(camera.pitch) * std::cos(camera.yaw), std::sin(camera.pitch), std::cos(camera.pitch) * std::sin(camera.yaw)};
     projv::graphics::setCamera(*renderer, view);
     projv::graphics::setUniformToValue(renderer, "labParams", vec4(float(lab.view), lab.check ? 1.0f : 0.0f, 300.0f, lab.shadows ? 1.0f : 0.0f));
     projv::graphics::setUniformToValue(renderer, "labParams2",
@@ -1384,6 +1452,7 @@ bool parse(int argc, char** argv) {
         else if (a == "--no-region-marks") g_regionMarks = false;
         else if (a == "--shot") g_options.shot = next();
         else if (a == "--auto") g_options.autoPick = true;
+        else if (a == "--renderer") { g_options.renderer = next(); g_filmMode = true; }
         else if (a == "--out") g_options.out = next();
         else if (a == "--variants") {
             std::stringstream ss(next());
