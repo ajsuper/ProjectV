@@ -510,6 +510,13 @@ namespace ultra {
         float ra = 0.0f, rb = 0.0f;
         float shadeA = 0.5f, shadeB = 0.5f;
         uint8_t variant = 0;   // a crystal's hue; a leaf's sprite + 1 (0: the ellipse)
+        // How far a and b have been moved from where the prim was made (sway.h): what is drawn on it -- a leaf's
+        // shape, the bark's furrows -- is looked up where it was made, so it moves with it rather than swimming.
+        vec3 da{0.0f}, db{0.0f};
+        // A tree's give at a and b (Diorama::limb): 0 where it stands still (the trunk, the thick limbs), toward 1 at the
+        // twigs' tips; what is joined has the same give where it joins. Negative: not a tree's (sway.h bends it by
+        // distance from its root instead).
+        float fa = -1.0f, fb = -1.0f;
         // Its box, with what a voxel of `vox` adds (nothing is drawn thinner than a line of voxels).
         void box(float vox, vec3& lo, vec3& hi) const {
             float r = 0.0f;
@@ -549,6 +556,10 @@ namespace ultra {
         // --boulders: the scanned models alone, in a grid on a flat floor 10 cm thick at y = 0: no island, no noise,
         // no plants. To look at the models (their shape, colour and relief) with nothing else in the way.
         bool bouldersOnly = false;
+        // --sway-lab (with bouldersOnly's floor, no models): a square of meadow LAB_HALF either side of the origin, and a
+        // bush in it -- a few hundred plants, to try how moving them reads (sway.h) at many drawings a second.
+        bool lab = false;
+        static constexpr float LAB_HALF = 0.2f;
         float finest = 0.002f;   // no octave shorter, at any level: two of the finest voxels
         std::shared_ptr<const Scans> scans;   // the fine relief, scanned; none: the noise all the way down
         std::vector<std::shared_ptr<const SolidModel>> solids;   // scanned models to place (models.h); none: no boulders
@@ -619,6 +630,55 @@ namespace ultra {
         std::vector<Ring> rings;
         std::vector<Prim> prims;
         vec3 low{0.0f}, high{0.0f};   // what holds voxels
+
+        // What grows, as one plant a group of prims (sway.h moves them): where it stands, how far its prims reach
+        // from there, and how it moves. primPlant[i]: prim i's plant, NO_PLANT for what does not move (pebbles,
+        // mushrooms, crystals).
+        enum PlantKind : uint8_t { HERB, VINE, TREE };
+        struct Plant {
+            vec3 root{0.0f};
+            float reach = 0.0f;   // the farthest any of its prims' points is from the root, metres
+            float phase = 0.0f;   // its own rhythm, radians
+            PlantKind kind = HERB;
+            uint32_t first = 0, count = 0;   // its prims
+        };
+        static constexpr uint32_t NO_PLANT = ~0u;
+        std::vector<Plant> plants;
+        std::vector<uint32_t> primPlant;
+        // A tree's moving parts in pieces that move on their own: each a branch or twig spray that leaves wood with no
+        // give, so where it joins does not move, and it can be drawn apart from the rest of its tree. 0: not a tree's
+        // (the whole plant is one piece) or not moving.
+        std::vector<uint32_t> primUnit;
+        uint32_t units = 0;
+        // Makes `grow()`'s prims one plant rooted at `root`.
+        template <typename Grow>
+        void asPlant(PlantKind kind, vec3 root, Grow&& grow) {
+            const uint32_t first = uint32_t(prims.size());
+            grow();
+            const uint32_t count = uint32_t(prims.size()) - first;
+            primPlant.resize(prims.size(), NO_PLANT);
+            primUnit.resize(prims.size(), 0);
+            if (count == 0) return;
+            Plant pl;
+            pl.root = root;
+            pl.kind = kind;
+            pl.first = first;
+            pl.count = count;
+            pl.phase = float(hash(int(root.x * 1.0e4f), int(root.y * 1.0e4f), int(root.z * 1.0e4f), 0x5a1eu) & 4095u) / 4095.0f * 6.2832f;
+            for (uint32_t i = first; i < first + count; i++) {
+                Prim& q = prims[i];
+                if (kind == TREE) {   // what has no give stands still, in the blocks like a rock
+                    q.fa = std::max(q.fa, 0.0f);
+                    q.fb = std::max(q.fb, 0.0f);
+                    if (q.fa <= 0.0f && q.fb <= 0.0f) continue;
+                }
+                const float extra = q.kind == Prim::LEAF || q.kind == Prim::CAP ? q.ra : 0.0f;
+                pl.reach = std::max({pl.reach, glm::length(q.a - root) + extra, q.kind == Prim::LEAF || q.kind == Prim::CAP ? 0.0f : glm::length(q.b - root)});
+                primPlant[i] = uint32_t(plants.size());
+            }
+            pl.reach = std::max(pl.reach, 0.002f);
+            plants.push_back(pl);
+        }
 
         // Blobs and holes by 0.5 m cell (each lists those nearer than SHAPE_REACH to it), prims by 0.25 m cell.
         static constexpr float SHAPE_CELL = 0.5f, PRIM_CELL = 0.25f;
@@ -1141,8 +1201,25 @@ namespace ultra {
             placeModels();
             if (bouldersOnly) {
                 prims.clear();
+                plants.clear();
+                primPlant.clear();
+                primUnit.clear();
                 low = vec3(-HALF, BOTTOM, -HALF);
                 high = vec3(HALF, TOP, HALF);
+                if (lab) {   // the meadow's own rule over a small square of the floor, and one bush
+                    const float step = 0.02f;
+                    std::vector<vec3> trees, bushes;
+                    auto never = [](const std::vector<vec3>&, vec3, float) { return false; };
+                    for (float z = -LAB_HALF; z < LAB_HALF; z += step)
+                        for (float x = -LAB_HALF; x < LAB_HALF; x += step)
+                            ground(g, vec3(x + 0.5f * step, 0.0f, z + 0.5f * step), vec3(0.0f, 1.0f, 0.0f), step, trees, bushes, never);
+                    const vec3 root(0.08f, -0.02f, -0.06f);
+                    asPlant(TREE, root, [&] { tree(g, root, 0.09f, 0.011f, 4, true); });
+                    primPlant.resize(prims.size(), NO_PLANT);
+                    primUnit.resize(prims.size(), 0);
+                    low = vec3(-0.5f, -0.1f, -0.5f);
+                    high = vec3(0.5f, 0.4f, 0.5f);
+                }
                 indexPrims();
                 return;
             }
@@ -1164,6 +1241,10 @@ namespace ultra {
             for (std::thread& t : pool) t.join();
 
             prims.clear();
+            plants.clear();
+            primPlant.clear();
+            primUnit.clear();
+            units = 0;
             std::vector<vec3> treeSites, bushSites;
             struct Site { vec3 p, n; };
             std::vector<Site> heroSites;
@@ -1185,8 +1266,16 @@ namespace ultra {
                     else if (g.next() < 0.03f * crystalZone(h.p)) crystals(g, h.p, h.n);
                 }
             for (const Site& s : heroSites) heroCrystals(g, s.p, s.n);
-            for (const vec3& s : treeSites) tree(g, s - vec3(0.0f, 0.06f, 0.0f), g.range(0.28f, 0.5f), g.range(0.04f, 0.065f), g.next() < 0.5f ? 6 : 5, false);
-            for (const vec3& s : bushSites) tree(g, s - vec3(0.0f, 0.02f, 0.0f), g.range(0.06f, 0.11f), g.range(0.008f, 0.013f), 4, true);
+            for (const vec3& s : treeSites) {
+                const vec3 root = s - vec3(0.0f, 0.06f, 0.0f);
+                asPlant(TREE, root, [&] { tree(g, root, g.range(0.28f, 0.5f), g.range(0.04f, 0.065f), g.next() < 0.5f ? 6 : 5, false); });
+            }
+            for (const vec3& s : bushSites) {
+                const vec3 root = s - vec3(0.0f, 0.02f, 0.0f);
+                asPlant(TREE, root, [&] { tree(g, root, g.range(0.06f, 0.11f), g.range(0.008f, 0.013f), 4, true); });
+            }
+            primPlant.resize(prims.size(), NO_PLANT);
+            primUnit.resize(prims.size(), 0);
 
             low = vec3(-HALF, BOTTOM, -HALF);
             high = vec3(HALF, TOP, HALF);
@@ -1431,6 +1520,10 @@ namespace ultra {
             indexModels();
         }
 
+        // A small plant (grass, a flower, a fern) as one plant: `root` worked out first, as it was before plants were
+        // kept, so the generator draws the same numbers in the same order.
+        template <typename Grow>
+        void herb(vec3 root, Grow&& grow) { asPlant(HERB, root, [&] { grow(root); }); }
         // What stands on a surface facing up, around p (one 2 cm column's worth).
         template <typename Clear>
         void ground(Rng& g, vec3 p, vec3 n, float step, std::vector<vec3>& trees, std::vector<vec3>& bushes, Clear clear) {
@@ -1442,10 +1535,10 @@ namespace ultra {
                     const float dx = g.range(-0.5f, 0.5f) * step, dz = g.range(-0.5f, 0.5f) * step;
                     return vec3(p.x + dx, p.y - (n.x * dx + n.z * dz) / n.y, p.z + dz) - n * sink;
                 };
-                if (g.next() < 0.05f) reeds(g, at(0.006f), n);
-                if (g.next() < 0.06f) sedge(g, at(0.004f), n);
+                if (g.next() < 0.05f) herb(at(0.006f), [&](vec3 r_) { reeds(g, r_, n); });
+                if (g.next() < 0.06f) herb(at(0.004f), [&](vec3 r_) { sedge(g, r_, n); });
                 if (g.next() < 0.5f) pebble(g, at(0.0f));
-                if (g.next() < 0.08f) clover(g, at(0.003f), n);
+                if (g.next() < 0.08f) herb(at(0.003f), [&](vec3 r_) { clover(g, r_, n); });
                 return;
             }
             const float meadow = perlin(p.x / 0.5f, p.y / 0.5f, p.z / 0.5f, seed + 61u) + 0.4f * perlin(p.x / 0.12f, p.y / 0.12f, p.z / 0.12f, seed + 67u);
@@ -1461,29 +1554,29 @@ namespace ultra {
                 const float lush = std::clamp(meadow + 0.45f, 0.2f, 1.0f);
                 auto anywhere = [&] { return onSurface(g.range(-0.5f, 0.5f) * step, g.range(-0.5f, 0.5f) * step, 0.004f); };
                 if (cover < -0.3f) {                                     // clover
-                    if (g.next() < 0.16f) clover(g, onSurface(0.0f, 0.0f, 0.003f), n);
+                    if (g.next() < 0.16f) herb(onSurface(0.0f, 0.0f, 0.003f), [&](vec3 r_) { clover(g, r_, n); });
                 } else if (cover < 0.0f) {                               // rosettes, flat to the ground
-                    if (g.next() < 0.05f) rosette(g, onSurface(0.0f, 0.0f, 0.002f), n);
-                    if (g.next() < 0.05f) clover(g, onSurface(0.0f, 0.0f, 0.003f), n);
+                    if (g.next() < 0.05f) herb(onSurface(0.0f, 0.0f, 0.002f), [&](vec3 r_) { rosette(g, r_, n); });
+                    if (g.next() < 0.05f) herb(onSurface(0.0f, 0.0f, 0.003f), [&](vec3 r_) { clover(g, r_, n); });
                 } else if (cover < 0.3f) {                               // sedge
-                    if (g.next() < 0.07f) sedge(g, anywhere(), n);
+                    if (g.next() < 0.07f) herb(anywhere(), [&](vec3 r_) { sedge(g, r_, n); });
                 } else {                                                 // fine grass
-                    if (g.next() < 0.5f) blade(g, anywhere(), n, 0.35f * lush, 0.7f);
+                    if (g.next() < 0.5f) herb(anywhere(), [&](vec3 r_) { blade(g, r_, n, 0.35f * lush, 0.7f); });
                 }
-                if (g.next() < 0.15f) blade(g, anywhere(), n, lush);
-                if (g.next() < 0.012f) flower(g, onSurface(0.0f, 0.0f, 0.005f), n);
-                if (g.next() < 0.003f) tuft(g, onSurface(0.0f, 0.0f, 0.004f), n);
-                if (n.y > 0.7f && g.next() < 0.003f) fern(g, onSurface(0.0f, 0.0f, 0.006f), n);
+                if (g.next() < 0.15f) herb(anywhere(), [&](vec3 r_) { blade(g, r_, n, lush); });
+                if (g.next() < 0.012f) herb(onSurface(0.0f, 0.0f, 0.005f), [&](vec3 r_) { flower(g, r_, n); });
+                if (g.next() < 0.003f) herb(onSurface(0.0f, 0.0f, 0.004f), [&](vec3 r_) { tuft(g, r_, n); });
+                if (n.y > 0.7f && g.next() < 0.003f) herb(onSurface(0.0f, 0.0f, 0.006f), [&](vec3 r_) { fern(g, r_, n); });
             } else {
-                if (n.y > 0.7f && g.next() < 0.008f) fern(g, onSurface(0.0f, 0.0f, 0.006f), n);
-                if (g.next() < 0.01f) clover(g, onSurface(0.0f, 0.0f, 0.003f), n);
+                if (n.y > 0.7f && g.next() < 0.008f) herb(onSurface(0.0f, 0.0f, 0.006f), [&](vec3 r_) { fern(g, r_, n); });
+                if (g.next() < 0.01f) herb(onSurface(0.0f, 0.0f, 0.003f), [&](vec3 r_) { clover(g, r_, n); });
                 if (g.next() < 0.35f) pebble(g, onSurface(g.range(-0.5f, 0.5f) * step, g.range(-0.5f, 0.5f) * step, 0.0f));
                 if (g.next() < 0.03f) mushrooms(g, onSurface(0.0f, 0.0f, 0.004f), n);
                 if (g.next() < 0.012f * crystalZone(p)) crystals(g, p, n);
             }
         }
         void ceiling(Rng& g, vec3 p, vec3 n) {
-            if (g.next() < 0.05f) vine(g, p - n * 0.006f);
+            if (g.next() < 0.05f) asPlant(VINE, p - n * 0.006f, [&] { vine(g, p - n * 0.006f); });
             if (g.next() < 0.018f * crystalZone(p)) crystals(g, p, n);
         }
 
@@ -1744,12 +1837,15 @@ namespace ultra {
             st.lengthRatio = g.range(0.64f, 0.8f);
             st.radiusRatio = g.range(0.66f, 0.78f);
             st.leader = g.range(0.2f, 0.8f);   // how much one child carries on the parent's line
-            st.leafSize = (bush ? 0.75f : 1.0f) * g.range(0.012f, 0.026f);
+            // Half a leaf's length. Small for the crown -- a 1 m tree's leaves a centimetre or two, a bush's under one and
+            // a half -- and many of them (st.leaves), crowded on short twigs: a crown, not sticks holding up a few big
+            // leaves.
+            st.leafSize = bush ? g.range(0.0045f, 0.007f) : g.range(0.006f, 0.011f);
             st.leafAspect = g.range(0.3f, 0.6f);
             st.droop = g.range(-0.3f, 0.6f);
             st.tone = g.range(0.32f, 0.6f);
             st.mix = g.range(0.0f, 0.45f);
-            st.leaves = bush ? int(g.range(18.0f, 30.0f)) : int(g.range(22.0f, 40.0f));
+            st.leaves = bush ? int(g.range(54.0f, 90.0f)) : int(g.range(66.0f, 120.0f));
             st.leafFamily = GREENS[int(g.range(0.0f, 2.999f))];
             st.otherFamily = GREENS[int(g.range(0.0f, 2.999f))];
             // Every tree stouter than a plain split: thicker for its height, limbs that keep their girth. Then one of
@@ -1778,7 +1874,7 @@ namespace ultra {
                     st.spread = g.range(0.6f, 0.9f);
                     st.lengthRatio = g.range(0.66f, 0.76f);
                     st.leafSet = LEAF_SET_WILLOW;
-                    st.leafSize *= 1.6f;   // long and narrow
+                    st.leafSize *= 1.5f;   // long and narrow
                     st.leaves = int(float(st.leaves) * 1.4f);
                     st.droop = g.range(0.6f, 1.0f);
                     break;
@@ -1823,14 +1919,31 @@ namespace ultra {
         // `collar`: the parent's radius where this limb leaves it (0 for the trunk). The limb's first piece starts
         // that thick, inside the parent, and narrows to its own over a short flare -- a joint grows out of its
         // parent, not a stick pushed into it.
-        void limb(Rng& g, const TreeStyle& st, vec3 from, vec3 dir, float length, float radius, int level, int depth, float collar = 0.0f) {
+        // A limb's give at radius r: none at 8 mm and thicker (what a breeze does not move), all of it at 1 mm.
+        static float give(float r) {
+            const float w = std::clamp((0.008f - r) / 0.007f, 0.0f, 1.0f);
+            return w * std::sqrt(w);
+        }
+        // Marks the last prim made with give fa at a and fb at b, in moving piece `unit` (primUnit).
+        void gave(float fa, float fb, uint32_t unit) {
+            prims.back().fa = fa;
+            prims.back().fb = fb;
+            primUnit.resize(prims.size(), 0);
+            primUnit.back() = fa > 0.0f || fb > 0.0f ? unit : 0u;
+        }
+
+        void limb(Rng& g, const TreeStyle& st, vec3 from, vec3 dir, float length, float radius, int level, int depth, float collar = 0.0f,
+                  float flex = 0.0f, uint32_t unit = 0) {
             constexpr int PIECES = 4;
+            float pieceFlex[PIECES + 1];   // the give at each piece's end: never less than where the limb starts
+            pieceFlex[0] = flex;
             vec3 at = from, d = dir;
             const float tone = g.range(-0.06f, 0.06f);
             const float end = radius * 0.8f;
             if (collar > radius) {
                 const vec3 flare = from + d * std::min(collar * 2.5f, 0.4f * length);
                 capsule(from - d * (collar * 0.5f), flare, collar * 0.92f, radius, BARK, 0.45f + tone, 0.47f + tone);
+                gave(flex, flex, unit);
             }
             // The trunk's belly: its radius grows to (1 + bulge) times at mid-height.
             auto belly = [&](float t) { return level == 0 ? 1.0f + st.bulge * std::sin(3.14159f * t) : 1.0f; };
@@ -1840,6 +1953,9 @@ namespace ultra {
                 const float t0 = float(s) / PIECES, t1 = float(s + 1) / PIECES;
                 const float r0 = (radius + (end - radius) * t0) * belly(t0), r1 = (radius + (end - radius) * t1) * belly(t1);
                 capsule(at, next, r0, r1, BARK, 0.45f + tone, 0.5f + tone);
+                pieceFlex[s + 1] = std::max(pieceFlex[s], give(r1));
+                if (pieceFlex[s + 1] > 0.0f && unit == 0) unit = ++units;   // where it starts to move: a piece of its own
+                gave(pieceFlex[s], pieceFlex[s + 1], unit);
                 at = next;
                 d = glm::normalize(d + st.gnarl * vec3(g.range(-0.6f, 0.6f), g.range(-0.3f, 0.45f), g.range(-0.6f, 0.6f)));
                 // A corkscrew: the direction turned about the vertical. A curl: bent up (or down) from the first split.
@@ -1858,12 +1974,19 @@ namespace ultra {
                 const int twigs = std::max(2, (level == depth ? st.leaves : st.leaves / 2) / 6);
                 const std::vector<int>& kinds = leafSprites().bySet[st.leafSet];
                 for (int i = 0; i < twigs; i++) {
-                    const vec3 base = glm::mix(from, at, g.range(0.25f, 1.0f));
+                    const float along = 1.0f - 0.6f * g.next() * g.next();   // crowded toward the limb's end
+                    const vec3 base = glm::mix(from, at, along);
+                    // The twig's give: the limb's where it leaves it (between its pieces' ends), toward all of it at its tip.
+                    const float piece = along * float(PIECES);
+                    const int pi = std::min(int(piece), PIECES - 1);
+                    const float baseFlex = glm::mix(pieceFlex[pi], pieceFlex[pi + 1], piece - float(pi));
+                    auto twigFlex = [&](float u) { return baseFlex + (1.0f - baseFlex) * (1.0f - (1.0f - u) * (1.0f - u)); };
+                    const uint32_t twigUnit = baseFlex > 0.0f && unit != 0 ? unit : ++units;   // off still wood: its own
                     const vec3 aside = glm::normalize(glm::cross(d, g.inBall() + vec3(1e-3f, 0.0f, 0.0f)));
                     const float hang = std::max(0.0f, st.droop - 0.3f);
                     vec3 td = glm::normalize(0.6f * d + aside + vec3(0.0f, 0.25f - 1.6f * hang, 0.0f));
-                    const float twigLength = st.leafSize * g.range(3.5f, 6.5f) * (1.0f + 1.5f * hang);
-                    const int nodes = int(g.range(5.0f, 9.0f));
+                    const float twigLength = std::min(st.leafSize * g.range(2.5f, 4.5f) * (1.0f + 1.5f * hang), 0.7f * length);
+                    const int nodes = int(g.range(4.0f, 7.0f));
                     const float spin = g.range(0.0f, 6.2832f), turn = g.next() < 0.6f ? 3.14159f : 2.39996f;   // two-ranked or spiral
                     const float twigTone = g.range(-0.05f, 0.05f);
                     vec3 tp = base;
@@ -1871,6 +1994,8 @@ namespace ultra {
                         const float t = float(k) / float(nodes);
                         const vec3 next = tp + td * (twigLength / float(nodes + 1));
                         capsule(tp, next, std::max(0.0007f, 0.2f * end) * (1.0f - 0.5f * t), 0.0005f, BARK, 0.4f + twigTone, 0.42f + twigTone);
+                        const float nodeFlex = twigFlex(float(k + 1) / float(nodes + 1));
+                        gave(twigFlex(float(k) / float(nodes + 1)), nodeFlex, twigUnit);
                         tp = next;
                         td = glm::normalize(td + vec3(0.0f, -0.08f * (0.5f + hang), 0.0f) + 0.12f * g.inBall());
                         if (k == 0) continue;
@@ -1883,6 +2008,7 @@ namespace ultra {
                         const vec3 stalk = glm::normalize(sideways + 0.6f * td + vec3(0.0f, 0.35f - hang, 0.0f));
                         const vec3 stalkEnd = tp + stalk * (0.35f * l);
                         capsule(tp, stalkEnd, 0.0005f, 0.0004f, GRASS, 0.32f + twigTone, 0.36f + twigTone);
+                        gave(nodeFlex, nodeFlex, twigUnit);
                         vec3 axis = glm::normalize(stalk + vec3(0.0f, -st.droop - 0.2f, 0.0f) + 0.25f * g.inBall());
                         if (k == nodes) axis = glm::normalize(td + 0.3f * g.inBall());   // the twig's last leaf carries on its line
                         const vec3 normal = glm::normalize(up - axis * glm::dot(up, axis) + 0.35f * g.inBall() + vec3(1e-3f, 0.0f, 0.0f));
@@ -1892,6 +2018,7 @@ namespace ultra {
                         const int sprite = kinds.empty() ? -1 : kinds[size_t(g.range(0.0f, float(kinds.size()) - 0.001f))];
                         leaf(stalkEnd + axis * l, normal, axis, l, l * st.leafAspect, family,
                              st.tone - 0.12f + 0.22f * outer + g.range(-0.08f, 0.08f), sprite);
+                        gave(nodeFlex, nodeFlex, twigUnit);
                     }
                 }
             }
@@ -1908,7 +2035,8 @@ namespace ultra {
                 const vec3 child = glm::normalize(std::cos(tilt) * d + std::sin(tilt) * (std::cos(around) * side + std::sin(around) * other));
                 const float shorter = st.lengthRatio * (leading ? 1.1f : 1.0f) * g.range(0.85f, 1.12f);
                 const float thinner = st.radiusRatio * (leading ? 1.08f : 0.95f);
-                limb(g, st, at, child, length * shorter, std::max(end * thinner, 0.0012f), level + 1, depth, end);
+                limb(g, st, at, child, length * shorter, std::max(end * thinner, 0.0012f), level + 1, depth, end, pieceFlex[PIECES],
+                     pieceFlex[PIECES] > 0.0f ? unit : 0u);
             }
         }
     };
@@ -1920,6 +2048,8 @@ namespace ultra {
         float    voxel = 0.001f;              // the finest voxel, metres
         uint32_t resolution = 1024;           // a block's voxels across at full detail
         vec3     origin{0.0f};                // the grid's corner
+        // Plants left out of full-detail blocks: sway.h draws them, moving, in chunks of their own.
+        bool     plantsApart = false;
         float cell() const { return voxel * float(resolution); }
     };
 
@@ -2046,9 +2176,11 @@ namespace ultra {
                     slab(n1, -R, R);
                     slab(glm::cross(grain, n1), -R, R);
                 }
+                const bool moved = p.da != vec3(0.0f) || p.db != vec3(0.0f);
                 each([&](vec3 q, int&, float& shade) {
                     const float t = std::clamp(glm::dot(q - p.a, ab) / len2, 0.0f, 1.0f);
                     const vec3 e = q - (p.a + ab * t);
+                    if (moved) q -= p.da + (p.db - p.da) * t;   // the bark where it was made (e is the same either way)
                     float r = std::max(p.ra + (p.rb - p.ra) * t, least);
                     if (r < 0.5f * vox) return false;
                     if (glm::dot(e, e) > r * r) return false;   // outside before the furrows: they only narrow it
@@ -2086,7 +2218,8 @@ namespace ultra {
                     const float la = p.ra + 0.5f * vox, lb = p.rb + 0.5f * vox;
                     // A real leaf is not flat: its halves fold up from the midrib, its tip arches down, its edge
                     // ripples, it twists a little along its length, and its midrib stands thicker than the blade.
-                    const uint32_t id = hash(int(p.a.x * 1.0e5f), int(p.a.y * 1.0e5f), int(p.a.z * 1.0e5f), 0x1eafu);
+                    const vec3 made = p.a - p.da;   // where it was made: its shape stays its own as it moves
+                    const uint32_t id = hash(int(made.x * 1.0e5f), int(made.y * 1.0e5f), int(made.z * 1.0e5f), 0x1eafu);
                     auto unit = [&](int k) { return float((id >> (k * 5)) & 31u) / 31.0f; };
                     const float aspect = lb / la;   // across in the leaf's own lengths
                     const float fold = (0.12f + 0.35f * unit(0)) * aspect, cup = 0.15f * unit(1) * aspect;
@@ -2121,7 +2254,8 @@ namespace ultra {
                 const float la = p.ra + 0.5f * vox, lb = p.rb + 0.5f * vox;
                 // Each leaf its own: from a hash of where it is, how it cups across and curls along, how lopsided
                 // it is, and the noise its edge wavers by (with a finer, toothed one) -- no two the same outline.
-                const uint32_t id = hash(int(p.a.x * 1.0e5f), int(p.a.y * 1.0e5f), int(p.a.z * 1.0e5f), 0x1eafu);
+                const vec3 made = p.a - p.da;   // where it was made: its shape stays its own as it moves
+                    const uint32_t id = hash(int(made.x * 1.0e5f), int(made.y * 1.0e5f), int(made.z * 1.0e5f), 0x1eafu);
                 auto unit = [&](int k) { return float((id >> (k * 5)) & 31u) / 31.0f; };
                 const float cup = 0.25f * unit(0), curl = 0.3f * (unit(1) - 0.5f), lopsided = 0.25f * (unit(2) - 0.5f);
                 const float seedf = float(id & 1023u);
@@ -2294,7 +2428,9 @@ namespace ultra {
             const float span = 16.0f * vox;
             std::vector<uint32_t> nearby;
             d.primsIn(lo - vec3(vox), hi + vec3(vox), nearby);
+            const bool skipPlants = w.plantsApart && lod == 0;
             for (uint32_t i : nearby) {
+                if (skipPlants && d.primPlant[i] != Diorama::NO_PLANT) continue;
                 vec3 plo, phi;
                 d.prims[i].box(vox, plo, phi);
                 if (glm::any(glm::lessThan(phi, lo)) || glm::any(glm::greaterThan(plo, hi))) continue;

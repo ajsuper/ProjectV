@@ -34,6 +34,11 @@ ULTRA_STRAY=all ./ultra_res_demo --bench-gen --boulders  # solid voxels well out
 | **[**, **]** | film's contrast |
 | **H** | film's light shafts on/off |
 | **P** | film's indirect light from the probe grid (the default) or its own ReSTIR GI and DI |
+| **left click** (cursor caught) | blow: a cone of air along the look that lays the plants over |
+| **G** | the wind: still, a breeze, a wind, a gale (0, 0.5, 1, 2) |
+| **Z** / **X** | the gusts' coherence down, up (0: every plant on its own, 1: gusts lean patches together) |
+| **V** | the most times a second a group is drawn again: as often as the workers can, 60, 30, 15, 8, 4 |
+| **N** | the groups' size: 25.6 cm, 6.4 cm, 1.6 cm (about a plant each) |
 
 `ULTRA_LOOK="x,y,z,tx,ty,tz"` puts the camera there; `ULTRA_CAPTURE=path` saves `path.tga` once every
 block is in and uploaded, then exits (the panels hidden). `ULTRA_MAX_FRAME_MS` (3000) closes it on a
@@ -69,3 +74,23 @@ brick corners plus, per voxel, the octaves down to two voxels. Everything that g
 (tapered capsule, leaf, cap, crystal prism), placed once from vertical scans of where the surfaces are,
 binned by the 16^3 blocks it crosses and drawn into their voxels. A block goes to the engine through
 `utils::TileTableBuilder` and `SceneLoader::openGenerated`.
+
+## The plants move
+
+The herbs, vines and trees within 1.5 m of the camera move in the wind (`sway.h`). They are not warped
+when drawn. Each plant's prims are bent by a wind field and drawn again into voxels on worker threads,
+several times a second, in chunks of their own beside the full-detail blocks (`sway_layer.h`). Prims
+that share a point move alike, so a blade's pieces, a tree's limbs and its leaves stay joined however
+far they bend: centimetres, not the voxel or two that a per-voxel displacement can manage. The plants
+are drawn in groups, either a square of ground each or a tree each. The groups nearest the camera that
+have waited longest go first, each at the moment of the wind it was started at, so no group waits for
+another. Groups past the radius are drawn once and stay still.
+
+| | |
+|---|---|
+| `ULTRA_SWAY=0` | off: the plants stay in the blocks, still |
+| `ULTRA_SWAY_RADIUS` (1.5), `ULTRA_SWAY_THREADS` (cores less 6), `ULTRA_SWAY_HZ` (0: unlimited) | how much moves, on how many threads, how often |
+| `ULTRA_WIND` (1, at most 3), `ULTRA_COHERENCE`, `ULTRA_GROUP_CELL` (metres) | the wind and the groups, as G, Z/X and N |
+| `ULTRA_SWAY_COARSE` (0.75 m), `ULTRA_LEAF_SAMPLES` | past this distance a group is drawn a level coarser; samples per leaf |
+| `--sway-lab` | a small square of meadow and a bush on a flat floor, to try the motion |
+| `--sway-bench` | the moving plants round the start, timed on 1 to N threads, no window |

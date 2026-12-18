@@ -61,6 +61,7 @@
 
 #include "film.h"
 #include "diorama.h"
+#include "sway_layer.h"
 
 // The scans' PNGs and the models' JPEGs: stb_image from bimg's third-party folder (it builds with bgfx), this
 // file its one definition; the models' glTF: cgltf (external/cgltf, the demo's own).
@@ -82,9 +83,11 @@ namespace {
         float    voxelMm = 1.0f;
         uint32_t seed = 7;
         bool     headless = false;
-        bool     benchGen = false;   // --bench-gen: full-detail blocks round the start, one thread, where the time goes
+        bool     benchGen = false;
+        bool     swayBench = false;   // --sway-bench: the moving plants round the start, one thread, where the time goes   // --bench-gen: full-detail blocks round the start, one thread, where the time goes
         bool     film = false;   // --renderer film; else the gallery's fast
-        bool     boulders = false;   // --boulders: the scanned models alone on a flat floor (ultra::Diorama::bouldersOnly)
+        bool     boulders = false;
+        bool     lab = false;        // --sway-lab: a small square of meadow and a bush on a flat floor, to try the motion   // --boulders: the scanned models alone on a flat floor (ultra::Diorama::bouldersOnly)
         float    sunAzimuth = 142.6f, sunElevation = 41.9f;   // degrees: --sun az,el
     };
 
@@ -98,7 +101,9 @@ namespace {
             else if (a == "--seed") o.seed = uint32_t(std::atoi(next()));
             else if (a == "--headless-check") o.headless = true;
             else if (a == "--bench-gen") o.benchGen = true;
+            else if (a == "--sway-bench") o.swayBench = true;
             else if (a == "--boulders") o.boulders = true;
+            else if (a == "--sway-lab") o.lab = true;
             else if (a == "--renderer") o.film = std::string(next()) == "film";
             else if (a == "--sun") {
                 float az = 0.0f, el = 0.0f;
@@ -156,11 +161,13 @@ namespace {
         Setup s;
         auto diorama = std::make_shared<ultra::Diorama>();
         diorama->seed = o.seed;
-        diorama->bouldersOnly = o.boulders;
+        diorama->bouldersOnly = o.boulders || o.lab;
+        diorama->lab = o.lab;
         s.world.voxel = o.voxelMm / 1000.0f;
         diorama->scans = loadScans("assets");
         // The scanned boulders, at the lattice's spacing (4 voxels): from cache/ if made at this size before.
         for (const char* name : {"boulder_01", "namaqualand_boulder_02"}) {
+            if (o.lab) break;   // the lab: plants only
             const auto start = std::chrono::steady_clock::now();
             bool made = false;
             auto model = ultra::models::solid("assets/models", name, 4.0f * s.world.voxel, "cache",
@@ -294,6 +301,10 @@ namespace {
         std::shared_ptr<Ledger> ledger = std::make_shared<Ledger>();
         std::unique_ptr<utils::SceneLoader> loader;
         projv::ComponentHandle component = projv::INVALID_COMPONENT_HANDLE;
+        // The plants, moving (sway_layer.h): on unless ULTRA_SWAY=0. Its clock runs as film's does.
+        std::unique_ptr<ultra::sway::Layer> sway;
+        float swayClock = 0.0f;
+        float groupCell = ultra::sway::GROUP_CELL;   // N cycles it (the layer made again)
         uint64_t vram = 0;
         Camera camera;
         bool fixedLook = false;
@@ -425,8 +436,10 @@ namespace {
 
         // Inside the walls, looking across the island at the arch.
         demo.camera.position = demo.options.boulders ? vec3(0.0f, 1.1f, 3.4f) : vec3(1.9f, 0.75f, 2.1f);   // --boulders: over the grid
+        if (demo.options.lab) demo.camera.position = vec3(0.0f, 0.11f, 0.33f);                            // --sway-lab: low, close
         {
-            const vec3 d = glm::normalize((demo.options.boulders ? vec3(0.0f, 0.0f, 0.3f) : vec3(0.0f, 0.2f, 0.0f)) - demo.camera.position);
+            const vec3 target = demo.options.lab ? vec3(0.0f, 0.02f, 0.0f) : demo.options.boulders ? vec3(0.0f, 0.0f, 0.3f) : vec3(0.0f, 0.2f, 0.0f);
+            const vec3 d = glm::normalize(target - demo.camera.position);
             demo.camera.yaw = std::atan2(d.z, d.x);
             demo.camera.pitch = std::asin(std::clamp(d.y, -1.0f, 1.0f));
         }
@@ -445,6 +458,28 @@ namespace {
         // The scene's GPU data as the module: built now (streamed, 128 MB a frame), flushed each frame before
         // "render", released before "shutdown".
         projv::graphics::installSceneGpu(app, {.memory = projv::VoxelMemory{demo.vram, 128ull << 20}, .retireFrames = 3});
+        if (demo.setup.world.plantsApart) {
+            const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
+            const char* threads = std::getenv("ULTRA_SWAY_THREADS");
+            const auto t0 = std::chrono::steady_clock::now();
+            if (const char* c = std::getenv("ULTRA_GROUP_CELL")) demo.groupCell = std::max(0.004f, float(std::atof(c)));
+            // Most of the machine: the drawing is what sets how often a plant moves (the main thread and the GPU's
+            // feeding keep a few).
+            demo.sway = std::make_unique<ultra::sway::Layer>(demo.setup.world, threads ? unsigned(std::max(1, std::atoi(threads))) : std::max(2u, hw - 6),
+                                                             demo.groupCell);
+            if (const char* hz = std::getenv("ULTRA_SWAY_HZ")) demo.sway->maxHz = std::max(0.0f, float(std::atof(hz)));
+            if (const char* s = std::getenv("ULTRA_LEAF_SAMPLES")) ultra::sway::leafSamples = std::atoi(s);
+            if (const char* c = std::getenv("ULTRA_SWAY_COARSE")) demo.sway->coarseFrom = std::max(0.0f, float(std::atof(c)));
+            if (const char* c = std::getenv("ULTRA_COHERENCE")) demo.sway->wind.coherence = std::clamp(float(std::atof(c)), 0.0f, 1.0f);
+            projv::core::info("ultra: the moving plants in {} groups ({:.0f} ms)", demo.sway->groupCount(),
+                              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            if (const char* r = std::getenv("ULTRA_SWAY_RADIUS")) demo.sway->radius = std::max(0.0f, float(std::atof(r)));
+            if (const char* w = std::getenv("ULTRA_WIND")) demo.sway->wind.strength = std::clamp(float(std::atof(w)), 0.0f, ultra::sway::MAX_STRENGTH);
+            size_t moving = 0;
+            for (const auto& pl : demo.setup.world.diorama->plants) moving += pl.count;
+            projv::core::info("ultra: {} plants ({} prims) move with the wind within {:.1f} m, on {} threads", demo.setup.world.diorama->plants.size(),
+                              moving, demo.sway->radius, threads ? std::atoi(threads) : int(std::max(2u, hw - 6)));
+        }
         projv::core::info("ultra: {} x {} x {} cells of {:.2f} m ({} can hold voxels), voxel {:.1f} mm, VRAM budget {:.1f} GB, {} worker threads",
                           demo.setup.dims.x, demo.setup.dims.y, demo.setup.dims.z, demo.setup.world.cell(), demo.setup.cells.size(),
                           voxel * 1000.0f, demo.options.vramGB, loaderConfig(0).workerThreads);
@@ -470,6 +505,25 @@ namespace {
         if (const ultra::Diorama* d = demo.setup.world.diorama.get(); d && d->river.on) {
             demo.filmSettings.waterFlowX = demo.riverFlow * d->river.along.x;
             demo.filmSettings.waterFlowZ = demo.riverFlow * d->river.along.y;
+        }
+        // The sway's knobs (sway.h): Z/X its coherence, V the most drawings a second, N the groups' size.
+        if (demo.sway && (input.pressed(projv::Key::Z) || input.pressed(projv::Key::X))) {
+            float& c = demo.sway->wind.coherence;
+            c = std::clamp(c + (input.pressed(projv::Key::X) ? 0.25f : -0.25f), 0.0f, 1.0f);
+            projv::core::info("ultra: sway coherence {:.2f} (0: every plant on its own, 1: the gusts lean patches together)", c);
+        }
+        if (demo.sway && input.pressed(projv::Key::V)) {
+            static const float steps[] = {0.0f, 60.0f, 30.0f, 15.0f, 8.0f, 4.0f};
+            float& hz = demo.sway->maxHz;
+            size_t i = 0;
+            while (i < std::size(steps) && steps[i] != hz) i++;
+            hz = steps[(i + 1) % std::size(steps)];
+            projv::core::info("ultra: sway at most {} drawings a second", hz > 0.0f ? fmt::format("{:.0f}", hz) : std::string("as many as possible"));
+        }
+        if (input.pressed(projv::Key::G) && demo.sway) {   // the wind: still, a breeze, a wind, a gale
+            float& s = demo.sway->wind.strength;
+            s = s <= 0.0f ? 0.5f : s <= 0.5f ? 1.0f : s <= 1.0f ? 2.0f : 0.0f;
+            projv::core::info("ultra: wind {:.1f}", s);
         }
         if (input.pressed(projv::Key::H)) {
             demo.filmSettings.shafts = !demo.filmSettings.shafts;
@@ -532,6 +586,34 @@ namespace {
             projv::core::info("ultra: ULTRA_LOOK={:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f} --sun {:.1f},{:.1f}", camera.position.x, camera.position.y,
                               camera.position.z, to.x, to.y, to.z, demo.sunAzimuth, demo.sunElevation);
         }
+    }
+
+    // The moving plants: last round in, the next out (sway_layer.h). After the loader: its blocks say where.
+    void sway(projv::Application& app) {
+        Demo& demo = app.world.ctx().get<Demo>();
+        if (!demo.sway) return;
+        {   // Left click (the cursor caught): blow, from just ahead of the eye along the look.
+            const auto& input = app.world.ctx().get<projv::Input>();
+            ultra::sway::Blow& b = demo.sway->wind.blow;
+            b.from = demo.camera.position + demo.camera.forward() * 0.04f;
+            b.dir = demo.camera.forward();
+            b.set(input.cursorCaptured && input.down(projv::MouseButton::Left), demo.swayClock);
+        }
+        if (app.world.ctx().get<projv::Input>().pressed(projv::Key::N)) {   // the groups' size: 25.6 cm, 6.4 cm, 1.6 cm (about a plant each)
+            auto& scene = app.world.ctx().get<projv::Scene>();
+            demo.groupCell = demo.groupCell > 0.1f ? 0.064f : demo.groupCell > 0.03f ? 0.016f : ultra::sway::GROUP_CELL;
+            const ultra::sway::Wind wind = demo.sway->wind;
+            const float hz = demo.sway->maxHz, radius = demo.sway->radius;
+            demo.sway->release(scene);
+            const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
+            demo.sway = std::make_unique<ultra::sway::Layer>(demo.setup.world, std::max(2u, hw - 6), demo.groupCell);
+            demo.sway->wind = wind;
+            demo.sway->maxHz = hz;
+            demo.sway->radius = radius;
+            projv::core::info("ultra: sway groups {:.1f} cm across: {} groups", demo.groupCell * 100.0f, demo.sway->groupCount());
+        }
+        demo.swayClock += record().fps > 0.0f ? 1.0f / record().fps : app.time().unscaledDelta;
+        demo.sway->update(app.world.ctx().get<projv::Scene>(), demo.loader->blocks(), demo.component, demo.camera.position, demo.swayClock);
     }
 
     void loading(projv::Application& app) {
@@ -649,6 +731,13 @@ namespace {
             projv::core::info("ultra: frame {} mean {:.1f} ms worst {:.1f} ms; {} blocks drawn ({} coarse, {} coarser than asked: the budget), {} making, "
                               "{} to upload, {:.0f} MB planned, {} wanted of {}", demo.frame, 1000.0 * demo.logAge / std::max(demo.logFrames, 1), demo.worstMs, s.loaded + s.coarse, s.coarse, s.budgetCoarsened,
                               s.pendingReads, gpu.pendingBlobs, s.plannedBytes / 1048576.0, s.wanted, s.blocks);
+            if (demo.sway) {
+                const auto& w = demo.sway->stats();
+                projv::core::info("ultra: sway: {} groups drawn of {} wanted ({} chunks), {} moving, each drawn again {:.1f} times a second, "
+                                  "{:.0f} ms old when in; {:.0f} groups a second, {:.1f} Mvox/s, {:.0f} MB/s",
+                                  w.shown, w.wanted, w.chunks, w.moving, w.movingRate, w.meanAgeMs, w.updatesPerSecond, w.voxelsPerSecond / 1e6,
+                                  w.bytesPerSecond / 1048576.0);
+            }
             if (std::getenv("ULTRA_LEVELS")) {
                 const auto& p = demo.pool;
                 std::string row;
@@ -759,7 +848,117 @@ namespace {
 
     void shutdown(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
+        demo.sway.reset();
         demo.loader.reset();   // its workers first: they write the ledger (the GPU data went before "shutdown")
+    }
+
+    // ---- --sway-bench --------------------------------------------------------------------------------
+
+    // The moving tiles round the start camera (within ULTRA_SWAY_RADIUS, 1 m) built once on this thread, moved: where
+    // the time goes, by plant kind and by phase (ultra::sway::Profile).
+    int swayBench(Options o) {
+        namespace sway = ultra::sway;
+        if (const char* s = std::getenv("ULTRA_LEAF_SAMPLES")) sway::leafSamples = std::atoi(s);
+        const uint32_t benchLod = std::getenv("ULTRA_SWAY_LOD") ? uint32_t(std::atoi(std::getenv("ULTRA_SWAY_LOD"))) : 0u;
+        Setup setup = makeSetup(o);
+        const ultra::World& world = setup.world;
+        const ultra::Diorama& d = *world.diorama;
+        const vec3 start(1.9f, 0.75f, 2.1f);
+        const float radius = std::getenv("ULTRA_SWAY_RADIUS") ? float(std::atof(std::getenv("ULTRA_SWAY_RADIUS"))) : 1.5f;
+        auto t0 = std::chrono::steady_clock::now();
+        const std::vector<sway::Group> groups = sway::makeGroups(world);
+        const double groupMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        size_t stillPrims = 0;
+        for (uint32_t p : d.primPlant) stillPrims += p == ultra::Diorama::NO_PLANT;
+        sway::Wind wind;
+        wind.voxel = world.voxel;
+        sway::Profile prof;
+        size_t closeGroups = 0, chunks = 0, filled = 0;
+        uint64_t maskBytes = 0, leafBytes = 0, materialBytes = 0, blockEntries = 0, partial = 0;
+        uint64_t voxels = 0, bytes = 0;
+        std::vector<double> ms;
+        double firstMs = 0.0;
+        struct Slow { double ms; size_t prims, chunks; uint64_t voxels; bool tree; float reach, thickest; };
+        std::vector<Slow> slow;
+        std::vector<const sway::Group*> nearGroups;
+        for (const sway::Group& g : groups)
+            if (glm::length(g.centre - start) < radius) nearGroups.push_back(&g);
+        std::vector<sway::LeafCache> caches(nearGroups.size());
+        for (size_t gi = 0; gi < nearGroups.size(); gi++) {
+            const sway::Group& g = *nearGroups[gi];
+            closeGroups++;
+            chunks += g.chunkCount();
+            uint64_t v = 0;
+            sway::LeafCache& cache = caches[gi];
+            t0 = std::chrono::steady_clock::now();
+            sway::buildGroup(world, g, wind, 1.1f, false, &cache, &v, nullptr, benchLod);   // the first: its leaves drawn once, for the cache
+            firstMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            t0 = std::chrono::steady_clock::now();
+            const auto tables = sway::buildGroup(world, g, wind, 1.3f, false, &cache, &v, &prof, benchLod);
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            voxels += v;
+            {
+                float reach = 0.0f, thickest = 0.0f;
+                for (uint32_t i : g.prims) {
+                    reach = std::max(reach, d.plants[d.primPlant[i]].reach);
+                    if (d.prims[i].kind == ultra::Prim::CAPSULE) thickest = std::max({thickest, d.prims[i].ra, d.prims[i].rb});
+                }
+                slow.push_back({ms.back(), g.prims.size(), g.chunkCount(), v, g.tree, reach, thickest});
+            }
+            for (const auto& t : tables) {
+                bytes += t.texels.size() * 4 + t.materials.size();
+                filled += !t.texels.empty();
+                if (t.texels.empty()) continue;
+                maskBytes += uint64_t(t.leafStart) * 16;
+                leafBytes += (t.texels.size() / 4 - t.leafStart) * 16;   // texels.size() counts words, four a texel
+                materialBytes += t.materials.size();
+                const projv::utils::TileLayout l = projv::utils::tileTableLayout(t);
+                blockEntries += l.blockCount;
+                partial += t.partialBricks;
+            }
+        }
+        double total = 0.0;
+        for (double m : ms) total += m;
+        std::sort(ms.begin(), ms.end());
+        std::printf("SWAYBENCH: %zu groups (made in %.0f ms; %zu prims stay in the blocks); %zu within %.2f m of the start: %zu chunks (%zu hold voxels), "
+                    "%.1f M voxels, %.1f MB\n", groups.size(), groupMs, stillPrims, closeGroups, radius, chunks, filled, voxels / 1e6, bytes / 1048576.0);
+        std::printf("SWAYBENCH: all of them once %.0f ms on one thread (the first time, the leaves cached: %.0f ms); a group: median %.1f ms, slowest %.1f ms\n", total, firstMs,
+                    ms.empty() ? 0.0 : ms[ms.size() / 2], ms.empty() ? 0.0 : ms.back());
+        std::printf("SWAYBENCH: bytes: masks and starts %.1f MB (%.0f K block entries), leaves %.1f MB (%.0f K partial bricks), materials %.1f MB\n",
+                    maskBytes / 1048576.0, blockEntries / 1e3, leafBytes / 1048576.0, partial / 1e3, materialBytes / 1048576.0);
+        std::printf("SWAYBENCH: phases: move %.0f ms, bin %.0f ms, encode %.0f ms\n", prof.moveMs, prof.binMs, prof.encodeMs);
+        std::sort(slow.begin(), slow.end(), [](const Slow& a, const Slow& b) { return a.ms > b.ms; });
+        for (size_t i = 0; i < std::min<size_t>(8, slow.size()); i++)
+            std::printf("SWAYBENCH:   slow: %s %.1f ms, %zu prims, %zu chunks, %.2f M voxels, reach %.2f m, thickest capsule %.1f mm\n",
+                        slow[i].tree ? "tree" : "herbs", slow[i].ms, slow[i].prims, slow[i].chunks, slow[i].voxels / 1e6, slow[i].reach,
+                        slow[i].thickest * 1000.0f);
+        const char* names[3] = {"herb", "vine", "tree"};
+        for (int k = 0; k < 3; k++)
+            std::printf("SWAYBENCH: %-4s %8.0f stamps %8.0f ms %7.1f M voxels\n", names[k], prof.stamps[k], prof.stampMs[k], prof.voxels[k] / 1e6);
+        // The same groups on many threads, as the layer draws them: how near to the one thread's rate times the threads.
+        const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
+        for (unsigned threads : {1u, 8u, 16u, std::max(2u, hw - 6)}) {
+            constexpr int ROUNDS = 3;
+            std::atomic<size_t> next{0};
+            const size_t jobs = nearGroups.size() * ROUNDS;
+            const auto p0 = std::chrono::steady_clock::now();
+            std::vector<std::thread> pool;
+            std::vector<std::mutex> locks(nearGroups.size());   // a group's cache is one worker's at a time, as in the layer
+            for (unsigned k = 0; k < threads; k++)
+                pool.emplace_back([&] {
+                    for (size_t j; (j = next++) < jobs;) {
+                        const size_t gi = j % nearGroups.size();
+                        std::lock_guard lock(locks[gi]);
+                        sway::buildGroup(world, *nearGroups[gi], wind, 1.5f + 0.1f * float(j / nearGroups.size()), false, &caches[gi], nullptr,
+                                         nullptr, benchLod);
+                    }
+                });
+            for (std::thread& t : pool) t.join();
+            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - p0).count();
+            std::printf("SWAYBENCH: %2u threads: %.0f groups a second (%.1f each), each group %.1f times a second\n", threads,
+                        double(jobs) / wall, double(jobs) / wall / threads, double(ROUNDS) / wall);
+        }
+        return 0;
     }
 
     // ---- --bench-gen ---------------------------------------------------------------------------------
@@ -1147,6 +1346,7 @@ int main(int argc, char** argv) {
     const Options options = parse(argc, argv);
     if (options.headless) return headlessCheck(options);
     if (options.benchGen) return benchGen(options);
+    if (options.swayBench) return swayBench(options);
 
     projv::Application app;
     Demo& demo = app.world.ctx().emplace<Demo>();
@@ -1154,8 +1354,11 @@ int main(int argc, char** argv) {
     demo.sunAzimuth = options.sunAzimuth;
     demo.sunElevation = options.sunElevation;
     demo.setup = makeSetup(options);
+    // The plants out of the full-detail blocks, drawn moving beside them (sway_layer.h).
+    demo.setup.world.plantsApart = !(std::getenv("ULTRA_SWAY") && std::string(std::getenv("ULTRA_SWAY")) == "0");
     app.addSystem(projv::Stage::Startup,   "startup", startup);
     app.addSystem(projv::Stage::PreUpdate, "loading", loading);
+    app.addSystem(projv::Stage::PreUpdate, "sway",    sway);
     app.addSystem(projv::Stage::Update,    "camera",  cameraSystem);
     app.addSystem(projv::Stage::Update,    "stats",   refreshStats);
     app.addSystem(projv::Stage::Render,    "focus",   focus, {.before = "scene gpu", .after = "", .group = ""});
