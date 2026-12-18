@@ -5,7 +5,7 @@
 #include <vector>
 #include <unordered_map>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 namespace projv {
     struct FrameBuffer {
@@ -15,9 +15,9 @@ namespace projv {
     };
 
     struct ConstructedFramebuffers {
-        std::unordered_map<int, bgfx::FrameBufferHandle> frameBufferHandles;
+        std::unordered_map<int, gpu::Target> frameBufferHandles;
         std::unordered_map<int, std::vector<uint32_t>> frameBufferTextureMapping;
-        std::unordered_map<int, bgfx::FrameBufferHandle> frameBufferHandlesAlternate;
+        std::unordered_map<int, gpu::Target> frameBufferHandlesAlternate;
         std::unordered_map<int, std::vector<uint32_t>> frameBufferTextureMappingAlternate;
         std::unordered_map<int, bool> pingPongFBOs;
         std::unordered_map<int, bool> primaryWasLastRenderedToo; // If the primary frame buffer was last rendered to.

@@ -1,7 +1,7 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **proposal**, full plan 2026-12-18 (first proposed 2026-12-08). Its open questions are decided
-(see the end); the plan as a whole is not yet agreed, and nothing is built.
+Status: **in progress** (V0 done 2026-12-18, V1 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
 bgfx limits the engine, and whether drawing with Vulkan directly would be worth it, given that the work
@@ -211,12 +211,12 @@ Each milestone is one commit or a short series on `main`, with its tests, as CON
 |---|---|---|
 | **V0** | **The seam.** The D2 handles and descriptions, with bgfx under them (`src/graphics/bgfx/`). No public header names bgfx, so the examples' ~190 refs move to `gpu::` and the UI views to the layer's overlay order. Reference captures of all 12 renderers at fixed looks, kept by a script (`tools/render_refs`) | `ctest --preset dev` green; every example builds; every renderer imgdiffs equal to its capture from before; `grep bgfx include/` is empty |
 | **V1** | **Device and frame.** The D1 device, the swapchain on GLFW (X11, Wayland, Win32), frames in flight, validation (D12), timestamps per pass for the dev layer's stats, ImGui through `imgui_impl_vulkan` (dynamic rendering, ImGui 1.92 textures), and a headless device | `hello_voxel` draws with the basic renderer, validation clean, on Linux (NVIDIA and Intel) and Windows; the dev layer shows per-pass GPU times |
-| **V2** | **Shaders.** `pjv_compat.glsl`, the port script, glslang and SPIRV-Reflect in the build, engine shaders embedded as SPIR-V | All 263 compile for Vulkan; reflection lists the same uniforms and samplers as bgfx's; `test_shaders` checks SPIR-V |
+| **V2** | **Shaders.** `pjv_compat.glsl`, the port script, glslang and SPIRV-Reflect in the build, engine shaders embedded as SPIR-V. bgfx's predefined uniforms go: `u_viewRect` (read by `restir-pt/display.frag` and `film/display.sc`) becomes the engine's `passTargetRes` | All 263 compile for Vulkan; reflection lists the same uniforms and samplers as bgfx's; `test_shaders` checks SPIR-V |
 | **V3** | **The pass graph** (D5, D6): images, MRT, ping-pong, relative sizes and resize, uniform rings, bindless scene textures | `fast`, `pt-reference`, `voxelRenderer` and the basic renderer match; `ctest --preset gpu` exists and passes on them |
 | **V4** | **Scene data and uploads** (D8, D10): staging ring, transfer queue, sparse banks, the budget from `VK_EXT_memory_budget`, `flushSceneUpdates` on it | The ultra-res demo reaches its budget with no copy, and the pool shrinks when the camera leaves; the sway layer's upload rate is at least the bgfx backend's; `LIFECYCLE_SELFTEST`, `--headless-check`s and `world_loading` pass |
 | **V5** | **Every renderer and example**: film (with frame generation), restir-pt, santa_fe, mountains, advanced, night, the scene editor's two (its own programs, viewport textures in ImGui), and screenshots and dumps through D9 | Every renderer matches; every `*_SELFTEST` passes on Vulkan; frame times no worse than bgfx on film's Evertides Mall bench and the island |
 | **V6** | **RmlUi and XR.** `render_bgfx.cpp` ported (stencil clipping, MSAA layers, filters). XR with no patch: the instance and device made through `xrCreateVulkanInstanceKHR`/`xrCreateVulkanDeviceKHR`, and eyes drawn straight into the swapchain images (no copy) | `user_interface` and the island demo's UI match; `PROJV_XR_SIMULATE=1 VR_SELFTEST=1` passes; VR on WiVRn by hand |
-| **V7** | **bgfx removed.** Vulkan is the only backend. bgfx, bx, bimg, bgfx.cmake, shaderc and both patches go; `ProjectVConfig` finds Vulkan and glslang; docs (build, architecture, the shader library, renderer folders, the `graphics` reference) and CI follow; `PROJV_BGFX_STAGING_MB` goes; the `gpu` preset compares against committed references | The tree builds without them; Windows CI green; `ctest --preset dev`, `gpu`, `net` and `soak` green; known-latent #25, #32 and #33 closed as gone |
+| **V7** | **bgfx removed.** Vulkan is the only backend. bgfx, bx, bimg, bgfx.cmake, shaderc and both patches go; `ProjectVConfig` finds Vulkan and glslang; docs (build, architecture, the shader library, renderer folders, the `graphics` reference) and CI follow; `PROJV_BGFX_STAGING_MB` goes; the four programs that write PNGs with bimg (the scene editor, the logo demo, the mountains' and Santa Fe's labs) use stb_image_write; the `gpu` preset compares against committed references | The tree builds without them; Windows CI green; `ctest --preset dev`, `gpu`, `net` and `soak` green; known-latent #25, #32 and #33 closed as gone |
 | **V8** | **What it was for**, each its own plan and measured against the fragment path: compute passes in `render.json` with ray compaction; ray queries over block and brick AABBs; the pool as a buffer through device address (lifting world-scale S2); async compute; vendor upscaling and frame generation | Each one measured; kept where it wins |
 
 V0 to V7 is a port: the same images, from the same renderer folders. Nothing in V8 starts until V7 is
@@ -272,3 +272,26 @@ The user answered the five open questions:
 | Q3 | The pool | A sparse image array in V4, so the shaders read it unchanged; a buffer through device address in V8, measured as its own step (D10) |
 | Q4 | Ray queries need hardware RT | The fragment path stays until the user names a minimum GPU with hardware RT |
 | Q5 | V0's API change | All at once in V0, with no deprecation period; programs outside the repo change their types in the same step |
+
+## As built
+
+**V0 (2026-12-18).** `include/graphics/gpu/gpu.h` is the seam: handles (`gpu::Texture`, `Target`,
+`Shader`, `Program`, `Uniform`), `Format` and `TextureDesc`, uploads and copies, views and a fullscreen
+draw, `caps()`, `frameStats()` (CPU and GPU times, per-pass times, memory, counts) and the device.
+`src/graphics/bgfx/gpu_bgfx.cpp` implements it on bgfx; `bgfx_backend.h` converts handles for the four
+other backend files (the ImGui and RmlUi renderers, the RmlUi interface, xr). `BGFXResources` is
+`RendererResources`, `BGFXDependencyGraph` is `ConstructedPass`; `RenderInstance::resetFlags` is `vsync`;
+the engine shader table is keyed by profile (`spirv`, `metal`).
+
+- bgfx, bx and bimg link `PRIVATE`; `core/math.h` no longer includes bx. The `layering` test keeps bgfx
+  in the backend files, and bx and bimg out of the rest of `include/` and `src/`.
+- Every example calls `gpu::`. Four programs still write PNGs with bimg and link it themselves (V7).
+- `include/` names bgfx only where it is the subject: `gpu.h` (which backends implement it) and
+  `xr.h` (the Vulkan hooks it still uses, until V6).
+- The UI views keep their numbers (`ui::USER_VIEW`, `DEV_VIEW`); the overlay order waits for V3's pass
+  graph, which is where it matters.
+- `tools/render_refs/capture.sh` captures the 12 renderers. Against the pre-V0 build: basic, fast, film,
+  restir-pt, pt-reference, advanced, mountains, the scene editor's viewport and the UI pass `projv_imgdiff`
+  (largest difference 5/255). Night, voxel and Santa Fe run on the clock and differ as much between two runs
+  of the same build (3-12% of pixels) as against V0; side by side they are the same image.
+  `PROJV_XR_SIMULATE=1 VR_SELFTEST=1` passes.

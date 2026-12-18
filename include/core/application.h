@@ -114,7 +114,7 @@ namespace projv {
 
         // True while the destructor takes the modules out. The program's Shutdown systems have usually
         // run by then (run() ends with them) and may have
-        // shut bgfx and GLFW down, so an uninstall skips what would touch them (the window's callbacks)
+        // shut the GPU device and GLFW down, so an uninstall skips what would touch them (the window's callbacks)
         // and keeps to its own state.
         bool tearingDown() const { return teardown; }
 

@@ -69,6 +69,47 @@ if(enet_violations)
 endif()
 message(STATUS "layering: ENet is included only by src/net/transport_enet.cpp")
 
+# bgfx is reachable only from the GPU backend (docs/plans/vulkan-backend.md, V0): src/graphics/bgfx/,
+# and the backend halves of the layers that draw for themselves -- the dev UI's ImGui renderer, the
+# user UI's RmlUi renderer and its interface, and xr. Everything else, programs included, calls gpu::
+# (graphics/gpu/gpu.h), so the backend can be replaced without touching them. bx and bimg (bgfx's
+# base and image libraries) likewise stay out of the engine; four programs still write PNGs with
+# bimg until V7 replaces it.
+set(bgfxBackend
+    "^${PROJV_ROOT}/src/graphics/bgfx/"
+    "^${PROJV_ROOT}/src/ui/dev/imgui_bgfx\\.cpp$"
+    "^${PROJV_ROOT}/src/ui/user/render_bgfx\\.cpp$"
+    "^${PROJV_ROOT}/src/ui/user/interfaces\\.h$"
+    "^${PROJV_ROOT}/src/xr/xr\\.cpp$")
+set(bgfx_violations "")
+foreach(file IN LISTS everything)
+    if(file MATCHES "/external/")
+        continue()
+    endif()
+    set(backend OFF)
+    foreach(allowed IN LISTS bgfxBackend)
+        if(file MATCHES "${allowed}")
+            set(backend ON)
+        endif()
+    endforeach()
+    if(backend)
+        continue()
+    endif()
+    set(pattern "#[ \t]*include[ \t]*[<\"]bgfx/")
+    if(file MATCHES "^${PROJV_ROOT}/(include|src)/")
+        set(pattern "#[ \t]*include[ \t]*[<\"](bgfx|bx|bimg)/")
+    endif()
+    file(STRINGS "${file}" hits REGEX "${pattern}")
+    foreach(hit IN LISTS hits)
+        file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
+        string(APPEND bgfx_violations "\n  ${relative}: ${hit}")
+    endforeach()
+endforeach()
+if(bgfx_violations)
+    message(FATAL_ERROR "bgfx is included outside the GPU backend:${bgfx_violations}")
+endif()
+message(STATUS "layering: bgfx is included only by the GPU backend")
+
 # The UI (docs/plans/ui.md, D2, D14). It sits on core, graphics and runtime, so nothing beneath it includes it. ImGui
 # is reachable in the engine only from the dev layer (src/ui/dev/) and the one header that hands it to
 # panel code (ui/dev.h); RmlUi only from the user layer (src/ui/user/), anywhere in the tree, so it can

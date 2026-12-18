@@ -1312,7 +1312,7 @@ void startup(projv::Application& app) {
     applyRenderScale(rendererSpec, state.renderScale);
     renderInstance.addRendererSpecification(1, rendererSpec);
 
-    bgfx::ShaderHandle vertexShader = projv::graphics::loadEngineShader("vs_quad");
+    projv::gpu::Shader vertexShader = projv::graphics::loadEngineShader("vs_quad");
     std::shared_ptr<projv::ConstructedRenderer> constructedRenderer =
         projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(1),
                                                         vertexShader);
@@ -1330,8 +1330,7 @@ void startup(projv::Application& app) {
                           passCount, PASS_NAME_COUNT);
     } else {
         for (size_t i = 0; i < passCount; i++) {
-            bgfx::setViewName(bgfx::ViewId(constructedRenderer->dependencyGraph[i].renderPassID),
-                              PASS_NAMES[i]);
+            projv::gpu::setViewName(projv::gpu::ViewId(constructedRenderer->dependencyGraph[i].renderPassID), PASS_NAMES[i]);
         }
     }
 
@@ -1779,17 +1778,11 @@ void render(projv::Application& app) {
         static double frameMs = 0.0;
         static int    samples = 0;
 
-        const bgfx::Stats* stats = bgfx::getStats();
-        if (stats != nullptr && stats->gpuTimerFreq > 0) {
-            const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-            for (uint16_t v = 0; v < stats->numViews; v++) {
-                const bgfx::ViewStats& viewStats = stats->viewStats[v];
-                if (viewStats.view < 32) {
-                    passMs[viewStats.view] +=
-                        double(viewStats.gpuTimeEnd - viewStats.gpuTimeBegin) * toMs;
-                }
-            }
-            frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
+        const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+        if (stats.gpuTimed) {
+            for (const projv::gpu::PassTime& pass : stats.passes)
+                if (pass.view < 32) passMs[pass.view] += pass.gpuMs;
+            frameMs += stats.gpuMs;
             samples++;
         }
 
@@ -1956,7 +1949,7 @@ void render(projv::Application& app) {
     if (capturePrefix) {
         static const int captureFrame = std::getenv("ADVANCED_CAPTURE_FRAME") ? std::atoi(std::getenv("ADVANCED_CAPTURE_FRAME")) : 240;
         gpuData.animation.time = float(app.frameCount) / 60.0f;
-        if (app.frameCount == captureFrame) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capturePrefix);
+        if (app.frameCount == captureFrame) projv::gpu::requestScreenshot(capturePrefix);
         if (app.frameCount > captureFrame + 3) app.closeRequested = true;
     }
     configureEngineMotion(gpuData.animation, state.wave);

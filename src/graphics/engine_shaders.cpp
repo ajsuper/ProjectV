@@ -3,9 +3,9 @@
 #include "core/log.h"
 
 namespace projv::graphics {
-    std::span<const uint8_t> engineShader(std::string_view name, bgfx::RendererType::Enum type) {
+    std::span<const uint8_t> engineShader(std::string_view name, std::string_view profile) {
         for (const detail::EngineShaderEntry* entry = detail::engineShaderTable; entry->name; ++entry) {
-            if (entry->type == type && name == entry->name) {
+            if (profile == entry->profile && name == entry->name) {
                 return {entry->data, entry->size};
             }
         }
@@ -13,16 +13,15 @@ namespace projv::graphics {
     }
 
     std::span<const uint8_t> engineShader(std::string_view name) {
-        return engineShader(name, bgfx::getRendererType());
+        return engineShader(name, gpu::caps().shaderProfile);
     }
 
-    bgfx::ShaderHandle loadEngineShader(std::string_view name) {
+    gpu::Shader loadEngineShader(std::string_view name) {
         std::span<const uint8_t> bytes = engineShader(name);
         if (bytes.empty()) {
-            core::error("No engine shader '{}' for renderer {}", name, bgfx::getRendererName(bgfx::getRendererType()));
-            return BGFX_INVALID_HANDLE;
+            core::error("No engine shader '{}' for shader profile {}", name, gpu::caps().shaderProfile);
+            return {};
         }
-        // makeRef: the bytes live in the library for the life of the process.
-        return bgfx::createShader(bgfx::makeRef(bytes.data(), static_cast<uint32_t>(bytes.size())));
+        return gpu::createShader(bytes, name);
     }
 }

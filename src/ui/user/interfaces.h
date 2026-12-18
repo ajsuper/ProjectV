@@ -12,6 +12,8 @@
 #include <RmlUi/Core/SystemInterface.h>
 #include <bgfx/bgfx.h>
 
+#include "../../graphics/bgfx/bgfx_backend.h"
+
 struct GLFWwindow;
 
 namespace projv::ui::user {
@@ -27,7 +29,7 @@ namespace projv::ui::user {
 
         // Around a context's Render: views from `firstView` to `lastView`; `frame` the scene to start
         // from (invalid: none, and the UI is blended over the window instead).
-        void beginFrame(bgfx::ViewId firstView, bgfx::ViewId lastView, int width, int height, bgfx::TextureHandle frame);
+        void beginFrame(projv::gpu::ViewId firstView, projv::gpu::ViewId lastView, int width, int height, projv::gpu::Texture frame);
         void endFrame();
 
         Rml::CompiledGeometryHandle CompileGeometry(Rml::Span<const Rml::Vertex> vertices, Rml::Span<const int> indices) override;

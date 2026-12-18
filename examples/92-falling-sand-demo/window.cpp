@@ -30,7 +30,7 @@
 #include <string>
 #include <thread>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 
@@ -759,11 +759,8 @@ namespace {
         s.frames++;
         if (std::getenv("SAND_PASS_MS")) {   // GPU ms by pass, logged each second (bgfx's profiler)
             static bool profiling = false;
-            if (!profiling) { bgfx::setDebug(BGFX_DEBUG_PROFILER); profiling = true; }
-            if (const bgfx::Stats* gs = bgfx::getStats(); gs && gs->gpuTimerFreq > 0)
-                for (uint16_t v = 0; v < gs->numViews; v++)
-                    s.passMs[gs->viewStats[v].name] += double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) *
-                                                       1000.0 / double(gs->gpuTimerFreq);
+            if (!profiling) { projv::gpu::setProfiling(true); profiling = true; }
+            for (const projv::gpu::PassTime& pass : projv::gpu::frameStats().passes) s.passMs[pass.name] += pass.gpuMs;
         }
 
         // Once a second: the figures, in the title and the log.

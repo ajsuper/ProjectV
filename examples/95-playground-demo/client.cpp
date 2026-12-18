@@ -518,7 +518,7 @@ namespace {
         view.finestVoxel = 0.1f;
         view.hazeRadius = 180.0f;
         renderInstance.addRendererSpecification(1, voxel_renderer::specification(world, here));
-        bgfx::ShaderHandle vertexShader = projv::graphics::loadEngineShader("vs_quad");
+        projv::gpu::Shader vertexShader = projv::graphics::loadEngineShader("vs_quad");
         renderInstance.setActiveRenderer(projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(1), vertexShader));
     }
 
@@ -629,7 +629,7 @@ namespace {
             static const int at = std::getenv("PLAY_CAPTURE_AT") ? std::atoi(std::getenv("PLAY_CAPTURE_AT")) : 900;
             const char* menu = std::getenv("PLAY_CAPTURE_MENU");
             if (menu && std::string(menu) == "1" && app.frameCount == at - 60) setMenu(app, true);
-            if (app.frameCount == at) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (app.frameCount == at) projv::gpu::requestScreenshot(capture);
             if (app.frameCount == at + 5) app.closeRequested = true;
         }
     }

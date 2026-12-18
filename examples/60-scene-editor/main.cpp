@@ -94,7 +94,7 @@
 // The interface is drawn into a bgfx view above every scene pass. bgfx submits views in ascending ID
 // order, and the scene renderer takes 0..N-1 (one per render pass), so any comfortably higher number
 // puts the interface on top.
-static constexpr bgfx::ViewId EDITOR_IMGUI_VIEW_ID = 200;
+static constexpr projv::gpu::ViewId EDITOR_IMGUI_VIEW_ID = 200;
 
 // Where the file browser starts, and what is opened when the editor is run without an argument. The
 // previewer's scene folder is shared rather than copied — the .data files are tens of megabytes.
@@ -1621,7 +1621,7 @@ struct EditorState {
     // as an invalid handle, and the framebuffer that then attaches it dereferences the hole -- which
     // is a segfault during renderer construction, not an error anyone gets told about. So the render
     // target stays exactly what it was, and the copy is made into something built to be copied into.
-    bgfx::TextureHandle renderSaveTexture = BGFX_INVALID_HANDLE;
+    projv::gpu::Texture renderSaveTexture = {};
     int renderSaveTextureWidth = 0;
     int renderSaveTextureHeight = 0;
     uint32_t renderSaveReadyFrame = 0;       // 0 = nothing in flight.
@@ -2905,10 +2905,10 @@ struct ViewportPrograms {
     int reconstructPass = -1;    // reconstruct: rebuilds the full-resolution G-buffer from it...
     int reconstructTracePass = -1;   // ...and reconstruct_trace casts the real ray where it cannot.
     std::vector<int> giPasses;          // gi, gi_temporal and the denoise steps: Advanced preview only.
-    bgfx::ProgramHandle albedoFull = BGFX_INVALID_HANDLE;   // Owned by the renderer.
-    bgfx::ProgramHandle shadeFull = BGFX_INVALID_HANDLE;    // Owned by the renderer.
-    bgfx::ProgramHandle albedoLean = BGFX_INVALID_HANDLE;   // Owned here.
-    bgfx::ProgramHandle shadeLean = BGFX_INVALID_HANDLE;    // Owned here.
+    projv::gpu::Program albedoFull = {};   // Owned by the renderer.
+    projv::gpu::Program shadeFull = {};    // Owned by the renderer.
+    projv::gpu::Program albedoLean = {};   // Owned here.
+    projv::gpu::Program shadeLean = {};    // Owned here.
     bool advancedWasOn = false;
     // EDITOR_VIEWPORT_LEAN=<mask> picks which of the three savings apply: 1 the lean albedo, 2 the lean
     // shade, 4 skipping the GI chain. Default 7, all three; 0 runs the full programs and every pass as
@@ -2978,19 +2978,19 @@ static void setupViewportPrograms(const projv::RendererSpecification& specificat
     if (const char* value = std::getenv("EDITOR_RECONSTRUCT_TRUST")) programs.reconstructTrust = float(std::atof(value));
     if (const char* value = std::getenv("EDITOR_RECONSTRUCT_AUTO")) programs.autoSelect = std::atoi(value) != 0;
     // Per-view GPU timestamps, for the cost tracking above. Timer queries only; nothing is drawn.
-    bgfx::setDebug(BGFX_DEBUG_PROFILER);
+    projv::gpu::setProfiling(true);
     if (programs.lowPass < 0 || programs.reconstructPass < 0 || programs.reconstructTracePass < 0) {
         programs.reconstructAllowed = false;
     }
     // A lean program with a missing binary stays invalid and the full one simply keeps running.
-    auto loadLean = [](const char* path) -> bgfx::ProgramHandle {
+    auto loadLean = [](const char* path) -> projv::gpu::Program {
         if (!std::filesystem::exists(path)) {
             projv::core::warn("Viewport: {} not found, using the full shader in its place.", path);
-            return BGFX_INVALID_HANDLE;
+            return {};
         }
-        bgfx::ShaderHandle vertex = projv::graphics::loadEngineShader("vs_quad");
-        bgfx::ShaderHandle fragment = projv::graphics::loadShader(path);
-        return bgfx::createProgram(vertex, fragment, true);
+        projv::gpu::Shader vertex = projv::graphics::loadEngineShader("vs_quad");
+        projv::gpu::Shader fragment = projv::graphics::loadShader(path);
+        return projv::gpu::createProgram(vertex, fragment, true);
     };
     if (programs.albedoPass >= 0) {
         programs.albedoFull = renderer.dependencyGraph[programs.albedoPass].shaderProgram;
@@ -3014,27 +3014,23 @@ static void selectViewportPrograms(std::shared_ptr<projv::ConstructedRenderer>& 
     bool fullShade = advanced || editor.sunShadowEnabled || (programs.leanMask & 2) == 0;
     if (programs.albedoPass >= 0) {
         renderer.dependencyGraph[programs.albedoPass].shaderProgram =
-            (fullAlbedo || !bgfx::isValid(programs.albedoLean)) ? programs.albedoFull : programs.albedoLean;
+            (fullAlbedo || !projv::gpu::isValid(programs.albedoLean)) ? programs.albedoFull : programs.albedoLean;
     }
     if (programs.shadePass >= 0) {
         renderer.dependencyGraph[programs.shadePass].shaderProgram =
-            (fullShade || !bgfx::isValid(programs.shadeLean)) ? programs.shadeFull : programs.shadeLean;
+            (fullShade || !projv::gpu::isValid(programs.shadeLean)) ? programs.shadeFull : programs.shadeLean;
     }
     for (int pass : programs.giPasses) renderer.dependencyGraph[pass].enabled = advanced || (programs.leanMask & 4) == 0;
 
     // Reduced resolution while moving. Only the plain viewport: its colour is per voxel, which is what
     // makes reconstruct.frag exact, and a peeled or reflective colour is not.
-    // The most recent frame bgfx has timed. Which views carry time says which path it ran.
-    if (const bgfx::Stats* stats = bgfx::getStats(); stats != nullptr && stats->gpuTimerFreq > 0) {
-        const double toMs = 1000.0 / double(stats->gpuTimerFreq);
+    // The most recent frame the GPU has timed. Which views carry time says which path it ran.
+    if (const projv::gpu::FrameStats& stats = projv::gpu::frameStats(); stats.gpuTimed) {
         auto viewMs = [&](int pass) -> double {
             if (pass < 0) return 0.0;
-            bgfx::ViewId view = bgfx::ViewId(renderer.dependencyGraph[pass].renderPassID);
-            for (uint16_t v = 0; v < stats->numViews; v++) {
-                if (stats->viewStats[v].view == view) {
-                    return double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
-                }
-            }
+            projv::gpu::ViewId view = projv::gpu::ViewId(renderer.dependencyGraph[pass].renderPassID);
+            for (const projv::gpu::PassTime& p : stats.passes)
+                if (p.view == view) return p.gpuMs;
             return 0.0;
         };
         auto smooth = [](float& average, double sample) {
@@ -3082,10 +3078,10 @@ static void releaseViewportPrograms(projv::ConstructedRenderer* renderer) {
         if (programs.albedoPass >= 0) renderer->dependencyGraph[programs.albedoPass].shaderProgram = programs.albedoFull;
         if (programs.shadePass >= 0) renderer->dependencyGraph[programs.shadePass].shaderProgram = programs.shadeFull;
     }
-    if (bgfx::isValid(programs.albedoLean)) bgfx::destroy(programs.albedoLean);
-    if (bgfx::isValid(programs.shadeLean)) bgfx::destroy(programs.shadeLean);
-    programs.albedoLean = BGFX_INVALID_HANDLE;
-    programs.shadeLean = BGFX_INVALID_HANDLE;
+    if (projv::gpu::isValid(programs.albedoLean)) projv::gpu::destroy(programs.albedoLean);
+    if (projv::gpu::isValid(programs.shadeLean)) projv::gpu::destroy(programs.shadeLean);
+    programs.albedoLean = {};
+    programs.shadeLean = {};
 }
 
 // Whichever renderer the tab on screen is drawn by. The Brush Lab shares Edit's, which is why a third
@@ -3139,10 +3135,10 @@ static void editorLightRig(const EditorState& editor,
 // The texture the display pass writes, which is what the tab on screen shows. Texture 3 in both
 // renderers' resources.json -- Render mode's numbering follows the editor renderer's for exactly
 // this reason, so one accessor serves both tabs.
-static bgfx::TextureHandle getViewportTexture(const std::shared_ptr<projv::ConstructedRenderer>& renderer) {
-    const std::unordered_map<uint32_t, bgfx::TextureHandle>& handles = renderer->resources.textures.textureHandles;
+static projv::gpu::Texture getViewportTexture(const std::shared_ptr<projv::ConstructedRenderer>& renderer) {
+    const std::unordered_map<uint32_t, projv::gpu::Texture>& handles = renderer->resources.textures.textureHandles;
     auto it = handles.find(3);
-    return it == handles.end() ? bgfx::TextureHandle(BGFX_INVALID_HANDLE) : it->second;
+    return it == handles.end() ? projv::gpu::Texture{} : it->second;
 }
 
 // =============================================================================
@@ -15897,11 +15893,11 @@ static void drawViewportPanel(projv::Scene& scene, const std::shared_ptr<projv::
         editor.focusPickerActive = false;
     }
 
-    bgfx::TextureHandle viewportTexture = getViewportTexture(renderer);
-    if (editor.sceneLoaded && bgfx::isValid(viewportTexture)) {
+    projv::gpu::Texture viewportTexture = getViewportTexture(renderer);
+    if (editor.sceneLoaded && projv::gpu::isValid(viewportTexture)) {
         // OpenGL's texture origin is the bottom-left corner and everyone else's is the top-left, so
         // on a GL backend the render target arrives upside down and the V axis is flipped back here.
-        bool originBottomLeft = bgfx::getCaps()->originBottomLeft;
+        bool originBottomLeft = projv::gpu::caps().originBottomLeft;
         ImVec2 uv0 = originBottomLeft ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f);
         ImVec2 uv1 = originBottomLeft ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f);
         ImGui::Image(ImTextureRef(projv::ui::dev::textureID(viewportTexture)), panelSize, uv0, uv1);
@@ -16656,11 +16652,11 @@ static void drawRenderModeInterface(projv::Scene& scene, EditorState& editor,
     editor.requestedRenderViewWidth = std::max(1, int(panelSize.x * framebufferScale));
     editor.requestedRenderViewHeight = std::max(1, int(panelSize.y * framebufferScale));
 
-    bgfx::TextureHandle renderTexture = getViewportTexture(renderer);
-    if (editor.sceneLoaded && bgfx::isValid(renderTexture)) {
+    projv::gpu::Texture renderTexture = getViewportTexture(renderer);
+    if (editor.sceneLoaded && projv::gpu::isValid(renderTexture)) {
         // OpenGL's texture origin is the bottom-left corner and everyone else's is the top-left, so
         // on a GL backend the render target arrives upside down and the V axis is flipped back here.
-        bool originBottomLeft = bgfx::getCaps()->originBottomLeft;
+        bool originBottomLeft = projv::gpu::caps().originBottomLeft;
         ImVec2 uv0 = originBottomLeft ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f);
         ImVec2 uv1 = originBottomLeft ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f);
         ImGui::Image(ImTextureRef(projv::ui::dev::textureID(renderTexture)), panelSize, uv0, uv1);
@@ -19131,10 +19127,10 @@ static void drawBrushLabInterface(projv::Scene& scene, projv::GPUData& gpuData, 
     editor.requestedViewportWidth = std::max(1, int(imageSize.x * framebufferScale));
     editor.requestedViewportHeight = std::max(1, int(imageSize.y * framebufferScale));
 
-    bgfx::TextureHandle viewportTexture = getViewportTexture(renderer);
-    if (editor.sceneLoaded && bgfx::isValid(viewportTexture) && imageSize.x > 1.0f &&
+    projv::gpu::Texture viewportTexture = getViewportTexture(renderer);
+    if (editor.sceneLoaded && projv::gpu::isValid(viewportTexture) && imageSize.x > 1.0f &&
         imageSize.y > 1.0f) {
-        bool originBottomLeft = bgfx::getCaps()->originBottomLeft;
+        bool originBottomLeft = projv::gpu::caps().originBottomLeft;
         ImVec2 uv0 = originBottomLeft ? ImVec2(0.0f, 1.0f) : ImVec2(0.0f, 0.0f);
         ImVec2 uv1 = originBottomLeft ? ImVec2(1.0f, 0.0f) : ImVec2(1.0f, 1.0f);
         ImGui::Image(ImTextureRef(projv::ui::dev::textureID(viewportTexture)), imageSize, uv0, uv1);
@@ -24655,7 +24651,7 @@ struct EditorBench {
     int fixedHeight = 0;
     int captureState = 0;           // 0 idle, 1 blit this frame, 2 waiting for the readback.
     uint32_t captureReadyFrame = 0;
-    bgfx::TextureHandle captureTexture = BGFX_INVALID_HANDLE;
+    projv::gpu::Texture captureTexture = {};
     std::vector<uint8_t> capturePixels;
     int captureWidth = 0;
     int captureHeight = 0;
@@ -24682,14 +24678,10 @@ static bool recordEditorBenchFrame(int frameIndex, int viewportWidth, int viewpo
     if (frameIndex > bench.warmup) bench.wallMs += std::chrono::duration<double, std::milli>(now - lastFrame).count();
     lastFrame = now;
 
-    const bgfx::Stats* stats = bgfx::getStats();
-    if (stats != nullptr && stats->gpuTimerFreq > 0) {
-        const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-        for (uint16_t v = 0; v < stats->numViews; v++) {
-            const bgfx::ViewStats& viewStats = stats->viewStats[v];
-            bench.passMs[viewStats.view] += double(viewStats.gpuTimeEnd - viewStats.gpuTimeBegin) * toMs;
-        }
-        bench.frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
+    const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+    if (stats.gpuTimed) {
+        for (const projv::gpu::PassTime& pass : stats.passes) bench.passMs[pass.view] += pass.gpuMs;
+        bench.frameMs += stats.gpuMs;
     }
     if (++bench.measured < bench.frames) return false;
 
@@ -24724,7 +24716,7 @@ void startup(projv::Application& app) {
         projv::graphics::loadRendererSpecification("./editorRenderer/");
     renderInstance.addRendererSpecification(1, rendererSpecification);
 
-    bgfx::ShaderHandle vertexShader =
+    projv::gpu::Shader vertexShader =
         projv::graphics::loadEngineShader("vs_quad");
     EditorRenderers& renderers = app.world.ctx().emplace<EditorRenderers>();
     renderers.viewport =
@@ -24740,7 +24732,7 @@ void startup(projv::Application& app) {
     projv::RendererSpecification renderModeSpecification =
         projv::graphics::loadRendererSpecification("./renderRenderer/");
     renderInstance.addRendererSpecification(2, renderModeSpecification);
-    bgfx::ShaderHandle renderModeVertexShader =
+    projv::gpu::Shader renderModeVertexShader =
         projv::graphics::loadEngineShader("vs_quad");
     renderers.pathTrace =
         projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(2),
@@ -24804,7 +24796,7 @@ void startup(projv::Application& app) {
             }
         }
         // Per-view GPU timestamps are only collected with the profiler on.
-        if (g_editorBench.frames > 0) bgfx::setDebug(BGFX_DEBUG_PROFILER);
+        if (g_editorBench.frames > 0) projv::gpu::setProfiling(true);
     }
     if (const char* startMode = std::getenv("EDITOR_START_MODE")) {
         std::string requested(startMode);
@@ -25075,7 +25067,7 @@ void render(projv::Application& app) {
     static int previousFramebufferWidth = 0;
     static int previousFramebufferHeight = 0;
     if (framebufferWidth != previousFramebufferWidth || framebufferHeight != previousFramebufferHeight) {
-        bgfx::reset(uint32_t(framebufferWidth), uint32_t(framebufferHeight), BGFX_RESET_NONE, bgfx::TextureFormat::Count);
+        projv::gpu::resetBackBuffer({framebufferWidth, framebufferHeight}, false);
         previousFramebufferWidth = framebufferWidth;
         previousFramebufferHeight = framebufferHeight;
     }
@@ -25432,8 +25424,8 @@ void render(projv::Application& app) {
 
     // Nothing else touches the back buffer any more — the scene renders offscreen — so the interface
     // view owns the clear.
-    bgfx::setViewClear(EDITOR_IMGUI_VIEW_ID, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x14161cff, 1.0f, 0);
-    bgfx::touch(EDITOR_IMGUI_VIEW_ID);
+    projv::gpu::setViewClear(EDITOR_IMGUI_VIEW_ID, true, 0x14161cff);
+    projv::gpu::touch(EDITOR_IMGUI_VIEW_ID);
     projv::ui::dev::renderDrawData(ImGui::GetDrawData());
 
     if (editor.renderSaveCountdown > 0 && editor.mode == EditorMode::Render) {
@@ -25447,28 +25439,24 @@ void render(projv::Application& app) {
     // when bgfx says the copy has landed -- see EditorState::renderSaveReadyFrame.
     if (editor.renderSaveRequested) {
         editor.renderSaveRequested = false;
-        bgfx::TextureHandle image = getViewportTexture(renderer);
-        if (!bgfx::isValid(image) || editor.renderViewWidth <= 0 || editor.renderViewHeight <= 0) {
+        projv::gpu::Texture image = getViewportTexture(renderer);
+        if (!projv::gpu::isValid(image) || editor.renderViewWidth <= 0 || editor.renderViewHeight <= 0) {
             editor.statusMessage = "Nothing to save: the render target is not ready.";
-        } else if ((bgfx::getCaps()->supported &
-                    (BGFX_CAPS_TEXTURE_READ_BACK | BGFX_CAPS_TEXTURE_BLIT)) !=
-                   (BGFX_CAPS_TEXTURE_READ_BACK | BGFX_CAPS_TEXTURE_BLIT)) {
+        } else if (!projv::gpu::caps().textureReadBack || !projv::gpu::caps().textureCopy) {
             // Named rather than swallowed: on a backend without readback there is no way to get the
             // pixels at all, and a button that quietly does nothing is worse than one that says why.
             editor.statusMessage = "This graphics backend cannot read a texture back, so the render "
                                    "cannot be saved.";
-            projv::core::warn("Save Image: BGFX_CAPS_TEXTURE_READ_BACK is not supported");
+            projv::core::warn("Save Image: the GPU backend cannot read a texture back");
         } else {
             // The staging texture, made to match the image and remade when the image changes size.
-            if (!bgfx::isValid(editor.renderSaveTexture) ||
+            if (!projv::gpu::isValid(editor.renderSaveTexture) ||
                 editor.renderSaveTextureWidth != editor.renderViewWidth ||
                 editor.renderSaveTextureHeight != editor.renderViewHeight) {
-                if (bgfx::isValid(editor.renderSaveTexture)) bgfx::destroy(editor.renderSaveTexture);
-                editor.renderSaveTexture = bgfx::createTexture2D(
-                    uint16_t(editor.renderViewWidth), uint16_t(editor.renderViewHeight), false, 1,
-                    bgfx::TextureFormat::RGBA8,
-                    BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK | BGFX_SAMPLER_POINT |
-                    BGFX_SAMPLER_UVW_CLAMP);
+                if (projv::gpu::isValid(editor.renderSaveTexture)) projv::gpu::destroy(editor.renderSaveTexture);
+                editor.renderSaveTexture = projv::gpu::createTexture(
+                    {.width = editor.renderViewWidth, .height = editor.renderViewHeight, .format = projv::gpu::Format::RGBA8,
+                     .flags = projv::gpu::CopyDst | projv::gpu::ReadBack | projv::gpu::SamplePoint | projv::gpu::SampleClamp | projv::gpu::SampleClampW});
                 editor.renderSaveTextureWidth = editor.renderViewWidth;
                 editor.renderSaveTextureHeight = editor.renderViewHeight;
             }
@@ -25498,12 +25486,12 @@ void render(projv::Application& app) {
                 editor.renderSavePixels.assign(size_t(editor.renderSaveWidth) *
                                                size_t(editor.renderSaveHeight) * 4, 0);
                 editor.renderSavePath = path;
-                // On a view above every pass this frame submits, so bgfx runs the copy after the
-                // image has been drawn rather than before it -- views execute in ascending id order,
-                // and the interface itself is at EDITOR_IMGUI_VIEW_ID.
-                bgfx::blit(EDITOR_IMGUI_VIEW_ID + 1, editor.renderSaveTexture, 0, 0, image);
+                // On a view above every pass this frame submits, so the copy runs after the image
+                // has been drawn rather than before it -- views execute in ascending id order, and
+                // the interface itself is at EDITOR_IMGUI_VIEW_ID.
+                projv::gpu::copyTexture(EDITOR_IMGUI_VIEW_ID + 1, editor.renderSaveTexture, 0, 0, 0, image);
                 editor.renderSaveReadyFrame =
-                    bgfx::readTexture(editor.renderSaveTexture, editor.renderSavePixels.data());
+                    projv::gpu::readTexture(editor.renderSaveTexture, editor.renderSavePixels.data());
                 editor.statusMessage = "Saving " + path + "...";
             }
         }
@@ -25513,13 +25501,13 @@ void render(projv::Application& app) {
     if (bench.captureState == 1) {
         bench.captureWidth = editor.viewportWidth;
         bench.captureHeight = editor.viewportHeight;
-        bench.captureTexture = bgfx::createTexture2D(uint16_t(bench.captureWidth), uint16_t(bench.captureHeight),
-            false, 1, bgfx::TextureFormat::RGBA8,
-            BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK | BGFX_SAMPLER_POINT | BGFX_SAMPLER_UVW_CLAMP);
+        bench.captureTexture = projv::gpu::createTexture(
+            {.width = bench.captureWidth, .height = bench.captureHeight, .format = projv::gpu::Format::RGBA8,
+             .flags = projv::gpu::CopyDst | projv::gpu::ReadBack | projv::gpu::SamplePoint | projv::gpu::SampleClamp | projv::gpu::SampleClampW});
         bench.capturePixels.assign(size_t(bench.captureWidth) * size_t(bench.captureHeight) * 4, 0);
-        bgfx::blit(EDITOR_IMGUI_VIEW_ID + 2, bench.captureTexture, 0, 0, getViewportTexture(renderers.viewport),
-                   0, 0, uint16_t(bench.captureWidth), uint16_t(bench.captureHeight));
-        bench.captureReadyFrame = bgfx::readTexture(bench.captureTexture, bench.capturePixels.data());
+        projv::gpu::copyTexture(EDITOR_IMGUI_VIEW_ID + 2, bench.captureTexture, 0, 0, 0, getViewportTexture(renderers.viewport),
+                         0, 0, 0, bench.captureWidth, bench.captureHeight);
+        bench.captureReadyFrame = projv::gpu::readTexture(bench.captureTexture, bench.capturePixels.data());
         bench.captureState = 2;
     }
 
@@ -25527,11 +25515,11 @@ void render(projv::Application& app) {
         const EditorUiShot& shot = g_editorUiShot;
         int frame = int(app.frameCount);
         if (shot.place && frame == shot.frame - 30) placePrimitiveFromCamera(scene, editor);
-        if (frame == shot.frame) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, shot.path.c_str());
+        if (frame == shot.frame) projv::gpu::requestScreenshot(shot.path.c_str());
         if (frame == shot.frame + 10) app.closeRequested = true;
     }
 
-    uint32_t completedFrame = bgfx::frame();
+    uint32_t completedFrame = projv::gpu::frame();
 
     if (bench.captureState == 2 && completedFrame >= bench.captureReadyFrame) {
         bx::FileWriter writer;
@@ -25545,8 +25533,8 @@ void render(projv::Application& app) {
         } else {
             projv::core::error("BENCH   could not write {}", bench.capturePath);
         }
-        bgfx::destroy(bench.captureTexture);
-        bench.captureTexture = BGFX_INVALID_HANDLE;
+        projv::gpu::destroy(bench.captureTexture);
+        bench.captureTexture = {};
         app.closeRequested = true;
     } else if (bench.frames > 0 && bench.captureState == 0 && editor.sceneLoaded &&
                bench.measured < bench.frames &&
@@ -25599,16 +25587,16 @@ void shutdown(projv::Application& app) {
 
     // The screenshot staging texture, if one was ever made. Owned by the editor rather than by the
     // renderer -- it is not part of any pass -- so nothing else would release it.
-    if (bgfx::isValid(editor.renderSaveTexture)) {
-        bgfx::destroy(editor.renderSaveTexture);
-        editor.renderSaveTexture = BGFX_INVALID_HANDLE;
+    if (projv::gpu::isValid(editor.renderSaveTexture)) {
+        projv::gpu::destroy(editor.renderSaveTexture);
+        editor.renderSaveTexture = {};
     }
 
     if (editor.sceneLoaded && std::getenv("EDITOR_NO_DESTROY") == nullptr) {
         projv::graphics::destroyGPUData(gpuData);
     }
 
-    bgfx::shutdown();
+    projv::gpu::shutdownDevice();
     glfwTerminate();
 }
 

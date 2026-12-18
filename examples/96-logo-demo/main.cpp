@@ -37,7 +37,7 @@
 #include <string>
 #include <vector>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <bimg/bimg.h>
 #include <bx/file.h>
 
@@ -341,7 +341,7 @@ namespace {
             }
             if (++c.stillFrames == c.settle) {
                 const std::string base = c.dir + "/projectv-logo";
-                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
+                projv::gpu::requestScreenshot(base.c_str());
                 c.written.push_back(base);
                 c.stillTaken = true;
                 c.loopFrame = c.loopSeconds > 0.0f ? 0 : -1;
@@ -360,7 +360,7 @@ namespace {
                     char name[32];
                     std::snprintf(name, sizeof(name), "/loop_%04d", c.loopFrame - c.loopFrames());
                     const std::string base = c.dir + name;
-                    bgfx::requestScreenShot(BGFX_INVALID_HANDLE, base.c_str());
+                    projv::gpu::requestScreenshot(base.c_str());
                     c.written.push_back(base);
                 }
                 c.loopFrame++;

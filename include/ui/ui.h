@@ -5,7 +5,7 @@
 #include <memory>
 #include <optional>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/math.h"
 #include "graphics/input.h"
@@ -30,13 +30,13 @@ namespace projv::graphics {
 }
 
 namespace projv::ui {
-    // The bgfx views the layers draw in: the top of bgfx's range, above any renderer's passes.
-    inline constexpr bgfx::ViewId USER_VIEW = 254;
+    // The GPU views the layers draw in: the top of the range, above any renderer's passes.
+    inline constexpr gpu::ViewId USER_VIEW = 254;
     // The user layer draws in USER_VIEWS_FIRST..USER_VIEW, a new view at each change of framebuffer
     // (its layers and filters: docs/plans/ui.md, D19). A filter or a backdrop costs about ten. Renderers'
     // passes stay below.
-    inline constexpr bgfx::ViewId USER_VIEWS_FIRST = 64;
-    inline constexpr bgfx::ViewId DEV_VIEW = 255;
+    inline constexpr gpu::ViewId USER_VIEWS_FIRST = 64;
+    inline constexpr gpu::ViewId DEV_VIEW = 255;
 
     // The two levels, in routing order: the one first offered input.
     enum class Level { Dev, User, Count };
@@ -57,7 +57,7 @@ namespace projv::ui {
         // the mouse should not react to that mouse. Returns what this layer takes.
         virtual Capture input(const Input& input, Capture taken) = 0;
         // Draws into the back buffer, in `view`, at `size`.
-        virtual void draw(bgfx::ViewId view, core::ivec2 size) = 0;
+        virtual void draw(gpu::ViewId view, core::ivec2 size) = 0;
     };
 
     // The world.ctx() resource installUi emplaces.

@@ -2110,7 +2110,7 @@ void selfTest(projv::Application& app) {
     const float captureAt[LAST_DEMO + 1] = {0, 14.6f, 2.6f, 5.0f, 9.0f, 3.3f, 5.6f, 6.5f, 12.0f, 6.1f, 3.4f, 4.0f};
     if (const char* prefix = std::getenv("DEMOS_CAPTURE"); prefix && !headless && stage >= 1 && stage <= LAST_DEMO && captured < stage &&
         t > captureAt[stage]) {
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, (std::string(prefix) + "-" + std::to_string(stage)).c_str());
+        projv::gpu::requestScreenshot((std::string(prefix) + "-" + std::to_string(stage)).c_str());
         captured = stage;
     }
     // On to the first selected demo from `next`, or to the session-wide checks after the last.

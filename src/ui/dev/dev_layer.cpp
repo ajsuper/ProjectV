@@ -197,7 +197,7 @@ namespace projv::ui::dev {
                 if (renderInstance == nullptr) {
                     ImGui::TextDisabled("headless: no GPU");
                 } else if (!p.gpuTimed) {
-                    ImGui::TextDisabled("no GPU timings from %s yet", bgfx::getRendererName(bgfx::getRendererType()));
+                    ImGui::TextDisabled("no GPU timings from %s yet", gpu::caps().rendererName.c_str());
                 } else {
                     const Meter& gpu = p.gpu.meter;
                     if (gpu.ready()) {
@@ -243,7 +243,7 @@ namespace projv::ui::dev {
                                 ImGui::TextColored(MIN_TEXT, "%.0f", 100.0 * track->meter.average() / gpu.average());
                         };
                         for (size_t i = 0; i < rendererPasses; i++) {
-                            const BGFXDependencyGraph& pass = renderer->dependencyGraph[i];
+                            const ConstructedPass& pass = renderer->dependencyGraph[i];
                             auto it = p.passes.find(uint16_t(pass.renderPassID));
                             const Track* track = it != p.passes.end() && it->second.name == pass.name && it->second.idle < 8
                                                      ? &it->second : nullptr;
@@ -262,17 +262,17 @@ namespace projv::ui::dev {
                 }
             }
 
-            if (renderInstance != nullptr && ImGui::CollapsingHeader("bgfx")) {
-                const bgfx::Stats* stats = bgfx::getStats();
-                ImGui::Text("%s, back buffer %ux%u, GPU latency %u", bgfx::getRendererName(bgfx::getRendererType()),
-                            stats->width, stats->height, stats->maxGpuLatency);
-                ImGui::Text("%u draws  %u computes  %u blits", stats->numDraw, stats->numCompute, stats->numBlit);
-                if (ImGui::BeginTable("##bgfx", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+            if (renderInstance != nullptr && ImGui::CollapsingHeader("Backend")) {
+                const gpu::FrameStats& stats = gpu::frameStats();
+                ImGui::Text("%s, back buffer %dx%d, GPU latency %u", gpu::caps().rendererName.c_str(),
+                            stats.backBuffer.x, stats.backBuffer.y, stats.counts.gpuLatency);
+                ImGui::Text("%u draws  %u computes  %u copies", stats.counts.draws, stats.counts.computes, stats.counts.copies);
+                if (ImGui::BeginTable("##backend", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
                     readingColumns("ms");
                     readingHeaders();
                     ImGui::TableHeadersRow();
                     struct Line { const char* name; const Meter* meter; const char* tip; };
-                    for (Line line : {Line{"between frames", &p.cpuFrame, "CPU time between two bgfx::frame calls"},
+                    for (Line line : {Line{"between frames", &p.cpuFrame, "CPU time between two frames submitted"},
                                       Line{"submit", &p.submit, "the render thread issuing the frame's commands"},
                                       Line{"wait render", &p.waitRender, "waiting for the render thread to finish the last frame"},
                                       Line{"wait submit", &p.waitSubmit, "waiting for the API thread to hand over a frame"}}) {
@@ -285,12 +285,12 @@ namespace projv::ui::dev {
                     ImGui::EndTable();
                 }
                 const double mib = 1.0 / (1024.0 * 1024.0);
-                if (stats->gpuMemoryMax > 0)
-                    ImGui::Text("GPU memory %.0f / %.0f MiB", double(stats->gpuMemoryUsed) * mib, double(stats->gpuMemoryMax) * mib);
-                ImGui::Text("textures %.0f MiB (%u)  targets %.0f MiB (%u framebuffers)",
-                            double(stats->textureMemoryUsed) * mib, stats->numTextures,
-                            double(stats->rtMemoryUsed) * mib, stats->numFrameBuffers);
-                ImGui::Text("%u programs  %u uniforms", stats->numPrograms, stats->numUniforms);
+                if (stats.gpuMemoryMax > 0)
+                    ImGui::Text("GPU memory %.0f / %.0f MiB", double(stats.gpuMemoryUsed) * mib, double(stats.gpuMemoryMax) * mib);
+                ImGui::Text("textures %.0f MiB (%u)  targets %.0f MiB (%u)",
+                            double(stats.counts.textureMemory) * mib, stats.counts.textures,
+                            double(stats.counts.targetMemory) * mib, stats.counts.targets);
+                ImGui::Text("%u programs  %u uniforms", stats.counts.programs, stats.counts.uniforms);
             }
         }
 
@@ -424,7 +424,7 @@ namespace projv::ui::dev {
         }
         if (!show && profiler->gpuProfiling) {
             // Hidden costs nothing: the GPU's per-pass timer queries stop with it.
-            bgfx::setDebug(BGFX_DEBUG_NONE);
+            gpu::setProfiling(false);
             profiler->gpuProfiling = false;
         }
         if (!show && frameBegun) {
@@ -447,13 +447,13 @@ namespace projv::ui::dev {
         int fbWidth = window.x, fbHeight = window.y;
         if (renderInstance) {
             window = renderInstance->getWindowResolution();
-            // The back buffer bgfx draws into, not GLFW's framebuffer: the engine resets bgfx to the
+            // The back buffer the GPU draws into, not GLFW's framebuffer: the engine resets it to the
             // window's size, so on a scaled display (Wayland at 170%) GLFW's framebuffer is 1.7x the
             // back buffer. Taken from there, every scissor came out 1.7x too large and too far
             // down: a panel's first line cut off, the Log's contents clipped away entirely.
-            if (const bgfx::Stats* stats = bgfx::getStats(); stats && stats->width > 0 && stats->height > 0) {
-                fbWidth = stats->width;
-                fbHeight = stats->height;
+            if (const gpu::FrameStats& stats = gpu::frameStats(); stats.backBuffer.x > 0 && stats.backBuffer.y > 0) {
+                fbWidth = stats.backBuffer.x;
+                fbHeight = stats.backBuffer.y;
             } else {
                 fbWidth = window.x;
                 fbHeight = window.y;
@@ -498,7 +498,7 @@ namespace projv::ui::dev {
         return took;
     }
 
-    void DevLayer::draw(bgfx::ViewId, core::ivec2) {
+    void DevLayer::draw(gpu::ViewId, core::ivec2) {
         if (!frameBegun) return;
         ImGuiContext* previous = ImGui::GetCurrentContext();
         ImGui::SetCurrentContext(context);
@@ -506,9 +506,9 @@ namespace projv::ui::dev {
         // Readings first, every frame shown, so a collapsed Frame window still has its history.
         const bool gpuReadable = renderInstance && rendererReady;
         if (gpuReadable) {
-            bgfx::setViewName(DEV_VIEW, "dev ui");
+            gpu::setViewName(DEV_VIEW, "dev ui");
             if (!profiler->gpuProfiling) {
-                bgfx::setDebug(BGFX_DEBUG_PROFILER);
+                gpu::setProfiling(true);
                 profiler->gpuProfiling = true;
             }
         }

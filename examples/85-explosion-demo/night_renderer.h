@@ -13,7 +13,7 @@
 #include <filesystem>
 #include <vector>
 
-#include <bx/uint32_t.h>
+#include <glm/gtc/packing.hpp>
 
 #include "core/math.h"
 #include "core/world.h"
@@ -84,9 +84,8 @@ namespace night_renderer {
         bool  hasPrevious = false;
         int   frame = 0;
         // Ours, not the engine's: sampled textures rather than render targets, so they can be updated.
-        bgfx::TextureHandle smokeTexture = BGFX_INVALID_HANDLE;
-        bgfx::TextureHandle cubesTexture = BGFX_INVALID_HANDLE, cellsTexture = BGFX_INVALID_HANDLE,
-                            indexTexture = BGFX_INVALID_HANDLE;
+        projv::gpu::Texture smokeTexture = {};
+        projv::gpu::Texture cubesTexture, cellsTexture, indexTexture;
         bool embers = true;
         int  cubeCount = 0;
     };
@@ -95,12 +94,12 @@ namespace night_renderer {
     // converted to half floats on the way.
     inline void uploadSmoke(projv::World& world, const std::vector<float>& atlas) {
         Look& look = world.ctx().get<Look>();
-        if (!bgfx::isValid(look.smokeTexture)) return;
+        if (!projv::gpu::isValid(look.smokeTexture)) return;
         const uint32_t texels = uint32_t(ATLAS) * ATLAS;
-        const bgfx::Memory* memory = bgfx::alloc(texels * 4 * sizeof(uint16_t));
-        auto* out = reinterpret_cast<uint16_t*>(memory->data);
-        for (size_t i = 0; i < size_t(texels) * 4; i++) out[i] = bx::halfFromFloat(atlas[i]);
-        bgfx::updateTexture2D(look.smokeTexture, 0, 0, 0, 0, ATLAS, ATLAS, memory);
+        std::vector<uint16_t> out(size_t(texels) * 4);
+        for (size_t i = 0; i < out.size(); i++) out[i] = glm::packHalf1x16(atlas[i]);
+        projv::gpu::updateTexture(look.smokeTexture, 0, 0, 0, ATLAS, ATLAS,
+                           {reinterpret_cast<const uint8_t*>(out.data()), out.size() * sizeof(uint16_t)});
     }
 
     // Bins `cubes` into the ember grid (the smoke grid's box and cells) and uploads all three textures.
@@ -172,17 +171,18 @@ namespace night_renderer {
         static bool whole = true;   // the first upload: all of it, zeros (the texture is made without data)
         if (whole) fromRow = 0, toRow = CELL_ROWS - 1, whole = false;
         if (toRow >= fromRow)
-            bgfx::updateTexture2D(look.cellsTexture, 0, 0, 0, uint16_t(fromRow), DATA_WIDE, uint16_t(toRow - fromRow + 1),
-                                  bgfx::copy(&cellData[size_t(fromRow) * DATA_WIDE * 2], uint32_t(toRow - fromRow + 1) * DATA_WIDE * 8));
+            projv::gpu::updateTexture(look.cellsTexture, 0, 0, int(fromRow), DATA_WIDE, int(toRow - fromRow + 1),
+                               {reinterpret_cast<const uint8_t*>(&cellData[size_t(fromRow) * DATA_WIDE * 2]),
+                                size_t(toRow - fromRow + 1) * DATA_WIDE * 8});
         lastLowRow = lowRow, lastHighRow = highRow;
         std::swap(touched, lastTouched);
         // Only the rows in use, for the cubes and the index.
         const int cubeRows = std::max(1, (n * 4 + DATA_WIDE - 1) / DATA_WIDE);
         const int indexRows = std::max(1, int((total + DATA_WIDE - 1) / DATA_WIDE));
-        bgfx::updateTexture2D(look.cubesTexture, 0, 0, 0, 0, DATA_WIDE, uint16_t(cubeRows),
-                              bgfx::copy(cubeData.data(), uint32_t(cubeRows) * DATA_WIDE * 16));
-        bgfx::updateTexture2D(look.indexTexture, 0, 0, 0, 0, DATA_WIDE, uint16_t(indexRows),
-                              bgfx::copy(indexData.data(), uint32_t(indexRows) * DATA_WIDE * 4));
+        projv::gpu::updateTexture(look.cubesTexture, 0, 0, 0, DATA_WIDE, int(cubeRows),
+                           {reinterpret_cast<const uint8_t*>(cubeData.data()), size_t(cubeRows) * DATA_WIDE * 16});
+        projv::gpu::updateTexture(look.indexTexture, 0, 0, 0, DATA_WIDE, int(indexRows),
+                           {reinterpret_cast<const uint8_t*>(indexData.data()), size_t(indexRows) * DATA_WIDE * 4});
         look.cubeCount = n;
         return n;
     }
@@ -195,7 +195,7 @@ namespace night_renderer {
             if (texture.sizeMode == projv::TextureSizeMode::Relative && texture.name != "reconstructed" && texture.name != "taaColor")
                 texture.scale *= look.renderScale;
         renderInstance.addRendererSpecification(1, specification);
-        bgfx::ShaderHandle vertexShader = projv::graphics::loadEngineShader("vs_quad");
+        projv::gpu::Shader vertexShader = projv::graphics::loadEngineShader("vs_quad");
         renderInstance.setActiveRenderer(
             projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(1), vertexShader));
 
@@ -204,23 +204,23 @@ namespace night_renderer {
         // Nothing renders into it, so no framebuffer holds the old one.
         auto renderer = renderInstance.getActiveRenderer();
         auto& handles = renderer->resources.textures.textureHandles;
-        if (bgfx::isValid(handles.at(SMOKE_TEXTURE))) bgfx::destroy(handles.at(SMOKE_TEXTURE));
-        // Made without data: bgfx makes a texture given its contents at creation immutable, and every
-        // update to it afterwards is dropped.
-        look.smokeTexture = bgfx::createTexture2D(ATLAS, ATLAS, false, 1, bgfx::TextureFormat::RGBA16F,
-                                                  BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        if (projv::gpu::isValid(handles.at(SMOKE_TEXTURE))) projv::gpu::destroy(handles.at(SMOKE_TEXTURE));
+        // Made without data: a texture given its contents at creation may be immutable, and every
+        // update to it afterwards dropped (projv::gpu::createTexture).
+        look.smokeTexture = projv::gpu::createTexture({.width = ATLAS, .height = ATLAS, .format = projv::gpu::Format::RGBA16F,
+                                                .flags = projv::gpu::SampleClamp});
         std::vector<float> empty(size_t(ATLAS) * ATLAS * 4, 0.0f);
         uploadSmoke(world, empty);
         // The embers' three, likewise.
-        auto swap = [&](uint32_t id, int rows, bgfx::TextureFormat::Enum format) {
-            if (bgfx::isValid(handles.at(id))) bgfx::destroy(handles.at(id));
-            handles[id] = bgfx::createTexture2D(DATA_WIDE, uint16_t(rows), false, 1, format,
-                                                BGFX_SAMPLER_POINT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        auto swap = [&](uint32_t id, int rows, projv::gpu::Format format) {
+            if (projv::gpu::isValid(handles.at(id))) projv::gpu::destroy(handles.at(id));
+            handles[id] = projv::gpu::createTexture({.width = DATA_WIDE, .height = rows, .format = format,
+                                              .flags = projv::gpu::SamplePoint | projv::gpu::SampleClamp});
             return handles[id];
         };
-        look.cubesTexture = swap(CUBES_TEXTURE, CUBE_ROWS, bgfx::TextureFormat::RGBA32F);
-        look.cellsTexture = swap(CELLS_TEXTURE, CELL_ROWS, bgfx::TextureFormat::RG32F);
-        look.indexTexture = swap(INDEX_TEXTURE, INDEX_ROWS, bgfx::TextureFormat::R32F);
+        look.cubesTexture = swap(CUBES_TEXTURE, CUBE_ROWS, projv::gpu::Format::RGBA32F);
+        look.cellsTexture = swap(CELLS_TEXTURE, CELL_ROWS, projv::gpu::Format::RG32F);
+        look.indexTexture = swap(INDEX_TEXTURE, INDEX_ROWS, projv::gpu::Format::R32F);
         uploadEmbers(world, {});
         handles[SMOKE_TEXTURE] = look.smokeTexture;
     }

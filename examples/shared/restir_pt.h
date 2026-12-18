@@ -165,7 +165,7 @@ namespace restir_pt {
             return false;
         }
         renderInstance.addRendererSpecification(slot, projv::graphics::loadRendererSpecification("./renderers/restir-pt/"));
-        bgfx::ShaderHandle vs = projv::graphics::loadEngineShader("vs_quad");
+        projv::gpu::Shader vs = projv::graphics::loadEngineShader("vs_quad");
         renderInstance.setActiveRenderer(projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(slot), vs));
         return true;
     }

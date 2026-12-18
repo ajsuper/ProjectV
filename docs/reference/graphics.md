@@ -11,26 +11,47 @@ Namespace `projv::graphics`; `Input`, `Key` and `MouseButton` are in `projv`.
 Explained in: [Rendering](../concepts/rendering.md), [Editing → Getting it to the GPU](../concepts/editing.md#getting-it-to-the-gpu).
 Formats: [renderer folder](formats/renderer-folder.md).
 
-## `graphics/render_instance.h`
+## `graphics/gpu/gpu.h`
 
-[`include/graphics/render_instance.h`](../../include/graphics/render_instance.h): the window,
-bgfx, and the active renderer.
+[`include/graphics/gpu/gpu.h`](../../include/graphics/gpu/gpu.h): the GPU as the framework and
+programs see it. A backend implements it (bgfx today, `src/graphics/bgfx/`; Vulkan next:
+[vulkan-backend](../plans/vulkan-backend.md)), and only the backend names its API.
 
 | Name | What |
 |---|---|
-| `RenderInstance::initialize(w, h, name)` | Open the window, start bgfx |
-| `shutdown()`, `isRunning()` | Stop bgfx and GLFW, once (nothing before `initialize` or the second time). The platform module calls it at the application's end; a program without it calls it in its `"shutdown"` |
+| `gpu::Texture`, `Target`, `Shader`, `Program`, `Uniform` | Handles: values, invalid when default-made (`{}`); `.valid()`, `gpu::isValid(h)` |
+| `gpu::Format`, `bytesPerTexel`, `formatName` | Texture formats |
+| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `readTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`) and how it samples (`SamplePoint`, `SampleClamp`) |
+| `createTarget(textures)`, `targetTexture` | Colour attachments drawn into together; an invalid target is the window |
+| `createShader(bytes)`, `createProgram`, `shaderUniforms` | Compiled shaders (`projv_compile_shaders`) |
+| `createUniform(name, type, count)`, `setUniform`, `uniformInfo` | Uniforms and samplers by name; a set value holds for every later draw |
+| `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
+| `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
+| `caps()` | Renderer name, shader profile (`spirv`, `metal`), limits, what works |
+| `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling), memory, counts |
+| `requestScreenshot(path)` | The window's next frame as `path.tga` |
+| `initDevice`, `shutdownDevice`, `resetBackBuffer`, `frame()` | The device: `RenderInstance` calls these |
+
+## `graphics/render_instance.h`
+
+[`include/graphics/render_instance.h`](../../include/graphics/render_instance.h): the window,
+the GPU device, and the active renderer.
+
+| Name | What |
+|---|---|
+| `RenderInstance::initialize(w, h, name)` | Open the window, start the GPU device |
+| `shutdown()`, `isRunning()` | Stop the device and GLFW, once (nothing before `initialize` or the second time). The platform module calls it at the application's end; a program without it calls it in its `"shutdown"` |
 | `getWindowResolution()` | |
 | `addRendererSpecification(id, spec)`, `getRendererSpecification(id)`, `removeRendererSpecification(id)` | Keep renderer descriptions by id |
 | `setActiveRenderer(constructed)`, `getActiveRenderer()` | The one `ConstructedRenderer` in use |
 | `window`, `shouldClose`, `pollEventsInRender` | The GLFW window; close flag; whether rendering polls events |
 | `resizable` | Set before `initialize`; false asks for exactly the size given (a tiling window manager floats it), for captures and benchmarks |
-| `resetFlags`, `setVsync(bool)` | The back buffer's bgfx reset flags, used at `initialize` and every resize (default none: no vsync); `setVsync` changes them and resets now. Frame generation needs vsync |
+| `vsync`, `setVsync(bool)` | Whether the back buffer waits for vsync, used at `initialize` and every resize (default off); `setVsync` changes it and resets now. Frame generation needs vsync |
 | `addOverlay(order, fn)` → id, `removeOverlay(id)`, `drawOverlays(size)` | Drawn over the frame after the renderer's passes (the UI's layers); ascending `order` |
 | `wantFrameTexture(bool)`, `frameRedirected()`, `frameTexture()`, `markFrameConsumed()` | The frame as a texture (ui.md D18): while wanted, passes that write the window write an engine RGBA8 texture instead; a reader writes the window from it and says so, else `endFrame` copies it (`FRAME_COPY_VIEW`, 63). The user layer asks while a document is shown |
 | `setFrameOutput(target, mirror)`, `clearFrameOutput()` | An external output ([xr](xr.md)): while set, the passes that write the window write `target` (a headset eye's image) and `endFrame` copies `mirror` to the window. Takes precedence over the frame texture; whoever sets it clears it after `endFrame` |
-| `Config::gpuVendorId`, `Config::gpuDeviceId` | The GPU `initialize` asks bgfx for (default: bgfx chooses); `xr::prepareXr` sets the headset's |
-| `windowTarget(size)`, `finishFrame(size)`, `releaseFrameTexture()` | Its plumbing: the framebuffer a window pass writes (`performRenderPasses`), the copy (`endFrame`), freeing it before bgfx goes (the UI's shutdown) |
+| `gpuVendorId`, `gpuDeviceId` | The GPU `initialize` asks for (default 0: the backend chooses); `xr::prepareXr` sets the headset's |
+| `windowTarget(size)`, `finishFrame(size)`, `releaseFrameTexture()` | Its plumbing: the framebuffer a window pass writes (`performRenderPasses`), the copy (`endFrame`), freeing it before the device goes (the UI's shutdown) |
 
 ## `graphics/input.h`
 

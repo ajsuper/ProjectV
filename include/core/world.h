@@ -9,7 +9,7 @@
 // header rather than every signature that mentions a registry.
 //
 // EnTT is pinned (external/entt, v4.0.0) and upgraded deliberately, in a commit of its own with the
-// unit tests run -- the same way bgfx is pinned.
+// unit tests run -- the same way the other dependencies are pinned.
 //
 // Global resources live in the registry's context:
 //

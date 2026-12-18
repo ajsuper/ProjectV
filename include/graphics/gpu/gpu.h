@@ -1,0 +1,210 @@
+#pragma once
+// The GPU as the framework and its programs see it (docs/plans/vulkan-backend.md, D2): typed handles,
+// the framework's own formats, and the calls the engine makes. A backend implements it -- bgfx today
+// (src/graphics/bgfx/), Vulkan next -- and only the backend includes its API. Nothing here names one.
+//
+// A frame is passes in order. A pass is a ViewId: its place in the frame, the target it writes, and what
+// is drawn into it. Views run in ascending order (the renderer's passes from 0, the frame copy, then the
+// overlays: graphics/render_instance.h, ui/ui.h).
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "core/math.h"
+
+struct GLFWwindow;
+
+namespace projv::gpu {
+    // A handle names an object the backend made. It is a value: copy it freely; it says nothing about
+    // whether the object still exists once destroyed. Default-constructed it is invalid, as is `{}`.
+    template <typename Tag>
+    struct Handle {
+        static constexpr uint32_t INVALID = 0xffffffffu;
+        uint32_t id = INVALID;
+        constexpr bool valid() const { return id != INVALID; }
+        friend constexpr bool operator==(Handle a, Handle b) { return a.id == b.id; }
+        friend constexpr bool operator!=(Handle a, Handle b) { return a.id != b.id; }
+    };
+    using Texture = Handle<struct TextureTag>;
+    using Target  = Handle<struct TargetTag>;    // colour attachments drawn into together (MRT); invalid: the window
+    using Shader  = Handle<struct ShaderTag>;
+    using Program = Handle<struct ProgramTag>;
+    using Uniform = Handle<struct UniformTag>;   // a uniform or a sampler, by the name a shader declares it with
+
+    template <typename Tag> constexpr bool isValid(Handle<Tag> h) { return h.valid(); }
+
+    // A pass's place in the frame: 0..255, run in ascending order.
+    using ViewId = uint16_t;
+
+    // ---- Formats ------------------------------------------------------------------------------------
+    enum class Format : uint8_t {
+        Unknown,
+        R1, R8, R8I, R8U, R16I, R16U, R16F, R32I, R32U, R32F,
+        RG8, RG8I, RG8U, RG16I, RG16U, RG16F, RG32I, RG32U, RG32F,
+        RGB8I, RGB8U, RGB10A2, RG11B10F,
+        RGBA8, BGRA8, RGBA8I, RGBA8U, RGBA16, RGBA16I, RGBA16U, RGBA16F, RGBA32I, RGBA32U, RGBA32F,
+        D24S8, D32F,
+        Count
+    };
+    // Bytes a texel, 0 for formats smaller than a byte (R1).
+    uint32_t bytesPerTexel(Format format);
+    std::string_view formatName(Format format);
+
+    // ---- Textures -----------------------------------------------------------------------------------
+    // What a texture is for, and how it is sampled when bound without flags of its own (setTexture).
+    enum TextureFlags : uint32_t {
+        TextureNone      = 0,
+        RenderTarget     = 1u << 0,   // drawn into (a Target's attachment)
+        ReadBack         = 1u << 1,   // read back to the CPU (readTexture)
+        CopyDst          = 1u << 2,   // copied into (copyTexture)
+        SamplePoint      = 1u << 3,   // nearest, not linear
+        SampleClampU     = 1u << 4,
+        SampleClampV     = 1u << 5,
+        SampleClampW     = 1u << 6,
+        SampleClamp      = SampleClampU | SampleClampV,
+    };
+
+    struct TextureDesc {
+        int width = 1, height = 1;
+        uint16_t layers = 1;          // > 1: a 2D array
+        bool mips = false;
+        Format format = Format::RGBA8;
+        uint32_t flags = TextureNone;
+    };
+
+    // `initial` (optional) is the whole texture's texels, copied. A texture made with initial data and
+    // without CopyDst may be immutable: update it only if it was made without.
+    Texture createTexture(const TextureDesc& desc, std::span<const uint8_t> initial = {});
+    // Copies `data` (rows of `pitch` bytes; 0: tightly packed) into the rectangle of one layer.
+    void updateTexture(Texture texture, uint16_t layer, int x, int y, int width, int height,
+                       std::span<const uint8_t> data, uint32_t pitch = 0);
+    // A GPU copy of a rectangle of `layers` layers (`width`/`height` 0: the whole source), ordered in
+    // `view`. The destination is made CopyDst. caps().textureCopy says if it works.
+    void copyTexture(ViewId view, Texture dst, uint16_t dstLayer, int dstX, int dstY, Texture src,
+                     uint16_t srcLayer = 0, int srcX = 0, int srcY = 0, int width = 0, int height = 0,
+                     uint16_t layers = 1);
+    // Starts reading `texture` (made with ReadBack) into `dst`, which must outlive it; returns the frame
+    // number (frame()) after which `dst` holds it.
+    uint32_t readTexture(Texture texture, void* dst);
+    void setName(Texture texture, std::string_view name);
+
+    // ---- Targets ------------------------------------------------------------------------------------
+    // `ownsTextures`: destroying the target destroys them.
+    Target createTarget(std::span<const Texture> colour, bool ownsTextures = false);
+    // The target's attachment at `index` (invalid: none there).
+    Texture targetTexture(Target target, uint8_t index = 0);
+
+    // ---- Shaders and programs -----------------------------------------------------------------------
+    // `bytes` is a compiled shader as the build makes them (projv_compile_shaders); copied.
+    Shader createShader(std::span<const uint8_t> bytes, std::string_view name = {});
+    Program createProgram(Shader vertex, Shader fragment, bool destroyShaders = false);
+
+    enum class UniformType : uint8_t { Sampler, Vec4, Mat3, Mat4 };
+    struct UniformInfo {
+        std::string name;
+        UniformType type = UniformType::Vec4;
+        uint16_t count = 1;
+    };
+    // The uniforms and samplers a compiled shader declares.
+    std::vector<UniformInfo> shaderUniforms(Shader shader);
+
+    // One per name: creating a name twice returns the same uniform, counted; destroy each.
+    Uniform createUniform(std::string_view name, UniformType type, uint16_t count = 1);
+    UniformInfo uniformInfo(Uniform uniform);
+    // Sets it for every draw after this one until set again (`count` elements of its type).
+    void setUniform(Uniform uniform, const void* value, uint16_t count = 1);
+
+    // ---- Destruction --------------------------------------------------------------------------------
+    // Freed once the GPU is done with them. Invalid handles are ignored.
+    void destroy(Texture texture);
+    void destroy(Target target);
+    void destroy(Shader shader);
+    void destroy(Program program);
+    void destroy(Uniform uniform);
+
+    // ---- Passes -------------------------------------------------------------------------------------
+    // Where `view` draws: `target` (invalid: the window) over (0, 0, size). Clears nothing.
+    void setView(ViewId view, Target target, core::ivec2 size);
+    void setViewName(ViewId view, std::string_view name);
+    // Clears the view's colour to `rgba` (0xRRGGBBAA) before it draws; `on` false: no clear.
+    void setViewClear(ViewId view, bool on, uint32_t rgba = 0x000000ff);
+    // Runs the view this frame though nothing is drawn in it (its clear, a copy ordered in it).
+    void touch(ViewId view);
+
+    // Binds `texture` to sampler `stage` for the next draw; `flags` (TextureFlags' Sample*) override the
+    // texture's own; `~0u`: its own.
+    void setTexture(uint8_t stage, Uniform sampler, Texture texture, uint32_t flags = ~0u);
+
+    enum class Blend : uint8_t {
+        None,           // written as is
+        Alpha,          // src.a over dst
+        Premultiplied,  // src + dst * (1 - src.a)
+    };
+    // Draws a quad over the view with `program`, its vertex shader given the quad's position and UV
+    // (0,0 at the top left). Uses the textures and uniforms set since the last draw.
+    void drawFullscreen(ViewId view, Program program, Blend blend = Blend::None);
+
+    // ---- The frame ----------------------------------------------------------------------------------
+    struct Caps {
+        std::string rendererName;
+        std::string shaderProfile;       // what shaders are compiled to: "spirv", "metal" (engine_shaders.h)
+        uint32_t maxTextureSize = 0;
+        uint32_t maxTextureLayers = 0;
+        bool originBottomLeft = false;   // a render target's row 0 is its bottom (texture UVs flip)
+        bool textureCopy = false;        // copyTexture works
+        bool textureReadBack = false;    // readTexture works
+    };
+    const Caps& caps();
+
+    // The window's next frame, saved as `path` + ".tga" once drawn.
+    void requestScreenshot(std::string_view path);
+
+    struct PassTime {
+        ViewId view = 0;
+        std::string name;
+        double gpuMs = 0.0;
+    };
+    // The last frame the GPU finished. CPU times are always there; GPU times only while profiling.
+    struct FrameStats {
+        double cpuFrameMs = 0.0;      // main thread, frame to frame
+        double cpuSubmitMs = 0.0;     // the backend's submit
+        double waitRenderMs = 0.0;    // the main thread waiting for the backend
+        double waitSubmitMs = 0.0;    // the backend waiting for the main thread
+        bool gpuTimed = false;
+        uint32_t gpuFrame = 0;        // which frame the GPU times are of
+        double gpuMs = 0.0;
+        std::vector<PassTime> passes; // those drawn, in view order
+        core::ivec2 backBuffer{0, 0};
+        int64_t gpuMemoryUsed = 0;    // bytes; 0 when the backend cannot tell
+        int64_t gpuMemoryMax = 0;
+        // What the backend holds and did, for the dev layer.
+        struct Counts {
+            uint32_t draws = 0, computes = 0, copies = 0;
+            uint32_t textures = 0, targets = 0, programs = 0, uniforms = 0;
+            int64_t textureMemory = 0, targetMemory = 0;   // bytes
+            uint32_t gpuLatency = 0;                       // frames the GPU ran behind, at most
+        } counts;
+    };
+    const FrameStats& frameStats();
+    // Per-pass GPU timing. Off by default: on NVIDIA the timer crashes now and then (known-latent-issues #25).
+    void setProfiling(bool on);
+    bool profiling();
+
+    // ---- The device (RenderInstance owns it) ----------------------------------------------------------
+    struct DeviceDesc {
+        GLFWwindow* window = nullptr;
+        core::ivec2 size{1, 1};
+        bool vsync = false;
+        uint16_t vendorId = 0;   // 0: the backend picks
+        uint16_t deviceId = 0;
+    };
+    bool initDevice(const DeviceDesc& desc);
+    void shutdownDevice();
+    // The window's size or vsync changed.
+    void resetBackBuffer(core::ivec2 size, bool vsync);
+    // Submits the frame; returns its number.
+    uint32_t frame();
+}

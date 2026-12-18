@@ -127,14 +127,14 @@ namespace projv::ui::user {
         static_assert(sizeof(Rml::Vertex) == 20, "Rml::Vertex is two floats, four bytes, two floats");
         std::memcpy(transform, glm::value_ptr(glm::mat4(1.0f)), sizeof(transform));
 
-        bgfx::ShaderHandle vs = graphics::loadEngineShader("vs_rmlui");
+        bgfx::ShaderHandle vs = gpu::bgfxb::toBgfx(graphics::loadEngineShader("vs_rmlui"));
         if (!bgfx::isValid(vs)) {
             // No shaders for this renderer, or no bgfx at all: nothing else is made (ready() is false).
             core::error("ui: no RmlUi shaders for {}: the user layer will not draw", bgfx::getRendererName(bgfx::getRendererType()));
             return;
         }
         for (int i = 0; i < ProgramCount; i++) {
-            bgfx::ShaderHandle fs = graphics::loadEngineShader(FRAGMENT_SHADERS[i]);
+            bgfx::ShaderHandle fs = gpu::bgfxb::toBgfx(graphics::loadEngineShader(FRAGMENT_SHADERS[i]));
             if (!bgfx::isValid(fs)) {
                 core::error("ui: no engine shader '{}': the user layer will not draw", FRAGMENT_SHADERS[i]);
                 for (int j = 0; j < i; j++) bgfx::destroy(programs[j]), programs[j] = BGFX_INVALID_HANDLE;
@@ -260,7 +260,8 @@ namespace projv::ui::user {
         return scissorOn ? scissor : Rect{0, 0, width, height};
     }
 
-    void BgfxRenderInterface::beginFrame(bgfx::ViewId first, bgfx::ViewId last, int w, int h, bgfx::TextureHandle frame) {
+    void BgfxRenderInterface::beginFrame(gpu::ViewId first, gpu::ViewId last, int w, int h, gpu::Texture frameTexture) {
+        const bgfx::TextureHandle frame = gpu::bgfxb::toBgfx(frameTexture);
         if (w != targetsWidth || h != targetsHeight) {
             releaseTargets();
             targetsWidth = w;

@@ -24,7 +24,7 @@ namespace {
             seenText = input.text;
             return takes;
         }
-        void draw(bgfx::ViewId view, projv::core::ivec2) override {
+        void draw(projv::gpu::ViewId view, projv::core::ivec2) override {
             log.push_back(name + " draw " + std::to_string(view));
         }
 

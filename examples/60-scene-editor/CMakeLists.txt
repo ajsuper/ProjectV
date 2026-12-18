@@ -36,4 +36,5 @@ projv_add_example(scene_editor
                renderRenderer/renderShaders
     ASSET_DIRS editorRenderer renderRenderer brushes
     LIBRARIES  scene_editor_imgui scene_editor_lua
+               bgfx::bimg bgfx::bx   # Save Image and the bench write PNGs with bimg (until V7: docs/plans/vulkan-backend.md)
 )

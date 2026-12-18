@@ -338,8 +338,8 @@ namespace projv::ui::user {
         // (the dev layer, U1). 1280x720 with no GPU (tests) or before bgfx has a frame.
         Rml::Vector2i contextSize(bool gpu) {
             if (gpu)
-                if (const bgfx::Stats* stats = bgfx::getStats(); stats && stats->width > 0)
-                    return Rml::Vector2i(stats->width, stats->height);
+                if (const gpu::FrameStats& stats = gpu::frameStats(); stats.backBuffer.x > 0)
+                    return Rml::Vector2i(stats.backBuffer.x, stats.backBuffer.y);
             return Rml::Vector2i(1280, 720);
         }
     }
@@ -445,7 +445,7 @@ namespace projv::ui::user {
         return took;
     }
 
-    void UserLayer::draw(bgfx::ViewId view, core::ivec2 size) {
+    void UserLayer::draw(gpu::ViewId view, core::ivec2 size) {
         Impl& s = *state;
         if (s.reloadOnChange && ++s.frames % 30 == 0) s.reloadChanged();
         s.updateModels();
@@ -459,8 +459,8 @@ namespace projv::ui::user {
         // Views USER_VIEWS_FIRST..view (the host's USER_VIEW). The scene, if the renderer wrote it to the
         // frame texture this frame; the base layer, scene and UI, then replaces the window.
         const bool fromFrame = s.renderInstance && s.renderInstance->frameRedirected();
-        const bgfx::ViewId first = view > USER_VIEWS_FIRST ? USER_VIEWS_FIRST : view;
-        s.gpu->beginFrame(first, view, size.x, size.y, fromFrame ? s.renderInstance->frameTexture() : bgfx::TextureHandle{bgfx::kInvalidHandle});
+        const gpu::ViewId first = view > USER_VIEWS_FIRST ? USER_VIEWS_FIRST : view;
+        s.gpu->beginFrame(first, view, size.x, size.y, fromFrame ? s.renderInstance->frameTexture() : gpu::Texture{});
         s.context->Render();
         s.gpu->endFrame();
         if (fromFrame) s.renderInstance->markFrameConsumed();

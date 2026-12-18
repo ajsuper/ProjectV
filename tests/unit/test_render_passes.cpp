@@ -8,14 +8,14 @@
 #include <cstring>
 #include <memory>
 
-using projv::BGFXDependencyGraph;
+using projv::ConstructedPass;
 using projv::ConstructedRenderer;
 namespace graphics = projv::graphics;
 
 TEST_CASE("passes are turned off and on by name") {
     ConstructedRenderer renderer;
     for (const char* name : {"gbuffer", "dof", "bloom_down1", "bloom_down2"}) {
-        BGFXDependencyGraph pass;
+        ConstructedPass pass;
         pass.name = name;
         renderer.dependencyGraph.push_back(pass);
     }

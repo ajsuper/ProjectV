@@ -63,7 +63,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/application.h"
 #include "core/log.h"
@@ -672,7 +672,7 @@ struct State {
     int captureExtra = std::getenv("MOUNTAINS_CAPTURE_FRAMES") ? std::atoi(std::getenv("MOUNTAINS_CAPTURE_FRAMES")) : 0;
     // SANTA_FE_DUMP_GBUFFER=<file>: with the capture, the trace's gPos and gFace read back once (S27b0)
     std::string dumpPath;
-    bgfx::TextureHandle dumpTex[2] = {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
+    projv::gpu::Texture dumpTex[2];
     std::vector<float> dumpData[2];
     int dumpW = 0, dumpH = 0;
     // The reference renderer (santa-fe-reference): its switches and knobs, what they were last frame (a
@@ -1272,7 +1272,7 @@ std::shared_ptr<projv::ConstructedRenderer> buildRenderer(projv::graphics::Rende
     readLookEnvironment();
     projv::RendererSpecification spec = projv::graphics::loadRendererSpecification("./renderer/");
     ri.addRendererSpecification(1, spec);
-    static const bgfx::ShaderHandle vsh = projv::graphics::loadEngineShader("vs_quad");
+    static const projv::gpu::Shader vsh = projv::graphics::loadEngineShader("vs_quad");
     auto renderer = projv::graphics::constructRendererSpecification(ri.getRendererSpecification(1), vsh);
     const std::vector<uint8_t> clouds = cloudnoise::bake();
     projv::graphics::setTextureToData(renderer, kCloudNoiseTexture, const_cast<uint8_t*>(clouds.data()), cloudnoise::W, cloudnoise::H);
@@ -1287,13 +1287,13 @@ void uploadFarField(State& st) {
     FarField& f = st.clipmap.farField;
     if (!st.renderer) return;
     auto& handles = st.renderer->resources.textures.textureHandles;
-    const bgfx::TextureHandle heights = handles[kFarHeightTexture], colours = handles[kFarColourTexture];
-    const bgfx::TextureHandle canopy = handles[kFarCanopyTexture];
+    const projv::gpu::Texture heights = handles[kFarHeightTexture], colours = handles[kFarColourTexture];
+    const projv::gpu::Texture canopy = handles[kFarCanopyTexture];
     for (FarField::Upload& u : f.uploads) {
         const uint32_t bytes = uint32_t(kChunkRes * kChunkRes * 4);
-        bgfx::updateTexture2D(heights, 0, 0, uint16_t(u.x), uint16_t(u.y), kChunkRes, kChunkRes, bgfx::copy(u.heights.data(), bytes));
-        bgfx::updateTexture2D(colours, 0, 0, uint16_t(u.x), uint16_t(u.y), kChunkRes, kChunkRes, bgfx::copy(u.colours.data(), bytes));
-        bgfx::updateTexture2D(canopy, 0, 0, uint16_t(u.x), uint16_t(u.y), kChunkRes, kChunkRes, bgfx::copy(u.canopy.data(), bytes));
+        projv::gpu::updateTexture(heights, 0, int(u.x), int(u.y), kChunkRes, kChunkRes, {reinterpret_cast<const uint8_t*>(u.heights.data()), size_t(bytes)});
+        projv::gpu::updateTexture(colours, 0, int(u.x), int(u.y), kChunkRes, kChunkRes, {reinterpret_cast<const uint8_t*>(u.colours.data()), size_t(bytes)});
+        projv::gpu::updateTexture(canopy, 0, int(u.x), int(u.y), kChunkRes, kChunkRes, {reinterpret_cast<const uint8_t*>(u.canopy.data()), size_t(bytes)});
     }
     if (!f.uploads.empty()) st.sceneChanged = true;
     f.uploads.clear();
@@ -1426,7 +1426,7 @@ constexpr float kPreDepthDivisor = 8.0f;   // the depth pre-pass at this fractio
 void reportPasses(State& st, projv::graphics::RenderInstance& ri);
 void dumpGBufferStart(State& st);
 void dumpGBufferWrite(State& st);
-constexpr bgfx::ViewId kBlitView = 200;   // after every pass, before the UI (254, 255): the dump's copies
+constexpr projv::gpu::ViewId kBlitView = 200;   // after every pass, before the UI (254, 255): the dump's copies
 
 void runBench(projv::Application& app, State& st) {
     int pending = 0;
@@ -1435,7 +1435,7 @@ void runBench(projv::Application& app, State& st) {
         if (pending > 0 || std::chrono::duration<double>(Clock::now() - st.started).count() < 5.0) return;
         st.benchCase = 0;
         st.benchFrame = 0;
-        bgfx::setDebug(BGFX_DEBUG_PROFILER);
+        projv::gpu::setProfiling(true);
     }
     if (st.benchCase >= int(st.bench.size())) return;
     State::BenchCase& c = st.bench[size_t(st.benchCase)];
@@ -1452,18 +1452,16 @@ void runBench(projv::Application& app, State& st) {
     // The optimized preset's frame by pass, as a capture logs it (reportPasses).
     const bool byPass = c.name == "optimized preset";
     st.profiling = byPass && st.benchFrame > st.benchSettle;
-    const bgfx::Stats* gs = bgfx::getStats();
-    if (st.benchFrame > st.benchSettle && gs && gs->gpuTimerFreq > 0) {   // three frames for the switch to reach the GPU
-        const double toMs = 1000.0 / double(gs->gpuTimerFreq);
-        st.benchTotal += double(gs->gpuTimeEnd - gs->gpuTimeBegin) * toMs;
+    const projv::gpu::FrameStats& gs = projv::gpu::frameStats();
+    if (st.benchFrame > st.benchSettle && gs.gpuTimed) {   // three frames for the switch to reach the GPU
+        st.benchTotal += gs.gpuMs;
         const auto& passes = app.world.ctx().get<projv::graphics::RenderInstance>().getRendererSpecification(1).dependencyGraph.renderPasses;
         uint16_t traceView = 0xffff;
         for (size_t v = 0; v < passes.size(); ++v)
             if ((passes[v].shaderID == kTraceShader || passes[v].shaderID == kTraceLeanShader) && st.renderer->dependencyGraph[v].enabled)
                 traceView = uint16_t(v);
-        for (uint16_t v = 0; v < gs->numViews; ++v)
-            if (gs->viewStats[v].view == traceView)
-                st.benchTrace += double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) * toMs;
+        for (const projv::gpu::PassTime& pass : gs.passes)
+            if (pass.view == traceView) st.benchTrace += pass.gpuMs;
         ++st.benchSamples;
     }
     if (st.benchFrame >= st.benchFrames) {
@@ -1484,7 +1482,7 @@ void runBench(projv::Application& app, State& st) {
         st.benchFrame = 0;
         if (++st.benchCase >= int(st.bench.size())) {
             const projv::core::ivec2 traceRes = st.renderer->resources.textures.textureResolutions.at(3);
-            std::printf("\nsanta_fe bench (GPU ms; window %ux%u, trace %dx%d):\n", bgfx::getStats()->width, bgfx::getStats()->height,
+            std::printf("\nsanta_fe bench (GPU ms; window %dx%d, trace %dx%d):\n", projv::gpu::frameStats().backBuffer.x, projv::gpu::frameStats().backBuffer.y,
                         traceRes.x, traceRes.y);
             for (const std::string& l : st.benchLines) std::printf("  %s\n", l.c_str());
             app.closeRequested = true;
@@ -1526,8 +1524,8 @@ void render(projv::Application& app) {
     }
     const bool preview = std::chrono::duration<double>(Clock::now() - st.lastMove).count() < 0.3;
     const auto& r = st.renderer;
-    const bgfx::Stats* stats = bgfx::getStats();
-    const projv::core::vec2 res(float(std::max<uint16_t>(stats->width, 1)), float(std::max<uint16_t>(stats->height, 1)));
+    const projv::core::ivec2 backBuffer = projv::gpu::frameStats().backBuffer;
+    const projv::core::vec2 res(float(std::max(backBuffer.x, 1)), float(std::max(backBuffer.y, 1)));
     projv::core::vec2 window = res;
     const State::Look& L = st.look;
     kAtmosphere.x = L.air;
@@ -1705,13 +1703,11 @@ void render(projv::Application& app) {
     ++st.accumulated;
     if (!st.bench.empty()) runBench(app, st);
     if (st.profiling) {
-        const bgfx::Stats* gs = bgfx::getStats();
-        if (gs && gs->gpuTimerFreq > 0) {
-            const double toMs = 1000.0 / double(gs->gpuTimerFreq);
-            st.gpuFrameMs += double(gs->gpuTimeEnd - gs->gpuTimeBegin) * toMs;
-            for (uint16_t v = 0; v < gs->numViews; ++v)
-                if (gs->viewStats[v].view < 32)
-                    st.passMs[gs->viewStats[v].view] += double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) * toMs;
+        const projv::gpu::FrameStats& gs = projv::gpu::frameStats();
+        if (gs.gpuTimed) {
+            st.gpuFrameMs += gs.gpuMs;
+            for (const projv::gpu::PassTime& pass : gs.passes)
+                if (pass.view < 32) st.passMs[pass.view] += pass.gpuMs;
             ++st.profiled;
         }
     }
@@ -1752,7 +1748,7 @@ void lookPanel(projv::Application& app) {
     if (ImGui::Button("save capture")) {
         static int n = 0;
         const std::string path = "santa_fe_" + std::to_string(n++) + ".png";
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path.c_str());
+        projv::gpu::requestScreenshot(path.c_str());
         projv::core::info("[SANTA FE] saved {}", path);
     }
     ImGui::TextUnformatted("weather:");
@@ -2006,9 +2002,9 @@ void startup(projv::Application& app) {
     // The world takes seconds to set up before the first frame -- the landform, the trees (grown by the brush on a
     // first run), the props -- and the rings take more to fill in. Meanwhile the window shows a sky colour, not an
     // unpainted one (white on Windows). The passes set their own clear and rect on view 0 every frame after this.
-    bgfx::setViewRect(0, 0, 0, bgfx::BackbufferRatio::Equal);
-    bgfx::setViewClear(0, BGFX_CLEAR_COLOR, 0x8fa9c4ff);
-    for (int i = 0; i < 2; i++) { bgfx::touch(0); bgfx::frame(); }
+    projv::gpu::setView(0, {}, ri.getWindowResolution());
+    projv::gpu::setViewClear(0, true, 0x8fa9c4ff);
+    for (int i = 0; i < 2; i++) { projv::gpu::touch(0); projv::gpu::frame(); }
     projv::graphics::installPlatform(app, ri);
     auto& scene = app.world.ctx().emplace<projv::Scene>();
     auto& st = app.world.ctx().emplace<State>();
@@ -2352,10 +2348,9 @@ void stream(projv::Application& app) {
     // bgfx times the GPU's frame only while its profiler is on (cmake/patches/bgfx-frame-timer-opt-in.patch).
     static const bool logFrames = std::getenv("SANTA_FE_FRAMES") != nullptr;
     static bool logProfiling = false;
-    if (logFrames && !logProfiling) { bgfx::setDebug(BGFX_DEBUG_PROFILER); logProfiling = true; }
+    if (logFrames && !logProfiling) { projv::gpu::setProfiling(true); logProfiling = true; }
     if (logFrames && std::chrono::duration<double>(Clock::now() - st.started).count() > 5.0) {
-        const bgfx::Stats* gs = bgfx::getStats();
-        const double gpu = gs && gs->gpuTimerFreq > 0 ? double(gs->gpuTimeEnd - gs->gpuTimeBegin) * 1000.0 / double(gs->gpuTimerFreq) : 0.0;
+        const double gpu = projv::gpu::frameStats().gpuMs;
         st.frameLog.push_back({float(app.time().unscaledDelta * 1000.0), float(gpu)});
     }
     if (Clock::now() - st.lastReport > std::chrono::seconds(2)) {
@@ -2379,7 +2374,7 @@ void stream(projv::Application& app) {
                 st.settledAt = Clock::now();
                 st.settledFrames = 0;
                 if (st.renderer) {
-                    bgfx::setDebug(BGFX_DEBUG_PROFILER);
+                    projv::gpu::setProfiling(true);
                     st.profiling = true;
                 }
             }
@@ -2397,7 +2392,7 @@ void stream(projv::Application& app) {
                                   st.settledFrames);
                 st.profiling = false;
                 reportPasses(st, app.world.ctx().get<projv::graphics::RenderInstance>());
-                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, st.capturePath.c_str());
+                projv::gpu::requestScreenshot(st.capturePath.c_str());
                 projv::core::info("[SANTA FE] captured at MOUNTAINS_CAMERA={:.3f},{:.3f},{:.3f},{:.5f},{:.5f} SANTA_FE_CAMERA_ABS=1", st.camera.x,
                                   st.camera.z, st.camera.y, st.camera.yaw, st.camera.pitch);
                 if (!st.dumpPath.empty()) dumpGBufferStart(st);
@@ -2405,7 +2400,7 @@ void stream(projv::Application& app) {
             }
         } else if (st.captureStage >= 2 && st.captureStage < 2 + st.captureExtra) {
             // MOUNTAINS_CAPTURE_FRAMES=n: the n frames after it too (<path>.1 .. .n), for flicker in motion (S28).
-            bgfx::requestScreenShot(BGFX_INVALID_HANDLE, (st.capturePath + "." + std::to_string(st.captureStage - 1)).c_str());
+            projv::gpu::requestScreenshot((st.capturePath + "." + std::to_string(st.captureStage - 1)).c_str());
             ++st.captureStage;
         } else if (++st.captureStage > 12 + st.captureExtra) {
             if (!st.dumpPath.empty()) dumpGBufferWrite(st);
@@ -2424,11 +2419,11 @@ void dumpGBufferStart(State& st) {
     st.dumpH = res.y;
     const uint32_t ids[2] = {5, 7};
     for (int i = 0; i < 2; i++) {
-        st.dumpTex[i] = bgfx::createTexture2D(uint16_t(res.x), uint16_t(res.y), false, 1, bgfx::TextureFormat::RGBA32F,
-                                              BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
+        st.dumpTex[i] = projv::gpu::createTexture({.width = res.x, .height = res.y, .format = projv::gpu::Format::RGBA32F,
+                                            .flags = projv::gpu::CopyDst | projv::gpu::ReadBack});
         st.dumpData[i].assign(size_t(res.x) * res.y * 4, 0.0f);
-        bgfx::blit(kBlitView, st.dumpTex[i], 0, 0, tx.textureHandles.at(ids[i]));
-        bgfx::readTexture(st.dumpTex[i], st.dumpData[i].data());
+        projv::gpu::copyTexture(kBlitView, st.dumpTex[i], 0, 0, 0, tx.textureHandles.at(ids[i]));
+        projv::gpu::readTexture(st.dumpTex[i], st.dumpData[i].data());
     }
 }
 
@@ -2439,7 +2434,7 @@ void dumpGBufferWrite(State& st) {
         std::fclose(f);
         projv::core::info("[SANTA FE] g-buffer {}x{} -> {}", st.dumpW, st.dumpH, st.dumpPath);
     }
-    for (auto& t : st.dumpTex) if (bgfx::isValid(t)) bgfx::destroy(t);
+    for (auto& t : st.dumpTex) if (projv::gpu::isValid(t)) projv::gpu::destroy(t);
 }
 
 void shutdown(projv::Application& app) {

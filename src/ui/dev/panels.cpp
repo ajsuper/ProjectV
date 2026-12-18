@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "internal.h"
 
@@ -103,47 +103,23 @@ namespace projv::ui::dev {
             readingCells(meter);
         }
 
-        const char* formatName(bgfx::TextureFormat::Enum format) {
-            switch (format) {
-                case bgfx::TextureFormat::R8: return "R8";
-                case bgfx::TextureFormat::RG8: return "RG8";
-                case bgfx::TextureFormat::RGBA8: return "RGBA8";
-                case bgfx::TextureFormat::BGRA8: return "BGRA8";
-                case bgfx::TextureFormat::R16F: return "R16F";
-                case bgfx::TextureFormat::RG16F: return "RG16F";
-                case bgfx::TextureFormat::RGBA16F: return "RGBA16F";
-                case bgfx::TextureFormat::R32F: return "R32F";
-                case bgfx::TextureFormat::RG32F: return "RG32F";
-                case bgfx::TextureFormat::RGBA32F: return "RGBA32F";
-                case bgfx::TextureFormat::RG11B10F: return "RG11B10F";
-                case bgfx::TextureFormat::RGB10A2: return "RGB10A2";
-                case bgfx::TextureFormat::R32U: return "R32U";
-                case bgfx::TextureFormat::RG32U: return "RG32U";
-                case bgfx::TextureFormat::RGBA32U: return "RGBA32U";
-                case bgfx::TextureFormat::R16U: return "R16U";
-                case bgfx::TextureFormat::RGBA16U: return "RGBA16U";
-                case bgfx::TextureFormat::D24S8: return "D24S8";
-                case bgfx::TextureFormat::D32F: return "D32F";
-                default: return "other";
-            }
-        }
 
         // Whether ImGui's float sampler can read it: not an integer format, not depth.
-        bool viewable(bgfx::TextureFormat::Enum format) {
+        bool viewable(gpu::Format format) {
             switch (format) {
-                case bgfx::TextureFormat::R8I: case bgfx::TextureFormat::R8U:
-                case bgfx::TextureFormat::R16I: case bgfx::TextureFormat::R16U:
-                case bgfx::TextureFormat::R32I: case bgfx::TextureFormat::R32U:
-                case bgfx::TextureFormat::RG8I: case bgfx::TextureFormat::RG8U:
-                case bgfx::TextureFormat::RG16I: case bgfx::TextureFormat::RG16U:
-                case bgfx::TextureFormat::RG32I: case bgfx::TextureFormat::RG32U:
-                case bgfx::TextureFormat::RGB8I: case bgfx::TextureFormat::RGB8U:
-                case bgfx::TextureFormat::RGBA8I: case bgfx::TextureFormat::RGBA8U:
-                case bgfx::TextureFormat::RGBA16I: case bgfx::TextureFormat::RGBA16U:
-                case bgfx::TextureFormat::RGBA32I: case bgfx::TextureFormat::RGBA32U:
+                case gpu::Format::R8I: case gpu::Format::R8U:
+                case gpu::Format::R16I: case gpu::Format::R16U:
+                case gpu::Format::R32I: case gpu::Format::R32U:
+                case gpu::Format::RG8I: case gpu::Format::RG8U:
+                case gpu::Format::RG16I: case gpu::Format::RG16U:
+                case gpu::Format::RG32I: case gpu::Format::RG32U:
+                case gpu::Format::RGB8I: case gpu::Format::RGB8U:
+                case gpu::Format::RGBA8I: case gpu::Format::RGBA8U:
+                case gpu::Format::RGBA16I: case gpu::Format::RGBA16U:
+                case gpu::Format::RGBA32I: case gpu::Format::RGBA32U:
                     return false;
                 default:
-                    return format < bgfx::TextureFormat::UnknownDepth;
+                    return format < gpu::Format::D24S8;   // the depth formats come last
             }
         }
     }
@@ -342,7 +318,7 @@ namespace projv::ui::dev {
                        const DevLayer::Profiler& profiler) {
         std::shared_ptr<ConstructedRenderer> renderer = renderInstance.getActiveRenderer();
         if (!renderer) return;
-        const BGFXResources& resources = renderer->resources;
+        const RendererResources& resources = renderer->resources;
 
         if (ImGui::CollapsingHeader("Passes", ImGuiTreeNodeFlags_DefaultOpen) &&
             ImGui::BeginTable("##rpasses", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
@@ -352,7 +328,7 @@ namespace projv::ui::dev {
             ImGui::TableSetupColumn("size", ImGuiTableColumnFlags_WidthFixed, 72.0f);
             ImGui::TableSetupColumn("GPU ms", ImGuiTableColumnFlags_WidthFixed, 52.0f);
             ImGui::TableHeadersRow();
-            for (const BGFXDependencyGraph& pass : renderer->dependencyGraph) {
+            for (const ConstructedPass& pass : renderer->dependencyGraph) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::TextColored(MIN_TEXT, "%u", pass.renderPassID);
@@ -392,8 +368,7 @@ namespace projv::ui::dev {
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(name.c_str());
                     ImGui::TableNextColumn();
-                    bgfx::UniformInfo info{};
-                    bgfx::getUniformInfo(resources.uniformHandles.at(name), info);
+                    const gpu::UniformInfo info = gpu::uniformInfo(resources.uniformHandles.at(name));
                     auto value = resources.uniformValues.find(name);
                     if (value == resources.uniformValues.end() || value->second.size() < sizeof(float)) {
                         ImGui::TextDisabled("unset");
@@ -401,7 +376,7 @@ namespace projv::ui::dev {
                         const size_t floats = value->second.size() / sizeof(float);
                         std::vector<float> f(floats);
                         std::memcpy(f.data(), value->second.data(), floats * sizeof(float));
-                        const size_t row = info.type == bgfx::UniformType::Mat3 ? 3 : 4;
+                        const size_t row = info.type == gpu::UniformType::Mat3 ? 3 : 4;
                         const size_t rows = (floats + row - 1) / row;
                         for (size_t r = 0; r < rows && r < 8; r++) {
                             char line[128];
@@ -444,9 +419,9 @@ namespace projv::ui::dev {
             float x = 0.0f;
             for (uint32_t id : targets) {
                 auto handle = resources.textures.textureHandles.find(id);
-                if (handle == resources.textures.textureHandles.end() || !bgfx::isValid(handle->second)) continue;
+                if (handle == resources.textures.textureHandles.end() || !gpu::isValid(handle->second)) continue;
                 const core::ivec2 size = resources.textures.textureResolutions.count(id) ? resources.textures.textureResolutions.at(id) : core::ivec2(1, 1);
-                const bgfx::TextureFormat::Enum format = resources.textures.textureFormats.count(id) ? resources.textures.textureFormats.at(id) : bgfx::TextureFormat::Unknown;
+                const gpu::Format format = resources.textures.textureFormats.count(id) ? resources.textures.textureFormats.at(id) : gpu::Format::Unknown;
                 const std::string name = resources.textures.textureNames.count(id) && !resources.textures.textureNames.at(id).empty()
                                              ? resources.textures.textureNames.at(id) : "texture " + std::to_string(id);
                 if (x > 0.0f && x + thumb > width) x = 0.0f;
@@ -461,7 +436,7 @@ namespace projv::ui::dev {
                     ImGui::Button("not viewable", ImVec2(thumb, std::min(h, thumb)));
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s\n%dx%d %s%s", name.c_str(), size.x, size.y, formatName(format),
+                    ImGui::SetTooltip("%s\n%dx%d %s%s", name.c_str(), size.x, size.y, std::string(gpu::formatName(format)).c_str(),
                                       viewable(format) ? "\nclick: full size" : "\nan integer or depth format");
                 ImGui::PopID();
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + thumb);
@@ -476,7 +451,7 @@ namespace projv::ui::dev {
         if (state.renderer.enlarged >= 0) {
             const uint32_t id = uint32_t(state.renderer.enlarged);
             auto handle = resources.textures.textureHandles.find(id);
-            if (handle == resources.textures.textureHandles.end() || !bgfx::isValid(handle->second)) {
+            if (handle == resources.textures.textureHandles.end() || !gpu::isValid(handle->second)) {
                 state.renderer.enlarged = -1;
                 return;
             }

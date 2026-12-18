@@ -7,18 +7,18 @@
 #include "data_structures/gpuData.h"
 
 // The Scene's GPU data as a module: built from world.ctx()'s Scene, kept current each frame, replaced
-// when the Scene is replaced, and released before bgfx goes. What every program used to write by hand
+// when the Scene is replaced, and released before the GPU device goes. What every program used to write by hand
 // (createTexturesForScene in Startup, flushSceneUpdates before drawing, destroyGPUData in Shutdown),
 // with the part a hand-written version got wrong -- replacing it under a running renderer
 // (known-latent-issues #18) -- done the way the scene editor measured to be safe.
 //
-//     graphics::installSceneGpu(app);            // in Startup, after the Scene and bgfx are up
+//     graphics::installSceneGpu(app);            // in Startup, after the Scene and the GPU device are up
 //     ... runtime::closeWorld / openWorld replace it themselves ...
 //     graphics::replaceSceneGpu(app);            // after replacing the Scene some other way
 //
 // **Replacing is two-phase.** The old data is destroyed at once and a stand-in -- the data of an empty
 // scene, a few kilobytes -- takes its place, so renderers keep drawing (an empty world) and frames keep
-// being submitted. bgfx frees a destroyed texture only once the frames that may still use it have
+// being submitted. The GPU frees a destroyed texture only once the frames that may still use it have
 // rendered, so the new data is built only after `retireFrames` frames: building it in the same frame
 // kept both resident at once (a 3.2 GB scene asked an 8 GB card for 6.4 GB) and crashed the driver.
 // GPUData::generation changes with every build, so a renderer that keeps something of the scene
@@ -38,8 +38,8 @@ namespace projv::graphics {
     // The module "scene gpu": builds the GPUData from world.ctx()'s Scene (an empty one is made if there
     // is none) into world.ctx(), adds "scene gpu" to Render, before "basic renderer" -- it flushes the
     // Scene into the GPUData each frame, and finishes a replacement -- and "scene gpu: release" to
-    // Shutdown, before the program's "shutdown", which may shut bgfx down. Renderers read the GPUData
-    // with world.ctx().find each frame; they need not flush it. Call once bgfx is up. Idempotent.
+    // Shutdown, before the program's "shutdown", which may shut the GPU device down. Renderers read the GPUData
+    // with world.ctx().find each frame; they need not flush it. Call once the GPU device is up. Idempotent.
     void installSceneGpu(Application& app, SceneGpuOptions options = {});
     // Destroys the GPUData (if Shutdown has not already) and takes the module out.
     void uninstallSceneGpu(Application& app);

@@ -4,7 +4,7 @@
 #include <cmath>
 
 namespace projv::graphics {
-    void updateUniforms(const std::unordered_map<std::string, bgfx::UniformHandle>& uniformHandles, const std::unordered_map<std::string, std::vector<uint8_t>>& uniformValues) {
+    void updateUniforms(const std::unordered_map<std::string, gpu::Uniform>& uniformHandles, const std::unordered_map<std::string, std::vector<uint8_t>>& uniformValues) {
 #if defined(PROJV_ENABLE_RENDER)
         static bool uniformsLogged = false;
         if (!uniformsLogged) {
@@ -21,7 +21,7 @@ namespace projv::graphics {
                 core::error("Missing uniform value: '{}'. Set it with setUniformToValue before drawing.", uniform.first);
                 continue;
             }
-            bgfx::setUniform(uniform.second, it->second.data());
+            gpu::setUniform(uniform.second, it->second.data());
         }
     }
 
@@ -29,6 +29,10 @@ namespace projv::graphics {
 #if defined(PROJV_ENABLE_RENDER)
         static bool renderGraphLogged = false;
 #endif
+        // viewMat and projMat are unread: no renderer shader reads a view transform (the camera is the
+        // pjvCamera uniforms). Kept in the signature for the programs that pass them.
+        (void)viewMat;
+        (void)projMat;
         const core::ivec2 backBufferSize(backBufferWidth, backBufferHeight);
         // The camera, and the one this renderer last drew from (itself, the first time).
         const std::array<core::vec4, CAMERA_UNIFORM_COUNT> camera = cameraUniformValues(
@@ -36,7 +40,7 @@ namespace projv::graphics {
             constructedRenderer->hasDrawnCamera ? constructedRenderer->drawnCamera : constructedRenderer->camera);
 
         for (size_t i = 0; i < constructedRenderer->dependencyGraph.size(); i++) {
-            BGFXDependencyGraph &renderPass = constructedRenderer->dependencyGraph[i];
+            ConstructedPass &renderPass = constructedRenderer->dependencyGraph[i];
             if (!renderPass.enabled) continue;
 #if defined(PROJV_ENABLE_RENDER)
             if (!renderGraphLogged) {
@@ -57,23 +61,21 @@ namespace projv::graphics {
                 core::render("Target size: {}x{}", targetSize.x, targetSize.y);
             }
 #endif
-            bgfx::setViewTransform(renderPass.renderPassID, glm::value_ptr(viewMat), glm::value_ptr(projMat));
-            bgfx::setViewRect(renderPass.renderPassID, 0, 0, uint16_t(targetSize.x), uint16_t(targetSize.y));
             // Every frame, not once: two renderers in one program share view IDs, and the profiler
-            // (bgfx::Stats::viewStats) should name whichever drew there.
-            if (!renderPass.name.empty()) bgfx::setViewName(renderPass.renderPassID, renderPass.name.c_str());
+            // (gpu::frameStats().passes) should name whichever drew there.
+            if (!renderPass.name.empty()) gpu::setViewName(gpu::ViewId(renderPass.renderPassID), renderPass.name);
             renderPass.drawnSize = targetSize;
 
-            // What the shader must measure its own pixels against. See BGFXResources::passTargetRes.
+            // What the shader must measure its own pixels against. See RendererResources::passTargetRes.
             const float passTargetRes[4] = {
                 float(targetSize.x),
                 float(targetSize.y),
                 1.0f / float(std::max(targetSize.x, 1)),
                 1.0f / float(std::max(targetSize.y, 1))
             };
-            bgfx::setUniform(constructedRenderer->resources.passTargetRes, passTargetRes);
+            gpu::setUniform(constructedRenderer->resources.passTargetRes, passTargetRes);
             for (int c = 0; c < CAMERA_UNIFORM_COUNT; c++) {
-                bgfx::setUniform(constructedRenderer->resources.pjvCamera[c], glm::value_ptr(camera[c]));
+                gpu::setUniform(constructedRenderer->resources.pjvCamera[c], glm::value_ptr(camera[c]));
             }
 
             // The animation motion table and the current time. Uploaded unconditionally so a shader
@@ -109,10 +111,11 @@ namespace projv::graphics {
                         motionSets[3 * i + 2][2] = m.travel;
                     }
                 }
-                bgfx::setUniform(constructedRenderer->resources.pjvMotionSets, motionSets, PROJV_MOTION_SET_VEC4S);
-                bgfx::setUniform(constructedRenderer->resources.pjvAnimTime, animTime);
+                gpu::setUniform(constructedRenderer->resources.pjvMotionSets, motionSets, PROJV_MOTION_SET_VEC4S);
+                gpu::setUniform(constructedRenderer->resources.pjvAnimTime, animTime);
             }
 
+            gpu::Target target;
             // If its not a ping pong buffer, render to primary. If it is, then it depends on when they were last swapped.
             if (!(constructedRenderer->resources.framebuffers.pingPongFBOs.at(renderPass.targetFrameBufferID))) {
 #if defined(PROJV_ENABLE_RENDER)
@@ -120,31 +123,29 @@ namespace projv::graphics {
                     core::render("Rendering to primary FBO (default): {}", renderPass.targetFrameBufferID);
                 }
 #endif
-                bgfx::setViewFrameBuffer(renderPass.renderPassID, constructedRenderer->resources.framebuffers.frameBufferHandles[renderPass.targetFrameBufferID]);
+                target = constructedRenderer->resources.framebuffers.frameBufferHandles[renderPass.targetFrameBufferID];
             } else if (!constructedRenderer->resources.framebuffers.primaryWasLastRenderedToo.at(renderPass.targetFrameBufferID)) {
 #if defined(PROJV_ENABLE_RENDER)
                 if (!renderGraphLogged) {
                     core::render("Rendering to primary FBO: {}", renderPass.targetFrameBufferID);
                 }
 #endif
-                bgfx::setViewFrameBuffer(renderPass.renderPassID, constructedRenderer->resources.framebuffers.frameBufferHandles[renderPass.targetFrameBufferID]);
+                target = constructedRenderer->resources.framebuffers.frameBufferHandles[renderPass.targetFrameBufferID];
             } else {
 #if defined(PROJV_ENABLE_RENDER)
                 if (!renderGraphLogged) {
                     core::render("Rendering to alternate FBO: {}", renderPass.targetFrameBufferID);
                 }
 #endif
-                bgfx::setViewFrameBuffer(renderPass.renderPassID, constructedRenderer->resources.framebuffers.frameBufferHandlesAlternate[renderPass.targetFrameBufferID]);
+                target = constructedRenderer->resources.framebuffers.frameBufferHandlesAlternate[renderPass.targetFrameBufferID];
             }
             // A pass that writes the window writes the frame texture instead while one is wanted (D18).
             if (renderPass.targetFrameBufferID < 0) {
-                bgfx::setViewFrameBuffer(renderPass.renderPassID, renderInstance.windowTarget(backBufferSize));
+                target = renderInstance.windowTarget(backBufferSize);
             }
 
-            //bgfx::setViewClear(renderPass.renderPassID, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x000000FF, 1.0f, 0);
-            bgfx::setViewClear(renderPass.renderPassID, BGFX_CLEAR_NONE, 0xFF00FFFF, 1.0f, 0);
-            bgfx::setVertexBuffer(0, renderInstance.vertexBuffer);
-            bgfx::setIndexBuffer(renderInstance.indexBuffer);
+            gpu::setView(gpu::ViewId(renderPass.renderPassID), target, targetSize);
+            gpu::setViewClear(gpu::ViewId(renderPass.renderPassID), false);
 
 #if defined(PROJV_ENABLE_RENDER)
             if (!renderGraphLogged) {
@@ -152,7 +153,7 @@ namespace projv::graphics {
             }
 #endif
             // ---- SCENE TEXTURES ARE BOUND FIRST, AND THAT ORDER IS LOAD-BEARING ----------------
-            // bgfx keys a texture binding by STAGE (Frame::setTexture -> m_bind.m_bind[_stage]), so
+            // A texture binding is keyed by STAGE (bgfx: Frame::setTexture -> m_bind.m_bind[_stage]), so
             // two setTexture calls on one stage do not coexist -- the later call wins outright. The
             // scene occupies stages 9..15, which leaves 0..8 for a pass's own inputs; a pass that
             // declares a tenth input therefore lands on stage 9 and collides with the material bank.
@@ -171,20 +172,20 @@ namespace projv::graphics {
             // inputs. The check in constructRenderPasses is what keeps that from being an accident.
             // These stages are listed again in kSceneSamplerStages (manage_resources.cpp): change both.
             // The voxel pool's banks: the tables, and the material bytes.
-            bgfx::setTexture(14, gpuData->voxelBankSamplers[GPU_POOL_GEOMETRY], gpuData->voxelBanks[GPU_POOL_GEOMETRY]);
-            bgfx::setTexture(9, gpuData->voxelBankSamplers[GPU_POOL_MATERIALS], gpuData->voxelBanks[GPU_POOL_MATERIALS]);
-            bgfx::setTexture(10, gpuData->materialPaletteSampler, gpuData->materialPaletteTexture);
-            bgfx::setTexture(15, gpuData->headerSampler, gpuData->headerTexture);
-            bgfx::setTexture(12, gpuData->gridInfoSampler, gpuData->gridInfoTexture);
-            bgfx::setTexture(13, gpuData->cellMapSampler, gpuData->cellMapTexture);
-            bgfx::setTexture(11, gpuData->looseListSampler, gpuData->looseListTexture);
+            gpu::setTexture(14, gpuData->voxelBankSamplers[GPU_POOL_GEOMETRY], gpuData->voxelBanks[GPU_POOL_GEOMETRY]);
+            gpu::setTexture(9, gpuData->voxelBankSamplers[GPU_POOL_MATERIALS], gpuData->voxelBanks[GPU_POOL_MATERIALS]);
+            gpu::setTexture(10, gpuData->materialPaletteSampler, gpuData->materialPaletteTexture);
+            gpu::setTexture(15, gpuData->headerSampler, gpuData->headerTexture);
+            gpu::setTexture(12, gpuData->gridInfoSampler, gpuData->gridInfoTexture);
+            gpu::setTexture(13, gpuData->cellMapSampler, gpuData->cellMapTexture);
+            gpu::setTexture(11, gpuData->looseListSampler, gpuData->looseListTexture);
 
             // Nine inputs (stages 0..8) fit below the scene. A pass may take more -- they land on the scene's
             // stages and win -- as long as its shader does not read the scene textures they displace;
             // constructRenderPasses (manage_resources.cpp) checks that once, from the shader's own samplers.
 
             // Sizes of this pass's bound inputs, indexed by sampler slot. See
-            // BGFXResources::passInputRes. Filled in the binding loop below, where the slot is known,
+            // RendererResources::passInputRes. Filled in the binding loop below, where the slot is known,
             // and submitted once afterwards.
             float passInputRes[PROJV_MAX_PASS_INPUTS][4];
             for (int slot = 0; slot < PROJV_MAX_PASS_INPUTS; slot++) {
@@ -193,7 +194,7 @@ namespace projv::graphics {
             }
 
             for (size_t j = 0; j < renderPass.depdendencies.size(); j++) {
-                bgfx::UniformInfo info;
+                gpu::UniformInfo info;
                 uint32_t textureID = renderPass.depdendencies.at(j).second;
 
                 if (j < PROJV_MAX_PASS_INPUTS) {
@@ -213,30 +214,36 @@ namespace projv::graphics {
                         core::render("Rendering from primary textureID (default): {}", textureID);
                     }
 #endif
-                    bgfx::UniformHandle textureUniformHandle = constructedRenderer->resources.textures.textureSamplerHandles.at(textureID);
-                    bgfx::TextureHandle textureHandle = constructedRenderer->resources.textures.textureHandles.at(textureID);
-                    bgfx::getUniformInfo(textureUniformHandle, info);
-                    bgfx::setTexture(j, renderPass.depdendencies[j].first, textureHandle);
+                    gpu::Uniform textureUniformHandle = constructedRenderer->resources.textures.textureSamplerHandles.at(textureID);
+                    gpu::Texture textureHandle = constructedRenderer->resources.textures.textureHandles.at(textureID);
+#if defined(PROJV_ENABLE_RENDER)
+                    info = gpu::uniformInfo(textureUniformHandle);
+#endif
+                    gpu::setTexture(j, renderPass.depdendencies[j].first, textureHandle);
                 } else if (!constructedRenderer->resources.framebuffers.primaryWasLastRenderedToo.at(constructedRenderer->resources.textures.textureIDToFrameBufferID.at(textureID))) {
 #if defined(PROJV_ENABLE_RENDER)
                     if (!renderGraphLogged) {
                         core::render("Rendering from alternate textureID: {}", textureID);
                     }
 #endif
-                    bgfx::UniformHandle textureUniformHandleAlternate = constructedRenderer->resources.textures.textureSamplerHandlesAlternate.at(textureID);
-                    bgfx::TextureHandle textureHandleAlternate = constructedRenderer->resources.textures.textureHandlesAlternate.at(textureID);
-                    bgfx::getUniformInfo(textureUniformHandleAlternate, info);
-                    bgfx::setTexture(j, renderPass.depdendencies[j].first, textureHandleAlternate);
+                    gpu::Uniform textureUniformHandleAlternate = constructedRenderer->resources.textures.textureSamplerHandlesAlternate.at(textureID);
+                    gpu::Texture textureHandleAlternate = constructedRenderer->resources.textures.textureHandlesAlternate.at(textureID);
+#if defined(PROJV_ENABLE_RENDER)
+                    info = gpu::uniformInfo(textureUniformHandleAlternate);
+#endif
+                    gpu::setTexture(j, renderPass.depdendencies[j].first, textureHandleAlternate);
                 } else {
 #if defined(PROJV_ENABLE_RENDER)
                     if (!renderGraphLogged) {
                         core::render("Rendering from primary textureID: {}", textureID);
                     }
 #endif
-                    bgfx::UniformHandle textureUniformHandle = constructedRenderer->resources.textures.textureSamplerHandles.at(textureID);
-                    bgfx::TextureHandle textureHandle = constructedRenderer->resources.textures.textureHandles.at(textureID);
-                    bgfx::getUniformInfo(textureUniformHandle, info);
-                    bgfx::setTexture(j, renderPass.depdendencies[j].first, textureHandle);
+                    gpu::Uniform textureUniformHandle = constructedRenderer->resources.textures.textureSamplerHandles.at(textureID);
+                    gpu::Texture textureHandle = constructedRenderer->resources.textures.textureHandles.at(textureID);
+#if defined(PROJV_ENABLE_RENDER)
+                    info = gpu::uniformInfo(textureUniformHandle);
+#endif
+                    gpu::setTexture(j, renderPass.depdendencies[j].first, textureHandle);
                 }
 
 #if defined(PROJV_ENABLE_RENDER)
@@ -247,7 +254,7 @@ namespace projv::graphics {
 #endif
             }
 
-            bgfx::setUniform(constructedRenderer->resources.passInputRes, passInputRes, PROJV_MAX_PASS_INPUTS);
+            gpu::setUniform(constructedRenderer->resources.passInputRes, passInputRes, PROJV_MAX_PASS_INPUTS);
 
             // Set multi pass pass number.
             float multiPassPassNumberVector[4] = {
@@ -257,7 +264,7 @@ namespace projv::graphics {
                 0.0f            // w component  
             };
 
-            bgfx::setUniform(renderPass.multiPassPassNumberUniform, multiPassPassNumberVector);
+            gpu::setUniform(renderPass.multiPassPassNumberUniform, multiPassPassNumberVector);
 
             if (constructedRenderer->resources.framebuffers.pingPongFBOs.at(renderPass.targetFrameBufferID)) {
                 constructedRenderer->resources.framebuffers.primaryWasLastRenderedToo[renderPass.targetFrameBufferID] = !constructedRenderer->resources.framebuffers.primaryWasLastRenderedToo[renderPass.targetFrameBufferID];
@@ -269,11 +276,10 @@ namespace projv::graphics {
                     std::log2(static_cast<float>(gpuData->paletteWidth)),
                     0.0f, 0.0f
                 };
-                bgfx::setUniform(gpuData->paletteDimsUniform, paletteDims);
+                gpu::setUniform(gpuData->paletteDimsUniform, paletteDims);
             }
 
-            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);  
-            bgfx::submit(renderPass.renderPassID, renderPass.shaderProgram);
+            gpu::drawFullscreen(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram);
         }
         constructedRenderer->drawnCamera = constructedRenderer->camera;
         constructedRenderer->hasDrawnCamera = true;
@@ -309,7 +315,7 @@ namespace projv::graphics {
         // renderer drawing into a panel (the scene editor) resets the back buffer to the window and
         // its targets to the panel, using these same two calls with different numbers.
         if (prevWindowWidth != windowWidth || prevWindowHeight != windowHeight) {
-            bgfx::reset(uint32_t(windowWidth), uint32_t(windowHeight), renderInstance.resetFlags, bgfx::TextureFormat::Count);
+            gpu::resetBackBuffer({windowWidth, windowHeight}, renderInstance.vsync);
         }
         const core::ivec2 targets = renderTargetSize(core::ivec2(windowWidth, windowHeight), constructedRenderer->renderScale);
         resizeRenderTargets(constructedRenderer->resources.textures, constructedRenderer->resources.framebuffers, targets.x, targets.y);
@@ -330,7 +336,7 @@ namespace projv::graphics {
 
     int setPassEnabled(ConstructedRenderer& renderer, const std::string& name, bool enabled) {
         int named = 0;
-        for (BGFXDependencyGraph& pass : renderer.dependencyGraph)
+        for (ConstructedPass& pass : renderer.dependencyGraph)
             if (pass.name == name) {
                 pass.enabled = enabled;
                 named++;
@@ -341,6 +347,6 @@ namespace projv::graphics {
     uint32_t endFrame(RenderInstance &renderInstance, core::ivec2 backBufferSize) {
         renderInstance.drawOverlays(backBufferSize);
         renderInstance.finishFrame(backBufferSize);   // D18: a redirected frame nobody drew from
-        return bgfx::frame();
+        return gpu::frame();
     }
 }

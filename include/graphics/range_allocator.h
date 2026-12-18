@@ -15,7 +15,7 @@ namespace projv::graphics {
     //
     // This is the persistent GPU layout state that createTexturesForScene used to throw away: it lets
     // a blob be added, resized, or freed without repacking every other blob. It is pure CPU
-    // bookkeeping (no bgfx), so it is unit-testable headlessly.
+    // bookkeeping (no GPU), so it is unit-testable headlessly.
     struct RangeAllocator {
         static constexpr uint32_t INVALID = 0xFFFFFFFFu;
 

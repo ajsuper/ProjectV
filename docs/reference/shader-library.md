@@ -71,6 +71,7 @@ vec3 position   = ray.origin + ray.direction * sh.hit.rayT;   // only valid with
 | `ctest -R shader_library` | Every file compiles alone and together (SPIR-V, GLSL 440, Metal); no `uniform` outside `pjv_engine.sc`; every file-scope symbol `pjv`/`Pjv`/`PJV`. The scene's textures are the one exception to the uniform rule, declared by `pjv_scene.sc`, `pjv_material.sc` and `pjv_voxel_pool.sc`, which read them. `pjv_scene.sc` is also compiled with every gate on |
 | `tools/shader_sizes.py [--save f] [--against f]` | Every compiled shader's size (renderer `.bin`s and the embedded engine shaders), or the change since a saved table |
 | `projv_imgdiff before after [--diff out]` | Two captures (or two folders of them) within the tolerance: mean ≤ 0.1%, ≤ 0.1% of pixels off by more than 2/255; the largest difference reported |
+| `tools/render_refs/capture.sh <build> <dir>` | Every renderer at a fixed look, from one build, into one folder (one image each, named after the renderer): two builds' folders are what `projv_imgdiff` compares. `RENDER_REFS_ONLY=fast,film` runs some |
 
 ## Bindings
 

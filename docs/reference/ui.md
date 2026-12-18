@@ -85,7 +85,7 @@ or not. While shown, the layer turns on bgfx's profiler (`BGFX_DEBUG_PROFILER`, 
 timestamps) and turns it off when hidden: a program that sets it itself (the `*_GPU` benchmarks) sets
 it again after. On Vulkan bgfx times the GPU at all only while the profiler is on (a patch: see
 [build](../getting-started/build.md#patched-submodules)). A pass's name is its shader's file name
-(`BGFXDependencyGraph::name`, given to
+(`ConstructedPass::name`, given to
 `bgfx::setViewName` each frame it draws), numbered when one shader runs in several passes.
 
 ## `ui/user.h`

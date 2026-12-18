@@ -48,7 +48,7 @@
 #include <sstream>
 #include <string>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/application.h"
 #include "core/log.h"
@@ -1280,8 +1280,8 @@ namespace {
         const fs::path here = projv::core::executableDirectory();
         // The pixel art is drawn at a whole number of screen pixels per art pixel (D9): about 450 screen
         // pixels tall make one.
-        if (const bgfx::Stats* stats = bgfx::getStats(); stats && stats->height > 0)
-            projv::ui::user::setDpRatio(app, float(std::max(1, int(std::lround(float(stats->height) / 450.0f)))));
+        if (const int height = projv::gpu::frameStats().backBuffer.y; height > 0)
+            projv::ui::user::setDpRatio(app, float(std::max(1, int(std::lround(float(height) / 450.0f)))));
         // ISLAND_START_PICK=<folder>: the start screen picks that world at frame 60 (to test entering it in place).
         if (const char* pick = std::getenv("ISLAND_START_PICK"); pick && !session.playing && app.frameCount == 60) session.pending = pick;
         // ISLAND_ROUNDTRIP=a,b,...: each world in turn picked on the start screen, played 5 s, then Save and exit to
@@ -1307,9 +1307,9 @@ namespace {
                 pickAt = app.frameCount + 30;
             }
             if (!session.playing && app.frameCount == pickAt - 1)
-                if (const bgfx::Stats* stats = bgfx::getStats())
-                    projv::core::info("island: round trip {} at the menu: {} textures, {:.1f} MB", next, stats->numTextures,
-                                      double(stats->textureMemoryUsed) / double(1 << 20));
+                if (const projv::gpu::FrameStats::Counts& stats = projv::gpu::frameStats().counts; true)
+                    projv::core::info("island: round trip {} at the menu: {} textures, {:.1f} MB", next, stats.textures,
+                                      double(stats.textureMemory) / double(1 << 20));
         }
         if (!session.playing && (session.pendingNew || !session.pending.empty())) {
             StartScreen& start = world.ctx().get<StartScreen>();
@@ -1542,7 +1542,7 @@ namespace {
 
         // ISLAND_START_CAPTURE=/tmp/s: the start screen at frame 120, then exit.
         if (const char* capture = std::getenv("ISLAND_START_CAPTURE")) {
-            if (app.frameCount == 120) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (app.frameCount == 120) projv::gpu::requestScreenshot(capture);
             if (app.frameCount == 125) app.closeRequested = true;
         }
         // ISLAND_MENU=pause|graphics: that menu open at frame 200 (for a capture of it).
@@ -1552,7 +1552,7 @@ namespace {
             if (std::string(menu) == "graphics") showGraphics(app, true);
         }
         if (const char* capture = std::getenv("ISLAND_CAPTURE")) {
-            if (played == 240) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (played == 240) projv::gpu::requestScreenshot(capture);
             if (played == 245) app.closeRequested = true;
         }
         // ISLAND_BENCH=1: each pass's GPU time over play frames 120..360 (the rest: the HUD's views), the whole
@@ -1562,14 +1562,12 @@ namespace {
             static int samples = 0;
             static auto lastFrame = std::chrono::steady_clock::now();
             const auto now = std::chrono::steady_clock::now();
-            if (played == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
-            const bgfx::Stats* stats = bgfx::getStats();
-            if (played > 120 && played <= 360 && stats && stats->gpuTimerFreq > 0) {
-                const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-                gpuMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
+            if (played == 1) projv::gpu::setProfiling(true);
+            const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+            if (played > 120 && played <= 360 && stats.gpuTimed) {
+                gpuMs += stats.gpuMs;
                 wallMs += std::chrono::duration<double, std::milli>(now - lastFrame).count();
-                for (uint16_t v = 0; v < stats->numViews; v++)
-                    passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
+                for (const projv::gpu::PassTime& pass : stats.passes) passMs[pass.view] += pass.gpuMs;
                 samples++;
             }
             lastFrame = now;
@@ -1600,7 +1598,7 @@ namespace {
             if (played >= 120 && played < 120 + frames) {
                 char name[32];
                 std::snprintf(name, sizeof name, "-%05d", int(played - 120));
-                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, (std::string(record) + name).c_str());
+                projv::gpu::requestScreenshot((std::string(record) + name).c_str());
                 times << app.time().elapsed << "\n";
             }
             if (played == 120 + frames + 4) app.closeRequested = true;

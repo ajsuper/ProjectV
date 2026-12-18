@@ -16,6 +16,8 @@
 
 #include "ui/dev.h"
 
+#include "../../graphics/bgfx/bgfx_backend.h"
+
 #include "core/log.h"
 #include "graphics/engine_shaders.h"
 
@@ -51,8 +53,8 @@ namespace projv::ui::dev {
         return ImTextureID(handle.idx + 1);
     }
 
-    ImTextureID textureID(bgfx::TextureHandle handle) {
-        return imGuiIDFromTextureHandle(handle);
+    ImTextureID textureID(gpu::Texture handle) {
+        return imGuiIDFromTextureHandle(gpu::bgfxb::toBgfx(handle));
     }
 
     namespace {
@@ -61,7 +63,7 @@ namespace projv::ui::dev {
         void opaqueBegin(const ImDrawList*, const ImDrawCmd*) {}
     }
 
-    void opaqueImage(bgfx::TextureHandle handle, ImVec2 size, ImVec2 uv0, ImVec2 uv1) {
+    void opaqueImage(gpu::Texture handle, ImVec2 size, ImVec2 uv0, ImVec2 uv1) {
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         drawList->AddCallback(opaqueBegin, nullptr);
         ImGui::Image(ImTextureRef(textureID(handle)), size, uv0, uv1);
@@ -125,12 +127,12 @@ namespace projv::ui::dev {
         }
     }
 
-    bool initRenderer(bgfx::ViewId viewID) {
+    bool initRenderer(gpu::ViewId viewID) {
         ImGuiIO& io = ImGui::GetIO();
         IM_ASSERT(io.BackendRendererUserData == nullptr && "An ImGui renderer backend is already installed.");
 
-        bgfx::ShaderHandle vertexShader = graphics::loadEngineShader("vs_imgui");
-        bgfx::ShaderHandle fragmentShader = graphics::loadEngineShader("imgui");
+        bgfx::ShaderHandle vertexShader = gpu::bgfxb::toBgfx(graphics::loadEngineShader("vs_imgui"));
+        bgfx::ShaderHandle fragmentShader = gpu::bgfxb::toBgfx(graphics::loadEngineShader("imgui"));
         if (!bgfx::isValid(vertexShader) || !bgfx::isValid(fragmentShader)) {
             core::error("ImGui backend: no engine ImGui shaders for this renderer");
             if (bgfx::isValid(vertexShader)) bgfx::destroy(vertexShader);

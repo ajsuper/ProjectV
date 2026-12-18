@@ -26,7 +26,7 @@ namespace projv::ui::dev {
 
         bool visible() const override { return isShown; }
         Capture input(const Input& input, Capture taken) override;
-        void draw(bgfx::ViewId view, core::ivec2 size) override;
+        void draw(gpu::ViewId view, core::ivec2 size) override;
 
         // Shows or hides it. Showing releases a captured cursor, so the panels can be reached; hiding
         // captures it again if showing released it. While shown, the program may capture the cursor
@@ -35,7 +35,7 @@ namespace projv::ui::dev {
         void setShown(bool show);
 
         // The Frame panel's readings: sampled every frame while shown, whether or not its window is
-        // open. Showing turns on bgfx's profiler (BGFX_DEBUG_PROFILER) for the per-pass GPU times;
+        // open. Showing turns on the GPU profiler (gpu::setProfiling) for the per-pass GPU times;
         // hiding turns it off again.
         struct Profiler;
 

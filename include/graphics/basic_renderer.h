@@ -51,7 +51,7 @@ namespace projv::graphics {
     };
 
     /**
-     * Builds the basic renderer from the library's embedded shaders. bgfx must be initialised.
+     * Builds the basic renderer from the library's embedded shaders. The GPU device must be up.
      * @return The renderer, or nullptr (logged) when the library has no basic renderer for the
      *         running renderer type.
      */
@@ -65,7 +65,7 @@ namespace projv::graphics {
     void setBasicRendererUniforms(const std::shared_ptr<ConstructedRenderer>& renderer, const BasicRendererOptions& options = {});
 
     /**
-     * Draws one frame from `camera` and submits it (bgfx::frame). Uploads nothing: flush the scene's
+     * Draws one frame from `camera` and submits it (gpu::frame). Uploads nothing: flush the scene's
      * changes first (flushSceneUpdates).
      */
     void drawBasicRenderer(RenderInstance& renderInstance, const std::shared_ptr<ConstructedRenderer>& renderer,
@@ -75,7 +75,7 @@ namespace projv::graphics {
      * Creates the basic renderer, makes it the active renderer, and adds the "basic renderer" Render
      * system: each frame it flushes the Scene into the GPUData and draws from the CameraView, all
      * three from world.ctx(). Emplaces a BasicRenderer, and a CameraView if there is none. Call it
-     * once bgfx is up (in Startup, after RenderInstance::initialize). A Render system of the
+     * once the GPU device is up (in Startup, after RenderInstance::initialize). A Render system of the
      * program's own that must run after the frame is drawn orders itself {.after = "basic renderer"}.
      * The module "basic renderer"; installing it again does nothing and returns true.
      * @return False (logged) when the renderer could not be created; nothing is added then.

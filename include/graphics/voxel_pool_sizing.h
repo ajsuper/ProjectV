@@ -6,9 +6,9 @@
 
 namespace projv::graphics {
     // How big the voxel pool may be, and how far a bank may grow (data_structures/gpuData.h, GPU_POOL_*;
-    // gpu_interface.cpp sizes the pool with these). Pure arithmetic, no bgfx, so it is unit-tested headlessly.
+    // gpu_interface.cpp sizes the pool with these). Pure arithmetic, no GPU, so it is unit-tested headlessly.
 
-    // GPU memory as bgfx::Stats reports it. gpuMemoryMax is the device-local heaps' *budget*, which Vulkan's
+    // GPU memory as gpu::frameStats() reports it. gpuMemoryMax is the device-local heaps' *budget*, which Vulkan's
     // VK_EXT_memory_budget defines to include what the process already holds (as D3D12's does);
     // gpuMemoryUsed is what the process holds. The bytes the GPU can still give this process, or -1 when the
     // backend does not report them (GL, Metal, and Vulkan before the first frame).

@@ -67,9 +67,11 @@ namespace projv::graphics {
         // Going meaningfully past ~4 GB of geometry needs a second texture, not a bigger one.
         constexpr uint64_t kMaxTextureBytes = 2ull << 30;
 
+        // `n` bytes from `p`, for gpu::updateTexture (which copies them).
+        std::span<const uint8_t> bytes(const void* p, size_t n) { return {static_cast<const uint8_t*>(p), n}; }
+
         uint32_t maxTexSize() {
-            const bgfx::Caps* caps = bgfx::getCaps();
-            uint32_t m = caps ? static_cast<uint32_t>(caps->limits.maxTextureSize) : 16384u;
+            uint32_t m = gpu::caps().maxTextureSize;
             return m ? m : 16384u;
         }
 
@@ -133,10 +135,10 @@ namespace projv::graphics {
             return v;
         }
 
-        // What the GPU has free now (gpuFreeBytes: bgfx's gpuMemoryMax less gpuMemoryUsed), -1 unreported.
+        // What the GPU has free now (gpuFreeBytes: gpuMemoryMax less gpuMemoryUsed), -1 unreported.
         int64_t gpuFreeNow() {
-            const bgfx::Stats* stats = bgfx::getStats();
-            return stats ? gpuFreeBytes(stats->gpuMemoryMax, stats->gpuMemoryUsed) : -1;
+            const gpu::FrameStats& stats = gpu::frameStats();
+            return gpuFreeBytes(stats.gpuMemoryMax, stats.gpuMemoryUsed);
         }
 
         // Total bytes the two data textures may use, together.
@@ -168,16 +170,16 @@ namespace projv::graphics {
         // Upload a contiguous texel prefix into a fresh texture, one band of whole rows at a time.
         //
         // Deliberately does NOT materialise a full-size host buffer. At multi-GB dimensions that
-        // would cost the texture's size in a std::vector plus the same again inside bgfx::copy, and
-        // bgfx::Memory::size is a uint32 so a >=4 GB single copy is not even expressible. Banding
+        // would cost the texture's size in a std::vector plus the same again in the backend's copy, and
+        // bgfx's copy size is a uint32 so a >=4 GB single copy is not even expressible. Banding
         // keeps transient host memory at kBandBytes and makes upload cost proportional to the data
         // actually present rather than to the texture's capacity.
         //
         // Texels past `src` are left UNINITIALISED rather than zeroed. Every read is bounded by
         // GPUBlobRange/header offsets, so untouched texels are never fetched.
-        void uploadPrefixBanded(bgfx::TextureHandle tex, uint32_t w, uint32_t h,
+        void uploadPrefixBanded(gpu::Texture tex, uint32_t w, uint32_t h,
                                 const void* src, size_t srcBytes, uint32_t bytesPerTexel) {
-            if (!bgfx::isValid(tex) || srcBytes == 0) return;
+            if (!gpu::isValid(tex) || srcBytes == 0) return;
             const size_t rowBytes = static_cast<size_t>(w) * bytesPerTexel;
             const size_t rowsTotal = std::min<size_t>(h, (srcBytes + rowBytes - 1) / rowBytes);
             constexpr size_t kBandBytes = 64ull << 20;
@@ -191,13 +193,12 @@ namespace projv::graphics {
                 size_t have = std::min(want, srcBytes - off);
                 const void* data = static_cast<const uint8_t*>(src) + off;
                 if (have < want) {
-                    // updateTexture2D needs a whole rectangle; pad the last band's remainder.
+                    // gpu::updateTexture needs a whole rectangle; pad the last band's remainder.
                     tail.assign(want, 0u);
                     std::memcpy(tail.data(), data, have);
                     data = tail.data();
                 }
-                const bgfx::Memory* mem = bgfx::copy(data, static_cast<uint32_t>(want));
-                bgfx::updateTexture2D(tex, 0, 0, 0, uint16_t(row), uint16_t(w), uint16_t(rows), mem);
+                gpu::updateTexture(tex, 0, 0, uint16_t(row), uint16_t(w), uint16_t(rows), bytes(data, static_cast<uint32_t>(want)));
             }
         }
 
@@ -205,7 +206,7 @@ namespace projv::graphics {
         // dimensions have not changed, which avoids a destroy+create pair: bgfx puts CreateTexture
         // in cmdPre (start of frame) and DestroyTexture in cmdPost (end of frame), so the pair
         // transiently holds BOTH allocations — at multi-GB sizes that is an out-of-memory.
-        void refillDataTexture(bgfx::TextureHandle tex, uint32_t w, uint32_t h,
+        void refillDataTexture(gpu::Texture tex, uint32_t w, uint32_t h,
                                const std::vector<uint32_t>& texels) {
             size_t capacityWords = static_cast<size_t>(w) * h * 4;
             if (texels.size() > capacityWords) {
@@ -217,18 +218,16 @@ namespace projv::graphics {
                                std::min(texels.size(), capacityWords) * sizeof(uint32_t), 16u);
         }
 
-        // Create an RGBA32U MUTABLE texture (no initial data → mutable, updateTexture2D works)
+        // Create an RGBA32U MUTABLE texture (no initial data → mutable, gpu::updateTexture works)
         // and fill its leading texels from `texels` (4 uints per texel).
-        bgfx::TextureHandle createDataTexture(uint32_t w, uint32_t h, const std::vector<uint32_t>& texels) {
+        gpu::Texture createDataTexture(uint32_t w, uint32_t h, const std::vector<uint32_t>& texels) {
             checkTextureSize("RGBA32U", texBytes(w, h, true));
-            bgfx::TextureHandle tex = bgfx::createTexture2D(uint16_t(w), uint16_t(h), false, 1,
-                bgfx::TextureFormat::RGBA32U,
-                BGFX_SAMPLER_POINT, nullptr);
-            if (!bgfx::isValid(tex)) {
+            gpu::Texture tex = gpu::createTexture({.width = int(uint16_t(w)), .height = int(uint16_t(h)), .format = gpu::Format::RGBA32U, .flags = gpu::SamplePoint});
+            if (!gpu::isValid(tex)) {
                 core::error("createDataTexture({}x{}) RGBA32U ({:.2f} GB) failed — out of VRAM? "
                             "Nothing will render. Lower kVramFraction.",
                             w, h, double(texBytes(w, h, true)) / double(1ull << 30));
-                return BGFX_INVALID_HANDLE;
+                return {};
             }
             refillDataTexture(tex, w, h, texels);
             return tex;
@@ -522,7 +521,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         //
         // Testing the texture is what closes it, and it is the honest test: an invalid handle means
         // the GPU cannot be holding what the CPU has, whatever the versions say.
-        bool haveTexture = bgfx::isValid(gpuData.materialPaletteTexture);
+        bool haveTexture = gpu::isValid(gpuData.materialPaletteTexture);
         // An empty palette is up to date too, once its one-entry texture is made (below): requiring
         // entries here made a scene with none -- a title screen, scene gpu's stand-in during a
         // replacement -- destroy and remake the texture every frame.
@@ -570,13 +569,12 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         globalPalette.resize(static_cast<size_t>(width) * height * 4u, 0u);
 
         if (width != gpuData.paletteWidth || height != gpuData.paletteHeight ||
-            !bgfx::isValid(gpuData.materialPaletteTexture)) {
-            if (bgfx::isValid(gpuData.materialPaletteTexture)) bgfx::destroy(gpuData.materialPaletteTexture);
+            !gpu::isValid(gpuData.materialPaletteTexture)) {
+            if (gpu::isValid(gpuData.materialPaletteTexture)) gpu::destroy(gpuData.materialPaletteTexture);
             gpuData.materialPaletteTexture = createDataTexture(width, height, globalPalette);
         } else {
-            const bgfx::Memory* mem = bgfx::copy(globalPalette.data(), globalPalette.size() * sizeof(uint32_t));
-            bgfx::updateTexture2D(gpuData.materialPaletteTexture, 0, 0, 0, 0,
-                                  uint16_t(width), uint16_t(height), mem);
+            gpu::updateTexture(gpuData.materialPaletteTexture, 0, 0, 0,
+                                  uint16_t(width), uint16_t(height), bytes(globalPalette.data(), globalPalette.size() * sizeof(uint32_t)));
         }
         core::info("rebuildGlobalPaletteTexture: {} components, {} palette entries, {}x{} texels",
                    scene.components.size(), palOff, width, height);
@@ -588,7 +586,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // Not rebuilt: return false so callers know headers don't need rewriting.
 
     void updatePaletteEntry(const Scene& scene, GPUData& gpuData, ComponentHandle componentHandle, uint8_t slot) {
-        if (!bgfx::isValid(gpuData.materialPaletteTexture) || gpuData.paletteWidth == 0) {
+        if (!gpu::isValid(gpuData.materialPaletteTexture) || gpuData.paletteWidth == 0) {
             return;   // Nothing uploaded yet; the first build will pick the value up.
         }
         if (componentHandle >= gpuData.componentPaletteOffsets.size() ||
@@ -618,8 +616,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
         uint32_t x = texelIndex % gpuData.paletteWidth;
         uint32_t y = texelIndex / gpuData.paletteWidth;
-        const bgfx::Memory* mem = bgfx::copy(texel, sizeof(texel));
-        bgfx::updateTexture2D(gpuData.materialPaletteTexture, 0, 0, uint16_t(x), uint16_t(y), 1, 1, mem);
+        gpu::updateTexture(gpuData.materialPaletteTexture, 0, uint16_t(x), uint16_t(y), 1, 1, bytes(texel, sizeof(texel)));
 
         // The GPU now matches the CPU, so move the watermark rebuildGlobalPaletteTexture compares
         // against. Without this the next flushSceneUpdates would see a version it has not seen,
@@ -667,34 +664,19 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // first quarter of it arrived. Nothing errored -- the handle was valid, the draw succeeded,
         // and the shader simply read zeros past the quarter mark. A 64-row antenna table behaved
         // like a 16-row one, and the entries past the sixteenth contributed nothing to the picture.
-        bgfx::TextureFormat::Enum format = bgfx::TextureFormat::RGBA8;
+        gpu::Format format = gpu::Format::RGBA8;
         auto formatIt = constructedRenderer->resources.textures.textureFormats.find(textureID);
         if (formatIt != constructedRenderer->resources.textures.textureFormats.end()) {
             format = formatIt->second;
         }
-        bgfx::TextureInfo info;
-        bgfx::calcTextureSize(info, uint16_t(textureWidth), uint16_t(textureHeight), 1, false, false, 1, format);
-        uint32_t dataSize = info.storageSize;
-
-        
-        const bgfx::Memory* textureMemory = bgfx::copy(data, dataSize);  
-        
-        // Then update the texture with this memory  
-        bgfx::updateTexture2D(  
-            constructedRenderer->resources.textures.textureHandles[textureID],  
-            0,      // layer  
-            0,      // mip  
-            0,      // x  
-            0,      // y  
-            textureWidth,  // width  
-            textureHeight,  // height  
-            textureMemory  
-        );  
+        const size_t dataSize = size_t(textureWidth) * size_t(textureHeight) * gpu::bytesPerTexel(format);
+        gpu::updateTexture(constructedRenderer->resources.textures.textureHandles[textureID], 0, 0, 0, textureWidth,
+                           textureHeight, bytes(data, dataSize));
     }
 
-    bgfx::TextureHandle createArbitraryTexture(std::vector<uint32_t>& data) {
+    gpu::Texture createArbitraryTexture(std::vector<uint32_t>& data) {
         int textureHeight = 4096;
-        int maxTextureSize = bgfx::getCaps()->limits.maxTextureSize;
+        int maxTextureSize = int(gpu::caps().maxTextureSize);
         if(maxTextureSize < textureHeight) {
             textureHeight = maxTextureSize;
         }
@@ -705,13 +687,14 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         if(pixelSize % textureHeight != 0) {
             dataWidth += 1;
         } 
-        const bgfx::Memory* dataMemory = bgfx::copy(data.data(), dataWidth * textureHeight * sizeof(uint32_t) * 4);
-        bgfx::TextureHandle dataTexture = bgfx::createTexture2D(dataWidth, textureHeight, false, 1, bgfx::TextureFormat::RGBA32U, BGFX_TEXTURE_NONE|BGFX_SAMPLER_POINT, dataMemory);
+        gpu::Texture dataTexture = gpu::createTexture({.width = dataWidth, .height = textureHeight, .format = gpu::Format::RGBA32U,
+                                                       .flags = gpu::SamplePoint},
+                                                      bytes(data.data(), size_t(dataWidth) * textureHeight * sizeof(uint32_t) * 4));
         return dataTexture;
     }
 
 
-    bool verifyTextureWithReadback(bgfx::TextureHandle texture,
+    bool verifyTextureWithReadback(gpu::Texture texture,
                                 const std::vector<uint32_t>& originalData,
                                 int textureWidth,
                                 int textureHeight)
@@ -734,10 +717,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         std::vector<uint32_t> gpuData(totalElements, 0);
 
         // Request readback
-        uint32_t frame = bgfx::readTexture(texture, gpuData.data());
+        uint32_t frame = gpu::readTexture(texture, gpuData.data());
 
         // Wait until frame is ready
-        while (bgfx::frame() < frame) {
+        while (gpu::frame() < frame) {
             // spin until GPU catches up
         }
 
@@ -776,10 +759,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         return true;
     }
 
-    bgfx::TextureHandle createArbitraryTextureRGB(std::vector<uint32_t>& data)
+    gpu::Texture createArbitraryTextureRGB(std::vector<uint32_t>& data)
     {
         int textureHeight = 4096;
-        int maxTextureSize = bgfx::getCaps()->limits.maxTextureSize;
+        int maxTextureSize = int(gpu::caps().maxTextureSize);
         if (maxTextureSize < textureHeight) {
             textureHeight = maxTextureSize;
         }
@@ -821,18 +804,9 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             dst += 4;
         }
 
-        const bgfx::Memory* mem =
-            bgfx::copy(packed.data(), packed.size() * sizeof(uint32_t));
-
-        bgfx::TextureHandle texture = bgfx::createTexture2D(
-            dataWidth,
-            textureHeight,
-            false,
-            1,
-            bgfx::TextureFormat::RGBA32U,
-            BGFX_TEXTURE_NONE | BGFX_SAMPLER_POINT,
-            mem
-        );
+        gpu::Texture texture = gpu::createTexture({.width = int(dataWidth), .height = int(textureHeight),
+                                                   .format = gpu::Format::RGBA32U, .flags = gpu::SamplePoint},
+                                                  bytes(packed.data(), packed.size() * sizeof(uint32_t)));
 
         return texture;
     }
@@ -859,7 +833,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         return headersPerRow() * maxTexSize();
     }
 
-    bgfx::TextureHandle createHeaderTexture(std::vector<projv::GPUChunkHeader>& headers) {
+    gpu::Texture createHeaderTexture(std::vector<projv::GPUChunkHeader>& headers) {
         const uint32_t hpr = headersPerRow();
         const uint32_t w = headerTexWidth();
         const uint32_t h = std::max<uint32_t>(1u, (static_cast<uint32_t>(headers.size()) + hpr - 1) / hpr);
@@ -869,34 +843,30 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // degenerate (scale <= 0), which the shader's broadphase rejects.
         headers.resize(static_cast<size_t>(h) * hpr, degenerateHeader());
 
-        // Create MUTABLE texture (nullptr → mutable, so updateTexture2D works later).
-        bgfx::TextureHandle headerTexture = bgfx::createTexture2D(
-            uint16_t(w), uint16_t(h), false, 1, bgfx::TextureFormat::RGBA32U,
-            BGFX_SAMPLER_POINT, nullptr);
-        if (!bgfx::isValid(headerTexture)) {
+        // Create MUTABLE texture (no initial data → mutable, so gpu::updateTexture works later).
+        gpu::Texture headerTexture = gpu::createTexture({.width = int(uint16_t(w)), .height = int(uint16_t(h)), .format = gpu::Format::RGBA32U, .flags = gpu::SamplePoint});
+        if (!gpu::isValid(headerTexture)) {
             core::info("ERROR: createHeaderTexture({}x{}) failed — out of VRAM?", w, h);
-            return BGFX_INVALID_HANDLE;
+            return {};
         }
 
-        const bgfx::Memory* headerMemory = bgfx::copy(
+        gpu::updateTexture(headerTexture, 0, 0, 0, uint16_t(w), uint16_t(h), bytes(
             headers.data(),
-            headers.size() * sizeof(projv::GPUChunkHeader));
-        bgfx::updateTexture2D(headerTexture, 0, 0, 0, 0, uint16_t(w), uint16_t(h), headerMemory);
+            headers.size() * sizeof(projv::GPUChunkHeader)));
         return headerTexture;
     }
 
     // Blit one header row in place. Single point of truth for header->(x,y) addressing.
-    void writeHeaderTexel(bgfx::TextureHandle tex, uint32_t slot, const projv::GPUChunkHeader& hdr) {
+    void writeHeaderTexel(gpu::Texture tex, uint32_t slot, const projv::GPUChunkHeader& hdr) {
         const uint32_t hpr = headersPerRow();
         uint16_t x = static_cast<uint16_t>((slot % hpr) * GPU_HEADER_TEXELS);
         uint16_t y = static_cast<uint16_t>(slot / hpr);
-        const bgfx::Memory* mem = bgfx::copy(&hdr, sizeof(hdr));
-        bgfx::updateTexture2D(tex, 0, 0, x, y, uint16_t(GPU_HEADER_TEXELS), 1, mem);
+        gpu::updateTexture(tex, 0, x, y, uint16_t(GPU_HEADER_TEXELS), 1, bytes(&hdr, sizeof(hdr)));
     }
 
     // Headers written as runs: consecutive slots in one row, one update a run.
     struct HeaderRun {
-        bgfx::TextureHandle tex;
+        gpu::Texture tex;
         uint32_t first = 0;
         std::vector<projv::GPUChunkHeader> headers;
         void add(uint32_t slot, const projv::GPUChunkHeader& hdr) {
@@ -908,23 +878,20 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         void flush() {
             if (headers.empty()) return;
             const uint32_t hpr = headersPerRow();
-            const bgfx::Memory* mem = bgfx::copy(headers.data(), uint32_t(headers.size() * sizeof(projv::GPUChunkHeader)));
-            bgfx::updateTexture2D(tex, 0, 0, uint16_t((first % hpr) * GPU_HEADER_TEXELS), uint16_t(first / hpr),
-                                  uint16_t(headers.size() * GPU_HEADER_TEXELS), 1, mem);
+            gpu::updateTexture(tex, 0, uint16_t((first % hpr) * GPU_HEADER_TEXELS), uint16_t(first / hpr),
+                                  uint16_t(headers.size() * GPU_HEADER_TEXELS), 1, bytes(headers.data(), uint32_t(headers.size() * sizeof(projv::GPUChunkHeader))));
             headers.clear();
         }
     };
 
     // Builds a 1-row RGBA32U texture from a raw uint list (4 uints per texel). Used for the
     // small grid-info table, read in the shader via texelFetch(gridInfo, ivec2(texel, 0)).
-    bgfx::TextureHandle createUintRowTexture(std::vector<uint32_t> data) {
+    gpu::Texture createUintRowTexture(std::vector<uint32_t> data) {
         while (data.size() % 4 != 0) data.push_back(0);
         if (data.empty()) data.resize(4, 0);
         int width = static_cast<int>(data.size() / 4);
-        bgfx::TextureHandle tex = bgfx::createTexture2D(width, 1, false, 1, bgfx::TextureFormat::RGBA32U,
-                                                         BGFX_SAMPLER_POINT, nullptr);
-        const bgfx::Memory* mem = bgfx::copy(data.data(), data.size() * sizeof(uint32_t));
-        bgfx::updateTexture2D(tex, 0, 0, 0, 0, uint16_t(width), 1, mem);
+        gpu::Texture tex = gpu::createTexture({.width = int(width), .height = int(1), .format = gpu::Format::RGBA32U, .flags = gpu::SamplePoint});
+        gpu::updateTexture(tex, 0, 0, 0, uint16_t(width), 1, bytes(data.data(), data.size() * sizeof(uint32_t)));
         return tex;
     }
 
@@ -937,22 +904,19 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     // Builds the flattened cell -> chunk map (or the loose list) as an RGBA32U texture: rows of
     // GPU_TABLE_ROW_TEXELS texels, as many as the data fills, padded to whole rows. The width is a
     // power of two so the shader addresses a texel with a shift and a mask (pjvTableTexel).
-    bgfx::TextureHandle createCellMapTexture(std::vector<uint32_t> data) {
+    gpu::Texture createCellMapTexture(std::vector<uint32_t> data) {
         if (data.empty()) data.push_back(0xFFFFFFFFu);
         const int dataWidth = static_cast<int>(GPU_TABLE_ROW_TEXELS);
         int textureHeight = std::max(1, static_cast<int>(tableRows(data.size())));
         data.resize(static_cast<size_t>(dataWidth) * textureHeight * 4, 0xFFFFFFFFu);
         checkTextureSize("cellMap", texBytes(dataWidth, textureHeight, true));
-        bgfx::TextureHandle tex = bgfx::createTexture2D(dataWidth, textureHeight, false, 1,
-                                                         bgfx::TextureFormat::RGBA32U,
-                                                         BGFX_SAMPLER_POINT, nullptr);
-        if (!bgfx::isValid(tex)) {
+        gpu::Texture tex = gpu::createTexture({.width = int(dataWidth), .height = int(textureHeight), .format = gpu::Format::RGBA32U, .flags = gpu::SamplePoint});
+        if (!gpu::isValid(tex)) {
             core::info("ERROR: createCellMapTexture({}x{}) failed — out of VRAM?",
                       dataWidth, textureHeight);
-            return BGFX_INVALID_HANDLE;
+            return {};
         }
-        const bgfx::Memory* mem = bgfx::copy(data.data(), data.size() * sizeof(uint32_t));
-        bgfx::updateTexture2D(tex, 0, 0, 0, 0, uint16_t(dataWidth), uint16_t(textureHeight), mem);
+        gpu::updateTexture(tex, 0, 0, 0, uint16_t(dataWidth), uint16_t(textureHeight), bytes(data.data(), data.size() * sizeof(uint32_t)));
         return tex;
     }
 
@@ -1041,7 +1005,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                           sizeof(scene.geometryPool[size_t(c.geometryPoolIndex)].contentStamp));
             }
             const bool looseUnchanged = gpuData.looseSignatureValid && signature == gpuData.looseSignature &&
-                                        bgfx::isValid(gpuData.looseListTexture);
+                                        gpu::isValid(gpuData.looseListTexture);
 
             uint32_t bvhNodeCount = 0;
             std::vector<uint32_t> bvhNodes;
@@ -1105,20 +1069,19 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             }
 
             gpuData.looseCapacity = static_cast<uint32_t>(looseList.size());
-            if (!bgfx::isValid(gpuData.headerTexture)) { auto t1 = std::chrono::high_resolution_clock::now(); double ms = std::chrono::duration<double, std::milli>(t1 - t0).count(); core::perf("syncSceneTables (headless): {:.2f}ms", ms); return; }
+            if (!gpu::isValid(gpuData.headerTexture)) { auto t1 = std::chrono::high_resolution_clock::now(); double ms = std::chrono::duration<double, std::milli>(t1 - t0).count(); core::perf("syncSceneTables (headless): {:.2f}ms", ms); return; }
 
             // --- GridInfo (1-row) ---
             {
                 while (gridInfoData.size() % 4 != 0) gridInfoData.push_back(0);
                 if (gridInfoData.empty()) gridInfoData.resize(4, 0);
                 uint32_t neededW = static_cast<uint32_t>(gridInfoData.size() / 4);
-                if (neededW != gpuData.gridInfoTexWidth || !bgfx::isValid(gpuData.gridInfoTexture)) {
-                    if (bgfx::isValid(gpuData.gridInfoTexture)) bgfx::destroy(gpuData.gridInfoTexture);
+                if (neededW != gpuData.gridInfoTexWidth || !gpu::isValid(gpuData.gridInfoTexture)) {
+                    if (gpu::isValid(gpuData.gridInfoTexture)) gpu::destroy(gpuData.gridInfoTexture);
                     gpuData.gridInfoTexture = createUintRowTexture(gridInfoData);
                     gpuData.gridInfoTexWidth = neededW;
                 } else {
-                    const bgfx::Memory* mem = bgfx::copy(gridInfoData.data(), gridInfoData.size() * sizeof(uint32_t));
-                    bgfx::updateTexture2D(gpuData.gridInfoTexture, 0, 0, 0, 0, uint16_t(neededW), 1, mem);
+                    gpu::updateTexture(gpuData.gridInfoTexture, 0, 0, 0, uint16_t(neededW), 1, bytes(gridInfoData.data(), gridInfoData.size() * sizeof(uint32_t)));
                 }
             }
 
@@ -1127,8 +1090,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 if (cellMapData.empty()) cellMapData.push_back(0xFFFFFFFFu);
                 uint32_t neededW = GPU_TABLE_ROW_TEXELS;
                 uint32_t neededH = tableRows(cellMapData.size());
-                if (neededW != gpuData.cellMapTexWidth || neededH != gpuData.cellMapTexHeight || !bgfx::isValid(gpuData.cellMapTexture)) {
-                    if (bgfx::isValid(gpuData.cellMapTexture)) bgfx::destroy(gpuData.cellMapTexture);
+                if (neededW != gpuData.cellMapTexWidth || neededH != gpuData.cellMapTexHeight || !gpu::isValid(gpuData.cellMapTexture)) {
+                    if (gpu::isValid(gpuData.cellMapTexture)) gpu::destroy(gpuData.cellMapTexture);
                     gpuData.cellMapTexture = createCellMapTexture(cellMapData);
                     gpuData.cellMapTexWidth = neededW;
                     gpuData.cellMapTexHeight = neededH;
@@ -1148,8 +1111,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                     // the touched index range where cellToChunk is written -- which is a change to
                     // the grid's write sites, not to this function.
                     cellMapData.resize(static_cast<size_t>(neededW) * neededH * 4, 0xFFFFFFFFu);
-                    const bgfx::Memory* mem = bgfx::copy(cellMapData.data(), cellMapData.size() * sizeof(uint32_t));
-                    bgfx::updateTexture2D(gpuData.cellMapTexture, 0, 0, 0, 0, uint16_t(neededW), uint16_t(neededH), mem);
+                    gpu::updateTexture(gpuData.cellMapTexture, 0, 0, 0, uint16_t(neededW), uint16_t(neededH), bytes(cellMapData.data(), cellMapData.size() * sizeof(uint32_t)));
                 }
             }
 
@@ -1165,15 +1127,14 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 if (looseList.empty()) looseList.push_back(0xFFFFFFFFu);
                 uint32_t neededW = GPU_TABLE_ROW_TEXELS;
                 uint32_t neededH = tableRows(looseList.size());
-                if (neededW != gpuData.looseListTexWidth || neededH != gpuData.looseListTexHeight || !bgfx::isValid(gpuData.looseListTexture)) {
-                    if (bgfx::isValid(gpuData.looseListTexture)) bgfx::destroy(gpuData.looseListTexture);
+                if (neededW != gpuData.looseListTexWidth || neededH != gpuData.looseListTexHeight || !gpu::isValid(gpuData.looseListTexture)) {
+                    if (gpu::isValid(gpuData.looseListTexture)) gpu::destroy(gpuData.looseListTexture);
                     gpuData.looseListTexture = createCellMapTexture(looseList);
                     gpuData.looseListTexWidth = neededW;
                     gpuData.looseListTexHeight = neededH;
                 } else {
                     looseList.resize(static_cast<size_t>(neededW) * neededH * 4, 0xFFFFFFFFu);
-                    const bgfx::Memory* mem = bgfx::copy(looseList.data(), looseList.size() * sizeof(uint32_t));
-                    bgfx::updateTexture2D(gpuData.looseListTexture, 0, 0, 0, 0, uint16_t(neededW), uint16_t(neededH), mem);
+                    gpu::updateTexture(gpuData.looseListTexture, 0, 0, 0, uint16_t(neededW), uint16_t(neededH), bytes(looseList.data(), looseList.size() * sizeof(uint32_t)));
                 }
             }
 
@@ -1191,27 +1152,24 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // one page and so one layer: a partial first row, the whole rows in bands, a partial last row.
         void uploadPoolSpan(const GPUData& g, uint32_t bank, uint32_t index, const uint32_t* words, uint32_t count) {
             if (count == 0) return;
-            const bgfx::TextureHandle tex = g.voxelBanks[bank];
-            if (!bgfx::isValid(tex)) return;
+            const gpu::Texture tex = g.voxelBanks[bank];
+            if (!gpu::isValid(tex)) return;
             const uint32_t layer = index >> GPU_POOL_PAGE_SHIFT;
             const uint32_t local = index & (GPU_POOL_PAGE_TEXELS - 1u);
             uint32_t x = local & (GPU_POOL_WIDTH - 1u), y = local >> GPU_POOL_WIDTH_SHIFT, done = 0;
             if (x != 0) {
                 const uint32_t n = std::min(count, GPU_POOL_WIDTH - x);
-                bgfx::updateTexture2D(tex, uint16_t(layer), 0, uint16_t(x), uint16_t(y), uint16_t(n), 1,
-                                      bgfx::copy(words, n * 16u));
+                gpu::updateTexture(tex, uint16_t(layer), uint16_t(x), uint16_t(y), uint16_t(n), 1, bytes(words, n * 16u));
                 done += n; y++;
             }
             constexpr uint32_t kBandRows = 1024;   // 64 MB a band
             while (count - done >= GPU_POOL_WIDTH) {
                 const uint32_t rows = std::min(kBandRows, (count - done) / GPU_POOL_WIDTH);
-                bgfx::updateTexture2D(tex, uint16_t(layer), 0, 0, uint16_t(y), uint16_t(GPU_POOL_WIDTH), uint16_t(rows),
-                                      bgfx::copy(words + size_t(done) * 4, rows * GPU_POOL_WIDTH * 16u));
+                gpu::updateTexture(tex, uint16_t(layer), 0, uint16_t(y), uint16_t(GPU_POOL_WIDTH), uint16_t(rows), bytes(words + size_t(done) * 4, rows * GPU_POOL_WIDTH * 16u));
                 done += rows * GPU_POOL_WIDTH; y += rows;
             }
             if (done < count) {
-                bgfx::updateTexture2D(tex, uint16_t(layer), 0, 0, uint16_t(y), uint16_t(count - done), 1,
-                                      bgfx::copy(words + size_t(done) * 4, (count - done) * 16u));
+                gpu::updateTexture(tex, uint16_t(layer), 0, uint16_t(y), uint16_t(count - done), 1, bytes(words + size_t(done) * 4, (count - done) * 16u));
             }
         }
 
@@ -1235,10 +1193,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         }
 
         // A bank of `pages` pages. A blit destination, so a bank can grow by copy (growBank).
-        bgfx::TextureHandle createBank(uint32_t pages) {
-            return bgfx::createTexture2D(uint16_t(GPU_POOL_WIDTH), uint16_t(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH), false,
-                                         uint16_t(pages), bgfx::TextureFormat::RGBA32U,
-                                         BGFX_SAMPLER_POINT | BGFX_TEXTURE_BLIT_DST, nullptr);
+        gpu::Texture createBank(uint32_t pages) {
+            return gpu::createTexture({.width = int(GPU_POOL_WIDTH), .height = int(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH),
+                                       .layers = uint16_t(pages), .format = gpu::Format::RGBA32U,
+                                       .flags = gpu::SamplePoint | gpu::CopyDst});
         }
 
         // Makes each bank hold `pages[bank]` pages, keeping a bank whose layer count is unchanged. bgfx
@@ -1248,10 +1206,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             bool ok = true;
             for (uint32_t b = 0; b < GPU_POOL_BANKS; ++b) {
                 const uint32_t want = std::clamp(pages[b], 1u, GPU_POOL_MAX_BANK_PAGES);
-                if (want == g.bankPages[b] && bgfx::isValid(g.voxelBanks[b])) continue;
-                if (bgfx::isValid(g.voxelBanks[b])) bgfx::destroy(g.voxelBanks[b]);
+                if (want == g.bankPages[b] && gpu::isValid(g.voxelBanks[b])) continue;
+                if (gpu::isValid(g.voxelBanks[b])) gpu::destroy(g.voxelBanks[b]);
                 g.voxelBanks[b] = createBank(want);
-                g.bankPages[b] = bgfx::isValid(g.voxelBanks[b]) ? want : 0u;
+                g.bankPages[b] = gpu::isValid(g.voxelBanks[b]) ? want : 0u;
                 if (!g.bankPages[b]) {
                     core::error("voxel pool: bank {} of {} pages ({:.2f} GB) could not be created -- out of VRAM? "
                                 "Its chunks will not render.", b, want, double(want * GPU_POOL_PAGE_BYTES) / double(1ull << 30));
@@ -1294,8 +1252,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         }
 
         Grow growBank(GPUData& g, uint32_t bank) {
-            const bgfx::Caps* caps = bgfx::getCaps();
-            if (!caps || !(caps->supported & BGFX_CAPS_TEXTURE_BLIT) || !bgfx::isValid(g.voxelBanks[bank])) return Grow::NoRoom;
+            if (!gpu::caps().textureCopy || !gpu::isValid(g.voxelBanks[bank])) return Grow::NoRoom;
             // Quiet: a grow put off for want of memory asks again every flush.
             const uint32_t budgetPages = uint32_t(std::min<uint64_t>(GPU_POOL_MAX_PAGES, dataTextureBudget(g, true) / GPU_POOL_PAGE_BYTES));
             const uint32_t other = g.bankPages[bank ^ 1u], old = g.bankPages[bank];
@@ -1339,11 +1296,11 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 return Grow::NoRoom;
             }
             const uint32_t pages = growth.pages;
-            const bgfx::TextureHandle grown = createBank(pages);
-            if (!bgfx::isValid(grown)) return Grow::NoRoom;
-            bgfx::blit(0, grown, 0, 0, 0, 0, g.voxelBanks[bank], 0, 0, 0, 0,
-                       uint16_t(GPU_POOL_WIDTH), uint16_t(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH), uint16_t(old));
-            bgfx::destroy(g.voxelBanks[bank]);   // in cmdPost: after the blit
+            const gpu::Texture grown = createBank(pages);
+            if (!gpu::isValid(grown)) return Grow::NoRoom;
+            gpu::copyTexture(0, grown, 0, 0, 0, g.voxelBanks[bank], 0, 0, 0, int(GPU_POOL_WIDTH),
+                             int(GPU_POOL_PAGE_TEXELS / GPU_POOL_WIDTH), uint16_t(old));
+            gpu::destroy(g.voxelBanks[bank]);   // in cmdPost: after the blit
             g.voxelBanks[bank] = grown;
             g.bankPages[bank] = pages;
             addPoolPages(g.bankAlloc[bank], pages - g.bankAlloc[bank].pageCount());
@@ -2003,7 +1960,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                         "chunks past that will not render", scene.chunks.size(), maxSlots);
         }
 
-        if (bgfx::isValid(gpuData.headerTexture)) bgfx::destroy(gpuData.headerTexture);
+        if (gpu::isValid(gpuData.headerTexture)) gpu::destroy(gpuData.headerTexture);
         gpuData.headerCapacity = newCap;
 
         std::vector<GPUChunkHeader> headers(newCap, degenerateHeader());
@@ -2101,7 +2058,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             if (c.alive && c.geometryPoolIndex >= 0)
                 headers[h] = makeHeader(c, gpuData.blobRanges[c.geometryPoolIndex], scene, gpuData);
         }
-        if (bgfx::isValid(gpuData.headerTexture)) bgfx::destroy(gpuData.headerTexture);
+        if (gpu::isValid(gpuData.headerTexture)) gpu::destroy(gpuData.headerTexture);
         gpuData.headerTexture = createHeaderTexture(headers);
         gpuData.uploadedChunkCount = static_cast<uint32_t>(scene.chunks.size());
         auto t1 = std::chrono::high_resolution_clock::now();
@@ -2140,15 +2097,15 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         syncSceneTables(scene, gpuData);
 
         // 5. Samplers.
-        gpuData.voxelBankSamplers[0] = bgfx::createUniform("voxelBank0", bgfx::UniformType::Sampler);
-        gpuData.voxelBankSamplers[1] = bgfx::createUniform("voxelBank1", bgfx::UniformType::Sampler);
-        gpuData.materialPaletteSampler = bgfx::createUniform("materialPalette", bgfx::UniformType::Sampler);
-        gpuData.headerSampler = bgfx::createUniform("headerData", bgfx::UniformType::Sampler);
-        gpuData.gridInfoSampler = bgfx::createUniform("gridInfo", bgfx::UniformType::Sampler);
-        gpuData.cellMapSampler = bgfx::createUniform("cellMap", bgfx::UniformType::Sampler);
-        gpuData.looseListSampler = bgfx::createUniform("looseList", bgfx::UniformType::Sampler);
+        gpuData.voxelBankSamplers[0] = gpu::createUniform("voxelBank0", gpu::UniformType::Sampler);
+        gpuData.voxelBankSamplers[1] = gpu::createUniform("voxelBank1", gpu::UniformType::Sampler);
+        gpuData.materialPaletteSampler = gpu::createUniform("materialPalette", gpu::UniformType::Sampler);
+        gpuData.headerSampler = gpu::createUniform("headerData", gpu::UniformType::Sampler);
+        gpuData.gridInfoSampler = gpu::createUniform("gridInfo", gpu::UniformType::Sampler);
+        gpuData.cellMapSampler = gpu::createUniform("cellMap", gpu::UniformType::Sampler);
+        gpuData.looseListSampler = gpu::createUniform("looseList", gpu::UniformType::Sampler);
 
-        gpuData.paletteDimsUniform = bgfx::createUniform("paletteDims", bgfx::UniformType::Vec4);
+        gpuData.paletteDimsUniform = gpu::createUniform("paletteDims", gpu::UniformType::Vec4);
 
         core::render("createTexturesForScene: done pool={} pages ({:.2f} GB) headers={} grids={} loose={}",
                      gpuData.poolPages(), double(gpuData.poolBytes()) / double(1ull << 30),
@@ -2201,13 +2158,13 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
     }
 
     void destroyGPUData(GPUData& gpuData) {
-        auto killT = [](bgfx::TextureHandle& t) { if (bgfx::isValid(t)) { bgfx::destroy(t); t = BGFX_INVALID_HANDLE; } };
-        auto killU = [](bgfx::UniformHandle& u) { if (bgfx::isValid(u)) { bgfx::destroy(u); u = BGFX_INVALID_HANDLE; } };
-        for (bgfx::TextureHandle& bank : gpuData.voxelBanks) killT(bank);
+        auto killT = [](gpu::Texture& t) { if (gpu::isValid(t)) { gpu::destroy(t); t = {}; } };
+        auto killU = [](gpu::Uniform& u) { if (gpu::isValid(u)) { gpu::destroy(u); u = {}; } };
+        for (gpu::Texture& bank : gpuData.voxelBanks) killT(bank);
         killT(gpuData.materialPaletteTexture);
         killT(gpuData.headerTexture);
         killT(gpuData.gridInfoTexture); killT(gpuData.cellMapTexture); killT(gpuData.looseListTexture);
-        for (bgfx::UniformHandle& sampler : gpuData.voxelBankSamplers) killU(sampler);
+        for (gpu::Uniform& sampler : gpuData.voxelBankSamplers) killU(sampler);
         killU(gpuData.materialPaletteSampler);
         killU(gpuData.headerSampler);
         killU(gpuData.gridInfoSampler); killU(gpuData.cellMapSampler); killU(gpuData.looseListSampler);
@@ -2264,7 +2221,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
 
     void updateChunkHeader(projv::Scene& scene, GPUData& gpuData, ChunkHandle h) {
         if (h >= scene.chunks.size() || !scene.chunks[h].alive) return;
-        if (!bgfx::isValid(gpuData.headerTexture)) return;
+        if (!gpu::isValid(gpuData.headerTexture)) return;
         const Chunk& c = scene.chunks[h];
         GPUChunkHeader hdr = degenerateHeader();
         if (c.geometryPoolIndex >= 0 &&

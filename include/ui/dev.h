@@ -4,7 +4,7 @@
 #include <functional>
 #include <string>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "imgui.h"   // on purpose: a panel is ImGui code (docs/plans/ui.md, D2)
 
@@ -21,7 +21,7 @@
 // A panel is the body of an ImGui window of that name, built every frame the layer is shown, in the
 // Render stage, after the frame's Update. Hidden, panels cost nothing.
 //
-// The bgfx renderer for ImGui is here too, for a program that runs ImGui itself (the scene editor).
+// The GPU renderer for ImGui is here too, for a program that runs ImGui itself (the scene editor).
 //
 // Plan: docs/plans/ui.md (D9, D10).
 namespace projv {
@@ -99,29 +99,29 @@ namespace projv::ui::dev {
         int published = 0;
     };
 
-    // ---- ImGui on bgfx -----------------------------------------------------------------------------
+    // ---- ImGui on the GPU --------------------------------------------------------------------------
     // For the current ImGui context. The dev layer uses these; so may a program with an ImGui context
     // of its own. The shaders are the engine's (vs_imgui, imgui), compiled into the library.
 
     // Creates the GPU resources and registers the backend with the current context. After
-    // ImGui::CreateContext and bgfx::init. False (logged) when the shaders are missing for this
+    // ImGui::CreateContext and the GPU device. False (logged) when the shaders are missing for this
     // renderer type.
-    bool initRenderer(bgfx::ViewId view);
+    bool initRenderer(gpu::ViewId view);
 
     // Destroys them, the textures ImGui still owns included. Before ImGui::DestroyContext and
-    // bgfx::shutdown.
+    // gpu::shutdownDevice.
     void shutdownRenderer();
 
-    // Draws one frame of ImGui: after ImGui::Render(), with ImGui::GetDrawData(), before bgfx::frame().
+    // Draws one frame of ImGui: after ImGui::Render(), with ImGui::GetDrawData(), before gpu::frame().
     void renderDrawData(ImDrawData* drawData);
 
     // An engine texture as an ImTextureID, for ImGui::Image. The only correct way to build one: the
-    // encoding is the backend's, not the bgfx index. The texture must live until the frame is submitted.
-    ImTextureID textureID(bgfx::TextureHandle handle);
+    // encoding is the backend's, not the handle's id. The texture must live until the frame is submitted.
+    ImTextureID textureID(gpu::Texture handle);
 
     // ImGui::Image drawn opaque: colour only, its alpha ignored. For a render target whose alpha is
     // data (a G-buffer's depth, a mask), which the usual blend would draw faint or not at all.
-    void opaqueImage(bgfx::TextureHandle handle, ImVec2 size, ImVec2 uv0 = ImVec2(0, 0), ImVec2 uv1 = ImVec2(1, 1));
+    void opaqueImage(gpu::Texture handle, ImVec2 size, ImVec2 uv0 = ImVec2(0, 0), ImVec2 uv1 = ImVec2(1, 1));
 }
 
 #endif

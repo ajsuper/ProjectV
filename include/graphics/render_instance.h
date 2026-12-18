@@ -18,21 +18,19 @@
 #include "core/log.h"
 
 #include "GLFW/glfw3.h"
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 namespace projv::graphics {
     /** The view endFrame copies an unconsumed frame texture to the window in: under every overlay's. */
-    inline constexpr bgfx::ViewId FRAME_COPY_VIEW = 63;
+    inline constexpr gpu::ViewId FRAME_COPY_VIEW = 63;
 
 
     /**
-     * Contains the logic and data for a bgfx renderer. Manages our window, default vertex buffer, and renderers/constructedRenderer.
+     * The window and the GPU device (graphics/gpu/gpu.h), and the renderer drawn into them.
      */
     class RenderInstance {
         public:
-            GLFWwindow *window;
-            bgfx::VertexBufferHandle vertexBuffer;
-            bgfx::IndexBufferHandle indexBuffer;
+            GLFWwindow *window = nullptr;
 
             /**
             * True once the user has asked to close the window (the WM close button, Alt-F4, and so
@@ -64,18 +62,17 @@ namespace projv::graphics {
             bool resizable = true;
 
             /**
-            * The GPU initialize asks bgfx for (bgfx::Init::vendorId and deviceId): BGFX_PCI_ID_NONE and
-            * 0 let bgfx choose. xr::prepareXr sets them to the GPU the headset is wired to.
+            * The GPU initialize asks for (PCI vendor and device ids): 0 and 0 let the backend choose.
+            * xr::prepareXr sets them to the GPU the headset is wired to.
             */
-            uint16_t gpuVendorId = BGFX_PCI_ID_NONE;
+            uint16_t gpuVendorId = 0;
             uint16_t gpuDeviceId = 0;
 
             /**
-            * The back buffer's bgfx reset flags (BGFX_RESET_*): what initialize and every resize reset
-            * it with. BGFX_RESET_NONE by default -- no vsync. Change it with setVsync, which resets at
-            * once.
+            * Whether the back buffer waits for vsync: what initialize and every resize reset it with.
+            * Off by default. Change it with setVsync, which resets at once.
             */
-            uint32_t resetFlags = 0;
+            bool vsync = false;
 
             /**
             * Turns vsync on or off, resetting the back buffer now. Frame generation needs it: a
@@ -85,7 +82,7 @@ namespace projv::graphics {
             void setVsync(bool on);
 
             /**
-            * Initializes our window and bgfx.
+            * Initializes our window and the GPU device.
             * @param width The width of the window.
             * @param height The height of the window.
             * @param name The name of the window.
@@ -93,11 +90,11 @@ namespace projv::graphics {
             void initialize(int width, int height, std::string name);
 
             /**
-            * Stops bgfx (its render thread joined, every GPU object freed) and GLFW (the window closed).
+            * Stops the GPU device (every GPU object freed) and GLFW (the window closed).
             * Once: nothing before initialize or after it has run. installPlatform's module calls it as
             * the application ends, after the modules installed later -- scene gpu, UI, renderers --
-            * have released theirs. A process left to exit with bgfx running unloads the GPU driver
-            * under bgfx's render thread, which crashes in the driver (known-latent-issues #43).
+            * have released theirs. A process left to exit with the device running unloads the GPU driver
+            * under the backend's render thread, which crashes in the driver (known-latent-issues #43).
             */
             void shutdown();
             /** Whether initialize has run and shutdown has not. */
@@ -144,7 +141,7 @@ namespace projv::graphics {
 
             /**
             * Something drawn on top of the frame -- a UI layer -- after the renderer's passes and before
-            * the frame is submitted. It is handed the back buffer's size, and draws in bgfx views of
+            * the frame is submitted. It is handed the back buffer's size, and draws in views of
             * its own numbered above every renderer's passes (ui::USER_VIEW, ui::DEV_VIEW).
             */
             using Overlay = std::function<void(core::ivec2 backBufferSize)>;
@@ -173,18 +170,18 @@ namespace projv::graphics {
             void wantFrameTexture(bool want) { frameWanted = want; }
             /** Whether this frame's window passes went to frameTexture(). */
             bool frameRedirected() const { return redirected; }
-            bgfx::TextureHandle frameTexture() const { return frameColour; }
+            gpu::Texture frameTexture() const { return frameColour; }
             /** The window has been written from frameTexture() this frame: endFrame need not copy it. */
             void markFrameConsumed() { consumed = true; }
             /**
             * The framebuffer a window pass should write at `size`: the frame texture's when wanted (made
-            * or remade at that size), else BGFX_INVALID_HANDLE, the back buffer. performRenderPasses
+            * or remade at that size), else invalid, the back buffer. performRenderPasses
             * calls it.
             */
-            bgfx::FrameBufferHandle windowTarget(core::ivec2 size);
+            gpu::Target windowTarget(core::ivec2 size);
             /** Copies an unconsumed redirected frame to the window, and starts the next frame. endFrame calls it. */
             void finishFrame(core::ivec2 backBufferSize);
-            /** Frees the frame texture: before bgfx goes. */
+            /** Frees the frame texture: before the device goes. */
             void releaseFrameTexture();
 
             // ---- An external output (xr/) ------------------------------------------------------------
@@ -193,22 +190,22 @@ namespace projv::graphics {
             // was consumed, so the window shows what the headset does. Takes precedence over the frame
             // texture. Whoever sets it clears it after endFrame.
 
-            void setFrameOutput(bgfx::FrameBufferHandle target, bgfx::TextureHandle mirror) {
+            void setFrameOutput(gpu::Target target, gpu::Texture mirror) {
                 outputTarget = target;
                 outputMirror = mirror;
             }
-            void clearFrameOutput() { setFrameOutput(BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE); }
+            void clearFrameOutput() { setFrameOutput({}, {}); }
 
             RenderInstance() = default;
         private:
             bool frameWanted = false, redirected = false, consumed = false;
             core::ivec2 frameSize{0, 0};
-            bgfx::TextureHandle frameColour = BGFX_INVALID_HANDLE;
-            bgfx::FrameBufferHandle frameTarget = BGFX_INVALID_HANDLE;
-            bgfx::ProgramHandle frameCopy = BGFX_INVALID_HANDLE;
-            bgfx::UniformHandle frameSampler = BGFX_INVALID_HANDLE;
-            bgfx::FrameBufferHandle outputTarget = BGFX_INVALID_HANDLE;
-            bgfx::TextureHandle outputMirror = BGFX_INVALID_HANDLE;
+            gpu::Texture frameColour;
+            gpu::Target frameTarget;
+            gpu::Program frameCopy;
+            gpu::Uniform frameSampler;
+            gpu::Target outputTarget;
+            gpu::Texture outputMirror;
 
             std::unordered_map<uint32_t, RendererSpecification> renderers;
             std::shared_ptr<ConstructedRenderer> constructedRenderer;

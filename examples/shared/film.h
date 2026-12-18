@@ -279,7 +279,7 @@ namespace film {
         projv::Texture colour{};
         colour.textureID = STEREO_COLOUR;
         colour.name = "stereoColour";
-        colour.format = bgfx::TextureFormat::RGBA16F;
+        colour.format = projv::gpu::Format::RGBA16F;
         colour.sizeMode = projv::TextureSizeMode::Relative;
         colour.scale = 1.0f;
         colour.origin = projv::CreateNew;
@@ -288,7 +288,7 @@ namespace film {
             projv::Texture placeholder{};
             placeholder.textureID = id;
             placeholder.name = name;
-            placeholder.format = bgfx::TextureFormat::RGBA32F;
+            placeholder.format = projv::gpu::Format::RGBA32F;
             placeholder.resolutionX = placeholder.resolutionY = 1;
             placeholder.sizeMode = projv::TextureSizeMode::Fixed;
             placeholder.origin = projv::CreateNew;
@@ -310,7 +310,7 @@ namespace film {
 
     // The handle a pass reading `texture` would sample now: the copy last written, for a ping-pong one (the
     // driver's own rule, perform_renderer.cpp).
-    inline bgfx::TextureHandle latestTexture(const projv::ConstructedRenderer& renderer, uint32_t texture) {
+    inline projv::gpu::Texture latestTexture(const projv::ConstructedRenderer& renderer, uint32_t texture) {
         const auto& textures = renderer.resources.textures;
         if (!textures.pingPongFlags.at(texture)) return textures.textureHandles.at(texture);
         const int framebuffer = textures.textureIDToFrameBufferID.at(texture);
@@ -406,7 +406,7 @@ namespace film {
         projv::Texture flood{};
         flood.textureID = FLOOD_LIGHT;
         flood.name = "floodLight";
-        flood.format = bgfx::TextureFormat::RGBA16F;
+        flood.format = projv::gpu::Format::RGBA16F;
         flood.resolutionX = FLOOD_ATLAS_WIDTH;
         flood.resolutionY = FLOOD_ATLAS_HEIGHT;
         flood.sizeMode = projv::TextureSizeMode::Fixed;
@@ -415,12 +415,12 @@ namespace film {
         projv::Texture closeLamps = flood;
         closeLamps.textureID = FLOOD_CLOSE;
         closeLamps.name = "floodClose";
-        closeLamps.format = bgfx::TextureFormat::RGBA16;
+        closeLamps.format = projv::gpu::Format::RGBA16;
         spec.resources.textures.push_back(closeLamps);
         projv::Texture lampData = flood;
         lampData.textureID = FLOOD_LAMPS;
         lampData.name = "floodLamps";
-        lampData.format = bgfx::TextureFormat::RGBA32F;
+        lampData.format = projv::gpu::Format::RGBA32F;
         lampData.resolutionX = FLOOD_LAMPS_WIDTH;
         lampData.resolutionY = FLOOD_LAMPS_HEIGHT;
         spec.resources.textures.push_back(lampData);
@@ -468,10 +468,10 @@ namespace film {
         vec4 placement{flood.origin, flood.cell};
         projv::graphics::setUniformToValue(renderer, "filmFlood", placement);
         if (flood.cell <= 0.0f) return;
-        auto put = [&](uint32_t id, uint16_t width, uint16_t height, const void* data, uint32_t bytes) {
+        auto put = [&](uint32_t id, int width, int height, const void* data, size_t bytes) {
             auto handle = renderer->resources.textures.textureHandles.find(id);
-            if (handle == renderer->resources.textures.textureHandles.end() || !bgfx::isValid(handle->second)) return;
-            bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, width, height, bgfx::copy(data, bytes));
+            if (handle == renderer->resources.textures.textureHandles.end() || !projv::gpu::isValid(handle->second)) return;
+            projv::gpu::updateTexture(handle->second, 0, 0, 0, width, height, {static_cast<const uint8_t*>(data), bytes});
         };
         put(FLOOD_LIGHT, FLOOD_ATLAS_WIDTH, FLOOD_ATLAS_HEIGHT, flood.texels.data(), uint32_t(flood.texels.size() * sizeof(uint16_t)));
         put(FLOOD_CLOSE, FLOOD_ATLAS_WIDTH, FLOOD_ATLAS_HEIGHT, flood.closeTexels.data(), uint32_t(flood.closeTexels.size() * sizeof(uint16_t)));
@@ -508,7 +508,7 @@ namespace film {
             return false;
         }
         renderInstance.addRendererSpecification(slot, projv::graphics::loadRendererSpecification("./renderers/film/"));
-        bgfx::ShaderHandle vs = projv::graphics::loadEngineShader("vs_quad");
+        projv::gpu::Shader vs = projv::graphics::loadEngineShader("vs_quad");
         renderInstance.setActiveRenderer(projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(slot), vs));
         return true;
     }
@@ -531,7 +531,7 @@ namespace film {
         Generated saved;
         saved.drawn = renderer->drawnCamera;
         saved.hadDrawn = renderer->hasDrawnCamera;
-        for (projv::BGFXDependencyGraph& pass : renderer->dependencyGraph) {
+        for (projv::ConstructedPass& pass : renderer->dependencyGraph) {
             saved.enabled.push_back(pass.enabled);
             pass.enabled = pass.name == "framegen" || pass.name == "display_gen";
         }
@@ -737,14 +737,14 @@ namespace film {
         if (rebuilt) emittersVersion++;
         if (history.emittersUploaded != emittersVersion && emitters.count > 0) {
             auto handle = renderer->resources.textures.textureHandles.find(42);
-            if (handle != renderer->resources.textures.textureHandles.end() && bgfx::isValid(handle->second)) {
+            if (handle != renderer->resources.textures.textureHandles.end() && projv::gpu::isValid(handle->second)) {
                 // Only the rows the lights fill; the texture is EMITTER_TEXTURE_WIDTH x HEIGHT whatever the count.
                 const auto u0 = std::chrono::steady_clock::now();
                 const uint32_t rows = (emitters.count * EMITTER_TEXELS + EMITTER_TEXTURE_WIDTH - 1) / EMITTER_TEXTURE_WIDTH;
                 std::vector<float> sent = emitters.texels;
                 sent.resize(size_t(rows) * EMITTER_TEXTURE_WIDTH * 4, 0.0f);
-                bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, uint16_t(EMITTER_TEXTURE_WIDTH), uint16_t(rows),
-                                      bgfx::copy(sent.data(), uint32_t(sent.size() * sizeof(float))));
+                projv::gpu::updateTexture(handle->second, 0, 0, 0, int(EMITTER_TEXTURE_WIDTH), int(rows),
+                                   {reinterpret_cast<const uint8_t*>(sent.data()), sent.size() * sizeof(float)});
                 history.emittersUploaded = emittersVersion;
                 static uint32_t uploads = 0;
                 if ((uploads++ % 120) == 0)

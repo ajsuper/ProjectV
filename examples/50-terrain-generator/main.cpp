@@ -3691,7 +3691,7 @@ void render(projv::Application& app) {
         }();
         static int stage = 0;
         float elapsed = duration<float>(steady_clock::now() - captureStart).count();
-        if (stage == 0 && elapsed >= seconds) { bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capturePath); stage = 1; }
+        if (stage == 0 && elapsed >= seconds) { projv::gpu::requestScreenshot(capturePath); stage = 1; }
         else if (stage >= 1 && ++stage > 10) app.closeRequested = true;
     }
 

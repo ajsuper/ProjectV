@@ -15,19 +15,19 @@
 #include "core/log.h"
 
 #include "render_instance.h"
-#include "bgfx/bgfx.h"
+#include "graphics/gpu/gpu.h"
 
 namespace projv::graphics {
 
     /**
      * Updates the values of uniforms in the shader program.
-     * This function maps uniform names to their corresponding bgfx::UniformHandle
+     * This function maps uniform names to their corresponding gpu::Uniform
      * and sets the new values for each uniform.
      *
-     * @param uniformHandles A map of uniform names to their bgfx::UniformHandle.
+     * @param uniformHandles A map of uniform names to their gpu::Uniform.
      * @param uniformValues A map of uniform names to their new values (as a vector of bytes).
      */
-    void updateUniforms(const std::unordered_map<std::string, bgfx::UniformHandle>& uniformHandles, const std::unordered_map<std::string, std::vector<uint8_t>>& uniformValues);
+    void updateUniforms(const std::unordered_map<std::string, gpu::Uniform>& uniformHandles, const std::unordered_map<std::string, std::vector<uint8_t>>& uniformValues);
 
     /**
      * Performs all the render passes defined in a ConstructedRenderer.
@@ -38,7 +38,7 @@ namespace projv::graphics {
      * resolveTargetSize, so passes in one renderer may render at different resolutions.
      *
      * @param constructedRenderer A shared pointer to a ConstructedRenderer object that contains all the necessary rendering configuration.
-     * @param renderInstance Contains resources like our window and the bgfx instance.
+     * @param renderInstance Contains resources like our window and the GPU device.
      * @param backBufferWidth Width of the back buffer, used only by passes that write the default
      *                        framebuffer (frameBufferOutputID -1). Every other pass takes its size
      *                        from its own target and ignores this.
@@ -55,7 +55,7 @@ namespace projv::graphics {
      * the entire rendering process, including uniform updates, render passes,
      * and viewport setup.
      *
-     * @param renderInstance Contains resoources like our window and bgfx instance.
+     * @param renderInstance Contains resources like our window and the GPU device.
      * @param constructedRenderer A shared pointer to a ConstructedRenderer object that contains all the necessary rendering configuration.
      * @param gpuData A pointer to our projv::Scene serialized as projv::GPUData.
      */
@@ -68,7 +68,7 @@ namespace projv::graphics {
     core::ivec2 renderTargetSize(core::ivec2 window, float renderScale);
 
     /**
-     * Turns the passes named `name` (BGFXDependencyGraph::name: the shader file's stem, "dof") on or
+     * Turns the passes named `name` (ConstructedPass::name: the shader file's stem, "dof") on or
      * off. An off pass is skipped outright: nothing drawn, its target keeps what it last held, so it
      * suits a pass whose output the frame no longer reads. Returns how many passes it named (0: none,
      * which is likely a typo).
@@ -77,10 +77,10 @@ namespace projv::graphics {
 
     /**
      * Ends the frame: draws the render instance's overlays (RenderInstance::addOverlay) over what the
-     * renderer drew, then submits it (bgfx::frame). renderConstructedRenderer ends with this; a program
-     * that submits its own passes calls it in place of bgfx::frame so the UI still draws.
+     * renderer drew, then submits it (gpu::frame). renderConstructedRenderer ends with this; a program
+     * that submits its own passes calls it in place of gpu::frame so the UI still draws.
      * @param backBufferSize The back buffer's size, which the overlays draw at.
-     * @return bgfx::frame's frame number.
+     * @return gpu::frame's frame number.
      */
     uint32_t endFrame(RenderInstance &renderInstance, core::ivec2 backBufferSize);
 }

@@ -439,12 +439,10 @@ void selfTestSystem(projv::Application& app) {
     // timer queries (zero on a backend that does not report them, and on Vulkan unless bgfx's
     // profiler is on -- the dev layer shown: cmake/patches/bgfx-frame-timer-opt-in.patch).
     if (frame > 10) {
-        const bgfx::Stats* stats = bgfx::getStats();
+        const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
         test->frameSeconds += app.time().unscaledDelta;
         test->worstFrame = std::max(test->worstFrame, double(app.time().unscaledDelta));
-        if (stats && stats->gpuTimerFreq > 0) {
-            test->gpuSeconds += double(stats->gpuTimeEnd - stats->gpuTimeBegin) / double(stats->gpuTimerFreq);
-        }
+        if (stats.gpuTimed) test->gpuSeconds += stats.gpuMs / 1000.0;
         test->timedFrames++;
     }
 
@@ -485,7 +483,7 @@ void selfTestSystem(projv::Application& app) {
             }
         }
         if (frame == test->frames - 5) {
-            if (const char* capture = std::getenv("SANDBOX_CAPTURE")) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (const char* capture = std::getenv("SANDBOX_CAPTURE")) projv::gpu::requestScreenshot(capture);
         }
         if (frame < 60) { test->frameSeconds = test->gpuSeconds = test->worstFrame = 0.0; test->timedFrames = 0; }
         if (frame < test->frames) return;
@@ -543,7 +541,7 @@ void selfTestSystem(projv::Application& app) {
     }
     if (frame == test->frames - 60) app.time().scale = 0.2f;   // slow motion, for the interpolation
     if (frame == test->frames - 5) {
-        if (const char* capture = std::getenv("SANDBOX_CAPTURE")) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+        if (const char* capture = std::getenv("SANDBOX_CAPTURE")) projv::gpu::requestScreenshot(capture);
     }
     if (frame < test->frames) return;
 

@@ -79,7 +79,7 @@
 #include <vector>
 
 #include <glm/gtc/quaternion.hpp>
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <GLFW/glfw3.h>
 
 #include "voxel_renderer.h"
@@ -2351,13 +2351,13 @@ void lookTest(projv::Application& app) {
     if (recording) {
         static int recorded = 0;
         if (prefix && t >= recordFrom && t <= recordTo)
-            bgfx::requestScreenShot(BGFX_INVALID_HANDLE, fmt::format("{}_{:05d}", prefix, recorded++).c_str());
+            projv::gpu::requestScreenshot(fmt::format("{}_{:05d}", prefix, recorded++).c_str());
         if (t > recordTo + 0.1f) app.closeRequested = true;
         return;
     }
     if (!shot && t > shotAt) {
         shot = true;
-        if (prefix) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, prefix);
+        if (prefix) projv::gpu::requestScreenshot(prefix);
     }
     if (t > 4.6f) app.closeRequested = true;
 }
@@ -2377,7 +2377,7 @@ void selfTest(projv::Application& app) {
     };
     auto shoot = [&](const char* name) {
         if (test->capture.empty()) return;
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, (test->capture + "-" + name).c_str());
+        projv::gpu::requestScreenshot((test->capture + "-" + name).c_str());
         test->shots++;
     };
     auto positions = [&](const std::vector<Entity>& es) {
@@ -2987,14 +2987,12 @@ void render(projv::Application& app) {
     if (std::getenv("MAYHEM_GPU")) {
         static double passMs[16] = {}, frameMs = 0.0;
         static int samples = 0;
-        if (app.frameCount == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
-        const bgfx::Stats* stats = bgfx::getStats();
-        if (app.frameCount > 120 && app.frameCount <= 360 && stats && stats->gpuTimerFreq > 0) {
-            const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-            frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
-            for (uint16_t v = 0; v < stats->numViews; v++)
-                if (stats->viewStats[v].view < 16)
-                    passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
+        if (app.frameCount == 1) projv::gpu::setProfiling(true);
+        const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+        if (app.frameCount > 120 && app.frameCount <= 360 && stats.gpuTimed) {
+            frameMs += stats.gpuMs;
+            for (const projv::gpu::PassTime& pass : stats.passes)
+                if (pass.view < 16) passMs[pass.view] += pass.gpuMs;
             samples++;
         }
         if (app.frameCount == 361 && samples > 0) {

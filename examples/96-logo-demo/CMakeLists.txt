@@ -6,6 +6,7 @@ projv_add_example(logo_demo
     INCLUDE_DIRS ../shared                          # film.h
                  ../../external/bimg/3rdparty/stb   # stb_image.h: the glyphs, and the screenshots to PNG
     ASSET_DIRS   assets
+    LIBRARIES    bgfx::bimg bgfx::bx                # the captures written as PNGs (until V7: docs/plans/vulkan-backend.md)
 )
 
 set(filmSource "${CMAKE_CURRENT_SOURCE_DIR}/../30-renderers/renderers/film")

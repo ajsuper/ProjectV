@@ -18,6 +18,8 @@
 #include <openxr/openxr_platform.h>
 #include <bgfx/bgfx.h>
 #include <bgfx/platform.h>
+
+#include "../graphics/bgfx/bgfx_backend.h"
 #include <glm/gtc/quaternion.hpp>
 
 #include "core/application.h"
@@ -944,8 +946,7 @@ namespace projv::xr {
             bgfx::setUniform(rt.outputParams, params);
             bgfx::setUniform(rt.outputFrustum, frustum);
             bgfx::setTexture(0, rt.outputSampler, eye.source);
-            bgfx::setVertexBuffer(0, renderInstance.vertexBuffer);
-            bgfx::setIndexBuffer(renderInstance.indexBuffer);
+            gpu::bgfxb::setFullscreenQuad();
             bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
             bgfx::submit(OUTPUT_VIEW, rt.outputProgram);
         }
@@ -960,7 +961,7 @@ namespace projv::xr {
             core::ivec2 window;
             glfwGetWindowSize(renderInstance.window, &window.x, &window.y);
             if (window != rt.windowSize && window.x > 0 && window.y > 0) {
-                bgfx::reset(uint32_t(window.x), uint32_t(window.y), renderInstance.resetFlags, bgfx::TextureFormat::Count);
+                gpu::resetBackBuffer(window, renderInstance.vsync);
                 rt.windowSize = window;
             }
 
@@ -996,12 +997,13 @@ namespace projv::xr {
                     // The window is touched in the last eye's frame only -- the left eye mirrored, and the overlays --
                     // so it is presented once a headset frame, not twice.
                     const bool last = i == 1;
-                    renderInstance.setFrameOutput(eye.sourceFramebuffer, last ? rt.eyes[0].texture : bgfx::TextureHandle(BGFX_INVALID_HANDLE));
+                    renderInstance.setFrameOutput(gpu::bgfxb::fromBgfx(eye.sourceFramebuffer),
+                                                  last ? gpu::bgfxb::fromBgfx(rt.eyes[0].texture) : gpu::Texture{});
                     graphics::performRenderPasses(true, renderer, renderInstance, eye.sourceWidth, eye.sourceHeight, core::mat4(1.0f),
                                                   core::mat4(1.0f), gpuData);
                     submitOutput(rt, e, headset.eyes[e], renderInstance);
                     if (last) graphics::endFrame(renderInstance, window);   // bgfx::frame: this eye, on this thread
-                    else bgfx::frame();
+                    else gpu::frame();
                     renderInstance.clearFrameOutput();
                     submitted = copyEye(rt, e) && submitted;
                     if (capture) {
@@ -1015,7 +1017,7 @@ namespace projv::xr {
                                 auto& textures = renderer->resources.textures;
                                 if (!textures.textureHandles.count(id)) continue;
                                 const core::ivec2 res = textures.textureResolutions.at(id);
-                                captureImage(rt, textures.textureHandles.at(id), res.x, res.y, true,
+                                captureImage(rt, gpu::bgfxb::toBgfx(textures.textureHandles.at(id)), res.x, res.y, true,
                                              rt.captureDirectory + "/xr_eye" + std::to_string(e) + "_tex" + std::to_string(id) + ".ppm");
                             }
                         }
@@ -1204,7 +1206,7 @@ namespace projv::xr {
         }
         if (rt.refreshRateExtension) requestRefreshRate(rt);
 
-        rt.outputProgram = bgfx::createProgram(graphics::loadEngineShader("vs_quad"), graphics::loadEngineShader("xr_output"), true);
+        rt.outputProgram = gpu::bgfxb::toBgfx(gpu::createProgram(graphics::loadEngineShader("vs_quad"), graphics::loadEngineShader("xr_output"), true));
         rt.outputSampler = bgfx::createUniform("s_xrSource", bgfx::UniformType::Sampler);
         rt.outputParams = bgfx::createUniform("u_xrOutput", bgfx::UniformType::Vec4);
         rt.outputFrustum = bgfx::createUniform("u_xrFrustum", bgfx::UniformType::Vec4);

@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "ui/dev.h"
 #include "ui/dev_layer.h"
@@ -185,7 +185,7 @@ namespace projv::ui::dev {
 
     struct DevLayer::Profiler {
         bool paused = false;
-        bool gpuProfiling = false;   // this layer turned BGFX_DEBUG_PROFILER on
+        bool gpuProfiling = false;   // this layer turned gpu::setProfiling on
 
         // CPU: a column a frame.
         int at = 0;
@@ -250,19 +250,16 @@ namespace projv::ui::dev {
             at = (at + 1) % HISTORY;
 
             if (!gpuReadable) return;
-            const bgfx::Stats* stats = bgfx::getStats();
-            if (stats == nullptr) return;
-            if (stats->cpuTimerFreq > 0) {
-                cpuFrame.add(toMs(stats->cpuTimeFrame, stats->cpuTimerFreq), dt);
-                submit.add(toMs(stats->cpuTimeEnd - stats->cpuTimeBegin, stats->cpuTimerFreq), dt);
-                waitRender.add(toMs(stats->waitRender, stats->cpuTimerFreq), dt);
-                waitSubmit.add(toMs(stats->waitSubmit, stats->cpuTimerFreq), dt);
-            }
-            gpuTimed = stats->gpuTimerFreq > 0 && stats->numViews > 0;
-            if (!gpuTimed || stats->gpuFrameNum == gpuFrame) return;
-            gpuFrame = stats->gpuFrameNum;
+            const gpu::FrameStats& stats = gpu::frameStats();
+            cpuFrame.add(stats.cpuFrameMs, dt);
+            submit.add(stats.cpuSubmitMs, dt);
+            waitRender.add(stats.waitRenderMs, dt);
+            waitSubmit.add(stats.waitSubmitMs, dt);
+            gpuTimed = stats.gpuTimed;
+            if (!gpuTimed || stats.gpuFrame == gpuFrame) return;
+            gpuFrame = stats.gpuFrame;
 
-            const double gpuMs = std::max(toMs(stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq), 0.0);
+            const double gpuMs = stats.gpuMs;
             gpu.meter.add(gpuMs, dt);
             gpu.history[gpuAt] = float(gpuMs);
             for (auto& [view, track] : passes) {
@@ -270,11 +267,10 @@ namespace projv::ui::dev {
                 track.idle++;
             }
             double inPasses = 0.0;
-            for (uint16_t v = 0; v < stats->numViews; v++) {
-                const bgfx::ViewStats& view = stats->viewStats[v];
-                std::string name = view.name[0] != '\0' ? std::string(view.name) : "view " + std::to_string(view.view);
-                if (view.view == DEV_VIEW && view.name[0] == '\0') name = "dev ui";
-                if (view.view == USER_VIEW && view.name[0] == '\0') name = "user ui";
+            for (const gpu::PassTime& view : stats.passes) {
+                std::string name = !view.name.empty() ? view.name : "view " + std::to_string(view.view);
+                if (view.view == DEV_VIEW && view.name.empty()) name = "dev ui";
+                if (view.view == USER_VIEW && view.name.empty()) name = "user ui";
                 Track& track = passes[view.view];
                 if (track.name != name) {
                     // A new pass, or another renderer's in this view (the gallery switching): start over.
@@ -284,7 +280,7 @@ namespace projv::ui::dev {
                     track.color = view.view >= USER_VIEW ? UI_COLOR
                                                          : PASS_COLORS[view.view % (sizeof(PASS_COLORS) / sizeof(PASS_COLORS[0]))];
                 }
-                const double ms = std::max(toMs(view.gpuTimeEnd - view.gpuTimeBegin, stats->gpuTimerFreq), 0.0);
+                const double ms = view.gpuMs;
                 track.meter.add(ms, dt);
                 track.history[gpuAt] = float(ms);
                 track.idle = 0;

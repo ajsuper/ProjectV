@@ -46,7 +46,7 @@
 #include "utils/compose_io.h"
 #include "graphics/basic_renderer.h"
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <chrono>
 #include <cstdlib>
 
@@ -184,14 +184,11 @@ static bool recordBenchFrame(int frameIndex, int width, int height) {
     if (frameIndex > g_bench.warmup) g_bench.cpuMs += std::chrono::duration<double, std::milli>(now - lastFrame).count();
     lastFrame = now;
 
-    const bgfx::Stats* stats = bgfx::getStats();
-    if (stats != nullptr && stats->gpuTimerFreq > 0) {
-        const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-        for (uint16_t v = 0; v < stats->numViews; v++) {
-            const bgfx::ViewStats& viewStats = stats->viewStats[v];
-            if (viewStats.view < 32) g_bench.passMs[viewStats.view] += double(viewStats.gpuTimeEnd - viewStats.gpuTimeBegin) * toMs;
-        }
-        g_bench.frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
+    const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+    if (stats.gpuTimed) {
+        for (const projv::gpu::PassTime& pass : stats.passes)
+            if (pass.view < 32) g_bench.passMs[pass.view] += pass.gpuMs;
+        g_bench.frameMs += stats.gpuMs;
     }
     if (++g_bench.measured < g_bench.frames) return false;
 
@@ -233,7 +230,7 @@ void startup(projv::Application& app) {
 
     projv::graphics::installBasicRenderer(app, renderInstance);
     // Per-view GPU timestamps are only collected with the profiler on.
-    if (g_bench.frames > 0) bgfx::setDebug(BGFX_DEBUG_PROFILER);
+    if (g_bench.frames > 0) projv::gpu::setProfiling(true);
     projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
 }
 

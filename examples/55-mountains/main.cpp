@@ -43,7 +43,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/application.h"
 #include "core/log.h"
@@ -706,7 +706,7 @@ std::shared_ptr<projv::ConstructedRenderer> buildRenderer(projv::graphics::Rende
     readLookEnvironment();
     projv::RendererSpecification spec = projv::graphics::loadRendererSpecification("./renderer/");
     ri.addRendererSpecification(1, spec);
-    static const bgfx::ShaderHandle vsh = projv::graphics::loadEngineShader("vs_quad");
+    static const projv::gpu::Shader vsh = projv::graphics::loadEngineShader("vs_quad");
     auto renderer = projv::graphics::constructRendererSpecification(ri.getRendererSpecification(1), vsh);
     // Texture 1: the noise the SSAO turns its samples by. White noise from a hash; the blur after it
     // does the rest.
@@ -725,11 +725,11 @@ void uploadFarField(State& st) {
     FarField& f = st.clipmap.farField;
     if (!st.renderer) return;
     auto& handles = st.renderer->resources.textures.textureHandles;
-    const bgfx::TextureHandle heights = handles[kFarHeightTexture], colours = handles[kFarColourTexture];
+    const projv::gpu::Texture heights = handles[kFarHeightTexture], colours = handles[kFarColourTexture];
     for (FarField::Upload& u : f.uploads) {
-        const uint32_t bytes = uint32_t(kChunkRes * kChunkRes * 4);
-        bgfx::updateTexture2D(heights, 0, 0, uint16_t(u.x), uint16_t(u.y), kChunkRes, kChunkRes, bgfx::copy(u.heights.data(), bytes));
-        bgfx::updateTexture2D(colours, 0, 0, uint16_t(u.x), uint16_t(u.y), kChunkRes, kChunkRes, bgfx::copy(u.colours.data(), bytes));
+        const size_t bytes = size_t(kChunkRes) * kChunkRes * 4;
+        projv::gpu::updateTexture(heights, 0, int(u.x), int(u.y), kChunkRes, kChunkRes, {reinterpret_cast<const uint8_t*>(u.heights.data()), bytes});
+        projv::gpu::updateTexture(colours, 0, int(u.x), int(u.y), kChunkRes, kChunkRes, {reinterpret_cast<const uint8_t*>(u.colours.data()), bytes});
     }
     f.uploads.clear();
     if (f.stateDirty) {
@@ -751,8 +751,8 @@ void render(projv::Application& app) {
     const bool moved = view.position != st.lastView.position || view.forward != st.lastView.forward;
     st.lastView = view;
     const auto& r = st.renderer;
-    const bgfx::Stats* stats = bgfx::getStats();
-    const projv::core::vec2 res(float(std::max<uint16_t>(stats->width, 1)), float(std::max<uint16_t>(stats->height, 1)));
+    const projv::core::ivec2 backBuffer = projv::gpu::frameStats().backBuffer;
+    const projv::core::vec2 res(float(std::max(backBuffer.x, 1)), float(std::max(backBuffer.y, 1)));
     projv::core::vec2 window = res;
     projv::core::vec2 texel(1.0f / res.x, 1.0f / res.y);
     projv::core::vec4 frame(float(st.renderFrame), moved ? 1.0f : 0.0f, 0.0f, 0.0f);
@@ -813,13 +813,11 @@ void render(projv::Application& app) {
     projv::graphics::renderConstructedRenderer(ri, r, &gpu);
     ++st.renderFrame;
     if (st.profiling) {
-        const bgfx::Stats* gs = bgfx::getStats();
-        if (gs && gs->gpuTimerFreq > 0) {
-            const double toMs = 1000.0 / double(gs->gpuTimerFreq);
-            st.gpuFrameMs += double(gs->gpuTimeEnd - gs->gpuTimeBegin) * toMs;
-            for (uint16_t v = 0; v < gs->numViews; ++v)
-                if (gs->viewStats[v].view < 32)
-                    st.passMs[gs->viewStats[v].view] += double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) * toMs;
+        const projv::gpu::FrameStats& gs = projv::gpu::frameStats();
+        if (gs.gpuTimed) {
+            st.gpuFrameMs += gs.gpuMs;
+            for (const projv::gpu::PassTime& pass : gs.passes)
+                if (pass.view < 32) st.passMs[pass.view] += pass.gpuMs;
             ++st.profiled;
         }
     }
@@ -973,7 +971,7 @@ void stream(projv::Application& app) {
                 st.settledAt = Clock::now();
                 st.settledFrames = 0;
                 if (st.renderer) {
-                    bgfx::setDebug(BGFX_DEBUG_PROFILER);
+                    projv::gpu::setProfiling(true);
                     st.profiling = true;
                 }
             }
@@ -987,7 +985,7 @@ void stream(projv::Application& app) {
                                   st.settledFrames);
                 st.profiling = false;
                 reportPasses(st, app.world.ctx().get<projv::graphics::RenderInstance>());
-                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, st.capturePath.c_str());
+                projv::gpu::requestScreenshot(st.capturePath.c_str());
                 st.captureStage = 2;
             }
         } else if (++st.captureStage > 12) {

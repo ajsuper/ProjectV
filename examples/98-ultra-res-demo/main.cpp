@@ -43,7 +43,7 @@
 #include <thread>
 #include <unordered_map>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/application.h"
 #include "core/log.h"
@@ -259,12 +259,12 @@ namespace {
     constexpr uint64_t RENDER_RESERVE = 1ull << 30;
     uint64_t safeVoxelBudget() {
         constexpr uint64_t GB = 1ull << 30;
-        const bgfx::Stats* stats = bgfx::getStats();
-        const int64_t freeNow = stats ? projv::graphics::gpuFreeBytes(stats->gpuMemoryMax, stats->gpuMemoryUsed) : -1;
+        const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+        const int64_t freeNow = projv::graphics::gpuFreeBytes(stats.gpuMemoryMax, stats.gpuMemoryUsed);
         if (freeNow < 0) return 3 * GB;
         const uint64_t safe = std::max<uint64_t>(uint64_t(freeNow) > RENDER_RESERVE ? uint64_t(freeNow) - RENDER_RESERVE : 0, GB);
         projv::core::info("ultra: GPU memory {:.1f} GB free of {:.1f} GB, less {:.1f} GB for the renderer: voxel budget {:.1f} GB",
-                          double(freeNow) / double(GB), double(stats->gpuMemoryMax) / double(GB), double(RENDER_RESERVE) / double(GB),
+                          double(freeNow) / double(GB), double(stats.gpuMemoryMax) / double(GB), double(RENDER_RESERVE) / double(GB),
                           double(safe) / double(GB));
         return safe;
     }
@@ -361,7 +361,7 @@ namespace {
                 std::exit(1);
             }
             renderInstance.addRendererSpecification(1, projv::graphics::loadRendererSpecification("./renderers/fast/"));
-            static const bgfx::ShaderHandle vsh = projv::graphics::loadEngineShader("vs_quad");
+            static const projv::gpu::Shader vsh = projv::graphics::loadEngineShader("vs_quad");
             renderInstance.setActiveRenderer(projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(1), vsh));
         }
 
@@ -721,10 +721,8 @@ namespace {
         demo.logFrames++;
         if (std::getenv("ULTRA_PASS_MS")) {
             static bool profiling = false;
-            if (!profiling) { bgfx::setDebug(BGFX_DEBUG_PROFILER); profiling = true; }
-            if (const bgfx::Stats* gs = bgfx::getStats(); gs && gs->gpuTimerFreq > 0)
-                for (uint16_t v = 0; v < gs->numViews; v++)
-                    demo.passMs[gs->viewStats[v].name] += double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) * 1000.0 / double(gs->gpuTimerFreq);
+            if (!profiling) { projv::gpu::setProfiling(true); profiling = true; }
+            for (const projv::gpu::PassTime& pass : projv::gpu::frameStats().passes) demo.passMs[pass.name] += pass.gpuMs;
         }
         if (demo.logAge >= 1.0) {
             const utils::LoaderStats s = demo.loader->stats();
@@ -774,7 +772,7 @@ namespace {
                 r.settledFrames = settled ? r.settledFrames + 1 : 0;
                 if (float(r.settledFrames) >= r.settle * r.fps) r.active = true;   // saving from the next frame
             } else if (float(r.saved) < r.seconds * r.fps) {
-                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, fmt::format("{}_{:05d}", capture, r.saved++).c_str());
+                projv::gpu::requestScreenshot(fmt::format("{}_{:05d}", capture, r.saved++).c_str());
             } else if (++r.saved > int(r.seconds * r.fps) + 4) {   // a few frames for the last screenshots
                 app.closeRequested = true;
             }
@@ -782,7 +780,7 @@ namespace {
             const utils::LoaderStats s = demo.loader->stats();
             const bool settled = s.pendingReads == 0 && gpu.pendingBlobs == 0 && demo.frame > 30;
             demo.settledFrames = settled ? demo.settledFrames + 1 : 0;
-            if (demo.settledFrames == 60) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (demo.settledFrames == 60) projv::gpu::requestScreenshot(capture);
             if (demo.settledFrames == 64) app.closeRequested = true;
         }
     }

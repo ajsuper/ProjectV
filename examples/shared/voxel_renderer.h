@@ -90,7 +90,7 @@ namespace voxel_renderer {
                             uint32_t texture = Poses::TEXTURE) {
         const projv::Scene* scene = world.ctx().find<projv::Scene>();
         auto handle = renderer->resources.textures.textureHandles.find(texture);
-        if (!scene || handle == renderer->resources.textures.textureHandles.end() || !bgfx::isValid(handle->second)) return;
+        if (!scene || handle == renderer->resources.textures.textureHandles.end() || !projv::gpu::isValid(handle->second)) return;
         Poses& poses = world.ctx().contains<Poses>() ? world.ctx().get<Poses>() : world.ctx().emplace<Poses>();
         const size_t slots = std::min<size_t>(scene->chunks.size(), size_t(Poses::WIDTH / 2) * Poses::HEIGHT);
         poses.now.assign(slots * 8, 0.0f);
@@ -119,8 +119,8 @@ namespace voxel_renderer {
         const uint32_t rows = uint32_t((slots + perRow - 1) / perRow);
         if (rows > 0) {
             sent.resize(size_t(rows) * perRow * 8, 0.0f);
-            bgfx::updateTexture2D(handle->second, 0, 0, 0, 0, uint16_t(Poses::WIDTH), uint16_t(rows),
-                                  bgfx::copy(sent.data(), uint32_t(sent.size() * sizeof(float))));
+            projv::gpu::updateTexture(handle->second, 0, 0, 0, int(Poses::WIDTH), int(rows),
+                                      {reinterpret_cast<const uint8_t*>(sent.data()), sent.size() * sizeof(float)});
         }
         std::swap(poses.then, poses.now);
         std::swap(poses.thenWho, poses.nowWho);
@@ -143,7 +143,7 @@ namespace voxel_renderer {
     inline void install(projv::World& world, projv::graphics::RenderInstance& renderInstance, const std::filesystem::path& here,
                         const std::string& folder = "voxelRenderer") {
         renderInstance.addRendererSpecification(1, specification(world, here, folder));
-        bgfx::ShaderHandle vertexShader = projv::graphics::loadEngineShader("vs_quad");
+        projv::gpu::Shader vertexShader = projv::graphics::loadEngineShader("vs_quad");
         renderInstance.setActiveRenderer(
             projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(1), vertexShader));
     }

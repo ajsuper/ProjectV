@@ -262,7 +262,7 @@ void statsSystem(projv::Application& app) {
 
     static int frame = 0;
     if (const char* capture = std::getenv("WORLD_LOADING_CAPTURE")) {
-        if (++frame == 400) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+        if (++frame == 400) projv::gpu::requestScreenshot(capture);
         if (frame == 404) app.closeRequested = true;
     }
     if (!test.on) return;

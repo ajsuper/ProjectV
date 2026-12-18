@@ -230,7 +230,7 @@ void main() {
     //
     // Snapping the UV to the centre of one source texel picks a real sample instead of inventing one.
     // passInputRes[2] is previewPosition's own resolution, which is the only way this pass can know
-    // how big an input it did not size is -- see BGFXResources::passInputRes.
+    // how big an input it did not size is -- see RendererResources::passInputRes.
     vec2 sourceRes = passInputRes[2].xy;
     vec2 sourceTexel = passInputRes[2].zw;
     if (sourceRes.x > 0.5) {

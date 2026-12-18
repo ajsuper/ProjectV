@@ -2,28 +2,27 @@
 #include <fstream>
 
 namespace projv::graphics {
-    bgfx::ShaderHandle loadShader(const std::string &path) {
+    gpu::Shader loadShader(const std::string &path) {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             core::error("Failed to open shader: {}", path);
-            return BGFX_INVALID_HANDLE;
+            return {};
         }
 
         std::streamsize fileSize = file.tellg();
         if (fileSize <= 0) {
             core::error("Shader file is empty or error reading size: {}", path);
-            return BGFX_INVALID_HANDLE;
+            return {};
         }
         file.seekg(0, std::ios::beg);
 
         std::vector<char> loadedBuffer(fileSize);
         if (!file.read(loadedBuffer.data(), fileSize)) {
             core::error("Failed to read shader: {}", path);
-            return BGFX_INVALID_HANDLE;
+            return {};
         }
 
-        const bgfx::Memory *fileMemory = bgfx::copy(loadedBuffer.data(), static_cast<uint32_t>(fileSize));
-        return bgfx::createShader(fileMemory);
+        return gpu::createShader(std::span(reinterpret_cast<const uint8_t*>(loadedBuffer.data()), size_t(fileSize)), path);
     }
 
     std::vector<char> readFile(const std::string &filename) {

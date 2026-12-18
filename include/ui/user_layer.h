@@ -24,7 +24,7 @@ namespace projv::ui::user {
         // Whether any document is shown.
         bool visible() const override;
         Capture input(const Input& input, Capture taken) override;
-        void draw(bgfx::ViewId view, core::ivec2 size) override;
+        void draw(gpu::ViewId view, core::ivec2 size) override;
 
         // For tests (D11): what the headless render interface drew in the last draw (its geometry
         // calls); an element's text, by document and id, as laid out ("" if there is none); and its

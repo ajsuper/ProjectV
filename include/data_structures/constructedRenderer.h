@@ -13,14 +13,14 @@
 #include "data_structures/texture.h"
 #include "data_structures/framebuffer.h"
 #include "data_structures/camera_view.h"
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 namespace projv {
-    struct BGFXResources {
-        bgfx::ShaderHandle defaultVertexShader;
-        std::unordered_map<std::string, bgfx::UniformHandle> uniformHandles;
+    struct RendererResources {
+        gpu::Shader defaultVertexShader;
+        std::unordered_map<std::string, gpu::Uniform> uniformHandles;
         std::unordered_map<std::string, std::vector<uint8_t>> uniformValues;
-        std::unordered_map<uint32_t, bgfx::ShaderHandle> shaderHandles;
+        std::unordered_map<uint32_t, gpu::Shader> shaderHandles;
         ConstructedTextures textures;
         ConstructedFramebuffers framebuffers;
         // vec4(width, height, 1/width, 1/height) of the target the CURRENT pass is writing into, set
@@ -32,11 +32,11 @@ namespace projv {
         // into pixels. It replaces reading a renderer-wide `windowRes`, which is correct only while
         // every pass shares one resolution and silently wrong the moment one of them does not.
         //
-        // One uniform name reused across passes rather than one per pass: bgfx snapshots uniform
+        // One uniform name reused across passes rather than one per pass: the GPU layer snapshots uniform
         // values at submit time, so each pass's draw call carries whatever was set before it.
         // (Contrast multiPassPassNumber, which is created per pass under a numbered name -- see the
         // note in the scene editor's denoise.frag about why that makes it unreadable from one shader.)
-        bgfx::UniformHandle passTargetRes;
+        gpu::Uniform passTargetRes;
         // vec4(width, height, 1/width, 1/height) per BOUND INPUT of the current pass, indexed by the
         // sampler slot the engine bound it to -- so passInputRes[2] describes whatever texture is at
         // slot 2, matching the SAMPLER2D(..., 2) in the shader. Set alongside passTargetRes.
@@ -46,7 +46,7 @@ namespace projv {
         // of letting bilinear filtering average across a depth discontinuity and hand back a surface
         // that is not there), and UPSAMPLING a lower-resolution one (the tap offsets are the source's
         // texels, not the target's).
-        bgfx::UniformHandle passInputRes;
+        gpu::Uniform passInputRes;
         // The animation motion table, and the time to sample it at. Engine-owned for the same reason
         // passTargetRes is: they are not a property of any one renderer's resources.json, and a
         // shader gets them by declaring them.
@@ -55,11 +55,11 @@ namespace projv {
         //   [2i+0] = (kind, amplitude in voxels, spatial frequency, speed)
         //   [2i+1] = (direction.xyz, turbulence)
         // A row whose kind is 0 is unused, which is what every renderer that never sets one has.
-        bgfx::UniformHandle pjvMotionSets;
-        bgfx::UniformHandle pjvAnimTime;    // (seconds, 0, 0, 0)
+        gpu::Uniform pjvMotionSets;
+        gpu::Uniform pjvAnimTime;    // (seconds, 0, 0, 0)
         // The camera (CameraView) and the one this renderer last drew from, engine-owned like the
         // rest, in graphics::cameraUniformValues' order (CAMERA_UNIFORM_COUNT, camera_view.h).
-        bgfx::UniformHandle pjvCamera[CAMERA_UNIFORM_COUNT];
+        gpu::Uniform pjvCamera[CAMERA_UNIFORM_COUNT];
     };
 
     // vec4 slots in the pjvMotionSets array: two per set, MAX_MOTION_SETS sets. Named here rather
@@ -74,7 +74,7 @@ namespace projv {
     // slot still renders, it just cannot ask how big it is.
     #define PROJV_MAX_PASS_INPUTS 8
 
-    // How many input textures a pass may bind before it starts destroying the scene. bgfx has sixteen
+    // How many input textures a pass may bind before it starts destroying the scene. The GPU layer has sixteen
     // texture stages and addresses a binding by stage, so the later of two setTexture calls on one
     // stage simply replaces the earlier. The engine parks the scene (materialIDs, palette, looseList,
     // gridInfo, cellMap, tree64, headers) on stages 9..15, which leaves 0..8 -- nine -- for a pass's
@@ -91,20 +91,20 @@ namespace projv {
     // up per frame through resolveTargetSize; there used to be windowWidth/windowHeight fields here,
     // set to 1/1 at construction and never read. Caching the resolved size here would just be a second
     // copy to keep in step with the textures, which is the bug class this whole cleanup is removing.
-    struct BGFXDependencyGraph {
-        std::vector<std::pair<bgfx::UniformHandle, uint32_t>> depdendencies; //UniformHandle = textureSampler, uint32_t = textureID;
+    struct ConstructedPass {
+        std::vector<std::pair<gpu::Uniform, uint32_t>> depdendencies; //UniformHandle = textureSampler, uint32_t = textureID;
         int targetFrameBufferID;
-        bgfx::ProgramHandle shaderProgram;
+        gpu::Program shaderProgram;
         uint32_t renderPassID;
         uint32_t multiPassPassNumber;
-        bgfx::UniformHandle multiPassPassNumberUniform;
+        gpu::Uniform multiPassPassNumberUniform;
         // False skips the pass outright: nothing submitted, no ping-pong swap, its target keeps what it
         // last held. For a pass whose output the frame provably does not read -- a chain behind a
         // toggle that is off -- where an early-out in the shader would still cost a full-screen pass.
         // The application owns the decision, and owns invalidating any history the pass keeps when it
         // turns it back on.
         bool enabled = true;
-        // What the profiler calls it (bgfx::setViewName, each frame it is drawn): its shader file's
+        // What the profiler calls it (gpu::setViewName, each frame it is drawn): its shader file's
         // name, numbered when a renderer runs one shader in more than one pass. "pass <i>" for a
         // shader with no file.
         std::string name;
@@ -113,8 +113,8 @@ namespace projv {
     };
 
     struct ConstructedRenderer {
-        BGFXResources resources;
-        std::vector<BGFXDependencyGraph> dependencyGraph;
+        RendererResources resources;
+        std::vector<ConstructedPass> dependencyGraph;
         // What it draws from (graphics::setCamera), and what it drew from last: the previous frame,
         // for reprojection. A renderer's own history, so two renderers in one program (the editor's
         // viewport and its path tracer) each reproject against what they themselves drew.

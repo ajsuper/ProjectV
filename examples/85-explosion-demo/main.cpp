@@ -56,7 +56,7 @@
 
 #include <filesystem>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <GLFW/glfw3.h>
 
 #include "core/log.h"
@@ -1167,12 +1167,12 @@ void unattendedTick(projv::Application& app) {
     auto& d = app.world.ctx().get<Demo>();
     if (d.recordFps > 0.0f && d.clock >= d.recordFrom) {
         const std::string name = fmt::format("{}_{:05d}", d.capturePrefix, d.recorded++);
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, name.c_str());
+        projv::gpu::requestScreenshot(name.c_str());
     }
     static size_t nextShot = 0;
     if (nextShot < d.shots.size() && d.clock >= d.shots[nextShot]) {
         const std::string name = fmt::format("{}_{:05.1f}", d.capturePrefix, d.shots[nextShot]);
-        bgfx::requestScreenShot(BGFX_INVALID_HANDLE, name.c_str());
+        projv::gpu::requestScreenshot(name.c_str());
         nextShot++;
     }
     if (d.exitAt > 0.0f && d.clock >= d.exitAt) app.closeRequested = true;
@@ -1328,14 +1328,12 @@ void gpuTimes(projv::Application& app) {
     if (!wanted) return;
     static double passMs[16] = {}, frameMs = 0.0, clock = 0.0;
     static int samples = 0;
-    if (app.frameCount == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
-    const bgfx::Stats* stats = bgfx::getStats();
-    if (stats && stats->gpuTimerFreq > 0) {
-        const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-        frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
-        for (uint16_t v = 0; v < stats->numViews; v++)
-            if (stats->viewStats[v].view < 16)
-                passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
+    if (app.frameCount == 1) projv::gpu::setProfiling(true);
+    const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+    if (stats.gpuTimed) {
+        frameMs += stats.gpuMs;
+        for (const projv::gpu::PassTime& pass : stats.passes)
+            if (pass.view < 16) passMs[pass.view] += pass.gpuMs;
         samples++;
     }
     if ((clock += app.time().unscaledDelta) < 1.0 || samples == 0) return;

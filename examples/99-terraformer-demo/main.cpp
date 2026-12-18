@@ -57,7 +57,7 @@
 #include <string>
 #include <thread>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <GLFW/glfw3.h>
 
 #include "core/application.h"
@@ -1364,7 +1364,7 @@ namespace {
         // TERRA_GPU_PROFILE=1: bgfx's GPU timers, for a slow frame's report (off by default: the NVIDIA driver's
         // timer queries crash now and then, known-latent-issues #25).
         d.gpuProfile = std::getenv("TERRA_GPU_PROFILE") != nullptr;
-        if (d.gpuProfile) bgfx::setDebug(BGFX_DEBUG_PROFILER);
+        if (d.gpuProfile) projv::gpu::setProfiling(true);
         openUi(app, d);
         app.world.ctx().emplace<projv::Scene>();
         app.world.ctx().emplace<projv::GPUData>(projv::graphics::createTexturesForScene(app.world.ctx().get<projv::Scene>(), voxelMemory()));
@@ -2001,19 +2001,16 @@ namespace {
             projv::core::warn("terraformer: frame {} took {:.0f} ms: flush {:.0f} ms ({} blobs, {:.1f} MB, {} updates), render call {:.0f} ms; "
                               "last frame's systems over 20 ms:{}", d.frame, ms, flush, d.flushBlobs, double(d.flushBytes) / 1048576.0,
                               d.flushUpdates, d.renderCallMs, systems.empty() ? " none" : systems);
-            // TERRA_GPU_PROFILE=1: the views that took the GPU's time in the last frame bgfx finished.
+            // TERRA_GPU_PROFILE=1: the views that took the GPU's time in the last frame the GPU finished.
             if (d.gpuProfile) {
-                const bgfx::Stats* gs = bgfx::getStats();
-                const double toMs = 1000.0 / double(std::max<int64_t>(gs->gpuTimerFreq, 1));
+                const projv::gpu::FrameStats& gs = projv::gpu::frameStats();
                 std::vector<std::pair<double, std::string>> views;
-                for (uint16_t v = 0; v < gs->numViews; v++)
-                    views.push_back({double(gs->viewStats[v].gpuTimeEnd - gs->viewStats[v].gpuTimeBegin) * toMs, gs->viewStats[v].name});
+                for (const projv::gpu::PassTime& pass : gs.passes) views.push_back({pass.gpuMs, pass.name});
                 std::sort(views.begin(), views.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
                 std::string top;
                 for (size_t i = 0; i < views.size() && i < 8; i++) top += " " + views[i].second + " " + std::to_string(int(views[i].first)) + " ms;";
-                projv::core::warn("terraformer: GPU frame {:.0f} ms (bgfx: wait for the GPU {:.0f} ms); views:{}",
-                                  double(gs->gpuTimeEnd - gs->gpuTimeBegin) * toMs, double(gs->waitRender) * 1000.0 / double(std::max<int64_t>(gs->cpuTimerFreq, 1)),
-                                  top);
+                projv::core::warn("terraformer: GPU frame {:.0f} ms (wait for the GPU {:.0f} ms); views:{}",
+                                  gs.gpuMs, gs.waitRenderMs, top);
             }
             d.slowReports = ms > 500.0 ? 1 : 2;
         }
@@ -2029,7 +2026,7 @@ namespace {
         if (const char* capture = std::getenv("TERRA_CAPTURE"); capture && d.ready) {
             const bool settled = gpu.pendingBlobs == 0 && d.frame > 30;
             d.settledFrames = settled ? d.settledFrames + 1 : 0;
-            if (d.settledFrames == 60) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (d.settledFrames == 60) projv::gpu::requestScreenshot(capture);
             if (d.settledFrames == 64) app.closeRequested = true;
         }
     }

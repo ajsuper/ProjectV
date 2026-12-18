@@ -34,7 +34,7 @@
 #include <vector>
 
 #include <GLFW/glfw3.h>
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/application.h"
 #include "core/log.h"
@@ -388,18 +388,18 @@ namespace {
                 check(runtime::physicsWorld(app.world).stats().bodies == 0, "bodies left at the title", test);
                 checkGpu(app, test);
                 if (!g_headless) {
-                    const bgfx::Stats* stats = bgfx::getStats();
-                    std::printf("LIFECYCLE: round %d title: %u textures, %lld bytes\n", test.round, stats->numTextures, (long long)stats->textureMemoryUsed);
+                    const projv::gpu::FrameStats::Counts& stats = projv::gpu::frameStats().counts;
+                    std::printf("LIFECYCLE: round %d title: %u textures, %lld bytes\n", test.round, stats.textures, (long long)stats.textureMemory);
                     // From round 1: in round 0 the UI's font textures are still growing with the glyphs
                     // first drawn in each place.
                     if (test.round <= 1) {
-                        test.titleTextures = stats->numTextures;
-                        test.titleTextureBytes = stats->textureMemoryUsed;
+                        test.titleTextures = stats.textures;
+                        test.titleTextureBytes = stats.textureMemory;
                     } else {
-                        check(stats->numTextures <= test.titleTextures, "more textures at the title than in round 1: " +
-                              std::to_string(stats->numTextures) + " against " + std::to_string(test.titleTextures), test);
-                        check(stats->textureMemoryUsed <= test.titleTextureBytes, "more texture memory at the title than in round 1: " +
-                              std::to_string(stats->textureMemoryUsed) + " against " + std::to_string(test.titleTextureBytes), test);
+                        check(stats.textures <= test.titleTextures, "more textures at the title than in round 1: " +
+                              std::to_string(stats.textures) + " against " + std::to_string(test.titleTextures), test);
+                        check(stats.textureMemory <= test.titleTextureBytes, "more texture memory at the title than in round 1: " +
+                              std::to_string(stats.textureMemory) + " against " + std::to_string(test.titleTextureBytes), test);
                     }
                 }
                 goWorld(app, Place::WorldA);

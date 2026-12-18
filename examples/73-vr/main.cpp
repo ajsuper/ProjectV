@@ -663,7 +663,7 @@ void startup(projv::Application& app) {
         projv::RendererSpecification specification = projv::graphics::loadRendererSpecification("./renderers/film/");
         const bool lean = g_arguments.lean && film::makeLean(specification);
         const bool stereo = g_arguments.stereo && film::addStereoPass(specification);
-        const bgfx::ShaderHandle quad = projv::graphics::loadEngineShader("vs_quad");
+        const projv::gpu::Shader quad = projv::graphics::loadEngineShader("vs_quad");
         std::array<std::shared_ptr<projv::ConstructedRenderer>, 2> eyes = {
             projv::graphics::constructRendererSpecification(specification, quad),
             projv::graphics::constructRendererSpecification(specification, quad)};
@@ -715,7 +715,7 @@ void startup(projv::Application& app) {
         // Where the player starts, and the scene's scale: without it a scene in tenths of a metre moves a tenth as
         // far as the head does.
         app.world.ctx().get<projv::xr::Headset>().rig = mode.start;
-        if (std::getenv("VR_BENCH")) bgfx::setDebug(BGFX_DEBUG_PROFILER);
+        if (std::getenv("VR_BENCH")) projv::gpu::setProfiling(true);
     } else if (mode.vr) {
         // One renderer per eye. Each needs the look set before it draws.
         std::array<std::shared_ptr<projv::ConstructedRenderer>, 2> eyes = {projv::graphics::createBasicRenderer(),
@@ -797,13 +797,11 @@ void frameStats(projv::Application& app) {
     static double gpuFrameMs = 0.0, cpuFrameMs = 0.0;   // bgfx's whole frame (the last eye's), GPU and CPU
     const bool bench = std::getenv("VR_BENCH") != nullptr;
     if (bench) {
-        const bgfx::Stats* stats = bgfx::getStats();
-        const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-        gpuFrameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
-        cpuFrameMs += double(stats->cpuTimeEnd - stats->cpuTimeBegin) * 1000.0 / double(stats->cpuTimerFreq);
-        for (uint16_t v = 0; v < stats->numViews; ++v)
-            if (stats->viewStats[v].view < 64)
-                passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
+        const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+        gpuFrameMs += stats.gpuMs;
+        cpuFrameMs += stats.cpuSubmitMs;
+        for (const projv::gpu::PassTime& pass : stats.passes)
+            if (pass.view < 64) passMs[pass.view] += pass.gpuMs;
     }
     if (++frames == 100) {
         projv::core::info("frames: {:.2f} ms average, {:.2f} ms worst", total / frames, worst);

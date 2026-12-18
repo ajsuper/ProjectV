@@ -1,41 +1,33 @@
 #include "graphics/manage_resources.h"
 #include "data_structures/texture.h"
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 
 namespace projv::graphics {
-    // bgfx::createFrameBuffer, saying so when it fails. bgfx hands back an invalid handle when its framebuffer
-    // table is full (BGFX_CONFIG_MAX_FRAME_BUFFERS), and a pass whose target is invalid draws into the window:
-    // nothing fails, the pass's output is simply missing and the window shows it.
-    static bgfx::FrameBufferHandle createCheckedFrameBuffer(uint16_t count, const bgfx::Attachment* attachments, bool destroyTextures) {
-        bgfx::FrameBufferHandle handle = bgfx::createFrameBuffer(count, attachments, destroyTextures);
-        if (!bgfx::isValid(handle)) {
-            core::error("A render target could not be created: bgfx's framebuffers are used up "
-                        "(BGFX_CONFIG_MAX_FRAME_BUFFERS). Its pass will draw into the window instead.");
+    // gpu::createTarget, saying so when it fails. The bgfx backend hands back an invalid target when its
+    // framebuffer table is full (BGFX_CONFIG_MAX_FRAME_BUFFERS), and a pass whose target is invalid draws
+    // into the window: nothing fails, the pass's output is simply missing and the window shows it.
+    static gpu::Target createCheckedTarget(const std::vector<gpu::Texture>& attachments) {
+        gpu::Target handle = gpu::createTarget(attachments, false);
+        if (!gpu::isValid(handle)) {
+            core::error("A render target could not be created (the backend's targets are used up). "
+                        "Its pass will draw into the window instead.");
         }
         return handle;
     }
 
-    std::vector<bgfx::Attachment> getTextureAttachments(const std::unordered_map<uint32_t, bgfx::TextureHandle>& textureHandles, std::vector<uint32_t> textureIDs) {
-        std::vector<bgfx::TextureHandle> textures;
+    std::vector<gpu::Texture> getTextureAttachments(const std::unordered_map<uint32_t, gpu::Texture>& textureHandles, const std::vector<uint32_t> textureIDs) {
+        std::vector<gpu::Texture> textures;
         for (size_t i = 0; i < textureIDs.size(); i++) {
             textures.emplace_back(textureHandles.at(textureIDs[i]));
         }
-
-        std::vector<bgfx::Attachment> attachments;
-        for (auto texture : textures) {
-            bgfx::Attachment attachment;
-            attachment.init(texture);
-            attachments.emplace_back(attachment);
-        }
-
-        return attachments;
+        return textures;
     }
 
-    bgfx::ProgramHandle createShaderProgram(const bgfx::ShaderHandle& vertexShader, const bgfx::ShaderHandle& fragmentShaderHandle) {
-        bgfx::ProgramHandle shaderProgram = bgfx::createProgram(vertexShader, fragmentShaderHandle, true);
+    gpu::Program createShaderProgram(const gpu::Shader& vertexShader, const gpu::Shader& fragmentShaderHandle) {
+        gpu::Program shaderProgram = gpu::createProgram(vertexShader, fragmentShaderHandle, true);
         return shaderProgram;
     }
 
@@ -54,14 +46,14 @@ namespace projv::graphics {
             // seeded from a declared resolution: the render resolution is the single source of truth
             // for these, and a plausible-looking placeholder is how a target ends up quietly stuck at
             // a size nobody asked for.
-            uint16_t textureWidth = 1;
-            uint16_t textureHeight = 1;
+            int textureWidth = 1;
+            int textureHeight = 1;
             if (texture.sizeMode == TextureSizeMode::Fixed) {
-                textureWidth = uint16_t(std::max(1, texture.resolutionX));
-                textureHeight = uint16_t(std::max(1, texture.resolutionY));
+                textureWidth = std::max(1, texture.resolutionX);
+                textureHeight = std::max(1, texture.resolutionY);
             }
             // ---- CLAMP AT THE EDGES, ALWAYS ---------------------------------------------------
-            // bgfx's default addressing is REPEAT, and for a render target that is never what anyone
+            // The default addressing is REPEAT, and for a render target that is never what anyone
             // means. A render target holds a picture of the screen, so a filter tap that runs off one
             // side does not find "more image" over there -- it finds the OPPOSITE side, and whatever
             // was there gets blended in as if it were adjacent. Every screen-space filter in the tree
@@ -74,27 +66,26 @@ namespace projv::graphics {
             // written against -- and it removes a whole class of bug that is invisible until some
             // effect happens to be bright near an edge.
             //
-            // Set at CREATION rather than per-bind: bgfx::setTexture's 4-argument form passes
-            // UINT32_MAX for its flags, which means "use the texture's own", so this reaches every
-            // pass without touching a single call site. It is also stored in
+            // Set at CREATION rather than per-bind: gpu::setTexture without flags means "use the
+            // texture's own", so this reaches every pass without touching a single call site. It is also stored in
             // ConstructedTextures::textureFlags below, so a resize rebuilds the target the same way.
             //
-            // Opt-in (Texture::readBack): lets this texture be blitted into and read back to the CPU
-            // via bgfx::readTexture. Off by default so every other texture is unaffected.
-            uint64_t textureFlags = BGFX_TEXTURE_RT
-                                  | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP
-                                  | (texture.readBack ? (BGFX_TEXTURE_READ_BACK | BGFX_TEXTURE_BLIT_DST) : 0);
+            // Opt-in (Texture::readBack): lets this texture be copied into and read back to the CPU
+            // with gpu::readTexture. Off by default so every other texture is unaffected.
+            uint32_t textureFlags = gpu::RenderTarget | gpu::SampleClamp
+                                  | (texture.readBack ? (gpu::ReadBack | gpu::CopyDst) : 0u);
+            const gpu::TextureDesc desc{.width = textureWidth, .height = textureHeight, .format = texture.format, .flags = textureFlags};
             // Remembered so a resize can rebuild this texture as the same kind of texture. See
             // ConstructedTextures::textureFlags.
             constructedTextures.textureFlags[texture.textureID] = textureFlags;
-            constructedTextures.textureHandles[texture.textureID] = bgfx::createTexture2D(textureWidth, textureHeight, false, 1, texture.format, textureFlags);
-            constructedTextures.textureSamplerHandles[texture.textureID] = bgfx::createUniform(texture.name.c_str(), bgfx::UniformType::Sampler);
-            constructedTextures.textureHandlesAlternate[texture.textureID] = BGFX_INVALID_HANDLE;
-            constructedTextures.textureSamplerHandlesAlternate[texture.textureID] = BGFX_INVALID_HANDLE;
+            constructedTextures.textureHandles[texture.textureID] = gpu::createTexture(desc);
+            constructedTextures.textureSamplerHandles[texture.textureID] = gpu::createUniform(texture.name, gpu::UniformType::Sampler);
+            constructedTextures.textureHandlesAlternate[texture.textureID] = {};
+            constructedTextures.textureSamplerHandlesAlternate[texture.textureID] = {};
             constructedTextures.pingPongFlags[texture.textureID] = false;
             if (texture.pingPongFlag == true) {
-                constructedTextures.textureHandlesAlternate[texture.textureID] = bgfx::createTexture2D(textureWidth, textureHeight, false, 1, texture.format, textureFlags);
-                constructedTextures.textureSamplerHandlesAlternate[texture.textureID] = bgfx::createUniform(texture.name.c_str(), bgfx::UniformType::Sampler);
+                constructedTextures.textureHandlesAlternate[texture.textureID] = gpu::createTexture(desc);
+                constructedTextures.textureSamplerHandlesAlternate[texture.textureID] = gpu::createUniform(texture.name, gpu::UniformType::Sampler);
                 constructedTextures.pingPongFlags[texture.textureID] = true;
             }
             constructedTextures.textureFormats[texture.textureID] = texture.format;
@@ -112,24 +103,23 @@ namespace projv::graphics {
         ConstructedFramebuffers constructedFramebuffers;
         for (size_t i = 0; i < frameBuffers.size(); i++) {
             FrameBuffer frameBuffer = frameBuffers[i];
-            std::vector<bgfx::Attachment> attachments = getTextureAttachments(constructedTextures.textureHandles, frameBuffer.TextureIDs);
-            constructedFramebuffers.frameBufferHandles[frameBuffer.frameBufferID] = createCheckedFrameBuffer(uint16_t(frameBuffer.TextureIDs.size()), attachments.data(), false); //Bindings in GLSL are determined by the texture order.
+            // Bindings in GLSL are determined by the texture order.
+            constructedFramebuffers.frameBufferHandles[frameBuffer.frameBufferID] = createCheckedTarget(getTextureAttachments(constructedTextures.textureHandles, frameBuffer.TextureIDs));
             constructedFramebuffers.frameBufferTextureMapping[frameBuffer.frameBufferID] = frameBuffer.TextureIDs;
             constructedFramebuffers.pingPongFBOs[frameBuffer.frameBufferID] = false;
             constructedFramebuffers.frameBufferTextureMapping[frameBuffer.frameBufferID] = frameBuffer.TextureIDs;
             core::info("Created frame buffer");
-            constructedFramebuffers.frameBufferHandlesAlternate[frameBuffer.frameBufferID] = BGFX_INVALID_HANDLE;
+            constructedFramebuffers.frameBufferHandlesAlternate[frameBuffer.frameBufferID] = {};
             constructedFramebuffers.primaryWasLastRenderedToo[frameBuffer.frameBufferID] = true;
             if (frameBuffer.pingPongFBO == true) {
-                std::vector<bgfx::Attachment> attachmentsAlternate = getTextureAttachments(constructedTextures.textureHandlesAlternate, frameBuffer.TextureIDs);
                 core::info("Got alternate texture attachments");
-                constructedFramebuffers.frameBufferHandlesAlternate[frameBuffer.frameBufferID] = createCheckedFrameBuffer(uint16_t(frameBuffer.TextureIDs.size()), attachmentsAlternate.data(), false); //Bindings in GLSL are determined by the texture order.
+                constructedFramebuffers.frameBufferHandlesAlternate[frameBuffer.frameBufferID] = createCheckedTarget(getTextureAttachments(constructedTextures.textureHandlesAlternate, frameBuffer.TextureIDs));
                 constructedFramebuffers.frameBufferTextureMappingAlternate[frameBuffer.frameBufferID] = frameBuffer.TextureIDs;               
                 constructedFramebuffers.pingPongFBOs[frameBuffer.frameBufferID] = true;
                 core::info("Created alternate frame buffer");
             }
         }
-        constructedFramebuffers.frameBufferHandles[-1] = BGFX_INVALID_HANDLE;
+        constructedFramebuffers.frameBufferHandles[-1] = {};
         constructedFramebuffers.pingPongFBOs[-1] = false;
         return constructedFramebuffers;
     }
@@ -145,23 +135,23 @@ namespace projv::graphics {
         return texturesNew;
     }
 
-    std::unordered_map<std::string, bgfx::UniformHandle> constructUniforms(const std::vector<Uniform>& uniforms) {
-        std::unordered_map<std::string, bgfx::UniformHandle> constructedUniformHandles;
+    std::unordered_map<std::string, gpu::Uniform> constructUniforms(const std::vector<Uniform>& uniforms) {
+        std::unordered_map<std::string, gpu::Uniform> constructedUniformHandles;
         for (size_t i = 0; i < uniforms.size(); i++) {
             Uniform uniform = uniforms[i];
-            constructedUniformHandles[uniform.name] = bgfx::createUniform(uniform.name.c_str(), mapUniformType(uniform.type));
+            constructedUniformHandles[uniform.name] = gpu::createUniform(uniform.name, mapUniformType(uniform.type));
         }
         return constructedUniformHandles;
     }
 
-    std::unordered_map<uint32_t, bgfx::ShaderHandle> constructShaders(const std::vector<Shader>& shaders) {
-        std::unordered_map<uint32_t, bgfx::ShaderHandle> constructedShaderHandles;
+    std::unordered_map<uint32_t, gpu::Shader> constructShaders(const std::vector<Shader>& shaders) {
+        std::unordered_map<uint32_t, gpu::Shader> constructedShaderHandles;
         for (size_t i = 0; i < shaders.size(); i++) {
             const Shader& shader = shaders[i];
             // A shader with no path is its contents: one built in memory, such as an engine shader.
             if (shader.filePath.empty()) {
-                constructedShaderHandles[shader.shaderID] = bgfx::createShader(
-                    bgfx::copy(shader.shaderFileContents.data(), uint32_t(shader.shaderFileContents.size())));
+                constructedShaderHandles[shader.shaderID] = gpu::createShader(
+                    std::span(reinterpret_cast<const uint8_t*>(shader.shaderFileContents.data()), shader.shaderFileContents.size()));
             } else {
                 constructedShaderHandles[shader.shaderID] = loadShader(shader.filePath);
             }
@@ -179,20 +169,16 @@ namespace projv::graphics {
 
     // A pass with more than PROJV_MAX_PASS_SAMPLERS inputs binds the extra ones over the scene's stages
     // (9..15), and its own input wins. That is only wrong when the pass's shader also reads the scene
-    // texture it displaced: then it reads its input through the scene's sampler. bgfx knows which samplers
-    // a compiled shader uses (shaderc drops the ones it declares and never reads), so the check is exact:
+    // texture it displaced: then it reads its input through the scene's sampler. A compiled shader lists the
+    // samplers it uses (shaderc drops the ones it declares and never reads), so the check is exact:
     // compositing passes that never trace may take up to sixteen inputs, and a pass that collides is an
     // error, said once, when the renderer is built.
-    static void checkSceneStages(const BGFXDependencyGraph& pass, uint32_t shaderID, bgfx::ShaderHandle fragmentShader) {
+    static void checkSceneStages(const ConstructedPass& pass, uint32_t shaderID, gpu::Shader fragmentShader) {
         const size_t inputs = pass.depdendencies.size();
-        if (inputs <= PROJV_MAX_PASS_SAMPLERS || !bgfx::isValid(fragmentShader)) return;
-        bgfx::UniformHandle uniforms[128];
-        const uint16_t count = std::min<uint16_t>(bgfx::getShaderUniforms(fragmentShader, uniforms, 128), 128);
-        for (uint16_t u = 0; u < count; u++) {
-            bgfx::UniformInfo info;
-            bgfx::getUniformInfo(uniforms[u], info);
+        if (inputs <= PROJV_MAX_PASS_SAMPLERS || !gpu::isValid(fragmentShader)) return;
+        for (const gpu::UniformInfo& info : gpu::shaderUniforms(fragmentShader)) {
             for (const SceneSamplerStage& scene : kSceneSamplerStages) {
-                if (scene.stage < inputs && std::strcmp(info.name, scene.name) == 0) {
+                if (scene.stage < inputs && info.name == scene.name) {
                     core::error("Render pass {} (shader {}) binds {} input textures, so input {} lands on stage {} -- "
                                 "where the scene's {} is bound -- and the shader, which reads {}, reads that "
                                 "input instead. Give the pass at most {} inputs, or split them across passes.",
@@ -203,16 +189,16 @@ namespace projv::graphics {
         }
     }
 
-    std::vector<BGFXDependencyGraph> constructRenderPasses(const BGFXResources& constructedResources, const std::vector<FrameBuffer>& frameBuffers, const std::vector<RenderPass>& renderPasses) {
-        std::vector<BGFXDependencyGraph> dependencyGraphs;
+    std::vector<ConstructedPass> constructRenderPasses(const RendererResources& constructedResources, const std::vector<FrameBuffer>& frameBuffers, const std::vector<RenderPass>& renderPasses) {
+        std::vector<ConstructedPass> dependencyGraphs;
         for (size_t i = 0; i < renderPasses.size(); i++) {
             const RenderPass &renderPass = renderPasses[i];
             if (constructedResources.framebuffers
                     .frameBufferHandles.at(renderPass.frameBufferOutputID)
-                    .idx != bgfx::kInvalidHandle) {
+                    .valid()) {
             }
 
-            BGFXDependencyGraph dependencyGraph;
+            ConstructedPass dependencyGraph;
             dependencyGraph.depdendencies = getDependenciesList(frameBuffers, constructedResources.textures.textureSamplerHandles, renderPass); // Should be removed. We should only store the ID's.
             dependencyGraph.targetFrameBufferID = renderPass.frameBufferOutputID;
             dependencyGraph.renderPassID = uint32_t(i);
@@ -220,7 +206,7 @@ namespace projv::graphics {
             checkSceneStages(dependencyGraph, renderPass.shaderID, constructedResources.shaderHandles.at(renderPass.shaderID));
             dependencyGraph.shaderProgram = createShaderProgram(constructedResources.defaultVertexShader, constructedResources.shaderHandles.at(renderPass.shaderID));
             dependencyGraph.multiPassPassNumber = renderPass.multiPassPassNumber;
-            dependencyGraph.multiPassPassNumberUniform = bgfx::createUniform(("multiPassPassNumber" + std::to_string(i)).c_str(), bgfx::UniformType::Vec4);
+            dependencyGraph.multiPassPassNumberUniform = gpu::createUniform("multiPassPassNumber" + std::to_string(i), gpu::UniformType::Vec4);
 
             dependencyGraphs.push_back(dependencyGraph);
         }
@@ -229,7 +215,7 @@ namespace projv::graphics {
 
     // Each pass is named after its shader's file ("gbuffer_shade"), for the profiler; a shader used by
     // more than one pass numbers them ("blur 1", "blur 2").
-    static void nameRenderPasses(std::vector<BGFXDependencyGraph>& passes, const std::vector<Shader>& shaders, const std::vector<RenderPass>& renderPasses) {
+    static void nameRenderPasses(std::vector<ConstructedPass>& passes, const std::vector<Shader>& shaders, const std::vector<RenderPass>& renderPasses) {
         std::unordered_map<uint32_t, std::string> stems;
         for (const Shader& shader : shaders) {
             if (shader.filePath.empty()) continue;
@@ -242,27 +228,27 @@ namespace projv::graphics {
             passes[i].name = stem != stems.end() ? stem->second : "pass " + std::to_string(i);
             uses[passes[i].name]++;
         }
-        for (BGFXDependencyGraph& pass : passes) {
+        for (ConstructedPass& pass : passes) {
             if (uses[pass.name] > 1) pass.name += " " + std::to_string(++seen[pass.name]);
         }
     }
 
-    std::shared_ptr<ConstructedRenderer> constructRendererSpecification(RendererSpecification &renderer, bgfx::ShaderHandle vertexShader) {
+    std::shared_ptr<ConstructedRenderer> constructRendererSpecification(RendererSpecification &renderer, gpu::Shader vertexShader) {
         ConstructedRenderer constructedRenderer;
         constructedRenderer.resources.defaultVertexShader = vertexShader;
         // Engine-owned, so it exists for every renderer whether or not its resources.json mentions it.
-        // See BGFXResources::passTargetRes.
-        constructedRenderer.resources.passTargetRes = bgfx::createUniform("passTargetRes", bgfx::UniformType::Vec4);
-        constructedRenderer.resources.passInputRes = bgfx::createUniform("passInputRes", bgfx::UniformType::Vec4, PROJV_MAX_PASS_INPUTS);
-        constructedRenderer.resources.pjvMotionSets = bgfx::createUniform("pjvMotionSets", bgfx::UniformType::Vec4, PROJV_MOTION_SET_VEC4S);
-        constructedRenderer.resources.pjvAnimTime = bgfx::createUniform("pjvAnimTime", bgfx::UniformType::Vec4);
+        // See RendererResources::passTargetRes.
+        constructedRenderer.resources.passTargetRes = gpu::createUniform("passTargetRes", gpu::UniformType::Vec4);
+        constructedRenderer.resources.passInputRes = gpu::createUniform("passInputRes", gpu::UniformType::Vec4, PROJV_MAX_PASS_INPUTS);
+        constructedRenderer.resources.pjvMotionSets = gpu::createUniform("pjvMotionSets", gpu::UniformType::Vec4, PROJV_MOTION_SET_VEC4S);
+        constructedRenderer.resources.pjvAnimTime = gpu::createUniform("pjvAnimTime", gpu::UniformType::Vec4);
         static const char* cameraUniformNames[CAMERA_UNIFORM_COUNT] = {
             "pjvCameraPos",     "pjvCameraDir",     "pjvCameraLens",   "pjvCameraJitter",
             "pjvPrevCameraPos", "pjvPrevCameraDir", "pjvPrevCameraLens",
             "pjvCameraUp",      "pjvCameraFrustum", "pjvPrevCameraUp", "pjvPrevCameraFrustum",
             "pjvCameraFoveation"};
         for (int i = 0; i < CAMERA_UNIFORM_COUNT; i++) {
-            constructedRenderer.resources.pjvCamera[i] = bgfx::createUniform(cameraUniformNames[i], bgfx::UniformType::Vec4);
+            constructedRenderer.resources.pjvCamera[i] = gpu::createUniform(cameraUniformNames[i], gpu::UniformType::Vec4);
         }
         const Resources &resources = renderer.resources;
         const std::vector<RenderPass> &renderPasses = renderer.dependencyGraph.renderPasses;
@@ -310,13 +296,13 @@ namespace projv::graphics {
     // history cannot be carried across a resolution change, so the driver folds this into the same
     // condition a camera move goes through.
     //
-    // Deliberately does NOT touch the back buffer. bgfx::reset used to live here, which is correct
+    // Deliberately does NOT touch the back buffer. The back buffer's reset used to live here, which is correct
     // only when the render target *is* the window and wrong for any renderer drawing into a panel --
     // it shrinks the back buffer, and the interface with it. That coupling is the whole reason the
     // scene editor grew a private copy of this function; the back buffer belongs to the driver.
     //
     // Ownership is uniform: textures belong to ConstructedTextures and framebuffers to
-    // ConstructedFramebuffers. Every createFrameBuffer here passes destroyTexture=false to match
+    // ConstructedFramebuffers. Every createTarget here passes ownsTextures=false to match
     // constructFramebuffers -- passing true made the framebuffer co-own attachments this function
     // destroys itself.
     void scaleReducedTargets(ConstructedTextures& textures, float factor) {
@@ -349,25 +335,24 @@ namespace projv::graphics {
             core::ivec2 current = textures.textureResolutions.at(textureID);
             if (current.x == scaledWidth && current.y == scaledHeight) continue;
 
-            bgfx::TextureFormat::Enum format = textures.textureFormats.at(textureID);
-            // The flags this texture was created with, not a fresh BGFX_TEXTURE_RT -- see
+            gpu::Format format = textures.textureFormats.at(textureID);
+            // The flags this texture was created with, not a fresh gpu::RenderTarget -- see
             // ConstructedTextures::textureFlags for what recreating with the wrong ones silently costs.
-            uint64_t flags = textures.textureFlags.at(textureID);
+            const gpu::TextureDesc desc{.width = scaledWidth, .height = scaledHeight, .format = format,
+                                        .flags = textures.textureFlags.at(textureID)};
 
-            if (bgfx::isValid(textures.textureHandles.at(textureID))) {
-                bgfx::destroy(textures.textureHandles.at(textureID));
+            if (gpu::isValid(textures.textureHandles.at(textureID))) {
+                gpu::destroy(textures.textureHandles.at(textureID));
             }
-            textures.textureHandles.at(textureID) =
-                bgfx::createTexture2D(uint16_t(scaledWidth), uint16_t(scaledHeight), false, 1, format, flags);
+            textures.textureHandles.at(textureID) = gpu::createTexture(desc);
 
             // A ping-pong texture exists twice and both copies have to follow, or the pass reads one
             // resolution and writes another on alternating frames.
             if (textures.pingPongFlags.at(textureID)) {
-                if (bgfx::isValid(textures.textureHandlesAlternate.at(textureID))) {
-                    bgfx::destroy(textures.textureHandlesAlternate.at(textureID));
+                if (gpu::isValid(textures.textureHandlesAlternate.at(textureID))) {
+                    gpu::destroy(textures.textureHandlesAlternate.at(textureID));
                 }
-                textures.textureHandlesAlternate.at(textureID) =
-                    bgfx::createTexture2D(uint16_t(scaledWidth), uint16_t(scaledHeight), false, 1, format, flags);
+                textures.textureHandlesAlternate.at(textureID) = gpu::createTexture(desc);
             }
 
             // Kept in step with the handles. This map is what resolveTargetSize reads to decide a
@@ -395,22 +380,19 @@ namespace projv::graphics {
             if (!holdsAResizedTexture) continue;
 
             // Destroyed before being overwritten. Assigning over a live handle leaks the framebuffer
-            // object, and a renderer resized on every frame of a splitter drag exhausts bgfx's
-            // framebuffer pool in seconds.
-            if (bgfx::isValid(frameBuffers.frameBufferHandles.at(frameBufferID))) {
-                bgfx::destroy(frameBuffers.frameBufferHandles.at(frameBufferID));
+            // object, and a renderer resized on every frame of a splitter drag exhausts the backend's
+            // targets in seconds.
+            if (gpu::isValid(frameBuffers.frameBufferHandles.at(frameBufferID))) {
+                gpu::destroy(frameBuffers.frameBufferHandles.at(frameBufferID));
             }
-            std::vector<bgfx::Attachment> attachments = getTextureAttachments(textures.textureHandles, textureIDs);
-            frameBuffers.frameBufferHandles.at(frameBufferID) =
-                createCheckedFrameBuffer(uint16_t(textureIDs.size()), attachments.data(), false); // Bindings in GLSL are determined by the textureID order.
+            // Bindings in GLSL are determined by the textureID order.
+            frameBuffers.frameBufferHandles.at(frameBufferID) = createCheckedTarget(getTextureAttachments(textures.textureHandles, textureIDs));
 
             if (!frameBuffers.pingPongFBOs.at(frameBufferID)) continue;
-            if (bgfx::isValid(frameBuffers.frameBufferHandlesAlternate.at(frameBufferID))) {
-                bgfx::destroy(frameBuffers.frameBufferHandlesAlternate.at(frameBufferID));
+            if (gpu::isValid(frameBuffers.frameBufferHandlesAlternate.at(frameBufferID))) {
+                gpu::destroy(frameBuffers.frameBufferHandlesAlternate.at(frameBufferID));
             }
-            std::vector<bgfx::Attachment> alternateAttachments = getTextureAttachments(textures.textureHandlesAlternate, textureIDs);
-            frameBuffers.frameBufferHandlesAlternate.at(frameBufferID) =
-                createCheckedFrameBuffer(uint16_t(textureIDs.size()), alternateAttachments.data(), false);
+            frameBuffers.frameBufferHandlesAlternate.at(frameBufferID) = createCheckedTarget(getTextureAttachments(textures.textureHandlesAlternate, textureIDs));
         }
 
         return true;

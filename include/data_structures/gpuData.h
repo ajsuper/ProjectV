@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 #include "core/math.h"
 #include "graphics/range_allocator.h"
 #include "utils/animation.h"
@@ -15,7 +15,7 @@ namespace projv {
     // What the program gives the voxel pool (graphics::setVoxelMemory, createTexturesForScene;
     // docs/plans/scene-optimization.md D10, D12).
     struct VoxelMemory {
-        // The most both banks may hold together, in bytes. 0: 85% of the GPU memory bgfx reports free
+        // The most both banks may hold together, in bytes. 0: 85% of the GPU memory gpu::frameStats() reports free
         // with what the pool already holds, at most GPU_POOL_MAX_PAGES pages. A bank that grows holds
         // its old copy too for one frame while it copies: near the budget it grows by less, and never past
         // what the GPU reports free (graphics/voxel_pool_sizing.h). Set, each bank's first grow goes to its
@@ -92,7 +92,7 @@ namespace projv {
         // ---- The animation envelope's ranges, when this blob has one ----------------------------
         //
         // The envelope's table and its motion bytes are allocated out of the same pool as the geometry,
-        // so the feature needs no texture and no sampler of its own: bgfx has sixteen texture stages, the
+        // so the feature needs no texture and no sampler of its own: the GPU layer has sixteen texture stages, the
         // engine parks the scene on 9..15, and 0..8 belong to a pass's own inputs
         // (PROJV_MAX_PASS_SAMPLERS). A second tree in the same pool is just another range.
         //
@@ -127,21 +127,21 @@ namespace projv {
         uint64_t generation = 0;
 
         // The voxel pool's banks (see GPU_POOL_BANKS): [GPU_POOL_GEOMETRY], [GPU_POOL_MATERIALS].
-        bgfx::TextureHandle voxelBanks[GPU_POOL_BANKS] = {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
+        gpu::Texture voxelBanks[GPU_POOL_BANKS] = {};
         uint32_t bankPages[GPU_POOL_BANKS] = {0, 0};
-        bgfx::TextureHandle materialPaletteTexture = BGFX_INVALID_HANDLE;
-        bgfx::TextureHandle headerTexture = BGFX_INVALID_HANDLE;
-        bgfx::TextureHandle gridInfoTexture = BGFX_INVALID_HANDLE;
-        bgfx::TextureHandle cellMapTexture = BGFX_INVALID_HANDLE;
-        bgfx::TextureHandle looseListTexture = BGFX_INVALID_HANDLE;
+        gpu::Texture materialPaletteTexture {};
+        gpu::Texture headerTexture {};
+        gpu::Texture gridInfoTexture {};
+        gpu::Texture cellMapTexture {};
+        gpu::Texture looseListTexture {};
 
-        bgfx::UniformHandle voxelBankSamplers[GPU_POOL_BANKS] = {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
-        bgfx::UniformHandle materialPaletteSampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle headerSampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle gridInfoSampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle cellMapSampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle looseListSampler = BGFX_INVALID_HANDLE;
-        bgfx::UniformHandle paletteDimsUniform = BGFX_INVALID_HANDLE;
+        gpu::Uniform voxelBankSamplers[GPU_POOL_BANKS] = {};
+        gpu::Uniform materialPaletteSampler {};
+        gpu::Uniform headerSampler {};
+        gpu::Uniform gridInfoSampler {};
+        gpu::Uniform cellMapSampler {};
+        gpu::Uniform looseListSampler {};
+        gpu::Uniform paletteDimsUniform {};
 
         // Each bank's allocator over its pages.
         graphics::PagedAllocator bankAlloc[GPU_POOL_BANKS];
@@ -150,7 +150,7 @@ namespace projv {
         core::vec3 streamFocus{0.0f};
         bool streamFocusSet = false;
         uint32_t pendingBlobs = 0, grows = 0, repacks = 0;
-        // The last bank grow's new bytes, for the flushes bgfx's memory stats may not have caught up with it
+        // The last bank grow's new bytes, for the flushes the GPU's memory stats may not have caught up with it
         // (counted down), and whether a grow put off for want of GPU memory has been logged (gpu_interface.cpp
         // growBank).
         uint64_t recentGrowBytes = 0;

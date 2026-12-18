@@ -1049,7 +1049,7 @@ static std::shared_ptr<projv::ConstructedRenderer> buildRenderer(projv::graphics
     const uint32_t slot = uint32_t(index + 1);
     renderInstance.addRendererSpecification(slot, rendererSpec);
 
-    static const bgfx::ShaderHandle vsh = projv::graphics::loadEngineShader("vs_quad");
+    static const projv::gpu::Shader vsh = projv::graphics::loadEngineShader("vs_quad");
     std::shared_ptr<projv::ConstructedRenderer> renderer =
         projv::graphics::constructRendererSpecification(renderInstance.getRendererSpecification(slot), vsh);
 
@@ -1692,14 +1692,12 @@ void render(projv::Application& app) {
     if (g_measure.bench) {
         static double passMs[64] = {}, frameMs = 0.0;
         static int samples = 0;
-        if (app.frameCount == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
-        const bgfx::Stats* stats = bgfx::getStats();
-        if (app.frameCount > 120 && app.frameCount <= 360 && stats && stats->gpuTimerFreq > 0) {
-            const double toMs = 1000.0 / double(stats->gpuTimerFreq);
-            frameMs += double(stats->gpuTimeEnd - stats->gpuTimeBegin) * toMs;
-            for (uint16_t v = 0; v < stats->numViews; v++)
-                if (stats->viewStats[v].view < 64)
-                    passMs[stats->viewStats[v].view] += double(stats->viewStats[v].gpuTimeEnd - stats->viewStats[v].gpuTimeBegin) * toMs;
+        if (app.frameCount == 1) projv::gpu::setProfiling(true);
+        const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
+        if (app.frameCount > 120 && app.frameCount <= 360 && stats.gpuTimed) {
+            frameMs += stats.gpuMs;
+            for (const projv::gpu::PassTime& pass : stats.passes)
+                if (pass.view < 64) passMs[pass.view] += pass.gpuMs;
             samples++;
         }
         if (app.frameCount == 361) {
@@ -1728,7 +1726,7 @@ void render(projv::Application& app) {
             return list;
         }();
         if (std::find(frames.begin(), frames.end(), app.frameCount) != frames.end())
-            bgfx::requestScreenShot(BGFX_INVALID_HANDLE, fmt::format("{}-{}", g_measure.capture, app.frameCount).c_str());
+            projv::gpu::requestScreenshot(fmt::format("{}-{}", g_measure.capture, app.frameCount).c_str());
         if (app.frameCount > *std::max_element(frames.begin(), frames.end()) + 4) app.closeRequested = true;
     }
 }

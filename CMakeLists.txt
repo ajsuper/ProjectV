@@ -481,6 +481,7 @@ add_library(projectV STATIC
     src/core/time.cpp
 
     src/graphics/basic_renderer.cpp
+    src/graphics/bgfx/gpu_bgfx.cpp
     src/graphics/camera.cpp
     src/graphics/disk_io.cpp
     src/graphics/engine_shaders.cpp
@@ -573,13 +574,16 @@ else()
     set(PROJV_SPDLOG_TARGET spdlog::spdlog)
 endif()
 
-# All PUBLIC: every one of these appears in the public headers. bgfx and GLFW in
-# render_instance.h and the data_structures, glm through core/math.h, spdlog through
-# core/log.h, and nlohmann_json through graphics/disk_io.h.
-target_link_libraries(projectV PUBLIC
+# PUBLIC: these appear in the public headers. GLFW in render_instance.h and graphics/gpu/gpu.h, glm
+# through core/math.h, spdlog through core/log.h, and nlohmann_json through graphics/disk_io.h.
+# bgfx is PRIVATE: only the GPU backend includes it (src/graphics/bgfx/; the `layering` test
+# enforces it), so a program sees gpu:: and never bgfx's headers.
+target_link_libraries(projectV PRIVATE
     bgfx::bgfx
     bgfx::bx
     bgfx::bimg
+)
+target_link_libraries(projectV PUBLIC
     ${PROJV_GLM_TARGET}
     ${PROJV_SPDLOG_TARGET}
     nlohmann_json::nlohmann_json

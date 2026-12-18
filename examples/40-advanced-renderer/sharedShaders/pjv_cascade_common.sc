@@ -14,7 +14,7 @@
 
 // Engine-set, once per PASS rather than once per renderer: (w, h, 1/w, 1/h) of the framebuffer this
 // pass is writing into. It is not declared in resources.json -- a shader gets it just by declaring
-// it, and performRenderPasses sets it before each submit (see BGFXResources::passTargetRes).
+// it, and performRenderPasses sets it before each submit (see RendererResources::passTargetRes).
 //
 // This replaced a renderer-wide `windowRes` + `texelSize` pair, which were correct only while every
 // pass shared one resolution. The engine no longer guarantees that: a texture declares

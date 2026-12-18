@@ -22,7 +22,7 @@ namespace projv::graphics {
     std::shared_ptr<ConstructedRenderer> createBasicRenderer() {
         std::span<const uint8_t> fragment = engineShader("basic");
         if (fragment.empty()) {
-            core::error("No basic renderer for renderer {}", bgfx::getRendererName(bgfx::getRendererType()));
+            core::error("No basic renderer for shader profile {}", gpu::caps().shaderProfile);
             return nullptr;
         }
         // What a renderer folder's resources.json and render.json would say: one shader, one pass to

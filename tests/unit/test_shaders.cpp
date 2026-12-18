@@ -13,19 +13,19 @@
 #include "utils/picking.h"
 #include "../../tools/imgdiff/imgdiff.h"
 
-TEST_CASE("engine shaders: vs_quad is embedded for the platform's renderer") {
+TEST_CASE("engine shaders: vs_quad is embedded for the platform's shader profile") {
 #if defined(__APPLE__)
-    const bgfx::RendererType::Enum type = bgfx::RendererType::Metal;
+    const std::string_view profile = "metal";
 #else
-    const bgfx::RendererType::Enum type = bgfx::RendererType::Vulkan;
+    const std::string_view profile = "spirv";
 #endif
-    std::span<const uint8_t> bytes = projv::graphics::engineShader("vs_quad", type);
+    std::span<const uint8_t> bytes = projv::graphics::engineShader("vs_quad", profile);
     REQUIRE(bytes.size() > 16);
     // A bgfx shader binary starts with its magic: 'V' 'S' 'H' and a version.
     CHECK(std::memcmp(bytes.data(), "VSH", 3) == 0);
 
-    CHECK(projv::graphics::engineShader("no_such_shader", type).empty());
-    CHECK(projv::graphics::engineShader("vs_quad", bgfx::RendererType::Noop).empty());
+    CHECK(projv::graphics::engineShader("no_such_shader", profile).empty());
+    CHECK(projv::graphics::engineShader("vs_quad", "noop").empty());
 }
 
 TEST_CASE("imgdiff: the D5 limits") {

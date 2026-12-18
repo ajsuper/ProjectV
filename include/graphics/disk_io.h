@@ -18,11 +18,11 @@
 
 namespace projv::graphics {
     /**
-     * Reads a bgfx compiled shader file from the path.
+     * Reads a compiled shader file (projv_compile_shaders) from the path.
      * @param path The path of the shader file to be loaded.
-     * @return Returns a bgfx::ShaderHandle created from the shader.
+     * @return Returns a gpu::Shader created from the shader.
      */
-    bgfx::ShaderHandle loadShader(const std::string &path);
+    gpu::Shader loadShader(const std::string &path);
 
     /**
      * Reads a file from the path specified in filename.

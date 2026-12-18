@@ -25,7 +25,7 @@
 #include <cstdlib>
 #include <string>
 
-#include <bgfx/bgfx.h>
+#include "graphics/gpu/gpu.h"
 
 #include "core/application.h"
 #include "core/log.h"
@@ -200,7 +200,7 @@ namespace {
             const char* menu = std::getenv("UI_CAPTURE_MENU");
             if (app.frameCount == 2 && !(menu && std::string(menu) == "0")) setMenuOpen(app, true);
             static const int at = std::getenv("UI_CAPTURE_AT") ? std::atoi(std::getenv("UI_CAPTURE_AT")) : 90;
-            if (app.frameCount == at) bgfx::requestScreenShot(BGFX_INVALID_HANDLE, capture);
+            if (app.frameCount == at) projv::gpu::requestScreenshot(capture);
             if (app.frameCount == at + 5) app.closeRequested = true;
         }
 

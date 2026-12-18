@@ -245,7 +245,7 @@ void startup(projv::Application& app) {
     renderInstance.addRendererSpecification(1, specification);
 
     // The fullscreen quad every pass draws: an engine shader, compiled into the library.
-    bgfx::ShaderHandle vertexShader = projv::graphics::loadEngineShader("vs_quad");
+    projv::gpu::Shader vertexShader = projv::graphics::loadEngineShader("vs_quad");
 
     renderInstance.setActiveRenderer(projv::graphics::constructRendererSpecification(
         renderInstance.getRendererSpecification(1), vertexShader));
