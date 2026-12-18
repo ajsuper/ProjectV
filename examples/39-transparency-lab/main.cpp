@@ -1149,7 +1149,8 @@ bool stepWaves(projv::Scene& scene, const LabMap& map, double dt) {
     const int bx = OW / 16, by = OH / 16;
     W.dirtyList.clear();
     const uint8_t water = uint8_t(W.water);
-    for (int z = 0; z < OW; ++z)
+    // Rows of columns on the threads: each writes only its own columns, and dirty flags (set to 1, never read here).
+    parallelRows(OW, [&](int z) {
         for (int x = 0; x < OW; ++x) {
             const size_t c = size_t(z) * OW + x;
             const float* sp = &W.sinPhase[c * WAVES];
@@ -1169,9 +1170,16 @@ bool stepWaves(projv::Scene& scene, const LabMap& map, double dt) {
             if (!changed) continue;
             for (int y = std::min(now, was); y < std::max(now, was); y += 1) {
                 const size_t b = size_t(x / 16) + size_t(bx) * (size_t(y / 16) + size_t(by) * size_t(z / 16));
-                if (!W.dirty[b]) { W.dirty[b] = 1; W.dirtyList.push_back(int(b)); }
+                std::atomic_ref<uint8_t>(W.dirty[b]).store(1, std::memory_order_relaxed);
             }
         }
+    });
+    for (int bz = 0; bz < OW / 16; ++bz)   // the slab's blocks only
+        for (int byy = W.lo / 16; byy <= (W.hi - 1) / 16; ++byy)
+            for (int bxx = 0; bxx < bx; ++bxx) {
+                const size_t b = size_t(bxx) + size_t(bx) * (size_t(byy) + size_t(by) * size_t(bz));
+                if (W.dirty[b]) W.dirtyList.push_back(int(b));
+            }
     if (W.dirtyList.empty()) return false;
     // By chunk: each part over this grid, its chunks' blocks.
     struct ChunkEdit { int part = 0; ivec3 base{0}; std::vector<ivec3> blocks; };   // base: the chunk's first voxel in the part
@@ -1205,13 +1213,23 @@ bool stepWaves(projv::Scene& scene, const LabMap& map, double dt) {
             entry.blocks.push_back(local);
         }
     }
+    // The tables taken for editing here (editBlobTiles stamps the blob), then rebuilt on the threads: one chunk each.
+    struct Job { projv::utils::TileTable* table; const ChunkEdit* entry; };
+    std::vector<Job> jobs;
     for (auto& [ch, entry] : byChunk) {
         projv::Chunk& chunk = scene.chunks[ch];
         if (chunk.geometryPoolIndex < 0) continue;
         const Part& part = map.parts[size_t(entry.part)];
         const int res = part.gridCell > 0 ? part.gridCell : part.resolution;
         projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
-        projv::utils::TileTable& table = projv::utils::editBlobTiles(blob, uint32_t(res));
+        jobs.push_back({&projv::utils::editBlobTiles(blob, uint32_t(res)), &entry});
+        blob.dirty = true;
+        chunk.headerDirty = true;
+    }
+    parallelRows(int(jobs.size()), [&](int j) {
+        projv::utils::TileTable& table = *jobs[size_t(j)].table;
+        const ChunkEdit& entry = *jobs[size_t(j)].entry;
+        const Part& part = map.parts[size_t(entry.part)];
         const ivec3 base = entry.base;
         const std::vector<uint8_t>& slotOf = g_partScene[size_t(entry.part)].slotOf;
         projv::utils::editTileBlocks(table, entry.blocks, [&](ivec3 local, projv::utils::TileBlockCells& cells) {
@@ -1223,9 +1241,7 @@ bool stepWaves(projv::Scene& scene, const LabMap& map, double dt) {
                         cells[size_t(x + 16 * (y + 16 * z))] = m ? uint16_t(slotOf[m] + 1) : uint16_t(0);
                     }
         });
-        blob.dirty = true;
-        chunk.headerDirty = true;
-    }
+    });
     for (int b : W.dirtyList) W.dirty[size_t(b)] = 0;
     W.blocks += int(W.dirtyList.size());
     W.editMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
