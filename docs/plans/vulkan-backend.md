@@ -1,86 +1,272 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **proposal**, 2026-12-08. Not agreed; nothing built.
+Status: **proposal**, full plan 2026-12-18 (first proposed 2026-12-08). Not agreed; nothing built.
 
-Asked for: how much bgfx limits the engine, and whether drawing with Vulkan directly would be worth it,
-given that the work is done by AI rather than by one person over months.
+Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
+bgfx limits the engine, and whether drawing with Vulkan directly would be worth it, given that the work
+is done by AI rather than by one person over months.
+
+**Scope.** What is rewritten is everything under the framework that talks to the GPU: the `graphics/`
+module, the `ui/` renderers (ImGui, RmlUi), `xr/`, the shader toolchain, and the 25 example files that
+call bgfx. Scenes, tile tables, the voxel pool's allocator, physics, networking and the ECS are not
+touched. The renderers stay the same renderer folders (`resources.json`, `render.json`, shaders), so
+renderers port as data, not as code.
 
 ## Why
 
-bgfx draws everything today: Vulkan on Linux and Windows, Metal on macOS. It has cost the engine in ways
-measured in this repo:
+bgfx draws everything today: Vulkan on Linux and Windows, Metal on macOS. This repo has measured what
+it costs the engine:
 
 | Limit | What it did |
 |---|---|
-| No sparse residency, no buffer device address, and no way to hand it a texture we made (`overrideInternal` and `getInternal` are empty in `renderer_vk.cpp`) | The voxel pool grows by copy, so a step at a time it stops at two thirds of free memory; two banks with a split; 3 GB a texture (bgfx keeps a texture's size in 32 bits). [scene-optimization](scene-optimization.md) D10 revised works round it by holding the whole budget |
-| Sixteen texture stages | Envelopes packed into the pool to save a stage; a cap on a pass's inputs (`constructedRenderer.h`) |
-| `readTexture` waits for the GPU to go idle | Lag spikes: nothing reads back from the GPU |
+| No sparse residency, no buffer device address, and no way to hand it a texture we made (`overrideInternal` and `getInternal` are empty in `renderer_vk.cpp`) | The voxel pool grows by copy, so growing a step at a time it stops at two thirds of free memory. Two banks with a split. 3 GB a texture, because bgfx keeps a texture's size in 32 bits ([world-scale](world-scale.md) S2). [scene-optimization](scene-optimization.md) D10 revised works round it by holding the whole budget |
+| Sixteen texture stages | Envelopes packed into the pool to save a stage. A pass takes at most 8 inputs (`constructedRenderer.h`), because the scene's textures take stages 9-15 |
+| `readTexture` waits for the GPU to go idle | Lag spikes, so nothing reads back from the GPU |
 | Its frame timer segfaults on NVIDIA | `cmake/patches/bgfx-frame-timer-opt-in.patch` ([known-latent-issues](known-latent-issues.md) #25) |
 | `TextureVK::create` ignores a failed allocation | #32, #33 |
-| Uniforms are vec4, mat3 or mat4 | `graphics/type_mapping.h` |
-| shaderc | No unsigned array sampler macro (`pjv_voxel_pool.sc`) |
+| Uniforms are vec4, mat3 or mat4 | `graphics/type_mapping.h`; 324 `uniform vec4` declarations |
+| shaderc | No unsigned array sampler macro (`pjv_voxel_pool.sc` writes its own) |
 | A fixed per-frame staging buffer | Past it, every texture update allocates device memory (`PROJV_BGFX_STAGING_MB`) |
-| OpenXR needs the device, queue and images | `cmake/patches/bgfx-vulkan-hooks.patch` |
-| No ray queries, subgroup operations, async compute, bindless | Never available. The renderers are all fragment passes (no compute dispatch in the engine or examples) |
+| OpenXR needs the device, queue and images | `cmake/patches/bgfx-vulkan-hooks.patch`; eyes are copied into the swapchain because bgfx cannot draw into an image it did not make ([xr](xr.md) D4) |
+| 128 framebuffers, 256 views | `BGFX_CONFIG_MAX_FRAME_BUFFERS=512`; two film renderers in VR came close ([xr](xr.md)) |
+| Vendor frame generation and upscalers need the device and swapchain | [frame-generation](frame-generation.md) D2 |
+| No ray queries, subgroup operations, async compute or bindless | Never available. Every renderer is fragment passes, with no compute dispatch in the engine or the examples |
 
-The last row is the one that matters most for a voxel ray marcher on RTX hardware: ray queries over block
-and brick AABBs to skip empty space, compute with ray compaction (a pass that traces a sixteenth of its
-pixels costs about as much as one that traces a quarter today), and bindless resources.
+The last row matters most for a voxel ray marcher on RTX hardware. It rules out ray queries over block
+and brick AABBs to skip empty space, compute with ray compaction (a pass that traces for a sixteenth of
+its pixels costs about as much as one that traces for a quarter today), and bindless resources.
 
-What it does **not** buy by itself: speed (a straight port draws at the same speed; the gains come from
-using what it opens), or an end to the NVIDIA crashes, several of which are in the driver.
+What a rewrite does **not** buy by itself:
+- Speed. A straight port draws at the same speed; the gains come from using what it opens (V8).
+- An end to the NVIDIA crashes. Several of them are in the driver.
+
+## What there is to port (measured 2026-12-18)
+
+| Part | Size | Notes |
+|---|---|---|
+| Framework sources | ~600 `bgfx::` refs in 15 `.cpp`, 4.2k lines in `src/graphics/` (`gpu_interface.cpp` 2.3k) | One thread calls bgfx; bgfx runs its own render thread. No encoders |
+| Public headers naming bgfx types | 13: `data_structures/{texture,framebuffer,gpuData,constructedRenderer}.h`, `graphics/{render_instance,gpu_interface,manage_resources,perform_renderer,type_mapping,engine_shaders,disk_io}.h`, `ui/{ui,dev}.h` (+ `dev_layer.h`, `user_layer.h` overrides) | So every program is exposed to bgfx. bgfx, bx and bimg are linked `PUBLIC` |
+| Examples | ~190 refs in 25 files | Heavy: scene editor 67 (own programs, `reset`, an ImGui view, blit and readback), santa_fe 38 (streams textures, dumps targets), explosion's `nightRenderer` 29, `shared/` 18, mountains 12. Elsewhere: `getStats`, the profiler, `requestScreenShot` (18 examples) |
+| Renderers | 12 renderer folders + the engine's basic renderer | All fullscreen fragment passes. Largest: film (42 passes, 71 textures, 40 framebuffers), restir-pt (36), santa_fe (33, MRT 8) |
+| Shaders | 263 files, 34.6k lines (193 `.frag`, 70 `.sc`) | bgfx shaderc dialect: `SAMPLER2D` ×617, `gl_FragData[n]` ×369 (MRT up to 8), `texelFetch` ×575, `uniform vec4` ×324. 3 vertex shaders (quad, ImGui, RmlUi). No compute |
+| UI | `imgui_bgfx.cpp` 323 lines, `render_bgfx.cpp` (RmlUi) 801 lines | RmlUi: layer stack with D24S8 stencil, MSAA ×4, 4 post-process targets, filters, gradients |
+| XR | `xr.cpp` 1.2k lines | Already does raw Vulkan copies and captures. Relies on the bgfx patch |
+| CMake | `ProjectVShaders.cmake`, `ProjectVEngineShaders.cmake`, two bgfx patches, `ProjectVConfig.cmake.in` | Consumers inherit bgfx's shaderc through the config package |
+| Scene data on the GPU | 2 banks (geometry, materials), each an RGBA32U 2D array of 4096² layers, up to 12 layers (3 GB); header, palette, gridInfo, cellMap and looseList as RGBA32U 2D | Grows by a blit into a bigger array. Uploads are `updateTexture2D(bgfx::copy(...))`, ¾ of the staging size a frame |
+
+Not used anywhere, so nothing to port: compute, instancing, indirect draws, 3D and cube textures, and
+dynamic buffers. The one `readTexture` call (`verifyTextureWithReadback`) has no callers.
 
 ## Decisions
 
-**D1. Vulkan 1.3 only, through a thin layer of our own** (`graphics/gpu/`), covering what the engine uses:
-buffers, images, samplers, fullscreen and compute passes, render targets, uploads, readback, the
-swapchain, timers. Dynamic rendering, synchronization2, timeline semaphores, descriptor indexing, buffer
-device address. *Why:* every platform that runs the engine today runs Vulkan except macOS; a general RHI
-is the work bgfx already is, and what we want is what bgfx does not give.
+**D1. Vulkan 1.3, through a thin layer of our own** (`graphics/gpu/`) that covers what the engine uses.
+*Why:* every platform the engine runs on runs Vulkan except macOS. A general RHI is the work bgfx
+already is; what we want is exactly what bgfx does not give.
 
-**D2. macOS through MoltenVK.** *Why:* macOS is "not verified recently" (README); MoltenVK runs Vulkan 1.3
-subsets well enough for the fragment and compute paths. Sparse residency and ray queries are optional
-features, checked at start, with fallbacks (D4).
+- Required: dynamic rendering, synchronization2, timeline semaphores, descriptor indexing (partially
+  bound, update after bind), buffer device address, scalar block layout, push descriptors.
+- Optional, checked at start, each with a fallback: sparse binding and residency (D10),
+  `VK_EXT_memory_budget`, ray query and acceleration structures (V8), a transfer-only queue.
+- The RTX 3070 and Intel RPL-S here and the Windows RTX 4070 SUPER all have every required feature.
+  The Intel iGPU is a second vendor to check on from V1.
 
-**D3. VMA for memory**, and the budget read from `VK_EXT_memory_budget` directly. *Why:* exact control
-of every allocation is the point; VMA is the standard, MIT-licensed, one header (a submodule, per the
-repo's rule).
+**D2. No Vulkan type in a public header.** Programs see small generational handles: `gpu::Texture`,
+`gpu::Target`, `gpu::Program`, `gpu::Buffer`. They are values, like `ComponentRef`, and checked the
+same way. One opt-in header, `graphics/gpu/vulkan_interop.h`, hands out `VkDevice`, `VkImage` and the
+queue, for XR and vendor SDKs. *Why:* today a consumer needs bgfx's headers to include a renderer
+struct. After the rewrite, a consumer needs only GLFW and glm, and the layering ctest can enforce that
+only `src/graphics/gpu/` includes Vulkan.
 
-**D4. The voxel pool on sparse memory, one flat range.** A buffer (or image array) reserved at the
-largest size, its pages bound with `vkQueueBindSparse` as the pool fills and unbound as it empties. No
-banks, no split, no copy, and the pool gives memory back. Fallback where sparse binding is missing: the
-pool as today (budget shares, D10 revised). *Why:* this is the cap that started the question.
+**D3. volk for the loader, VMA for memory, Vulkan-Headers.** Each is a pinned submodule built by CMake, as
+every dependency is, with a `find_package` path for the
+`vcpkg` preset. *Why:* volk loads device functions directly, so nothing goes through the loader's
+dispatch. VMA is the standard allocator, MIT licensed, and gives each allocation's exact place, which
+the pool budget wants. The budget is read from `VK_EXT_memory_budget` and replaces
+`bgfx::Stats::gpuMemoryMax`.
 
-**D5. Shaders stay GLSL, compiled by glslang to SPIR-V at build time**, `.sc` ported mechanically
-(`SAMPLER2D` and friends to plain declarations, `$input`/`$output` to `layout(location)`), and uniforms
-as uniform buffers and push constants. *Why:* the dialect is GLSL with macros; 263 shaders port by
-script, then by hand where a macro hides a quirk.
+**D4. Shaders stay GLSL, compiled by glslang to SPIR-V at build time, ported by a header and a
+script.** *Why:* bgfx's shaderc already compiles these same files to SPIR-V through glslang, so they
+already hold to Vulkan's conventions (top-left origin, `originBottomLeft` false). The dialect is GLSL
+with macros. The port has three parts:
+- `pjv_compat.glsl` replaces `bgfx_shader.sh`. It turns `SAMPLER2D(name, stage)` and `USAMPLER2D`
+  into descriptor declarations, and `texture2D`/`texture2DLod` into `texture`/`textureLod`.
+- glslang's relaxed Vulkan rules (`-R`, `--global-uniform-*`) gather the loose `uniform vec4`s into one
+  block, so the 324 declarations stay as they are.
+- A script rewrites `gl_FragData[n]` and `gl_FragColor` into `layout(location = n) out` variables, and
+  `$input`/`$output` into locations.
 
-**D6. Both backends side by side until each renderer matches.** `PROJV_RENDER_BACKEND=bgfx|vulkan`, the
-renderer folders (`resources.json`) unchanged, and each renderer checked with `projv_imgdiff` against
-bgfx before it counts as ported. bgfx goes when the last one matches. *Why:* the renderers are
-data-driven, so one new backend serves all of them, and the old one is the reference.
+Where a macro hides a quirk (`#if BGFX_SHADER_LANGUAGE_GLSL` in `pjv_scene.sc` and `mountains_far.sc`),
+it is ported by hand. The script runs once and its output is committed: the dialect changes for good
+at V7, and nobody edits shaders through a script. Reflection comes from SPIRV-Reflect at load time and
+replaces `getUniformInfo`, `getShaderUniforms` and `checkSceneStages`. `projv_compile_shaders()` keeps
+its signature and writes `.spv` instead of `.bin`.
 
-**D7. Validation and synchronization validation on in every dev run during the port.** *Why:* Vulkan
-mistakes are GPU hangs, and this machine has hard-crashed on them; the Windows CI has no GPU, so runs on
-a real GPU are the test.
+**D5. The pass graph derives barriers; renderers never write one.** `render.json` already says what
+each pass reads and writes. The layer derives image layouts and barriers from that: one pipeline
+barrier batch before each pass, plus the ping-pong pairs. MRT goes through dynamic rendering, so there
+are no framebuffer objects and no framebuffer limit. *Why:* hand-written barriers are where Vulkan
+ports hang GPUs, and this machine has hard-crashed on GPU hangs. A pass kind `"compute"` with the same
+declarations comes in V8.
+
+**D6. Bindings.**
+- Set 0 is the engine's: the engine uniforms as one UBO written once a frame, and the scene's textures
+  as bindless arrays.
+- Set 1 is the pass's, pushed with push descriptors: its inputs, and its uniform block from a per-frame
+  ring.
+
+*Why:* the scene's textures stop taking stages from the passes, and `PROJV_MAX_PASS_INPUTS` (8) and
+the 16-stage ceiling go. The uniform values a program sets stay set across passes, as bgfx's did:
+`updateUniforms` writes the ring, and every later pass reads it.
+
+**D7. One thread records, two frames in flight, no render thread.** *Why:* bgfx's render thread gives
+CPU/GPU overlap, and frames in flight give the same overlap. Recording 42 fullscreen passes costs
+microseconds. Parallel recording is not wanted until a renderer records thousands of draws.
+
+**D8. Uploads through a staging ring, on a transfer queue where there is one.**
+- Each frame gets a slice of a persistently mapped staging ring. A copy too big for the ring gets a
+  temporary staging buffer, logged.
+- A timeline semaphore orders the transfer queue's copies before the passes that read them.
+- The scene's CPU workers (blob preparation, a streaming worker, the sway layer) write straight into
+  staging memory they reserve, so the `bgfx::copy` of each upload goes away.
+
+*Why:* uploading is the engine's busiest GPU path (the pool, streaming, edits, animated chunks), and
+today it is capped by `PROJV_BGFX_STAGING_MB`.
+
+**D9. Readback never waits.** `gpu::readback(texture) -> gpu::Pending<Image>` resolves two or three
+frames later. Screenshots (`requestScreenShot` in 18 examples) and the scene editor's renders and
+target dumps go through it. *Why:* it removes the stall that made the engine give up readback,
+and it opens readbacks such as picking, auto-exposure on the CPU and GPU-made data.
+
+**D10. The voxel pool on sparse memory, one flat range.**
+- The banks stay 2D image arrays, so the shaders read them unchanged.
+- An array is reserved at its largest size. Its pages are bound with `vkQueueBindSparse` as the pool
+  fills, and unbound as it empties.
+- No banks to split and no copy, and the pool gives memory back.
+- Where sparse binding is missing, the pool works as today (budget shares, scene-optimization D10
+  revised), with growth as a `vkCmdCopyImage` the layer orders.
+
+*Why:* this is the cap that started the question. Making the pool a buffer read through buffer device
+address (no 4 GB texture cap, any layout) is V8, because it changes every shader that reads the pool.
+
+**D11. Both backends side by side, behind the D2 seam, until every renderer matches.**
+`PROJV_RENDER_BACKEND=bgfx|vulkan` picks the backend at configure time. The bgfx backend implements
+only what the framework uses today. Each renderer counts as ported once `projv_imgdiff` says it matches
+the bgfx backend at the same `--look`. bgfx goes in V7. *Why:* the renderers are data, so one new
+backend serves all of them, and the old one is the reference while it lasts. The seam is also what
+programs use afterwards, so it is not throwaway work.
+
+**D12. Validation is on in every dev run during the port, synchronization validation on request.**
+`PROJV_VK_VALIDATION=0|1|sync|gpu` sets it: on by default in `dev`, off in `release`. *Why:* Vulkan
+mistakes are GPU hangs, and the Windows CI has no GPU. Runs on a real GPU are the test.
+
+**D13. A GPU test preset, headless.** The layer can make a device with no surface. `ctest --preset gpu`
+draws each renderer one frame at 256×144 on a fixed scene and look, and imgdiffs against the bgfx
+backend while both exist. After V7 it compares against committed small reference images. It runs on
+any device, Mesa's lavapipe included, so it does not need the NVIDIA driver. *Why:* there is no
+automated GPU test today. Every renderer check is a person looking.
+
+**D14. The device ends in one place.** `RenderInstance::shutdown()` waits for the device to go idle,
+then destroys in reverse order of creation, then the device, then GLFW. *Why:* #43 was bgfx's render
+thread outliving the program. With no render thread, that class of exit crash has nothing to happen in.
+
+**D15. Windows is Vulkan only, and macOS is MoltenVK on a best-effort basis.** There is no D3D12 and no
+Metal backend. macOS is "not verified recently" (README), and MoltenVK covers the fragment and compute
+paths. Sparse residency and ray queries fall back as D1 says. *Why:* a second API doubles the backend
+for platforms nobody tests.
+
+**D16. bx and bimg go with bgfx.** Image decode moves to `stb_image` (bimg already vendors it), and
+`bx` users move to the standard library. *Why:* they are kept only for bgfx.
+
+## The layer
+
+```text
+include/graphics/gpu/          what programs see: handles, formats, descriptions (no Vulkan)
+  gpu.h                        Texture, Target, Buffer, Program; create/update/destroy; readback
+  pass.h                       PassDesc (inputs, outputs, uniforms, kind) -- what render.json builds
+  vulkan_interop.h             opt-in: VkDevice, VkImage, queue (XR, vendor SDKs)
+src/graphics/gpu/              the only place that includes Vulkan (layering ctest)
+  device.cpp                   instance, device pick, features, queues, VMA, volk; headless or with a surface
+  swapchain.cpp                GLFW surface, present modes (FIFO, MAILBOX, never-wait for XR), resize
+  frame.cpp                    frames in flight, command buffers, timeline semaphores, timestamps
+  resources.cpp                images, buffers, samplers; generational handle tables; deferred destroy
+  upload.cpp                   staging ring, transfer queue, worker reservations (D8)
+  pool.cpp                     sparse banks (D10) and the copy fallback
+  pass_graph.cpp               layouts, barriers, dynamic rendering, descriptors (D5, D6)
+  pipelines.cpp                SPIR-V modules, reflection, pipeline cache on disk
+  readback.cpp                 Pending<>, screenshots (D9)
+src/graphics/bgfx/             the D11 reference backend, removed at V7
+```
+
+`render_instance`, `manage_resources`, `perform_renderer` and `gpu_interface` keep their roles and call
+`gpu::`. `gpu_interface.cpp` loses most of its 2.3k lines of bank bookkeeping to `pool.cpp` and
+`upload.cpp`.
 
 ## Milestones
 
+Each milestone is one commit or a short series on `main`, with its tests, as CONTRIBUTING says.
+"Matches" means within `projv_imgdiff`'s tolerance of the bgfx backend at the same look.
+
 | | What | Done when |
 |---|---|---|
-| V0 | Device, swapchain, frame loop, ImGui; `hello_voxel` with the basic renderer | It draws, validation clean, on Linux and Windows |
-| V1 | The pass graph from `resources.json`: render targets, fullscreen passes, uniforms, the scene's textures | The gallery's `fast` matches bgfx within imgdiff's tolerance |
-| V2 | The voxel pool on sparse memory (D4), uploads through VMA staging, streaming | The ultra-res demo reaches its budget with no copy; the pool shrinks when the camera leaves |
-| V3 | Every renderer: film, restir-pt, pt-reference, the demos' renderers, mountains, santa_fe | Each matches bgfx; frame times no worse |
-| V4 | RmlUi, OpenXR without a patch, screenshots, readback without a stall | Every example and demo runs; VR on WiVRn |
-| V5 | bgfx removed; the docs and CI follow | The tree builds without it; Windows CI green |
-| V6 | What it was for: compute tracing with ray compaction, ray queries over block AABBs, bindless | Measured, each against the fragment path |
+| **V0** | **The seam.** The D2 handles and descriptions, with bgfx under them (`src/graphics/bgfx/`). No public header names bgfx, so the examples' ~190 refs move to `gpu::` and the UI views to the layer's overlay order. Reference captures of all 12 renderers at fixed looks, kept by a script (`tools/render_refs`) | `ctest --preset dev` green; every example builds; every renderer imgdiffs equal to its capture from before; `grep bgfx include/` is empty |
+| **V1** | **Device and frame.** The D1 device, the swapchain on GLFW (X11, Wayland, Win32), frames in flight, validation (D12), timestamps per pass for the dev layer's stats, ImGui through `imgui_impl_vulkan` (dynamic rendering, ImGui 1.92 textures), and a headless device | `hello_voxel` draws with the basic renderer, validation clean, on Linux (NVIDIA and Intel) and Windows; the dev layer shows per-pass GPU times |
+| **V2** | **Shaders.** `pjv_compat.glsl`, the port script, glslang and SPIRV-Reflect in the build, engine shaders embedded as SPIR-V | All 263 compile for Vulkan; reflection lists the same uniforms and samplers as bgfx's; `test_shaders` checks SPIR-V |
+| **V3** | **The pass graph** (D5, D6): images, MRT, ping-pong, relative sizes and resize, uniform rings, bindless scene textures | `fast`, `pt-reference`, `voxelRenderer` and the basic renderer match; `ctest --preset gpu` exists and passes on them |
+| **V4** | **Scene data and uploads** (D8, D10): staging ring, transfer queue, sparse banks, the budget from `VK_EXT_memory_budget`, `flushSceneUpdates` on it | The ultra-res demo reaches its budget with no copy, and the pool shrinks when the camera leaves; the sway layer's upload rate is at least the bgfx backend's; `LIFECYCLE_SELFTEST`, `--headless-check`s and `world_loading` pass |
+| **V5** | **Every renderer and example**: film (with frame generation), restir-pt, santa_fe, mountains, advanced, night, the scene editor's two (its own programs, viewport textures in ImGui), and screenshots and dumps through D9 | Every renderer matches; every `*_SELFTEST` passes on Vulkan; frame times no worse than bgfx on film's Evertides Mall bench and the island |
+| **V6** | **RmlUi and XR.** `render_bgfx.cpp` ported (stencil clipping, MSAA layers, filters). XR with no patch: the instance and device made through `xrCreateVulkanInstanceKHR`/`xrCreateVulkanDeviceKHR`, and eyes drawn straight into the swapchain images (no copy) | `user_interface` and the island demo's UI match; `PROJV_XR_SIMULATE=1 VR_SELFTEST=1` passes; VR on WiVRn by hand |
+| **V7** | **bgfx removed.** Vulkan is the only backend. bgfx, bx, bimg, bgfx.cmake, shaderc and both patches go; `ProjectVConfig` finds Vulkan and glslang; docs (build, architecture, the shader library, renderer folders, the `graphics` reference) and CI follow; `PROJV_BGFX_STAGING_MB` goes; the `gpu` preset compares against committed references | The tree builds without them; Windows CI green; `ctest --preset dev`, `gpu`, `net` and `soak` green; known-latent #25, #32 and #33 closed as gone |
+| **V8** | **What it was for**, each its own plan and measured against the fragment path: compute passes in `render.json` with ray compaction; ray queries over block and brick AABBs; the pool as a buffer through device address (lifting world-scale S2); async compute; vendor upscaling and frame generation | Each one measured; kept where it wins |
 
-## Open questions
+V0 to V7 is a port: the same images, from the same renderer folders. Nothing in V8 starts until V7 is
+done, so the engine never has two half-finished things in it at once.
 
-1. Metal: is MoltenVK enough, or does macOS go?
-2. D3D12 on Windows: not needed while Vulkan works there; agreed?
-3. The pool as a sparse buffer (buffer device address, no 4 GB texture cap, any layout) or a sparse image
-   array (as the shaders read it now)?
-4. Ray queries need hardware RT; the fragment path stays for GPUs without it. How long?
+**Order and size.** V0 is the riskiest refactor for programs, because it touches every example, but it
+needs no GPU knowledge. V3 and V5 are the most code. V4 is the most delicate: sparse binding, and the
+transfer queue's ordering. V2 is mechanical but wide. V1 to V4 make one usable backend for the basic
+and fast renderers; from then on, programs that use those can switch.
+
+## Testing
+
+| What | How |
+|---|---|
+| Unit (CPU) | Unchanged: `ctest --preset dev`. The pool allocator, sizing and handle tables get unit tests without a device |
+| Renderers | `ctest --preset gpu` (D13). By hand: `projv_imgdiff` of a `--capture` against the bgfx backend at the gallery's `--look` |
+| Sync | `PROJV_VK_VALIDATION=sync` over every selftest, once per milestone |
+| Hangs | `VK_EXT_device_fault` where present, and the last pass's name logged on `VK_ERROR_DEVICE_LOST` |
+| Two vendors | NVIDIA (RTX 3070) and the Intel iGPU here; the RTX 4070 SUPER on Windows at V1, V5 and V7 |
+| Speed | Per-pass timestamps against bgfx's view stats, film on the Evertides Mall bench, the island, ultra-res |
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| GPU hangs take the desktop down (it has happened here) | D5 derives barriers; D12 validation; work on small windows first; check `nvidia-smi` before each run |
+| NVIDIA driver crashes get blamed on the port | Compare against the Intel iGPU and lavapipe before bisecting |
+| Sparse binding is slow or buggy on a driver | The copy fallback is always built, and `PROJV_SPARSE_POOL=0` forces it |
+| Shader semantics differ subtly after the port (a sampler chosen by a ternary misreads; GLSL default initializers on a `RayQuery` do not survive) | The script changes declarations only, never expressions; imgdiff per renderer |
+| Frame pacing gets worse without bgfx's render thread | Measure in V1; with two frames in flight the GPU is never starved |
+| V0 breaks programs outside the repo | Programs outside the repo move at V0 too; the change is to types, not behaviour |
+| A long port while features land | Each milestone is on `main` and the bgfx backend stays the default until V5 is done, so feature work keeps going on bgfx and is checked on both |
+
+## Work in flight and this plan
+
+- **Voxel animation, the sway** (the `demo/voxel-animation` worktree, 2026-12-10): the ultra-res demo's
+  plants bent by wind and drawn again into voxels on CPU workers, several times a second. It calls no
+  bgfx. Its chunks reach the GPU through `replaceChunkTiles` and `flushSceneUpdates`, which keep their
+  meaning under D8. **It does not wait for this plan.** It becomes V4's upload benchmark. Later, the
+  re-voxelization is a V8 candidate for compute.
+- **world-scale S2** (a texture over 4 GB) is replaced by D10, then by V8's buffer pool.
+- **xr**: the patch, the copies and the 512-framebuffer setting go in V6.
+- **frame-generation** D2: vendor frame generation becomes possible after V7 (V8).
+
+## Open questions (recommendation first)
+
+1. **macOS**: MoltenVK on a best-effort basis (D15), or drop macOS? *Recommend MoltenVK, not gating.*
+2. **D3D12 on Windows**: not needed while Vulkan works there. *Recommend no.*
+3. **The pool**: a sparse image array first (D10), and a buffer through device address in V8? *Recommend
+   yes, in that order*, because the image array keeps every shader that reads the pool as it is.
+4. **Ray queries need hardware RT**: the fragment path stays for GPUs without it. How long? *Recommend
+   until the engine's minimum GPU has RT*, which is the user's call.
+5. **V0's API change**: handles in place of bgfx types breaks every program. *Recommend doing it at
+   once in V0*, with no deprecation period, since the programs using it are few and in reach.
