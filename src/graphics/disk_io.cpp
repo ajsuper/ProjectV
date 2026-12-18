@@ -2,7 +2,13 @@
 #include <fstream>
 
 namespace projv::graphics {
-    gpu::Shader loadShader(const std::string &path) {
+    gpu::Shader loadShader(const std::string &requested) {
+        // Renderer folders name shaderc's .bin; a backend that reads another file finds it beside it
+        // (the Vulkan backend's .spv, docs/plans/vulkan-backend.md, V2.3).
+        std::string path = requested;
+        const std::string& extension = gpu::caps().shaderExtension;
+        if (!extension.empty() && path.size() > 4 && path.compare(path.size() - 4, 4, ".bin") == 0)
+            path.replace(path.size() - 4, 4, extension);
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             core::error("Failed to open shader: {}", path);

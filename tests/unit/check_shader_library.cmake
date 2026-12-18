@@ -49,6 +49,17 @@ function(compile_test name includes)
             set(failures "${failures}\n${name} (${profile}) does not compile:\n${output}" PARENT_SCOPE)
         endif()
     endforeach()
+    # The Vulkan backend's compiler too, when the build has it: GLSL 4.50 through pjv_compat.glsl
+    # (docs/plans/vulkan-backend.md, V2).
+    if(GLSLC)
+        execute_process(
+            COMMAND "${GLSLC}" -f "${WORK}/${name}.frag" -o "${WORK}/${name}.spv" --type f
+                    --varyingdef "${VARYING}" -i "${LIBRARY}"
+            RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
+        if(NOT result EQUAL 0)
+            set(failures "${failures}\n${name} (projv_glslc) does not compile:\n${output}" PARENT_SCOPE)
+        endif()
+    endif()
 endfunction()
 
 set(allNames "")

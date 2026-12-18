@@ -44,7 +44,7 @@ function(projv_embed_engine_shaders)
         file(GLOB found CONFIGURE_DEPENDS "${dir}/*.frag")
         list(APPEND fragmentShaders ${found})
     endforeach()
-    file(GLOB libraryIncludes CONFIGURE_DEPENDS "${includeDir}/*.sc")
+    file(GLOB libraryIncludes CONFIGURE_DEPENDS "${includeDir}/*.sc" "${includeDir}/*.glsl")
 
     set(headers "")
     set(includes "")
@@ -70,6 +70,22 @@ function(projv_embed_engine_shaders)
             get_filename_component(shaderDir "${shader}" DIRECTORY)
             set(symbol "pjv_engine_${name}_${profile}")
             set(header "${outDir}/${name}_${profile}.h")
+            if(TARGET projv_glslc AND profile STREQUAL "spirv")
+                # The Vulkan backend: SPIR-V from projv_glslc (docs/plans/vulkan-backend.md, V2.1).
+                add_custom_command(
+                    OUTPUT "${header}"
+                    COMMAND projv_glslc -f "${shader}" -o "${header}" --type ${shaderType}
+                            --varyingdef "${shaderDir}/varying.def.sc" -i "${includeDir}" --header ${symbol}
+                    DEPENDS "${shader}" "${shaderDir}/varying.def.sc" ${libraryIncludes} projv_glslc
+                    COMMENT "projv_glslc ${name} (engine)"
+                    VERBATIM
+                )
+                list(APPEND headers "${header}")
+                string(APPEND includes "#include \"${name}_${profile}.h\"\n")
+                string(APPEND entries
+                    "    {\"${name}\", \"${profile}\", ${symbol}, sizeof(${symbol})},\n")
+                continue()
+            endif()
             add_custom_command(
                 OUTPUT "${header}"
                 COMMAND "${shaderc}" -f "${shader}" -o "${header}" --type ${shaderType}

@@ -238,7 +238,7 @@ struct Surf {
     float edge;    // the voxel's edge (m); a far hit: its texel
     float gloss;
     float trans;   // foliage: light through the leaves
-    bool smooth;
+    bool smoothed;
     float sparkle; // sun glints: 1 snow, 0.35 rock (mica, quartz), 0 none
     bool rock;     // rock: terrain rock and the boulders (S21)
     float shine;   // a rock's shine, 0..0.9: its palette glossiness (main.cpp; the boulders' from their brush)
@@ -250,7 +250,7 @@ Surf sfNoSurf() {
     Surf s;
     s.hit = false; s.far = false; s.t = -1.0;
     s.p = vec3(0.0, 0.0, 0.0); s.n = vec3(0.0, 1.0, 0.0); s.nf = s.n;
-    s.albedo = vec3(0.0, 0.0, 0.0); s.edge = 1.0; s.gloss = 0.0; s.trans = 0.0; s.smooth = false; s.sparkle = 0.0; s.rock = false; s.shine = 0.0;
+    s.albedo = vec3(0.0, 0.0, 0.0); s.edge = 1.0; s.gloss = 0.0; s.trans = 0.0; s.smoothed = false; s.sparkle = 0.0; s.rock = false; s.shine = 0.0;
     s.face = vec4(0.0, 0.0, 0.0, 0.0); s.rot = vec4(0.0, 0.0, 0.0, 1.0);
     return s;
 }
@@ -281,8 +281,9 @@ float sfLeafEdgeGlow(vec3 P, vec3 N, vec3 faceCentre, float edge) {
 float sfSnowAt(vec2 xz) {
     for (int f = mtnFarFirstRing(xz); f < MTN_FAR_RINGS; f++) {
         float h, cover, treeH;
-        bool conifer;
-        if (!mtnFarSampleIn(f, xz, h, cover, treeH, conifer)) continue;
+        float coniferShare;
+        if (!mtnFarSampleIn(f, xz, h, cover, treeH, coniferShare)) continue;
+        bool conifer = coniferShare != 0.0;   // the conversion HLSL made of the out float
         vec3 c = mtnFarColour(f, xz);
         float lo = min(min(c.r, c.g), c.b), hi = max(max(c.r, c.g), c.b);
         return smoothstep(0.5, 0.68, lo) * (1.0 - smoothstep(0.15, 0.28, hi - lo));
@@ -309,7 +310,7 @@ float sfFarAO(vec3 p, vec3 n, float pixel) {
         float r = r0;
         for (int j = 0; j < SF_FAR_AO_STEPS; j++) {
             float h, cover, treeH;
-            bool conifer;
+            float conifer;
             int ring;
             if (mtnFarSample(p.xz + d * r, h, cover, treeH, conifer, ring)) {
                 vec3 v = vec3(d.x * r, h + cover * treeH * 0.7 - p.y, d.y * r);
@@ -336,7 +337,7 @@ vec3 sfShadowOrigin(Surf s, vec3 L, float pixel) {
     o += (vec3(0.0, 1.0, 0.0) + L) * (s.edge * 1.1 * small);
     // A smoothed surface's shading normal can face the sun where its voxel steps do not: start clear of
     // the next step up (else each step's riser draws a dark contour line on the tread below it).
-    if (s.smooth) o += (s.n + vec3(0.0, 1.0, 0.0)) * (s.edge * 1.6) + L * (s.edge * 1.5);
+    if (s.smoothed) o += (s.n + vec3(0.0, 1.0, 0.0)) * (s.edge * 1.6) + L * (s.edge * 1.5);
     return o;
 }
 
@@ -424,7 +425,7 @@ void main() {
             inDir = sfCosineDir(s0.n, sfRand(), sfRand());
             if (dot(inDir, s0.nf) < 0.02) inDir = normalize(inDir - s0.nf * (2.0 * dot(inDir, s0.nf) - 0.04));
             ray.origin = s0.far ? s0.p + (s0.n + vec3(0.0, 1.0, 0.0)) * (s0.edge * 0.3)
-                                : s0.p + s0.nf * (s0.edge * 0.05) + (s0.smooth ? s0.n * s0.edge : vec3(0.0, 0.0, 0.0));
+                                : s0.p + s0.nf * (s0.edge * 0.05) + (s0.smoothed ? s0.n * s0.edge : vec3(0.0, 0.0, 0.0));
             ray.direction = inDir;
             skipVoxels = s0.far;
             farMax = 2.5e4;
@@ -571,7 +572,7 @@ void main() {
                 smoothAmt = max(smoothAmt, ground);
                 if (seg == 0 && smoothAmt > 0.0) {
                     s.n = normalize(mix(s.nf, sfSmoothNormal(found, s.nf), smoothAmt));
-                    s.smooth = true;
+                    s.smoothed = true;
                     float hG;
                     int fG;
                     float wG = smoothstep(0.6, 2.5, s.edge) * ground;
@@ -607,10 +608,10 @@ void main() {
                 s.trans = (sfOn(SF_TRANSLUCENT) && mtnFarCanopyLast > 0.5) ? 0.15 : 0.0;
                 // A block is a voxel to the reconstruction: its face's centre and edge, so its edges stay sharp.
                 if (seg == 0 && sfOn(SF_FAR_BLOCKY)) {
-                    float half = 0.5 * mtnFarHitSize;
+                    float halfSize = 0.5 * mtnFarHitSize;
                     vec3 centre = vec3(mtnFarHitBlock.x, s.p.y, mtnFarHitBlock.y);
                     if (s.n.y > 0.5) centre.y = s.p.y;
-                    else centre += s.n * half;
+                    else centre += s.n * halfSize;
                     s.face = vec4(centre, mtnFarHitSize);
                 }
             }

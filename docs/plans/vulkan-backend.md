@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 and V1 done 2026-12-18; V2 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0, V1 and V2 done 2026-12-18; V3 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -244,6 +244,18 @@ renderer is ported. What it does, where the decisions above leave room:
 | V1.8 | On Vulkan until V6, the user layer uses its headless recording interface (documents run, nothing draws), and `PROJV_XR` is refused at configure time | RmlUi and XR are V6 |
 | V1.9 | Validation by `PROJV_VK_VALIDATION=0\|1\|sync` (D12): on by default unless `PROJV_VK_VALIDATION_DEFAULT` is off (the `release` preset). A validation error is logged as an error | Vulkan mistakes are GPU hangs |
 
+### V2 in detail (decided 2026-12-18, as V2 starts)
+
+| | Decided | Why |
+|---|---|---|
+| V2.1 | **The sources keep bgfx's dialect until V7.** `projv_glslc` (`tools/glslc/`) ports a shader in memory -- D4's script: `$input`/`$output` become `in`/`out` at locations taken from their semantic (`COLORn` at *n*, `TEXCOORDn` at 4+*n*, so a stage's locations do not depend on which `varying.def.sc` declared them), `gl_FragData`/`gl_FragColor` become outputs, `bgfx_shader.sh` becomes `pjv_compat.glsl`, and the bgfx uniforms a shader uses (`u_viewProj`, ...) are declared -- and compiles it with glslang's GLSL front end and relaxed Vulkan rules. `--port` writes the ported text: what V7 runs once and commits | The bgfx build stays the reference (D11) through V6, and nobody edits two copies of a shader |
+| V2.2 | glslang and spirv-opt come from bgfx.cmake's build until V7, then from submodules of their own; SPIRV-Reflect is a submodule now, read by the backend | bgfx.cmake already builds them, under the target names glslang's own CMake would use |
+| V2.3 | On Vulkan, `projv_compile_shaders()` writes `<name>.spv` beside `<name>.bin`, and the backend's `caps().shaderExtension` (`.spv`) makes `loadShader` read it for a renderer folder that names the `.bin`. V7 renames the `.bin`s in `resources.json` | Both build trees compile into the source tree; one file each keeps them from overwriting each other |
+| V2.4 | **V1's binding model stays**: one set, the uniform blocks at bindings 0 and 1, stage *s* at 2+*s* -- now one combined image sampler. D6 comes with V3's pass graph | One change at a time: V2 is checked against V1 by imgdiff |
+| V2.5 | The backend reflects each shader with SPIRV-Reflect when it is loaded, in place of shaderc's table | D4 |
+| V2.6 | `u_viewRect` gives way to `passTargetRes` in both display shaders, for both backends | The plan's V2 row |
+| V2.7 | No spirv-opt performance passes unless measured to help (film, restir-pt) | shaderc ran only the HLSL legalization passes, which GLSL does not need; drivers optimize. Measured: none needed (as built) |
+
 ## Testing
 
 | What | How |
@@ -346,3 +358,38 @@ Not met from V1's "done when":
 - **Windows** is untried: the backend asks GLFW for the surface (`glfwCreateWindowSurface`), so nothing in it
   is Linux-only, but the Windows CI builds the bgfx backend only. Adding a `windows-vulkan` build to CI is
   V2's first step.
+
+**V2 (2026-12-18).** The Vulkan build compiles every shader with `projv_glslc` (`tools/glslc/`, linked
+against bgfx.cmake's glslang and spirv-opt), from the same bgfx-dialect sources the bgfx build compiles with
+shaderc: 182 renderer shaders as `<name>.spv` beside the `.bin`s, and the engine's own embedded. The backend
+reads a shader's uniforms, samplers and vertex inputs from its SPIR-V with SPIRV-Reflect (a submodule,
+vulkan-sdk-1.4.370.0); shaderc's table is gone from it. A sampler is one combined image sampler at 2 + stage.
+
+- **What the shaders needed** (each a change both compilers take, so the bgfx build reads the same sources):
+  three GLSL reserved words as names (`active` in `pjv_scene.sc`'s peel state, `patch` and `smooth`/`half` in
+  Santa Fe), a `uint` passed where a function takes `int` (`pjvHeader`), a `bool` given to an `out float`
+  (Santa Fe's far field: now a `float`, converted as HLSL did), `countbits` (HLSL's, now in
+  `pjv_compat.glsl`), and the voxel pool's banks, which declared a sampler by hand. `u_viewRect` gave way to
+  `passTargetRes` in film's and restir-pt's display (V2.6). shaderc took the shaders as HLSL all along
+  (`EShSourceHlsl`); glslang keeps HLSL matrices transposed, so `d * R` and `R[i]` meant what GLSL means, and
+  nothing else changed meaning.
+- **Interfaces** (`projv_glslc --reflect`, every `.spv` against its `.bin`): 148 of 182 the same. The rest
+  differ only in an array's size (shaderc trims `passInputRes[8]` to the highest index read), in a sampler
+  shaderc named by its macro (`FILM_DISPLAY_IMAGE`), in `u_viewRect` → `passTargetRes`, or in a sampler
+  glslang counts as read where shaderc's legalization removed the dead code that read it (`voxelBank1`,
+  `materialPalette`, `farCanopy`, `farColour`): the backend binds a placeholder there, and validation is clean.
+- **Images**: against V1 (shaderc's SPIR-V, same backend) every renderer passes `projv_imgdiff` except
+  night, voxel and Santa Fe, which run on the clock: Santa Fe's difference is within two V2 runs' own, and
+  voxel's and night's are the Ferris wheel's turn and TAA's jitter on edges (seen side by side). Against V0's
+  bgfx captures the same, mountains narrowly over (0.39% of pixels, largest 7/255; 0.02% against V1).
+- **Speed** (`renderer_gallery --bench`, 1280x720, bgfx's shaderc SPIR-V on bgfx against glslang's on
+  Vulkan): film 3.83 → 3.34 ms, restir-pt 3.98 → 3.64 ms, fast 1.28 → 1.26 ms. No optimizer passes (V2.7).
+- `discard` compiles to `OpDemoteToHelperInvocation` in SPIR-V 1.6: the device enables
+  `shaderDemoteToHelperInvocation` (core in 1.3).
+- The five self-tests pass on Vulkan with validation clean, and thirteen more programs run clean for 15 s
+  each. `terraformer_demo` crashed twice at start-up, on both backends, inside NVIDIA's SPIR-V compiler
+  (`libnvidia-glvkspirv`), the driver crash known from bgfx.
+- `ctest -R shader_library` compiles the library with `projv_glslc` too; the bgfx build's captures still
+  match V0's after the shader edits.
+- Windows CI gains a `vulkan` job (preset `windows-vulkan`): the library, every example and its shaders
+  built with MSVC on the Vulkan backend, and the unit tests run. Its first run comes with the next push.

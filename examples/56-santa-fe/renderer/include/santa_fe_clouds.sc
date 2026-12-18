@@ -434,8 +434,8 @@ vec4 sfCirrus(vec3 o, vec3 d, vec3 sun, vec3 sunColour, vec3 skyUp) {
     vec2 a = vec2(xz.x * 0.9 + xz.y * 0.43, xz.y * 0.9 - xz.x * 0.43);   // the jet's direction
     vec2 q = vec2(a.x / 90000.0, a.y / 14000.0);                        // drawn out along it
     float n = sfNoiseSlice(23.0, fract(q) * SF_NOISE_RES).r * 0.6 + sfNoiseSlice(57.0, fract(q * 3.7 + 0.21) * SF_NOISE_RES).r * 0.4;
-    float patch = sfNoiseSlice(91.0, fract(xz / 160000.0 + 0.4) * SF_NOISE_RES).r;
-    float alpha = smoothstep(0.52, 0.8, n) * smoothstep(0.35, 0.7, patch) * 0.55;
+    float patchiness = sfNoiseSlice(91.0, fract(xz / 160000.0 + 0.4) * SF_NOISE_RES).r;
+    float alpha = smoothstep(0.52, 0.8, n) * smoothstep(0.35, 0.7, patchiness) * 0.55;
     alpha *= smoothstep(0.004, 0.06, d.y);   // thins to nothing at the horizon
     if (alpha <= 0.0) return vec4(0.0, 0.0, 0.0, 0.0);
     float mu = dot(d, sun);

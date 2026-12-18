@@ -81,6 +81,14 @@
             "cacheVariables": { "PROJV_BUILD_EXAMPLES": "ON" }
         },
         {
+            "name": "windows-vulkan",
+            "inherits": "windows-examples",
+            "displayName": "Windows on the Vulkan backend",
+            "description": "The windows-examples preset on the Vulkan backend (PROJV_RENDER_BACKEND=vulkan), shaders compiled by projv_glslc. Plan: docs/plans/vulkan-backend.md.",
+            "binaryDir": "${sourceDir}/build-windows-vulkan",
+            "cacheVariables": { "PROJV_RENDER_BACKEND": "vulkan" }
+        },
+        {
             "name": "windows-xr",
             "inherits": "windows",
             "displayName": "Windows with the xr module",
@@ -108,6 +116,7 @@
         { "name": "clang",   "configurePreset": "clang" },
         { "name": "windows", "configurePreset": "windows" },
         { "name": "windows-examples", "configurePreset": "windows-examples" },
+        { "name": "windows-vulkan", "configurePreset": "windows-vulkan" },
         { "name": "windows-xr", "configurePreset": "windows-xr" },
         { "name": "vcpkg",   "configurePreset": "vcpkg" }
     ],
@@ -121,6 +130,8 @@
         { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },
         { "name": "windows", "configurePreset": "windows", "output": { "outputOnFailure": true },
+          "filter": { "exclude": { "label": "soak|net" } } },
+        { "name": "windows-vulkan", "configurePreset": "windows-vulkan", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },
         { "name": "windows-net", "configurePreset": "windows", "output": { "outputOnFailure": true },
           "filter": { "include": { "label": "net" } } },

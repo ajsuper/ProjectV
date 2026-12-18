@@ -600,7 +600,7 @@ else()
     # The Vulkan backend (docs/plans/vulkan-backend.md, D3): Vulkan-Headers, volk (the loader, loaded at
     # run time) and VMA, pinned submodules. Compiled apart so their headers reach src/graphics/gpu/ and
     # the ImGui renderer, and nothing else (the `layering` test enforces it).
-    foreach(dep Vulkan-Headers volk VulkanMemoryAllocator)
+    foreach(dep Vulkan-Headers volk VulkanMemoryAllocator SPIRV-Reflect)
         if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/${dep}/README.md")
             message(FATAL_ERROR "The Vulkan backend needs external/${dep}: run `git submodule update --init external/${dep}`")
         endif()
@@ -608,7 +608,8 @@ else()
     set(PROJV_VULKAN_INCLUDES
         "${CMAKE_CURRENT_SOURCE_DIR}/external/Vulkan-Headers/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/external/volk"
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/VulkanMemoryAllocator/include")
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/VulkanMemoryAllocator/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/SPIRV-Reflect")
     set(PROJV_VULKAN_DEFS VK_NO_PROTOTYPES)
     if(WIN32)
         list(APPEND PROJV_VULKAN_DEFS VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -618,6 +619,7 @@ else()
         src/graphics/gpu/vk_frame.cpp
         src/graphics/gpu/vk_memory.cpp
         src/graphics/gpu/vk_resources.cpp
+        external/SPIRV-Reflect/spirv_reflect.c   # a shader's interface, read when it is loaded (V2.5)
     )
     target_include_directories(projv_gpu_vulkan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJV_VULKAN_INCLUDES})
     target_compile_definitions(projv_gpu_vulkan PRIVATE ${PROJV_VULKAN_DEFS} ${PROJV_LOG_DEFS}
@@ -629,8 +631,22 @@ else()
         ${PROJV_OPTIMISED_BUILD_FLAGS}
     )
     # VMA is not our code: its warnings are not ours to fix.
-    set_source_files_properties(src/graphics/gpu/vk_memory.cpp PROPERTIES
+    set_source_files_properties(src/graphics/gpu/vk_memory.cpp external/SPIRV-Reflect/spirv_reflect.c PROPERTIES
         COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+
+    # projv_glslc (docs/plans/vulkan-backend.md, V2.1): the shaders, still in bgfx's dialect, ported in
+    # memory and compiled to SPIR-V with glslang's GLSL front end. glslang and spirv-opt are bgfx.cmake's
+    # until V7 (V2.2). projv_compile_shaders() and the engine's embedded shaders use it when it exists.
+    if(TARGET glslang AND TARGET spirv-opt)
+        add_executable(projv_glslc tools/glslc/projv_glslc.cpp external/SPIRV-Reflect/spirv_reflect.c)
+        target_include_directories(projv_glslc PRIVATE external/SPIRV-Reflect)
+        target_compile_features(projv_glslc PRIVATE cxx_std_20)
+        target_link_libraries(projv_glslc PRIVATE glslang spirv-opt)
+        set_target_properties(projv_glslc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    else()
+        message(FATAL_ERROR "The Vulkan backend compiles its shaders with glslang from bgfx.cmake's build "
+                            "(external/bgfx.cmake), which this configuration does not have")
+    endif()
     target_link_libraries(projv_gpu_vulkan PRIVATE ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET})
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_gpu_vulkan>)
     target_compile_definitions(projectV PRIVATE PROJV_GPU_VULKAN)

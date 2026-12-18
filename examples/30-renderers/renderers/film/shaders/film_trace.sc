@@ -155,7 +155,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     PjvPeelAccum peel = pjvNoPeel();
 #ifdef PJV_SCENE_TRANSPARENCY
     if (kind == FILM_KIND_WATER) {
-        peel.active = true;
+        peel.enabled = true;
         peel.analytic = true;
         peel.maxLayers = 100000u;
         peel.minTransmittance = 0.0;

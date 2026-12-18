@@ -65,10 +65,11 @@ cmake --build --preset windows-examples
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
 | `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
-| `vulkan` | `build-vk/` | `dev` on the [Vulkan backend](../plans/vulkan-backend.md) (`PROJV_RENDER_BACKEND=vulkan`), with the validation layer on by default. Needs the `Vulkan-Headers`, `volk` and `VulkanMemoryAllocator` submodules; the loader is found at run time. Not yet drawn: the user layer; `PROJV_XR` is refused. |
+| `vulkan` | `build-vk/` | `dev` on the [Vulkan backend](../plans/vulkan-backend.md) (`PROJV_RENDER_BACKEND=vulkan`), with the validation layer on by default. Shaders are compiled by `projv_glslc` to `.spv` beside the bgfx build's `.bin`. Needs the `Vulkan-Headers`, `volk`, `VulkanMemoryAllocator` and `SPIRV-Reflect` submodules; the loader is found at run time. Not yet drawn: the user layer; `PROJV_XR` is refused. |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
 | `windows` | `build-windows/` | `dev` on Windows: MSVC and Ninja, GLFW through `CMAKE_PREFIX_PATH`. Library and tests (test presets `windows`, `windows-net`, `windows-soak`). |
 | `windows-examples` | `build-windows-examples/` | `windows` with the examples. |
+| `windows-vulkan` | `build-windows-vulkan/` | `windows-examples` on the Vulkan backend (test preset `windows-vulkan`). CI builds it and runs its unit tests. |
 | `vcpkg` | `build-vcpkg/` | Every dependency through `find_package` from a vcpkg toolchain. Needs `VCPKG_ROOT`. |
 
 ```bash

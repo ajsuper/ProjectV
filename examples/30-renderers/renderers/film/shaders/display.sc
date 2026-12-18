@@ -18,6 +18,7 @@
 // five levels), 3 bloomDown1 and 4 bloomDown2 (half and quarter resolution: the halation's two small blurs).
 
 #include <bgfx_shader.sh>
+#include <pjv_engine.sc>   // passTargetRes: the window's size
 #include <pjv_color.sc>
 #include <pjv_random.sc>   // pjvHash13: the grain
 
@@ -45,7 +46,7 @@ uniform vec4 frameCount;    // x the frame index: the grain is new every frame
 // The image at uv. Drawn at the window's size, it is read texel for texel; smaller (a render scale under 1:
 // ConstructedRenderer::renderScale), it is upscaled bilinearly -- by hand: it is a float target.
 vec3 filmImage(vec2 uv, vec2 size) {
-    if (abs(size.x - u_viewRect.z) < 0.5 && abs(size.y - u_viewRect.w) < 0.5) return texelFetch(FILM_DISPLAY_IMAGE, ivec2(uv * size), 0).rgb;
+    if (abs(size.x - passTargetRes.x) < 0.5 && abs(size.y - passTargetRes.y) < 0.5) return texelFetch(FILM_DISPLAY_IMAGE, ivec2(uv * size), 0).rgb;
     vec2 pix = uv * size - 0.5;
     ivec2 base = ivec2(floor(pix));
     vec2 f = pix - floor(pix);
@@ -227,6 +228,6 @@ void main() {
     }
     // 7 Grain.
     if (filmLens.y > 0.0)
-        shown = filmGrain(shown, gl_FragCoord.xy, filmLens.y, max(filmLens.z * u_viewRect.w / 1080.0, 1.0));
+        shown = filmGrain(shown, gl_FragCoord.xy, filmLens.y, max(filmLens.z * passTargetRes.y / 1080.0, 1.0));
     gl_FragColor = vec4(shown, 1.0);
 }

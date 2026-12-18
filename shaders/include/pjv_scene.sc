@@ -818,7 +818,7 @@ float pjvPeelNextTMin(PjvSceneIntersectData hit, float segmentLength) {
 // marched LAST writes them, which is not necessarily the chunk that won on distance, so every scene
 // query needs hand-written save/restore around its chunk loop and a missed one is silent.
 struct PjvPeelAccum {
-    bool  active;        // the caller asked for transparency at all
+    bool  enabled;        // the caller asked for transparency at all
     bool  analytic;      // multiply by `transparency` instead of choosing stochastically. A shadow
                          // ray wants the expected attenuation with none of the variance a random
                          // choice adds to every shadow in the image.
@@ -868,7 +868,7 @@ struct PjvPeelAccum {
 
 PjvPeelAccum pjvNoPeel() {
     PjvPeelAccum a;
-    a.active = false; a.analytic = false;
+    a.enabled = false; a.analytic = false;
     a.maxLayers = 0u; a.layers = 0u; a.seed = 0u; a.minTransmittance = 0.002;
     a.transmittance = vec3(1.0); a.emission = vec3(0.0);
     a.inMedium = false; a.previousExit = 0.0; a.previous = pjvEmptyVoxelMaterial();
@@ -886,7 +886,7 @@ PjvPeelAccum pjvNoPeel() {
 int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
                    float rayT, float exitT, float cellSize, float limitT) {
     // Not peeling, or a genuinely opaque voxel: this is the surface the caller asked for.
-    if (!peel.active || m.transparency <= 0.0) return PJV_PEEL_STOP_HERE;
+    if (!peel.enabled || m.transparency <= 0.0) return PJV_PEEL_STOP_HERE;
 
     // Outside the interval this march is allowed to consume in place. Hand it back and let the scene
     // query restart, which is the ordering-safe path and what this file did for every layer before.
@@ -1487,7 +1487,7 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
     returnData.steps = 0u;
     returnData.materialListIndex = PJV_MATERIAL_INDEX_NEEDS_DESCENT;
 #ifdef PJV_SCENE_LEAF_MATERIAL
-    bool needMaterial = peel.active || peel.wantMaterial || skipAnimated;
+    bool needMaterial = peel.enabled || peel.wantMaterial || skipAnimated;
 #else
     // Nothing compiled in reads a leaf's material: the march never fetches one.
     const bool needMaterial = false;
@@ -2545,7 +2545,7 @@ PjvSceneIntersectData pjvAnimatedMarch(PjvRay ray, PjvRayQuery rayQuery, PjvChun
 // but a chunk the ray enters BEFORE that distance can easily hold all of its animated geometry
 // after it, and without this the envelope is then walked in full for an answer that cannot win.
 PjvSceneIntersectData pjvCastRayThroughTree64(PjvRay ray, PjvRayQuery rayQuery, float tMin, uint headerIndex, float limitT, float nearestSoFar, inout PjvPeelAccum peel) {
-    PjvChunkHeader header = pjvHeader(headerIndex);
+    PjvChunkHeader header = pjvHeader(int(headerIndex));
 
     uint tree64StartIndex = header.geometryStartIndex;
 
@@ -2675,7 +2675,7 @@ PjvSceneIntersectData pjvCastRayThroughTree64(PjvRay ray, PjvRayQuery rayQuery, 
         // pjvPeelConsume, which now hands back the interfaces that actually bend and keeps peeling
         // the ones that do not. A restart per transparent VOXEL caps a body at PJV_MAX_PEEL_ITERATIONS;
         // a restart per refracting INTERFACE costs one per surface, which is what it has to cost.
-        float geometryLimitT = (animate && peel.active) ? -1.0 : limitT;
+        float geometryLimitT = (animate && peel.enabled) ? -1.0 : limitT;
 
         tree64Intersect = pjvMarchRayThroughTree64_DDA(transformedRay, rayQuery, localTMin, tree64BoundingBox, tree64StartIndex, header.leafStartIndex, header.resolution, header.traversalLOD, header.materialIDStartIndex, header.paletteOffset, geometryLimitT, localToWorld, animate, peel);
 
@@ -3228,7 +3228,7 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
     int   soloKind = -1;    // 0 = loose, 1 = grid
     int   soloIndex = -1;
 #ifdef PJV_SCENE_TRANSPARENCY
-    if (peel.active) {
+    if (peel.enabled) {
         float bestEntry = 1e30;
         float secondEntry = 1e30;
         for (int i = 0; i < looseCount; i++) {
@@ -3436,7 +3436,7 @@ PjvSceneHit pjvRaySceneIntersect(PjvRay ray, PjvRayQuery rayQueryIn) {
     // Each from its flag only where its gate compiled the feature in; otherwise pjvNoPeel's false,
     // which the compiler folds through everything below.
 #ifdef PJV_SCENE_TRANSPARENCY
-    peel.active   = (q.flags & PJV_Q_TRANSPARENCY) != 0u;
+    peel.enabled   = (q.flags & PJV_Q_TRANSPARENCY) != 0u;
 #endif
     // A shadow ray wants the EXPECTED attenuation. Multiplying by `transparency` once per interface is
     // exactly that, with none of the variance a random choice would add to every shadow in the image.
@@ -3545,7 +3545,7 @@ PjvSceneHit pjvRaySceneIntersect(PjvRay ray, PjvRayQuery rayQueryIn) {
             m = peel.hitMaterial;
         }
 #if defined(PJV_SCENE_TRANSPARENCY) || defined(PJV_SCENE_MATERIAL)
-        else if (peel.active || peel.wantMaterial) {
+        else if (peel.enabled || peel.wantMaterial) {
             m = pjvFetchVoxelMaterialFromHit(hit);
         }
 #endif

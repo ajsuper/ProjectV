@@ -18,7 +18,10 @@ programs see it. A backend implements it, chosen at configure time (`PROJV_RENDE
 (`src/graphics/bgfx/`, the default) or Vulkan (`src/graphics/gpu/`, the `vulkan` preset; being built:
 [vulkan-backend](../plans/vulkan-backend.md)). Only the backend names its API.
 
-On Vulkan the backend reads the same shaderc SPIR-V `.bin` files. Validation is on unless
+On Vulkan, shaders are compiled by `projv_glslc` (`tools/glslc/`: bgfx's dialect ported in memory through
+`shaders/include/pjv_compat.glsl`, then glslang's GLSL front end) to `<name>.spv` beside the bgfx build's
+`<name>.bin`; `graphics::loadShader` reads the file `caps().shaderExtension` names, and the backend reads each
+shader's interface from its SPIR-V (SPIRV-Reflect). Validation is on unless
 `PROJV_VK_VALIDATION=0` (`1`, or `sync` for synchronization checks too; the default is
 `PROJV_VK_VALIDATION_DEFAULT`, off in `release`); `PROJV_VK_DEVICE` picks the GPU by index or part of
 its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vulkan: the user layer
@@ -34,7 +37,7 @@ its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vu
 | `createUniform(name, type, count)`, `setUniform`, `uniformInfo` | Uniforms and samplers by name; a set value holds for every later draw |
 | `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
-| `caps()` | Renderer name, shader profile (`spirv`, `metal`), limits, what works |
+| `caps()` | Renderer name, shader profile (`spirv`, `metal`), the compiled shaders' file extension (`.bin`, `.spv`), limits, what works |
 | `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling), memory, counts |
 | `requestScreenshot(path)` | The window's next frame as `path.tga` |
 | `initDevice`, `shutdownDevice`, `resetBackBuffer`, `frame()` | The device: `RenderInstance` calls these |

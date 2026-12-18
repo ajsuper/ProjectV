@@ -104,7 +104,7 @@ function(projv_compile_shaders)
         list(APPEND sharedIncludes ${fragmentShaders})
         list(APPEND sharedIncludes ${includeDirSources})
         if(engineShaderInclude)
-            file(GLOB engineShaderSources "${engineShaderInclude}/*.sc")
+            file(GLOB engineShaderSources "${engineShaderInclude}/*.sc" "${engineShaderInclude}/*.glsl")
             list(APPEND sharedIncludes ${engineShaderSources})
         endif()
 
@@ -115,6 +115,28 @@ function(projv_compile_shaders)
                 set(shaderType f)
             endif()
             get_filename_component(shaderName "${shader}" NAME_WE)
+            if(TARGET projv_glslc)
+                # The Vulkan backend (docs/plans/vulkan-backend.md, V2.3): SPIR-V from projv_glslc, as
+                # <name>.spv beside the bgfx build's <name>.bin, which renderer folders still name.
+                set(output "${shaderDir}/${shaderName}.spv")
+                set(glslcIncludes "")
+                if(engineShaderInclude)
+                    list(APPEND glslcIncludes -i "${engineShaderInclude}")
+                endif()
+                foreach(dir IN LISTS ARG_INCLUDE_DIRS)
+                    get_filename_component(dir "${dir}" ABSOLUTE)
+                    list(APPEND glslcIncludes -i "${dir}")
+                endforeach()
+                add_custom_command(
+                    OUTPUT "${output}"
+                    COMMAND projv_glslc -f "${shader}" -o "${output}" --type ${shaderType} ${glslcIncludes}
+                    DEPENDS "${shader}" ${sharedIncludes} projv_glslc
+                    COMMENT "projv_glslc ${shaderName}"
+                    VERBATIM
+                )
+                list(APPEND allOutputs "${output}")
+                continue()
+            endif()
             set(output "${shaderDir}/${shaderName}.bin")
 
             add_custom_command(

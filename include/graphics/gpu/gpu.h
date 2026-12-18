@@ -151,6 +151,7 @@ namespace projv::gpu {
     struct Caps {
         std::string rendererName;
         std::string shaderProfile;       // what shaders are compiled to: "spirv", "metal" (engine_shaders.h)
+        std::string shaderExtension;     // a compiled shader file's: ".bin" (bgfx's shaderc), ".spv" (Vulkan)
         uint32_t maxTextureSize = 0;
         uint32_t maxTextureLayers = 0;
         bool originBottomLeft = false;   // a render target's row 0 is its bottom (texture UVs flip)

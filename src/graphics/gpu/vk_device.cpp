@@ -151,7 +151,7 @@ namespace projv::gpu::vk {
                 VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
                 VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
                 vkGetPhysicalDeviceFeatures2(d, &f);
-                if (!f13.dynamicRendering || !f13.synchronization2) continue;
+                if (!f13.dynamicRendering || !f13.synchronization2 || !f13.shaderDemoteToHelperInvocation) continue;
                 if (st.surface != VK_NULL_HANDLE && !hasDeviceExtension(d, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
                 uint32_t qn = 0;
                 vkGetPhysicalDeviceQueueFamilyProperties(d, &qn, nullptr);
@@ -169,7 +169,7 @@ namespace projv::gpu::vk {
                 }
             }
             if (usable.empty()) {
-                core::error("vulkan: no device with Vulkan 1.3, dynamic rendering and synchronization2{}",
+                core::error("vulkan: no device with Vulkan 1.3, dynamic rendering, synchronization2 and demote to helper invocation{}",
                             st.surface != VK_NULL_HANDLE ? " that can present to the window" : "");
                 return false;
             }
@@ -216,6 +216,7 @@ namespace projv::gpu::vk {
             VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
             f13.dynamicRendering = VK_TRUE;
             f13.synchronization2 = VK_TRUE;
+            f13.shaderDemoteToHelperInvocation = VK_TRUE;   // `discard` in SPIR-V 1.6 (projv_glslc)
             VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
             f12.timelineSemaphore = VK_TRUE;
             f12.hostQueryReset = VK_TRUE;
@@ -425,6 +426,7 @@ namespace projv::gpu {
         st.timestampPeriod = st.properties.limits.timestampPeriod;
         st.caps.rendererName = std::string("Vulkan (") + st.properties.deviceName + ")";
         st.caps.shaderProfile = "spirv";
+        st.caps.shaderExtension = ".spv";   // projv_glslc's, beside the bgfx build's .bin (V2.3)
         st.caps.maxTextureSize = st.properties.limits.maxImageDimension2D;
         st.caps.maxTextureLayers = st.properties.limits.maxImageArrayLayers;
         st.caps.originBottomLeft = false;

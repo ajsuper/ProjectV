@@ -1,8 +1,9 @@
-# Ignore build artifacts. *.bin covers compiled shaders, which projv_compile_shaders writes
-# beside their .sc/.frag sources.
+# Ignore build artifacts. *.bin and *.spv cover compiled shaders, which projv_compile_shaders writes
+# beside their .sc/.frag sources (.spv: the Vulkan backend's).
 *.o
 *.a
 *.bin
+*.spv
 
 # Ignore generated files and folders
 obj/

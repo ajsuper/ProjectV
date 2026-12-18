@@ -22,8 +22,7 @@ namespace projv::gpu::vk {
 
         VkDescriptorPool newDescriptorPool() {
             const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
-                                                  {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8192},
-                                                  {VK_DESCRIPTOR_TYPE_SAMPLER, 8192}};
+                                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192}};
             VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
             info.maxSets = 1024;
             info.poolSizeCount = uint32_t(std::size(sizes));
@@ -83,15 +82,15 @@ namespace projv::gpu::vk {
             stages[1].module = fs.module;
             stages[1].pName = "main";
 
-            // The quad: position then UV, 20 bytes a vertex; each attribute at its place in the shader's list.
-            // Any other attribute (vs_quad's a_color0) reads zeros from a second binding that does not advance.
+            // The quad: position then UV, 20 bytes a vertex, at the locations the shader gave them. Any other
+            // input (vs_quad's a_color0) reads zeros from a second binding that does not advance.
             const VkVertexInputBindingDescription bindings[2] = {{0, 20, VK_VERTEX_INPUT_RATE_VERTEX},
                                                                  {1, 0, VK_VERTEX_INPUT_RATE_VERTEX}};
             std::vector<VkVertexInputAttributeDescription> attributes;
-            for (size_t i = 0; i < vs.attributes.size(); i++) {
-                if (vs.attributes[i] == 0x0001) attributes.push_back({uint32_t(i), 0, VK_FORMAT_R32G32B32_SFLOAT, 0});
-                else if (vs.attributes[i] == 0x0010) attributes.push_back({uint32_t(i), 0, VK_FORMAT_R32G32_SFLOAT, 12});
-                else attributes.push_back({uint32_t(i), 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0});
+            for (const ShaderVk::Attribute& a : vs.attributes) {
+                if (a.quad == 0) attributes.push_back({a.location, 0, VK_FORMAT_R32G32B32_SFLOAT, 0});
+                else if (a.quad == 1) attributes.push_back({a.location, 0, VK_FORMAT_R32G32_SFLOAT, 12});
+                else attributes.push_back({a.location, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0});
             }
             VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
             vertexInput.vertexBindingDescriptionCount = 2;
@@ -316,18 +315,13 @@ namespace projv::gpu::vk {
             forEachSampler(p, [&](uint32_t stage, const ShaderUniform& u) {
                 TextureVk& t = st.textures[sampledTexture(d, stage, u).id];
                 const uint32_t flags = d.stages[stage].flags != ~0u ? d.stages[stage].flags : t.flags;
-                images.push_back({VK_NULL_HANDLE, u.texDimension == 0x03 ? t.viewArray : t.view2D,
+                images.push_back({sampler(flags), u.texDimension == 0x03 ? t.viewArray : t.view2D,
                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
                 VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 w.dstSet = set;
                 w.dstBinding = u.regIndex;
                 w.descriptorCount = 1;
-                w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-                w.pImageInfo = &images.back();
-                writes.push_back(w);
-                images.push_back({sampler(flags), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
-                w.dstBinding = u.regIndex + (SAMPLER_BINDING - TEXTURE_BINDING);
-                w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+                w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 w.pImageInfo = &images.back();
                 writes.push_back(w);
             });

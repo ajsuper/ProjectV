@@ -21,8 +21,16 @@ TEST_CASE("engine shaders: vs_quad is embedded for the platform's shader profile
 #endif
     std::span<const uint8_t> bytes = projv::graphics::engineShader("vs_quad", profile);
     REQUIRE(bytes.size() > 16);
+#if defined(PROJV_GPU_VULKAN)
+    // The Vulkan backend's: SPIR-V from projv_glslc, whole words.
+    uint32_t magic = 0;
+    std::memcpy(&magic, bytes.data(), 4);
+    CHECK(magic == 0x07230203u);
+    CHECK(bytes.size() % 4 == 0);
+#else
     // A bgfx shader binary starts with its magic: 'V' 'S' 'H' and a version.
     CHECK(std::memcmp(bytes.data(), "VSH", 3) == 0);
+#endif
 
     CHECK(projv::graphics::engineShader("no_such_shader", profile).empty());
     CHECK(projv::graphics::engineShader("vs_quad", "noop").empty());

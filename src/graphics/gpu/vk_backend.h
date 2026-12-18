@@ -21,7 +21,7 @@ namespace projv::gpu::vk {
 
     // shaderc's binding model (V1.2): one set; the uniform blocks, then stage s's texture and sampler.
     constexpr uint32_t VERTEX_UBO_BINDING = 0, FRAGMENT_UBO_BINDING = 1;
-    constexpr uint32_t TEXTURE_BINDING = 2, SAMPLER_BINDING = 18;
+    constexpr uint32_t TEXTURE_BINDING = 2;   // stage s's combined image sampler: TEXTURE_BINDING + s
     // The fullscreen quad's buffer: four vertices (position, UV), six indices, then zeros.
     constexpr uint32_t QUAD_INDICES = 80, QUAD_ZEROS = 96;
 
@@ -56,13 +56,14 @@ namespace projv::gpu::vk {
         bool ownsTextures = false;
     };
 
-    // One entry of a shader's uniform table, as shaderc writes it.
+    // A uniform or sampler a shader reads, from its SPIR-V (SPIRV-Reflect, V2.5).
     struct ShaderUniform {
         std::string name;
-        uint8_t type = 0;          // bgfx's UniformType: 0 sampler, 2 vec4, 3 mat3, 4 mat4
+        uint8_t type = 0;          // 0 sampler, 2 vec4, 3 mat3, 4 mat4 (bgfx's numbering, kept)
         uint8_t num = 1;
-        uint16_t regIndex = 0;     // bytes into the block; for a sampler, its texture binding
-        uint8_t texComponent = 0, texDimension = 0;
+        uint16_t regIndex = 0;     // bytes into the block; for a sampler, its binding (2 + stage)
+        uint8_t texComponent = 0;  // a sampler's: 0 float, 1 int, 2 uint
+        uint8_t texDimension = 0;  // a sampler's: 0x02 2D, 0x03 2D array
         int predefined = -1;       // which of bgfx's predefined uniforms, or -1
     };
 
@@ -74,7 +75,11 @@ namespace projv::gpu::vk {
         VkShaderModule module = VK_NULL_HANDLE;
         std::vector<ShaderUniform> uniforms;   // values and predefined ones; samplers below
         std::vector<ShaderUniform> samplers;
-        std::vector<uint16_t> attributes;      // bgfx attribute ids, in location order
+        struct Attribute {
+            uint32_t location = 0;
+            int quad = -1;   // what the fullscreen quad gives it: 0 the position, 1 the UV, -1 zeros
+        };
+        std::vector<Attribute> attributes;   // a vertex shader's inputs
         uint16_t blockSize = 0;
         std::string name;
     };

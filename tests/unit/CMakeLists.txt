@@ -82,6 +82,9 @@ endif()
 # Committed test data: the golden physics recording (test_physics_golden.cpp).
 target_compile_definitions(projv_unit_tests PRIVATE PROJV_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     PROJV_SHARED_UI_DIR="${PROJECT_SOURCE_DIR}/examples/shared/ui")
+if(PROJV_RENDER_BACKEND STREQUAL "vulkan")
+    target_compile_definitions(projv_unit_tests PRIVATE PROJV_GPU_VULKAN)   # which shaders are embedded
+endif()
 target_compile_options(projv_unit_tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra>
 )
@@ -182,4 +185,5 @@ add_test(NAME shader_library
                  -DLIBRARY=${PROJECT_SOURCE_DIR}/shaders/include
                  -DVARYING=${PROJECT_SOURCE_DIR}/shaders/engine/varying.def.sc
                  -DWORK=${CMAKE_CURRENT_BINARY_DIR}/shader_library
+                 -DGLSLC=$<$<TARGET_EXISTS:projv_glslc>:$<TARGET_FILE:projv_glslc>>
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/check_shader_library.cmake)

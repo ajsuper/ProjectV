@@ -17,6 +17,7 @@ $input v_texcoord0
 // its five levels, half the window's resolution).
 
 #include <bgfx_shader.sh>
+#include <pjv_engine.sc>   // passTargetRes: the window's size
 #include <pjv_color.sc>
 #include <pjv_random.sc>   // pjvHash13: the grain
 
@@ -40,7 +41,7 @@ uniform vec4 frameCount;      // x the frame index: the grain is new every frame
 // The image at uv. Drawn at the window's size, it is read texel for texel; smaller (a render scale under 1:
 // ConstructedRenderer::renderScale), it is upscaled bilinearly -- by hand: it is a float target.
 vec3 restirImage(vec2 uv, vec2 size) {
-    if (abs(size.x - u_viewRect.z) < 0.5 && abs(size.y - u_viewRect.w) < 0.5) return texelFetch(mbColor, ivec2(uv * size), 0).rgb;
+    if (abs(size.x - passTargetRes.x) < 0.5 && abs(size.y - passTargetRes.y) < 0.5) return texelFetch(mbColor, ivec2(uv * size), 0).rgb;
     vec2 pix = uv * size - 0.5;
     ivec2 base = ivec2(floor(pix));
     vec2 f = pix - floor(pix);
@@ -129,6 +130,6 @@ void main() {
     }
     vec3 shown = pjvDisplay(c, 1.0, gl_FragCoord.xy);
     if (image && restirFilm.y > 0.0)
-        shown = restirGrain(shown, gl_FragCoord.xy, restirFilm.y, max(restirFilm.z * u_viewRect.w / 1080.0, 1.0));
+        shown = restirGrain(shown, gl_FragCoord.xy, restirFilm.y, max(restirFilm.z * passTargetRes.y / 1080.0, 1.0));
     gl_FragColor = vec4(shown, 1.0);
 }

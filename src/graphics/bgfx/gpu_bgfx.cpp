@@ -352,6 +352,7 @@ namespace projv::gpu {
         const bgfx::Caps* c = bgfx::getCaps();
         st.caps.rendererName = bgfx::getRendererName(c->rendererType);
         st.caps.shaderProfile = c->rendererType == bgfx::RendererType::Metal ? "metal" : "spirv";
+        st.caps.shaderExtension = ".bin";
         st.caps.maxTextureSize = c->limits.maxTextureSize;
         st.caps.maxTextureLayers = c->limits.maxTextureLayers;
         st.caps.originBottomLeft = c->originBottomLeft;

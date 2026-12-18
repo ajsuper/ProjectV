@@ -88,6 +88,38 @@ jobs:
           path: build-windows/golden-out
           if-no-files-found: ignore
 
+  # The Vulkan backend (docs/plans/vulkan-backend.md): the library, every example and their shaders, compiled by
+  # projv_glslc, built with MSVC, and the unit tests run. Nothing draws: a runner has no GPU.
+  vulkan:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: No line-ending conversion
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Dependencies (submodules)
+        run: git submodule update --init --recursive --depth 1 external examples/20-mesh-voxelizer/external examples/60-scene-editor/external examples/98-ultra-res-demo/external
+
+      - name: GLFW
+        run: vcpkg install glfw3:x64-windows
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        run: >
+          cmake --preset windows-vulkan
+          -DCMAKE_PREFIX_PATH="$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows"
+
+      - name: Build
+        run: cmake --build --preset windows-vulkan -- -k 0
+
+      - name: Test
+        run: ctest --preset windows-vulkan
+
   # Every example, and the shaders they draw with, built with MSVC; and the ones the hand check uses, packaged as
   # an artifact to download and run on a Windows machine with a GPU (docs/plans/windows.md, W3 and W4). Nothing
   # runs here: a runner has no GPU.

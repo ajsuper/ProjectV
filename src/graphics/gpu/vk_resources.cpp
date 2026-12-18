@@ -2,6 +2,8 @@
 // shaderc's binaries (V1.2), programs and their pipelines, uniforms, and freeing what the GPU is done with.
 #include "vk_backend.h"
 
+#include <spirv_reflect.h>
+
 #include <algorithm>
 #include <cstring>
 
@@ -61,33 +63,6 @@ namespace projv::gpu::vk {
         T* lookup(std::vector<T>& pool, uint32_t id) {
             return id < pool.size() && pool[id].alive ? &pool[id] : nullptr;
         }
-
-        // A little reader over shaderc's binary; `failed` once it runs past the end.
-        struct Reader {
-            std::span<const uint8_t> bytes;
-            size_t at = 0;
-            bool failed = false;
-            template <typename T>
-            T read() {
-                T value{};
-                if (at + sizeof(T) > bytes.size()) {
-                    failed = true;
-                    return value;
-                }
-                std::memcpy(&value, bytes.data() + at, sizeof(T));
-                at += sizeof(T);
-                return value;
-            }
-            std::span<const uint8_t> take(size_t n) {
-                if (at + n > bytes.size()) {
-                    failed = true;
-                    return {};
-                }
-                std::span<const uint8_t> out = bytes.subspan(at, n);
-                at += n;
-                return out;
-            }
-        };
 
         VkImageView makeView(VkImage image, VkFormat format, VkImageAspectFlags aspect, VkImageViewType type, uint16_t layers,
                              bool opaque = false) {
@@ -403,54 +378,83 @@ namespace projv::gpu {
     // ---- Shaders, programs, uniforms ----------------------------------------------------------------
     Shader createShader(std::span<const uint8_t> bytes, std::string_view name) {
         State& st = state();
-        Reader r{bytes};
-        const uint32_t magic = r.read<uint32_t>();
-        const char kind = char(magic & 0xff);
-        const uint32_t version = magic >> 24;
-        if (r.failed || (kind != 'V' && kind != 'F') || ((magic >> 8) & 0xffff) != ('S' | ('H' << 8)) || version < 11) {
-            core::error("vulkan: {} is not a shaderc SPIR-V shader this backend reads (version 11 or later)",
-                        name.empty() ? "a shader" : name);
+        const std::string label = name.empty() ? std::string("a shader") : std::string(name);
+        // SPIR-V from projv_glslc (V2): its interface read from the module itself.
+        uint32_t magic = 0;
+        if (bytes.size() >= 4) std::memcpy(&magic, bytes.data(), 4);
+        if (magic != 0x07230203u || bytes.size() % 4 != 0) {
+            core::error("vulkan: {} is not SPIR-V (the Vulkan backend reads the .spv projv_glslc writes)", label);
+            return {};
+        }
+        std::vector<uint32_t> words(bytes.size() / 4);
+        std::memcpy(words.data(), bytes.data(), bytes.size());
+        SpvReflectShaderModule reflected;
+        if (spvReflectCreateShaderModule(bytes.size(), words.data(), &reflected) != SPV_REFLECT_RESULT_SUCCESS) {
+            core::error("vulkan: {} could not be reflected", label);
             return {};
         }
         ShaderVk s;
-        s.fragment = kind == 'F';
         s.name = name;
-        r.read<uint32_t>();   // input hash
-        r.read<uint32_t>();   // output hash
-        const uint16_t count = r.read<uint16_t>();
-        for (uint16_t i = 0; i < count && !r.failed; i++) {
-            ShaderUniform u;
-            const uint8_t nameSize = r.read<uint8_t>();
-            std::span<const uint8_t> n = r.take(nameSize);
-            u.name.assign(reinterpret_cast<const char*>(n.data()), n.size());
-            u.type = r.read<uint8_t>() & 0x0f;   // the type, without the fragment/sampler/compare bits
-            u.num = r.read<uint8_t>();
-            u.regIndex = r.read<uint16_t>();
-            r.read<uint16_t>();   // regCount
-            u.texComponent = r.read<uint8_t>();
-            u.texDimension = r.read<uint8_t>();
-            r.read<uint16_t>();   // texFormat
-            if (u.regIndex == 0xffff) continue;
-            for (size_t p = 0; p < std::size(PREDEFINED); p++)
-                if (u.name == PREDEFINED[p]) u.predefined = int(p);
-            if (u.type == 0) s.samplers.push_back(u);
-            else if (u.type >= 2 && u.type <= 4) s.uniforms.push_back(u);
-            // Storage images and buffers (type 1): no renderer declares one.
+        s.fragment = reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT;
+        bool ok = s.fragment || reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_VERTEX_BIT;
+
+        uint32_t n = 0;
+        spvReflectEnumerateDescriptorBindings(&reflected, &n, nullptr);
+        std::vector<SpvReflectDescriptorBinding*> bindings(n);
+        spvReflectEnumerateDescriptorBindings(&reflected, &n, bindings.data());
+        for (const SpvReflectDescriptorBinding* b : bindings) {
+            if (b->set != 0) ok = false;
+            if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
+                b->binding == (s.fragment ? FRAGMENT_UBO_BINDING : VERTEX_UBO_BINDING)) {
+                s.blockSize = uint16_t(b->block.padded_size);
+                for (uint32_t m = 0; m < b->block.member_count; m++) {
+                    const SpvReflectBlockVariable& v = b->block.members[m];
+                    if (v.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED) continue;   // as shaderc dropped them
+                    ShaderUniform u;
+                    u.name = v.name != nullptr ? v.name : "";
+                    u.type = v.numeric.matrix.column_count == 4 ? 4 : v.numeric.matrix.column_count == 3 ? 3 : 2;
+                    u.num = uint8_t(v.array.dims_count > 0 ? v.array.dims[0] : 1);
+                    u.regIndex = uint16_t(v.offset);
+                    for (size_t p = 0; p < std::size(PREDEFINED); p++)
+                        if (u.name == PREDEFINED[p]) u.predefined = int(p);
+                    s.uniforms.push_back(u);
+                }
+            } else if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
+                       b->binding >= TEXTURE_BINDING && b->binding < TEXTURE_BINDING + STAGES && b->count <= 1) {
+                ShaderUniform u;
+                u.name = b->name != nullptr ? b->name : "";
+                u.type = 0;
+                u.regIndex = uint16_t(b->binding);
+                const SpvReflectTypeDescription* t = b->type_description;
+                u.texComponent = !(t->type_flags & SPV_REFLECT_TYPE_FLAG_INT) ? 0
+                               : t->traits.numeric.scalar.signedness != 0 ? 1 : 2;
+                u.texDimension = b->image.arrayed ? 0x03 : 0x02;
+                if (b->image.dim != SpvDim2D) ok = false;
+                s.samplers.push_back(u);
+            } else {
+                core::error("vulkan: {} declares {} at set {} binding {}, outside the backend's binding model", label,
+                            b->name != nullptr ? b->name : "a resource", b->set, b->binding);
+                ok = false;
+            }
         }
-        const uint32_t codeSize = r.read<uint32_t>();
-        std::span<const uint8_t> code = r.take(codeSize);
-        r.read<uint8_t>();   // nul
-        const uint8_t attributes = r.read<uint8_t>();
-        for (uint8_t i = 0; i < attributes; i++) s.attributes.push_back(r.read<uint16_t>());
-        s.blockSize = r.read<uint16_t>();
-        if (r.failed || codeSize == 0 || codeSize % 4 != 0) {
-            core::error("vulkan: {} is truncated", name.empty() ? "a shader" : name);
+        if (!s.fragment) {
+            spvReflectEnumerateInputVariables(&reflected, &n, nullptr);
+            std::vector<SpvReflectInterfaceVariable*> inputs(n);
+            spvReflectEnumerateInputVariables(&reflected, &n, inputs.data());
+            for (const SpvReflectInterfaceVariable* v : inputs) {
+                if (v->decoration_flags & SPV_REFLECT_DECORATION_BUILT_IN) continue;
+                const std::string_view input = v->name != nullptr ? v->name : "";
+                s.attributes.push_back({v->location, input == "a_position" ? 0 : input == "a_texcoord0" ? 1 : -1});
+            }
+        }
+        spvReflectDestroyShaderModule(&reflected);
+        if (!ok) {
+            core::error("vulkan: {} is not a vertex or fragment shader in the backend's binding model", label);
             return {};
         }
-        std::vector<uint32_t> words(codeSize / 4);
-        std::memcpy(words.data(), code.data(), codeSize);
+
         VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        info.codeSize = codeSize;
+        info.codeSize = bytes.size();
         info.pCode = words.data();
         if (!check(vkCreateShaderModule(st.device, &info, nullptr, &s.module), "vkCreateShaderModule")) return {};
         s.alive = true;
@@ -482,14 +486,12 @@ namespace projv::gpu {
                 const VkShaderStageFlags stage = s->fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
                 bool merged = false;
                 for (VkDescriptorSetLayoutBinding& b : bindings)
-                    if (b.binding == u.regIndex || b.binding == u.regIndex + (SAMPLER_BINDING - TEXTURE_BINDING)) {
+                    if (b.binding == u.regIndex) {
                         b.stageFlags |= stage;
                         merged = true;
                     }
                 if (merged) continue;
-                bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stage, nullptr});
-                bindings.push_back({uint32_t(u.regIndex + (SAMPLER_BINDING - TEXTURE_BINDING)), VK_DESCRIPTOR_TYPE_SAMPLER, 1, stage,
-                                    nullptr});
+                bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr});
             }
         ProgramVk p;
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};

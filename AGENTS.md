@@ -95,7 +95,7 @@ cmake --preset dev -DPROJV_BUILD_MANUAL_TESTS=ON
 Presets: `dev` (default), `release` (`PROJV_LOG_MINIMAL=ON`, `PROJV_PHYSICS_ASSERTS=OFF`,
 `PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, in `build-xr/`), `vulkan` (`dev` on the Vulkan
 backend, `PROJV_RENDER_BACKEND=vulkan`, in `build-vk/`; plan `docs/plans/vulkan-backend.md`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
-tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `windows-xr` (with `PROJV_XR` and the examples), `vcpkg`
+tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `windows-vulkan` (those on the Vulkan backend), `windows-xr` (with `PROJV_XR` and the examples), `vcpkg`
 (every dependency through `find_package`, so the install carries only ProjectV rather than the
 vendored copies too).
 
@@ -225,7 +225,7 @@ Full version: `CONTRIBUTING.md`.
   uncommitted files.
 - **Before committing**: `ctest --preset dev`; after physics changes also `ctest --preset soak` and
   `DEMOS_SELFTEST=1 ./physics`. CI is Windows only (`.github/workflows/windows.yml`: MSVC, the
-  unit, net and soak tests and an examples build, on a push or PR to `main`); the Linux checks are run locally.
+  unit, net and soak tests, an examples build, and the Vulkan backend's build and unit tests, on a push or PR to `main`); the Linux checks are run locally.
   `.github/workflows/docs.yml` publishes the docs.
 - **Ask the user for camera positions and for how things feel.** If you are struggling to find a camera
   position that shows something, or need to judge how a change looks or feels (a renderer's look, a
@@ -257,7 +257,7 @@ Full version: `CONTRIBUTING.md`.
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |
 | `tools/docs/` | The docs site build (MkDocs hook, Doxygen config and comment filter) and the link checker. |
-| `tools/` | `shader_sizes.py` (every compiled shader's size, or the change since a saved table), `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance), `render_refs/` (`capture.sh`: every renderer at a fixed look, for imgdiff between two builds) and `voxel_report/` (`projv_voxel_report`: what a scene's voxels cost in the data textures, per level). |
+| `tools/` | `glslc/` (`projv_glslc`, Vulkan builds: the shaders ported in memory to GLSL 4.50 and compiled to `.spv`; `--reflect` prints a `.spv`'s or `.bin`'s interface), `shader_sizes.py` (every compiled shader's size, or the change since a saved table), `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance), `render_refs/` (`capture.sh`: every renderer at a fixed look, for imgdiff between two builds) and `voxel_report/` (`projv_voxel_report`: what a scene's voxels cost in the data textures, per level). |
 | `docs/plans/` | Design notes, delivery logs, and `known-latent-issues.md` / `test-suite-notes.md`. Plans live here, in the repo -- never outside it -- and are kept current as work lands. |
 
 Two documents worth reading before changing framework behaviour:
