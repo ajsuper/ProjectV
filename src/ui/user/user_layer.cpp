@@ -146,7 +146,7 @@ namespace projv::ui::user {
         Application* app = nullptr;
         graphics::RenderInstance* renderInstance = nullptr;
         bool reloadOnChange = false;
-        std::unique_ptr<BgfxRenderInterface> gpu;
+        std::unique_ptr<GpuRenderInterface> gpu;
         std::unique_ptr<RecordingRenderInterface> recording;
         Rml::Context* context = nullptr;
         std::map<std::string, Document> documents;
@@ -355,7 +355,7 @@ namespace projv::ui::user {
             Rml::Factory::RegisterEventListenerInstancer(&actionInstancer());
         }
         if (renderInstance) {
-            state->gpu = std::make_unique<BgfxRenderInterface>();
+            state->gpu = std::make_unique<GpuRenderInterface>();
             if (!state->gpu->ready()) state->gpu.reset();   // logged: documents still work, nothing draws
             systemInterface().window = renderInstance->window;
         }

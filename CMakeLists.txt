@@ -94,6 +94,16 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 option(PROJV_BUILD_EXAMPLES "Build the bundled examples" OFF)
 option(PROJV_INSTALL        "Generate the install and export rules" ON)
 option(PROJV_XR             "Build the OpenXR module (xr/): VR through a headset runtime, Vulkan only" OFF)
+# What draws (docs/plans/vulkan-backend.md, D11): bgfx, the reference, or the Vulkan backend being built.
+set(PROJV_RENDER_BACKEND "bgfx" CACHE STRING "The GPU backend: bgfx or vulkan")
+set_property(CACHE PROJV_RENDER_BACKEND PROPERTY STRINGS bgfx vulkan)
+if(NOT PROJV_RENDER_BACKEND MATCHES "^(bgfx|vulkan)$")
+    message(FATAL_ERROR "PROJV_RENDER_BACKEND must be bgfx or vulkan, not ${PROJV_RENDER_BACKEND}")
+endif()
+if(PROJV_RENDER_BACKEND STREQUAL "vulkan" AND PROJV_XR)
+    message(FATAL_ERROR "PROJV_XR needs the bgfx backend until the Vulkan backend's V6 (docs/plans/vulkan-backend.md)")
+endif()
+option(PROJV_VK_VALIDATION_DEFAULT "The Vulkan backend's validation is on unless PROJV_VK_VALIDATION=0 (D12)" ON)
 
 # --- Logging categories (all ON by default) -----------------------------------------
 option(PROJV_LOG_TRACE  "Enable trace logging"             ON)
@@ -481,7 +491,7 @@ add_library(projectV STATIC
     src/core/time.cpp
 
     src/graphics/basic_renderer.cpp
-    src/graphics/bgfx/gpu_bgfx.cpp
+    src/graphics/gpu/formats.cpp
     src/graphics/camera.cpp
     src/graphics/disk_io.cpp
     src/graphics/engine_shaders.cpp
@@ -578,11 +588,54 @@ endif()
 # through core/math.h, spdlog through core/log.h, and nlohmann_json through graphics/disk_io.h.
 # bgfx is PRIVATE: only the GPU backend includes it (src/graphics/bgfx/; the `layering` test
 # enforces it), so a program sees gpu:: and never bgfx's headers.
-target_link_libraries(projectV PRIVATE
-    bgfx::bgfx
-    bgfx::bx
-    bgfx::bimg
-)
+if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
+    target_sources(projectV PRIVATE src/graphics/bgfx/gpu_bgfx.cpp)
+    target_compile_definitions(projectV PRIVATE PROJV_GPU_BGFX)
+    target_link_libraries(projectV PRIVATE
+        bgfx::bgfx
+        bgfx::bx
+        bgfx::bimg
+    )
+else()
+    # The Vulkan backend (docs/plans/vulkan-backend.md, D3): Vulkan-Headers, volk (the loader, loaded at
+    # run time) and VMA, pinned submodules. Compiled apart so their headers reach src/graphics/gpu/ and
+    # the ImGui renderer, and nothing else (the `layering` test enforces it).
+    foreach(dep Vulkan-Headers volk VulkanMemoryAllocator)
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/${dep}/README.md")
+            message(FATAL_ERROR "The Vulkan backend needs external/${dep}: run `git submodule update --init external/${dep}`")
+        endif()
+    endforeach()
+    set(PROJV_VULKAN_INCLUDES
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/Vulkan-Headers/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/volk"
+        "${CMAKE_CURRENT_SOURCE_DIR}/external/VulkanMemoryAllocator/include")
+    set(PROJV_VULKAN_DEFS VK_NO_PROTOTYPES)
+    if(WIN32)
+        list(APPEND PROJV_VULKAN_DEFS VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    add_library(projv_gpu_vulkan OBJECT
+        src/graphics/gpu/vk_device.cpp
+        src/graphics/gpu/vk_frame.cpp
+        src/graphics/gpu/vk_memory.cpp
+        src/graphics/gpu/vk_resources.cpp
+    )
+    target_include_directories(projv_gpu_vulkan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJV_VULKAN_INCLUDES})
+    target_compile_definitions(projv_gpu_vulkan PRIVATE ${PROJV_VULKAN_DEFS} ${PROJV_LOG_DEFS}
+        $<$<BOOL:${PROJV_VK_VALIDATION_DEFAULT}>:PROJV_VK_VALIDATION_DEFAULT>)
+    target_compile_features(projv_gpu_vulkan PRIVATE cxx_std_20)
+    target_compile_options(projv_gpu_vulkan PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wno-missing-field-initializers>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        ${PROJV_OPTIMISED_BUILD_FLAGS}
+    )
+    # VMA is not our code: its warnings are not ours to fix.
+    set_source_files_properties(src/graphics/gpu/vk_memory.cpp PROPERTIES
+        COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+    target_link_libraries(projv_gpu_vulkan PRIVATE ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET})
+    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_gpu_vulkan>)
+    target_compile_definitions(projectV PRIVATE PROJV_GPU_VULKAN)
+    target_link_libraries(projectV PRIVATE ${CMAKE_DL_LIBS})
+endif()
 target_link_libraries(projectV PUBLIC
     ${PROJV_GLM_TARGET}
     ${PROJV_SPDLOG_TARGET}
@@ -680,7 +733,6 @@ if(PROJV_BUILD_UI)
         src/ui/host.cpp
         src/ui/dev/dev_layer.cpp
         src/ui/dev/panels.cpp
-        src/ui/dev/imgui_bgfx.cpp
         "${PROJV_IMGUI_DIR}/imgui.cpp"
         "${PROJV_IMGUI_DIR}/imgui_draw.cpp"
         "${PROJV_IMGUI_DIR}/imgui_tables.cpp"
@@ -703,7 +755,18 @@ if(PROJV_BUILD_UI)
         ${PROJV_OPTIMISED_BUILD_FLAGS}
     )
     target_link_libraries(projv_ui PRIVATE
-        bgfx::bgfx bgfx::bx ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
+        ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
+    if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
+        target_sources(projv_ui PRIVATE src/ui/dev/imgui_bgfx.cpp)
+        target_link_libraries(projv_ui PRIVATE bgfx::bgfx bgfx::bx)
+    else()
+        # ImGui's own Vulkan backend, through volk (V1.7).
+        target_sources(projv_ui PRIVATE src/ui/dev/imgui_vulkan.cpp "${PROJV_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp")
+        set_source_files_properties("${PROJV_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp" PROPERTIES
+            COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+        target_include_directories(projv_ui PRIVATE ${PROJV_VULKAN_INCLUDES})
+        target_compile_definitions(projv_ui PRIVATE ${PROJV_VULKAN_DEFS} IMGUI_IMPL_VULKAN_USE_VOLK)
+    endif()
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_ui>)
     target_compile_definitions(projectV PUBLIC PROJV_UI)
 
@@ -716,8 +779,13 @@ if(PROJV_BUILD_UI)
     endif()
     add_library(projv_ui_user OBJECT
         src/ui/user/user_layer.cpp
-        src/ui/user/render_bgfx.cpp
     )
+    # The user layer draws through bgfx until the Vulkan backend's V6; on Vulkan its documents run and
+    # nothing is drawn (the headless recording interface, V1.8).
+    if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
+        target_sources(projv_ui_user PRIVATE src/ui/user/render_bgfx.cpp)
+        target_compile_definitions(projv_ui_user PRIVATE PROJV_GPU_BGFX)
+    endif()
     target_include_directories(projv_ui_user PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_features(projv_ui_user PRIVATE cxx_std_20)
     target_compile_definitions(projv_ui_user PRIVATE ${PROJV_LOG_DEFS})

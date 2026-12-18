@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 done 2026-12-18, V1 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 and V1 done 2026-12-18; V2 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -227,6 +227,23 @@ needs no GPU knowledge. V3 and V5 are the most code. V4 is the most delicate: sp
 transfer queue's ordering. V2 is mechanical but wide. V1 to V4 make one usable backend for the basic
 and fast renderers; from then on, programs that use those can switch.
 
+### V1 in detail (decided 2026-12-18, as V1 starts)
+
+V1 makes the second backend behind `gpu.h`, so that the framework can run on it before any shader or
+renderer is ported. What it does, where the decisions above leave room:
+
+| | Decided | Why |
+|---|---|---|
+| V1.1 | `PROJV_RENDER_BACKEND=bgfx\|vulkan` at configure time (D11), and a `vulkan` preset in `build-vk/`. bgfx stays in both: its shaderc compiles the shaders until V2 | Both builds side by side, the bgfx one the reference |
+| V1.2 | **V1 draws shaderc's SPIR-V.** The `.bin` files shaderc writes hold SPIR-V and a table of uniforms; the Vulkan backend reads them and keeps bgfx's binding model: one set, the uniform blocks at bindings 0 (vertex) and 1 (fragment), stage *s*'s texture at 2+*s* and its sampler at 18+*s*, the predefined uniforms (`u_viewRect`, `u_modelViewProj`, ...) filled per draw. V2 then changes the shaders and the binding model together | Every renderer can be tried on Vulkan from V1, and V2 is checked against a working backend rather than built blind |
+| V1.3 | **Descriptor sets from a pool per frame in flight, reset each frame**, not push descriptors (D6 revised for V1-V2) | A pass with 16 stages needs 34 descriptors in bgfx's model, and NVIDIA allows 32 push descriptors. D6's set 1 is revisited at V3 with the binding model |
+| V1.4 | **bgfx's frame model**: draws, copies and clears are recorded per view and run in view order at `frame()`; uniform values are snapshotted at each draw | `gpu.h` promises it, and every renderer and example relies on it |
+| V1.5 | **Layouts tracked per image**, a barrier before each use that needs another; conservative stages | Correct first; V3 derives them from `render.json` (D5) |
+| V1.6 | Uploads through a staging buffer per frame in flight that grows as needed; `readTexture` copies at `frame()` and fills the destination when that frame's fence has passed, never waiting | D8's ring and transfer queue are V4; D9's `Pending<>` comes with the screenshots in V5 |
+| V1.7 | ImGui through `imgui_impl_vulkan` (dynamic rendering, volk), recorded inside the dev view; `opaqueImage` binds a view of the texture whose alpha reads as one | The ImGui renderer keeps `ui/dev.h` unchanged |
+| V1.8 | On Vulkan until V6, the user layer uses its headless recording interface (documents run, nothing draws), and `PROJV_XR` is refused at configure time | RmlUi and XR are V6 |
+| V1.9 | Validation by `PROJV_VK_VALIDATION=0\|1\|sync` (D12): on by default unless `PROJV_VK_VALIDATION_DEFAULT` is off (the `release` preset). A validation error is logged as an error | Vulkan mistakes are GPU hangs |
+
 ## Testing
 
 | What | How |
@@ -295,3 +312,37 @@ the engine shader table is keyed by profile (`spirv`, `metal`).
   (largest difference 5/255). Night, voxel and Santa Fe run on the clock and differ as much between two runs
   of the same build (3-12% of pixels) as against V0; side by side they are the same image.
   `PROJV_XR_SIMULATE=1 VR_SELFTEST=1` passes.
+
+**V1 (2026-12-18).** `PROJV_RENDER_BACKEND=vulkan` (the `vulkan` preset, `build-vk/`) builds the
+framework on `src/graphics/gpu/` instead of bgfx: `vk_device.cpp` (instance, validation, device choice,
+swapchain, stats), `vk_resources.cpp` (textures, targets, shaders read from shaderc's `.bin`, programs,
+uniforms), `vk_frame.cpp` (views recorded in order at `frame()`, pipelines, descriptor pools, timestamps,
+readbacks, screenshots), `vk_memory.cpp` (volk and VMA), and `formats.cpp`, shared with bgfx. Vulkan-Headers
+(v1.4.370), volk and VMA (v3.5.0) are pinned submodules; the loader is found at run time. ImGui draws through
+`imgui_impl_vulkan` (`src/ui/dev/imgui_vulkan.cpp`). bgfx is still built in both, for shaderc.
+
+- Every renderer runs on it unchanged, from the same `.bin` files. `tools/render_refs/capture.sh build-vk`
+  against V0's bgfx captures: basic, fast, film, restir-pt, pt-reference, advanced, mountains and the scene
+  editor pass `projv_imgdiff` (largest difference 8/255, most 0-1). Night, voxel and Santa Fe differ as
+  they do between two bgfx runs and match side by side; the UI fails only because the user layer is not
+  drawn (V1.8). The validation layer reports nothing in any of them.
+- `LIFECYCLE_SELFTEST`, `DEMOS_SELFTEST` (physics), `SANDBOX_SELFTEST`, `MAYHEM_SELFTEST` and
+  `ISLAND_SELFTEST` pass on Vulkan with validation on and clean; `ctest` passes in `build-vk` (15 tests,
+  net and soak included).
+- The dev layer's GPU panel shows per-pass times from timestamp queries (only the queries written are read:
+  one reset and never written fails the whole read as not ready).
+- A shader attribute the fullscreen quad has not got (`vs_quad`'s `a_color0`) reads zeros from a binding
+  that does not advance; bgfx leaves it unbound.
+- `PROJV_XR` with Vulkan stops configure; on Vulkan the user layer records (documents run, nothing draws).
+  The `layering` test keeps Vulkan, volk and VMA to `src/graphics/gpu/`, the ImGui renderer and `src/xr/`.
+
+Not met from V1's "done when":
+
+- **Intel** (RPL-S iGPU, Mesa) cannot present on this machine, whatever the program: KWin runs on the NVIDIA
+  GPU and refuses its buffers ("importing the supplied dmabufs failed", which ends the Wayland connection, and
+  GLFW then closes the window), and under XWayland its swapchain is refused (`VK_ERROR_INITIALIZATION_FAILED`).
+  It is a second vendor to try on a desktop driven by an Intel GPU. lavapipe (`PROJV_VK_DEVICE=llvmpipe`)
+  draws basic, fast and film and passes imgdiff on basic and fast.
+- **Windows** is untried: the backend asks GLFW for the surface (`glfwCreateWindowSurface`), so nothing in it
+  is Linux-only, but the Windows CI builds the bgfx backend only. Adding a `windows-vulkan` build to CI is
+  V2's first step.

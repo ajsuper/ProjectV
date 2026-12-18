@@ -1,0 +1,637 @@
+// The Vulkan backend's resources (docs/plans/vulkan-backend.md, V1): images, targets, shaders read from
+// shaderc's binaries (V1.2), programs and their pipelines, uniforms, and freeing what the GPU is done with.
+#include "vk_backend.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "core/log.h"
+
+namespace projv::gpu::vk {
+    namespace {
+        struct FormatInfo {
+            Format format;
+            VkFormat vk;
+            uint8_t component;   // 0 float, 1 int, 2 uint: what a shader samples it as
+        };
+        constexpr FormatInfo FORMATS[] = {
+            {Format::Unknown, VK_FORMAT_UNDEFINED, 0},
+            {Format::R1, VK_FORMAT_UNDEFINED, 0},
+            {Format::R8, VK_FORMAT_R8_UNORM, 0},             {Format::R8I, VK_FORMAT_R8_SINT, 1},
+            {Format::R8U, VK_FORMAT_R8_UINT, 2},             {Format::R16I, VK_FORMAT_R16_SINT, 1},
+            {Format::R16U, VK_FORMAT_R16_UINT, 2},           {Format::R16F, VK_FORMAT_R16_SFLOAT, 0},
+            {Format::R32I, VK_FORMAT_R32_SINT, 1},           {Format::R32U, VK_FORMAT_R32_UINT, 2},
+            {Format::R32F, VK_FORMAT_R32_SFLOAT, 0},
+            {Format::RG8, VK_FORMAT_R8G8_UNORM, 0},          {Format::RG8I, VK_FORMAT_R8G8_SINT, 1},
+            {Format::RG8U, VK_FORMAT_R8G8_UINT, 2},          {Format::RG16I, VK_FORMAT_R16G16_SINT, 1},
+            {Format::RG16U, VK_FORMAT_R16G16_UINT, 2},       {Format::RG16F, VK_FORMAT_R16G16_SFLOAT, 0},
+            {Format::RG32I, VK_FORMAT_R32G32_SINT, 1},       {Format::RG32U, VK_FORMAT_R32G32_UINT, 2},
+            {Format::RG32F, VK_FORMAT_R32G32_SFLOAT, 0},
+            {Format::RGB8I, VK_FORMAT_R8G8B8_SINT, 1},       {Format::RGB8U, VK_FORMAT_R8G8B8_UINT, 2},
+            {Format::RGB10A2, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 0},
+            {Format::RG11B10F, VK_FORMAT_B10G11R11_UFLOAT_PACK32, 0},
+            {Format::RGBA8, VK_FORMAT_R8G8B8A8_UNORM, 0},    {Format::BGRA8, VK_FORMAT_B8G8R8A8_UNORM, 0},
+            {Format::RGBA8I, VK_FORMAT_R8G8B8A8_SINT, 1},    {Format::RGBA8U, VK_FORMAT_R8G8B8A8_UINT, 2},
+            {Format::RGBA16, VK_FORMAT_R16G16B16A16_UNORM, 0}, {Format::RGBA16I, VK_FORMAT_R16G16B16A16_SINT, 1},
+            {Format::RGBA16U, VK_FORMAT_R16G16B16A16_UINT, 2}, {Format::RGBA16F, VK_FORMAT_R16G16B16A16_SFLOAT, 0},
+            {Format::RGBA32I, VK_FORMAT_R32G32B32A32_SINT, 1}, {Format::RGBA32U, VK_FORMAT_R32G32B32A32_UINT, 2},
+            {Format::RGBA32F, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+            {Format::D24S8, VK_FORMAT_D24_UNORM_S8_UINT, 0}, {Format::D32F, VK_FORMAT_D32_SFLOAT, 0},
+        };
+        static_assert(std::size(FORMATS) == size_t(Format::Count), "FORMATS must list every Format, in order");
+
+        // bgfx's predefined uniforms (V1.2), filled per draw.
+        constexpr const char* PREDEFINED[] = {"u_viewRect", "u_viewTexel", "u_view", "u_invView", "u_proj", "u_invProj",
+                                              "u_viewProj", "u_invViewProj", "u_model", "u_modelView", "u_modelViewProj",
+                                              "u_alphaRef4"};
+
+        template <typename T>
+        uint32_t allocate(std::vector<T>& pool, std::vector<uint32_t>& freeList) {
+            if (!freeList.empty()) {
+                const uint32_t id = freeList.back();
+                freeList.pop_back();
+                pool[id] = T{};
+                return id;
+            }
+            pool.emplace_back();
+            return uint32_t(pool.size() - 1);
+        }
+
+        template <typename T>
+        T* lookup(std::vector<T>& pool, uint32_t id) {
+            return id < pool.size() && pool[id].alive ? &pool[id] : nullptr;
+        }
+
+        // A little reader over shaderc's binary; `failed` once it runs past the end.
+        struct Reader {
+            std::span<const uint8_t> bytes;
+            size_t at = 0;
+            bool failed = false;
+            template <typename T>
+            T read() {
+                T value{};
+                if (at + sizeof(T) > bytes.size()) {
+                    failed = true;
+                    return value;
+                }
+                std::memcpy(&value, bytes.data() + at, sizeof(T));
+                at += sizeof(T);
+                return value;
+            }
+            std::span<const uint8_t> take(size_t n) {
+                if (at + n > bytes.size()) {
+                    failed = true;
+                    return {};
+                }
+                std::span<const uint8_t> out = bytes.subspan(at, n);
+                at += n;
+                return out;
+            }
+        };
+
+        VkImageView makeView(VkImage image, VkFormat format, VkImageAspectFlags aspect, VkImageViewType type, uint16_t layers,
+                             bool opaque = false) {
+            VkImageViewCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            info.image = image;
+            info.viewType = type;
+            info.format = format;
+            if (opaque) info.components.a = VK_COMPONENT_SWIZZLE_ONE;
+            info.subresourceRange = {aspect, 0, 1, 0, type == VK_IMAGE_VIEW_TYPE_2D ? 1u : uint32_t(layers)};
+            VkImageView view = VK_NULL_HANDLE;
+            check(vkCreateImageView(state().device, &info, nullptr, &view), "vkCreateImageView");
+            return view;
+        }
+    }
+
+    VkFormat toVk(Format format) { return size_t(format) < std::size(FORMATS) ? FORMATS[size_t(format)].vk : VK_FORMAT_UNDEFINED; }
+
+    TextureVk* texture(Texture handle) { return lookup(state().textures, handle.id); }
+
+    VkImageView opaqueView(Texture handle) {
+        TextureVk* t = texture(handle);
+        if (t == nullptr) return VK_NULL_HANDLE;
+        if (t->viewOpaque == VK_NULL_HANDLE)
+            t->viewOpaque = makeView(t->image, t->vkFormat, t->aspect, VK_IMAGE_VIEW_TYPE_2D, 1, true);
+        return t->viewOpaque;
+    }
+
+    VkSampler sampler(uint32_t flags) {
+        const uint32_t key = ((flags & SamplePoint) ? 1u : 0u) | ((flags & SampleClampU) ? 2u : 0u) |
+                             ((flags & SampleClampV) ? 4u : 0u) | ((flags & SampleClampW) ? 8u : 0u);
+        State& st = state();
+        if (st.samplers[key] != VK_NULL_HANDLE) return st.samplers[key];
+        VkSamplerCreateInfo info{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        info.magFilter = info.minFilter = (key & 1) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        info.addressModeU = (key & 2) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        info.addressModeV = (key & 4) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        info.addressModeW = (key & 8) ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        info.maxLod = VK_LOD_CLAMP_NONE;
+        check(vkCreateSampler(st.device, &info, nullptr, &st.samplers[key]), "vkCreateSampler");
+        return st.samplers[key];
+    }
+
+    Buffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, bool readback) {
+        Buffer out;
+        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        info.size = size;
+        info.usage = usage;
+        VmaAllocationCreateInfo alloc{};
+        alloc.usage = VMA_MEMORY_USAGE_AUTO;
+        if (hostVisible)
+            alloc.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | (readback ? VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT
+                                                                        : VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+        VmaAllocationInfo result{};
+        if (!check(vmaCreateBuffer(state().allocator, &info, &alloc, &out.buffer, &out.allocation, &result), "vmaCreateBuffer"))
+            return {};
+        out.mapped = static_cast<uint8_t*>(result.pMappedData);
+        out.size = size;
+        return out;
+    }
+
+    void destroyBuffer(Buffer& buffer) {
+        if (buffer.buffer != VK_NULL_HANDLE) vmaDestroyBuffer(state().allocator, buffer.buffer, buffer.allocation);
+        buffer = {};
+    }
+
+    VkDeviceSize reserve(Buffer& buffer, VkDeviceSize& used, VkDeviceSize bytes, VkDeviceSize alignment,
+                         VkBufferUsageFlags usage, bool readback) {
+        VkDeviceSize at = (used + alignment - 1) / alignment * alignment;
+        if (buffer.buffer == VK_NULL_HANDLE || at + bytes > buffer.size) {
+            // Grown, not shared: what this frame already put in the old buffer stays there, so the old
+            // one is kept until the frame is done, and everything after goes in the new one.
+            if (buffer.buffer != VK_NULL_HANDLE && used > 0)
+                core::warn("vulkan: a frame's {} buffer outgrew {} MB", readback ? "readback" : "upload", buffer.size >> 20);
+            const VkDeviceSize size = std::max<VkDeviceSize>({VkDeviceSize(4) << 20, bytes, buffer.size * 2});
+            if (buffer.buffer != VK_NULL_HANDLE) {
+                Buffer old = buffer;
+                if (used > 0) deferDestroy([old]() mutable { destroyBuffer(old); });
+                else destroyBuffer(old);
+            }
+            buffer = createBuffer(size, usage, true, readback);
+            at = 0;
+        }
+        used = at + bytes;
+        return at;
+    }
+
+    void deferDestroy(std::function<void()> fn) {
+        State& st = state();
+        if (!st.running) {
+            fn();
+            return;
+        }
+        st.frames[st.frameIndex].destroys.push_back(std::move(fn));
+    }
+
+    void transition(VkCommandBuffer cmd, TextureVk& t, VkImageLayout layout) {
+        if (t.layout == layout) return;
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        barrier.oldLayout = t.layout;
+        barrier.newLayout = layout;
+        barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = t.image;
+        barrier.subresourceRange = {t.aspect, 0, 1, 0, t.layers};
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dep.imageMemoryBarrierCount = 1;
+        dep.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd, &dep);
+        t.layout = layout;
+    }
+
+    void destroyNow(TextureVk& t) {
+        State& st = state();
+        for (VkImageView v : {t.view2D, t.viewArray, t.viewOpaque})
+            if (v != VK_NULL_HANDLE) vkDestroyImageView(st.device, v, nullptr);
+        if (t.image != VK_NULL_HANDLE) vmaDestroyImage(st.allocator, t.image, t.allocation);
+        t = TextureVk{};
+    }
+
+    void destroyProgramNow(ProgramVk& p) {
+        State& st = state();
+        for (auto& [key, pipeline] : p.pipelines) vkDestroyPipeline(st.device, pipeline, nullptr);
+        if (p.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(st.device, p.layout, nullptr);
+        if (p.setLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(st.device, p.setLayout, nullptr);
+        p = ProgramVk{};
+    }
+
+    // The quad, the samplers' placeholders: what the device needs before anything draws.
+    void createResources() {
+        State& st = state();
+        struct QuadVertex {
+            float x, y, z, u, v;
+        };
+        // Two triangles over the view; UV (0,0) at the top left (the viewport is flipped, as bgfx's is).
+        const QuadVertex quad[] = {{-1, 1, 0, 0, 0}, {1, 1, 0, 1, 0}, {-1, -1, 0, 0, 1}, {1, -1, 0, 1, 1}};
+        const uint16_t indices[] = {0, 2, 1, 1, 2, 3};
+        // Then 16 bytes of zeros at QUAD_ZEROS: what a shader reads for an attribute the quad has not got.
+        static_assert(sizeof(quad) == QUAD_INDICES && QUAD_INDICES + sizeof(indices) <= QUAD_ZEROS);
+        st.quad = createBuffer(QUAD_ZEROS + 16, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true);
+        std::memset(st.quad.mapped, 0, QUAD_ZEROS + 16);
+        std::memcpy(st.quad.mapped, quad, sizeof(quad));
+        std::memcpy(st.quad.mapped + QUAD_INDICES, indices, sizeof(indices));
+
+        const Format formats[3] = {Format::RGBA8, Format::RGBA32I, Format::RGBA32U};
+        for (int c = 0; c < 3; c++)
+            for (int arrayed = 0; arrayed < 2; arrayed++) {
+                const std::vector<uint8_t> zero(size_t(bytesPerTexel(formats[c])) * (arrayed ? 2 : 1), 0);
+                st.placeholders[c][arrayed] =
+                    createTexture({.width = 1, .height = 1, .layers = uint16_t(arrayed ? 2 : 1), .format = formats[c]}, zero);
+            }
+    }
+
+    void destroyResources() {
+        State& st = state();
+        for (ProgramVk& p : st.programs)
+            if (p.alive) destroyProgramNow(p);
+        for (ShaderVk& s : st.shaders)
+            if (s.alive) vkDestroyShaderModule(st.device, s.module, nullptr);
+        for (TextureVk& t : st.textures)
+            if (t.alive) destroyNow(t);
+        for (VkSampler& s : st.samplers)
+            if (s != VK_NULL_HANDLE) vkDestroySampler(st.device, s, nullptr);
+        destroyBuffer(st.quad);
+    }
+}
+
+namespace projv::gpu {
+    using namespace vk;
+
+    // ---- Textures -----------------------------------------------------------------------------------
+    Texture createTexture(const TextureDesc& desc, std::span<const uint8_t> initial) {
+        State& st = state();
+        const VkFormat format = toVk(desc.format);
+        if (format == VK_FORMAT_UNDEFINED || desc.width <= 0 || desc.height <= 0) {
+            core::error("vulkan: cannot make a {}x{} {} texture", desc.width, desc.height, formatName(desc.format));
+            return {};
+        }
+        const bool depth = desc.format == Format::D24S8 || desc.format == Format::D32F;
+        VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = format;
+        info.extent = {uint32_t(desc.width), uint32_t(desc.height), 1};
+        info.mipLevels = 1;
+        info.arrayLayers = std::max<uint16_t>(desc.layers, 1);
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (desc.flags & RenderTarget)
+            info.usage |= depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VmaAllocationCreateInfo alloc{};
+        alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+
+        const uint32_t id = allocate(st.textures, st.freeTextures);
+        TextureVk& t = st.textures[id];
+        VmaAllocationInfo result{};
+        if (vmaCreateImage(st.allocator, &info, &alloc, &t.image, &t.allocation, &result) != VK_SUCCESS) {
+            // Logged, not asserted (known-latent #32, #33 were bgfx not checking this).
+            core::error("vulkan: no memory for a {}x{}x{} {} texture", desc.width, desc.height, info.arrayLayers,
+                        formatName(desc.format));
+            st.freeTextures.push_back(id);
+            return {};
+        }
+        t.alive = true;
+        t.vkFormat = format;
+        t.aspect = depth ? (desc.format == Format::D24S8 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_DEPTH_BIT)
+                         : VK_IMAGE_ASPECT_COLOR_BIT;
+        t.format = desc.format;
+        t.width = desc.width;
+        t.height = desc.height;
+        t.layers = uint16_t(info.arrayLayers);
+        t.flags = desc.flags;
+        t.bytes = int64_t(result.size);
+        t.view2D = makeView(t.image, format, t.aspect, VK_IMAGE_VIEW_TYPE_2D, 1);
+        t.viewArray = makeView(t.image, format, t.aspect, VK_IMAGE_VIEW_TYPE_2D_ARRAY, t.layers);
+        const Texture handle{id};
+        if (!initial.empty()) {
+            const size_t layerBytes = size_t(desc.width) * desc.height * bytesPerTexel(desc.format);
+            for (uint16_t layer = 0; layer < t.layers && size_t(layer + 1) * layerBytes <= initial.size(); layer++)
+                updateTexture(handle, layer, 0, 0, desc.width, desc.height, initial.subspan(size_t(layer) * layerBytes, layerBytes));
+        }
+        return handle;
+    }
+
+    void updateTexture(Texture handle, uint16_t layer, int x, int y, int width, int height, std::span<const uint8_t> data,
+                       uint32_t pitch) {
+        State& st = state();
+        TextureVk* t = texture(handle);
+        if (t == nullptr || data.empty() || width <= 0 || height <= 0) return;
+        const uint32_t texel = bytesPerTexel(t->format);
+        if (texel == 0 || layer >= t->layers || x < 0 || y < 0 || x + width > t->width || y + height > t->height) {
+            core::error("vulkan: an update outside texture {} ({}x{}x{})", handle.id, t->width, t->height, t->layers);
+            return;
+        }
+        const uint32_t rowBytes = pitch != 0 ? pitch : uint32_t(width) * texel;
+        const size_t need = size_t(rowBytes) * (height - 1) + size_t(width) * texel;
+        if (data.size() < need) {
+            core::error("vulkan: an update to texture {} has {} bytes of the {} it needs", handle.id, data.size(), need);
+            return;
+        }
+        Frame& f = st.frames[st.frameIndex];
+        const VkDeviceSize at = reserve(f.staging, f.stagingUsed, need, std::max<VkDeviceSize>(texel, 4),
+                                        VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(f.staging.mapped + at, data.data(), need);
+        Upload u;
+        u.texture = handle;
+        u.layer = layer;
+        u.x = x;
+        u.y = y;
+        u.width = width;
+        u.height = height;
+        u.offset = at;
+        u.rowTexels = pitch != 0 ? pitch / texel : 0;
+        u.buffer = f.staging.buffer;
+        st.uploads.push_back(u);
+    }
+
+    void copyTexture(ViewId view, Texture dst, uint16_t dstLayer, int dstX, int dstY, Texture src, uint16_t srcLayer, int srcX,
+                     int srcY, int width, int height, uint16_t layers) {
+        if (view >= VIEWS) return;
+        state().views[view].copies.push_back({dst, src, dstLayer, srcLayer, layers, dstX, dstY, srcX, srcY, width, height});
+    }
+
+    uint32_t readTexture(Texture handle, void* dst) {
+        State& st = state();
+        TextureVk* t = texture(handle);
+        if (t == nullptr || dst == nullptr) return st.frameNumber;
+        Readback r;
+        r.texture = handle;
+        r.dst = dst;
+        r.bytes = VkDeviceSize(t->width) * t->height * bytesPerTexel(t->format);
+        st.frames[st.frameIndex].readbacks.push_back(r);
+        // Copied in this frame's commands, read back once its fence has passed: when frame() returns
+        // two more than now (V1.6).
+        return st.frameNumber + 2;
+    }
+
+    void setName(Texture handle, std::string_view name) {
+        if (TextureVk* t = texture(handle)) {
+            t->name = name;
+            if (state().validation) {
+                VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
+                info.objectType = VK_OBJECT_TYPE_IMAGE;
+                info.objectHandle = uint64_t(t->image);
+                info.pObjectName = t->name.c_str();
+                vkSetDebugUtilsObjectNameEXT(state().device, &info);
+            }
+        }
+    }
+
+    // ---- Targets ------------------------------------------------------------------------------------
+    Target createTarget(std::span<const Texture> colour, bool ownsTextures) {
+        State& st = state();
+        if (colour.empty() || colour.size() > 8) return {};
+        for (Texture t : colour)
+            if (texture(t) == nullptr) return {};
+        const uint32_t id = allocate(st.targets, st.freeTargets);
+        st.targets[id].alive = true;
+        st.targets[id].colour.assign(colour.begin(), colour.end());
+        st.targets[id].ownsTextures = ownsTextures;
+        return {id};
+    }
+
+    Texture targetTexture(Target target, uint8_t index) {
+        TargetVk* t = lookup(state().targets, target.id);
+        return t != nullptr && index < t->colour.size() ? t->colour[index] : Texture{};
+    }
+
+    // ---- Shaders, programs, uniforms ----------------------------------------------------------------
+    Shader createShader(std::span<const uint8_t> bytes, std::string_view name) {
+        State& st = state();
+        Reader r{bytes};
+        const uint32_t magic = r.read<uint32_t>();
+        const char kind = char(magic & 0xff);
+        const uint32_t version = magic >> 24;
+        if (r.failed || (kind != 'V' && kind != 'F') || ((magic >> 8) & 0xffff) != ('S' | ('H' << 8)) || version < 11) {
+            core::error("vulkan: {} is not a shaderc SPIR-V shader this backend reads (version 11 or later)",
+                        name.empty() ? "a shader" : name);
+            return {};
+        }
+        ShaderVk s;
+        s.fragment = kind == 'F';
+        s.name = name;
+        r.read<uint32_t>();   // input hash
+        r.read<uint32_t>();   // output hash
+        const uint16_t count = r.read<uint16_t>();
+        for (uint16_t i = 0; i < count && !r.failed; i++) {
+            ShaderUniform u;
+            const uint8_t nameSize = r.read<uint8_t>();
+            std::span<const uint8_t> n = r.take(nameSize);
+            u.name.assign(reinterpret_cast<const char*>(n.data()), n.size());
+            u.type = r.read<uint8_t>() & 0x0f;   // the type, without the fragment/sampler/compare bits
+            u.num = r.read<uint8_t>();
+            u.regIndex = r.read<uint16_t>();
+            r.read<uint16_t>();   // regCount
+            u.texComponent = r.read<uint8_t>();
+            u.texDimension = r.read<uint8_t>();
+            r.read<uint16_t>();   // texFormat
+            if (u.regIndex == 0xffff) continue;
+            for (size_t p = 0; p < std::size(PREDEFINED); p++)
+                if (u.name == PREDEFINED[p]) u.predefined = int(p);
+            if (u.type == 0) s.samplers.push_back(u);
+            else if (u.type >= 2 && u.type <= 4) s.uniforms.push_back(u);
+            // Storage images and buffers (type 1): no renderer declares one.
+        }
+        const uint32_t codeSize = r.read<uint32_t>();
+        std::span<const uint8_t> code = r.take(codeSize);
+        r.read<uint8_t>();   // nul
+        const uint8_t attributes = r.read<uint8_t>();
+        for (uint8_t i = 0; i < attributes; i++) s.attributes.push_back(r.read<uint16_t>());
+        s.blockSize = r.read<uint16_t>();
+        if (r.failed || codeSize == 0 || codeSize % 4 != 0) {
+            core::error("vulkan: {} is truncated", name.empty() ? "a shader" : name);
+            return {};
+        }
+        std::vector<uint32_t> words(codeSize / 4);
+        std::memcpy(words.data(), code.data(), codeSize);
+        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        info.codeSize = codeSize;
+        info.pCode = words.data();
+        if (!check(vkCreateShaderModule(st.device, &info, nullptr, &s.module), "vkCreateShaderModule")) return {};
+        s.alive = true;
+        const uint32_t id = allocate(st.shaders, st.freeShaders);
+        st.shaders[id] = std::move(s);
+        return {id};
+    }
+
+    Program createProgram(Shader vertex, Shader fragment, bool destroyShaders) {
+        State& st = state();
+        ShaderVk* vs = lookup(st.shaders, vertex.id);
+        ShaderVk* fs = lookup(st.shaders, fragment.id);
+        if (vs != nullptr && vs->released) vs = nullptr;
+        if (fs != nullptr && fs->released) fs = nullptr;
+        if (vs == nullptr || fs == nullptr || vs->fragment || !fs->fragment) {
+            if (destroyShaders) {
+                destroy(vertex);
+                destroy(fragment);
+            }
+            return {};
+        }
+        std::vector<VkDescriptorSetLayoutBinding> bindings;
+        if (vs->blockSize > 0)
+            bindings.push_back({VERTEX_UBO_BINDING, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr});
+        if (fs->blockSize > 0)
+            bindings.push_back({FRAGMENT_UBO_BINDING, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr});
+        for (const ShaderVk* s : {vs, fs})
+            for (const ShaderUniform& u : s->samplers) {
+                const VkShaderStageFlags stage = s->fragment ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
+                bool merged = false;
+                for (VkDescriptorSetLayoutBinding& b : bindings)
+                    if (b.binding == u.regIndex || b.binding == u.regIndex + (SAMPLER_BINDING - TEXTURE_BINDING)) {
+                        b.stageFlags |= stage;
+                        merged = true;
+                    }
+                if (merged) continue;
+                bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, stage, nullptr});
+                bindings.push_back({uint32_t(u.regIndex + (SAMPLER_BINDING - TEXTURE_BINDING)), VK_DESCRIPTOR_TYPE_SAMPLER, 1, stage,
+                                    nullptr});
+            }
+        ProgramVk p;
+        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        setInfo.bindingCount = uint32_t(bindings.size());
+        setInfo.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(st.device, &setInfo, nullptr, &p.setLayout), "vkCreateDescriptorSetLayout");
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = 1;
+        layoutInfo.pSetLayouts = &p.setLayout;
+        check(vkCreatePipelineLayout(st.device, &layoutInfo, nullptr, &p.layout), "vkCreatePipelineLayout");
+        p.alive = true;
+        vs->programs++;
+        fs->programs++;
+        p.vertex = vertex;
+        p.fragment = fragment;
+        p.destroyShaders = destroyShaders;
+        const uint32_t id = allocate(st.programs, st.freePrograms);
+        st.programs[id] = std::move(p);
+        return {id};
+    }
+
+    std::vector<UniformInfo> shaderUniforms(Shader shader) {
+        std::vector<UniformInfo> out;
+        const ShaderVk* s = lookup(state().shaders, shader.id);
+        if (s == nullptr || s->released) return out;
+        for (const ShaderUniform& u : s->samplers) out.push_back({u.name, UniformType::Sampler, 1});
+        for (const ShaderUniform& u : s->uniforms) {
+            if (u.predefined >= 0) continue;
+            out.push_back({u.name, u.type == 3 ? UniformType::Mat3 : u.type == 4 ? UniformType::Mat4 : UniformType::Vec4,
+                           uint16_t(std::max<uint8_t>(u.num, 1))});
+        }
+        return out;
+    }
+
+    Uniform createUniform(std::string_view name, UniformType type, uint16_t count) {
+        State& st = state();
+        const std::string key(name);
+        if (auto it = st.uniformByName.find(key); it != st.uniformByName.end()) {
+            UniformVk& u = st.uniforms[it->second];
+            u.refs++;
+            if (count > u.count) {
+                u.count = count;
+                u.value.resize(size_t(count) * (type == UniformType::Mat4 ? 16 : type == UniformType::Mat3 ? 9 : 4), 0.0f);
+            }
+            return {it->second};
+        }
+        const uint32_t id = allocate(st.uniforms, st.freeUniforms);
+        UniformVk& u = st.uniforms[id];
+        u.alive = true;
+        u.name = key;
+        u.type = type;
+        u.count = std::max<uint16_t>(count, 1);
+        u.refs = 1;
+        u.value.assign(size_t(u.count) * (type == UniformType::Mat4 ? 16 : type == UniformType::Mat3 ? 9 : 4), 0.0f);
+        st.uniformByName[key] = id;
+        return {id};
+    }
+
+    UniformInfo uniformInfo(Uniform uniform) {
+        const UniformVk* u = lookup(state().uniforms, uniform.id);
+        return u != nullptr ? UniformInfo{u->name, u->type, u->count} : UniformInfo{};
+    }
+
+    void setUniform(Uniform uniform, const void* value, uint16_t count) {
+        UniformVk* u = lookup(state().uniforms, uniform.id);
+        if (u == nullptr || value == nullptr || u->type == UniformType::Sampler) return;
+        const size_t floats = u->type == UniformType::Mat4 ? 16 : u->type == UniformType::Mat3 ? 9 : 4;
+        const size_t n = std::min<size_t>(count, u->count) * floats;
+        std::memcpy(u->value.data(), value, n * sizeof(float));
+    }
+
+    // ---- Destruction --------------------------------------------------------------------------------
+    void destroy(Texture handle) {
+        State& st = state();
+        TextureVk* t = texture(handle);
+        if (t == nullptr) return;
+        for (auto& onDestroyed : st.textureDestroyed) onDestroyed(handle);
+        TextureVk doomed = *t;
+        *t = TextureVk{};   // the handle is dead now; its id is free once the GPU is done with the image
+        const uint32_t id = handle.id;
+        deferDestroy([doomed, id]() mutable {
+            destroyNow(doomed);
+            state().freeTextures.push_back(id);
+        });
+    }
+
+    void destroy(Target handle) {
+        State& st = state();
+        TargetVk* t = lookup(st.targets, handle.id);
+        if (t == nullptr) return;
+        if (t->ownsTextures)
+            for (Texture c : t->colour) destroy(c);
+        *t = TargetVk{};
+        st.freeTargets.push_back(handle.id);
+    }
+
+    // A shader stays while a program uses it: programs make their pipelines when first drawn.
+    static void releaseShader(uint32_t id) {
+        State& st = state();
+        ShaderVk* s = lookup(st.shaders, id);
+        if (s == nullptr || !s->released || s->programs > 0) return;
+        const VkShaderModule module = s->module;
+        *s = ShaderVk{};
+        deferDestroy([module, id] {
+            vkDestroyShaderModule(state().device, module, nullptr);
+            state().freeShaders.push_back(id);
+        });
+    }
+
+    void destroy(Shader handle) {
+        ShaderVk* s = lookup(state().shaders, handle.id);
+        if (s == nullptr || s->released) return;
+        s->released = true;
+        releaseShader(handle.id);
+    }
+
+    void destroy(Program handle) {
+        State& st = state();
+        ProgramVk* p = lookup(st.programs, handle.id);
+        if (p == nullptr) return;
+        for (Shader shader : {p->vertex, p->fragment}) {
+            if (ShaderVk* s = lookup(st.shaders, shader.id)) {
+                s->programs--;
+                if (p->destroyShaders) s->released = true;
+            }
+            releaseShader(shader.id);
+        }
+        ProgramVk doomed = std::move(*p);
+        *p = ProgramVk{};
+        const uint32_t id = handle.id;
+        deferDestroy([doomed = std::move(doomed), id]() mutable {
+            destroyProgramNow(doomed);
+            state().freePrograms.push_back(id);
+        });
+    }
+
+    void destroy(Uniform handle) {
+        State& st = state();
+        UniformVk* u = lookup(st.uniforms, handle.id);
+        if (u == nullptr || --u->refs > 0) return;
+        st.uniformByName.erase(u->name);
+        *u = UniformVk{};
+        st.freeUniforms.push_back(handle.id);
+    }
+}

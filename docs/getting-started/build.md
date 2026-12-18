@@ -65,6 +65,7 @@ cmake --build --preset windows-examples
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
 | `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
+| `vulkan` | `build-vk/` | `dev` on the [Vulkan backend](../plans/vulkan-backend.md) (`PROJV_RENDER_BACKEND=vulkan`), with the validation layer on by default. Needs the `Vulkan-Headers`, `volk` and `VulkanMemoryAllocator` submodules; the loader is found at run time. Not yet drawn: the user layer; `PROJV_XR` is refused. |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
 | `windows` | `build-windows/` | `dev` on Windows: MSVC and Ninja, GLFW through `CMAKE_PREFIX_PATH`. Library and tests (test presets `windows`, `windows-net`, `windows-soak`). |
 | `windows-examples` | `build-windows-examples/` | `windows` with the examples. |
@@ -93,6 +94,8 @@ cmake --preset release && cmake --build --preset release -j$(nproc)
 | `PROJV_PHYSICS_ASSERTS` | `ON` (`OFF` in `release`) | Jolt's own assertions |
 | `PROJV_INSTALL` | `ON` | Install and export rules |
 | `PROJV_USE_X11` | `OFF` | X11 instead of Wayland for GLFW |
+| `PROJV_RENDER_BACKEND` | `bgfx` (`vulkan` in `vulkan`) | What draws: `bgfx` or `vulkan` ([plan](../plans/vulkan-backend.md)). Defines `PROJV_GPU_BGFX` or `PROJV_GPU_VULKAN` inside the library |
+| `PROJV_VK_VALIDATION_DEFAULT` | `ON` (`OFF` in `release`) | On Vulkan: the validation layer is on unless `PROJV_VK_VALIDATION=0` (when the layer is installed) |
 | `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR, Vulkan only. Defines `PROJV_XR` for consumers; builds `73-vr` |
 | `PROJV_BGFX_STAGING_MB` | `128` | bgfx's Vulkan staging buffer, per frame in flight (three, in VRAM where resizable BAR exposes it: 384 MB at 128); a flush uploads at most three quarters of it ([known-latent-issues](../plans/known-latent-issues.md) #45). Only when bgfx is built from the submodule; an installed bgfx keeps its 32 MB |
 | `PROJV_LOG_MINIMAL` | `OFF` | Compile out every log category except `WARN` and `ERROR` |

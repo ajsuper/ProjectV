@@ -156,9 +156,10 @@ if(ui_violations)
 endif()
 message(STATUS "layering: nothing beneath ui/ includes it; ImGui only in the dev layer, RmlUi only in the user layer")
 # OpenXR (xr/, PROJV_XR). It sits on core, graphics and the data structures, so nothing beneath it includes
-# it; and OpenXR's headers, with the raw Vulkan ones it needs, are reachable only from src/xr/ -- compiled
-# apart as projv_xr, the only target given their include paths. Nothing else in the engine talks to
-# Vulkan except bgfx.
+# it; and OpenXR's headers are reachable only from src/xr/ -- compiled apart as projv_xr, the only target
+# given their include paths. Vulkan (its headers, volk, VMA, the backend's own vk_backend.h) is reachable
+# from three places: src/xr/, the Vulkan backend (src/graphics/gpu/, docs/plans/vulkan-backend.md) and the
+# ImGui renderer that records into it (src/ui/dev/imgui_vulkan.cpp).
 file(GLOB_RECURSE beneathXr
     "${PROJV_ROOT}/include/core/*" "${PROJV_ROOT}/src/core/*"
     "${PROJV_ROOT}/include/graphics/*" "${PROJV_ROOT}/src/graphics/*"
@@ -179,13 +180,21 @@ foreach(file IN LISTS everything)
     if(file MATCHES "^${PROJV_ROOT}/src/xr/" OR file MATCHES "/external/")
         continue()
     endif()
-    file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"](openxr/|vulkan/)")
+    file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"]openxr/")
     foreach(hit IN LISTS hits)
         file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
-        string(APPEND xr_violations "\n  ${relative} includes OpenXR or Vulkan outside src/xr/: ${hit}")
+        string(APPEND xr_violations "\n  ${relative} includes OpenXR outside src/xr/: ${hit}")
+    endforeach()
+    if(file MATCHES "^${PROJV_ROOT}/src/graphics/gpu/" OR file MATCHES "^${PROJV_ROOT}/src/ui/dev/imgui_vulkan\\.cpp$")
+        continue()
+    endif()
+    file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"]([^>\"]*/)?(vulkan/|volk\\.h|vk_mem_alloc\\.h|vk_backend\\.h|imgui_impl_vulkan\\.h)")
+    foreach(hit IN LISTS hits)
+        file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
+        string(APPEND xr_violations "\n  ${relative} includes Vulkan outside the Vulkan backend and src/xr/: ${hit}")
     endforeach()
 endforeach()
 if(xr_violations)
     message(FATAL_ERROR "XR layering:${xr_violations}")
 endif()
-message(STATUS "layering: nothing beneath xr/ includes it; OpenXR and Vulkan only in src/xr/")
+message(STATUS "layering: nothing beneath xr/ includes it; OpenXR only in src/xr/; Vulkan only there and in the Vulkan backend")

@@ -93,12 +93,14 @@ cmake --preset dev -DPROJV_BUILD_MANUAL_TESTS=ON
 ```
 
 Presets: `dev` (default), `release` (`PROJV_LOG_MINIMAL=ON`, `PROJV_PHYSICS_ASSERTS=OFF`,
-`PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, in `build-xr/`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
+`PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, in `build-xr/`), `vulkan` (`dev` on the Vulkan
+backend, `PROJV_RENDER_BACKEND=vulkan`, in `build-vk/`; plan `docs/plans/vulkan-backend.md`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
 tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `windows-xr` (with `PROJV_XR` and the examples), `vcpkg`
 (every dependency through `find_package`, so the install carries only ProjectV rather than the
 vendored copies too).
 
-Options: `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
+Options: `PROJV_RENDER_BACKEND` (`bgfx` or `vulkan`), `PROJV_VK_VALIDATION_DEFAULT` (Vulkan's validation layer on unless
+`PROJV_VK_VALIDATION=0`; off in `release`), `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
 `PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
 through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and

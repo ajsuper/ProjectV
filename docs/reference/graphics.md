@@ -14,8 +14,15 @@ Formats: [renderer folder](formats/renderer-folder.md).
 ## `graphics/gpu/gpu.h`
 
 [`include/graphics/gpu/gpu.h`](../../include/graphics/gpu/gpu.h): the GPU as the framework and
-programs see it. A backend implements it (bgfx today, `src/graphics/bgfx/`; Vulkan next:
-[vulkan-backend](../plans/vulkan-backend.md)), and only the backend names its API.
+programs see it. A backend implements it, chosen at configure time (`PROJV_RENDER_BACKEND`): bgfx
+(`src/graphics/bgfx/`, the default) or Vulkan (`src/graphics/gpu/`, the `vulkan` preset; being built:
+[vulkan-backend](../plans/vulkan-backend.md)). Only the backend names its API.
+
+On Vulkan the backend reads the same shaderc SPIR-V `.bin` files. Validation is on unless
+`PROJV_VK_VALIDATION=0` (`1`, or `sync` for synchronization checks too; the default is
+`PROJV_VK_VALIDATION_DEFAULT`, off in `release`); `PROJV_VK_DEVICE` picks the GPU by index or part of
+its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vulkan: the user layer
+(RmlUi; documents run, nothing shows) and XR (refused at configure time).
 
 | Name | What |
 |---|---|

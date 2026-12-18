@@ -23,7 +23,8 @@
                 "CMAKE_BUILD_TYPE": "Release",
                 "PROJV_LOG_MINIMAL": "ON",
                 "PROJV_PHYSICS_ASSERTS": "OFF",
-                "PROJV_DEV_UI_DEFAULT": "OFF"
+                "PROJV_DEV_UI_DEFAULT": "OFF",
+                "PROJV_VK_VALIDATION_DEFAULT": "OFF"
             }
         },
         {
@@ -34,6 +35,16 @@
             "binaryDir": "${sourceDir}/build-xr",
             "cacheVariables": {
                 "PROJV_XR": "ON"
+            }
+        },
+        {
+            "name": "vulkan",
+            "inherits": "dev",
+            "displayName": "Vulkan backend",
+            "description": "The dev build drawing through the Vulkan backend (docs/plans/vulkan-backend.md) instead of bgfx. bgfx's shaderc still compiles the shaders until V2.",
+            "binaryDir": "${sourceDir}/build-vk",
+            "cacheVariables": {
+                "PROJV_RENDER_BACKEND": "vulkan"
             }
         },
         {
@@ -93,6 +104,7 @@
         { "name": "dev",     "configurePreset": "dev" },
         { "name": "release", "configurePreset": "release" },
         { "name": "xr",      "configurePreset": "xr" },
+        { "name": "vulkan",  "configurePreset": "vulkan" },
         { "name": "clang",   "configurePreset": "clang" },
         { "name": "windows", "configurePreset": "windows" },
         { "name": "windows-examples", "configurePreset": "windows-examples" },
@@ -103,6 +115,8 @@
         { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },
         { "name": "xr", "configurePreset": "xr", "output": { "outputOnFailure": true },
+          "filter": { "exclude": { "label": "soak|net" } } },
+        { "name": "vulkan", "configurePreset": "vulkan", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },
         { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net" } } },

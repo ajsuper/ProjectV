@@ -10,13 +10,19 @@
 
 #include <RmlUi/Core/RenderInterface.h>
 #include <RmlUi/Core/SystemInterface.h>
+
+#include "core/log.h"
+#include "graphics/gpu/gpu.h"
+#if defined(PROJV_GPU_BGFX)
 #include <bgfx/bgfx.h>
 
 #include "../../graphics/bgfx/bgfx_backend.h"
+#endif
 
 struct GLFWwindow;
 
 namespace projv::ui::user {
+#if defined(PROJV_GPU_BGFX)
     // RmlUi on bgfx (D5, D19, D20): geometry, textures, scissor, clip masks (a stencil shared by the
     // layers), transforms, layers, filters and gradients. Everything draws into window-sized layers --
     // the base one starting from the frame texture when there is one (D18) -- in a range of views, a
@@ -128,6 +134,8 @@ namespace projv::ui::user {
         uint8_t clipValue = 0;
     };
 
+#endif
+
     // Headless (D11): keeps nothing on a GPU, counts what it is asked to draw.
     class RecordingRenderInterface : public Rml::RenderInterface {
     public:
@@ -156,6 +164,24 @@ namespace projv::ui::user {
     private:
         uintptr_t next = 1;
     };
+
+#if defined(PROJV_GPU_BGFX)
+    using GpuRenderInterface = BgfxRenderInterface;
+#else
+    // The Vulkan backend has no RmlUi renderer until V6 (docs/plans/vulkan-backend.md, V1.8): never
+    // ready, so the layer records instead -- documents run, nothing is drawn.
+    class GpuRenderInterface : public RecordingRenderInterface {
+    public:
+        GpuRenderInterface() {
+            static bool told = false;
+            if (!told) core::info("ui: the user layer is not drawn on the Vulkan backend yet (V6)");
+            told = true;
+        }
+        bool ready() const { return false; }
+        void beginFrame(gpu::ViewId, gpu::ViewId, int, int, gpu::Texture) {}
+        void endFrame() {}
+    };
+#endif
 
     // Time and logging from the engine; the clipboard from GLFW, when there is a window.
     class EngineSystemInterface : public Rml::SystemInterface {

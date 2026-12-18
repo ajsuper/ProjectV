@@ -1,0 +1,286 @@
+#pragma once
+// The Vulkan backend's state (docs/plans/vulkan-backend.md, V1). Internal: included by src/graphics/gpu/
+// and by the backend halves of the layers that record their own commands (the ImGui renderer). The
+// only headers in the engine that include Vulkan, through volk.
+#include <volk.h>
+#include <vk_mem_alloc.h>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "graphics/gpu/gpu.h"
+
+namespace projv::gpu::vk {
+    constexpr uint32_t FRAMES = 2;          // frames in flight (D7)
+    constexpr uint32_t VIEWS = 256;
+    constexpr uint32_t STAGES = 16;         // texture stages, as bgfx's binding model has them (V1.2)
+
+    // shaderc's binding model (V1.2): one set; the uniform blocks, then stage s's texture and sampler.
+    constexpr uint32_t VERTEX_UBO_BINDING = 0, FRAGMENT_UBO_BINDING = 1;
+    constexpr uint32_t TEXTURE_BINDING = 2, SAMPLER_BINDING = 18;
+    // The fullscreen quad's buffer: four vertices (position, UV), six indices, then zeros.
+    constexpr uint32_t QUAD_INDICES = 80, QUAD_ZEROS = 96;
+
+    struct Buffer {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = nullptr;
+        uint8_t* mapped = nullptr;
+        VkDeviceSize size = 0;
+    };
+
+    struct TextureVk {
+        bool alive = false;
+        VkImage image = VK_NULL_HANDLE;
+        VmaAllocation allocation = nullptr;
+        VkImageView view2D = VK_NULL_HANDLE;      // layer 0 as a 2D image
+        VkImageView viewArray = VK_NULL_HANDLE;   // every layer as a 2D array
+        VkImageView viewOpaque = VK_NULL_HANDLE;  // layer 0 with alpha read as one (made when asked)
+        VkFormat vkFormat = VK_FORMAT_UNDEFINED;
+        VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        Format format = Format::Unknown;
+        int width = 0, height = 0;
+        uint16_t layers = 1;
+        uint32_t flags = 0;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        int64_t bytes = 0;
+        std::string name;
+    };
+
+    struct TargetVk {
+        bool alive = false;
+        std::vector<Texture> colour;
+        bool ownsTextures = false;
+    };
+
+    // One entry of a shader's uniform table, as shaderc writes it.
+    struct ShaderUniform {
+        std::string name;
+        uint8_t type = 0;          // bgfx's UniformType: 0 sampler, 2 vec4, 3 mat3, 4 mat4
+        uint8_t num = 1;
+        uint16_t regIndex = 0;     // bytes into the block; for a sampler, its texture binding
+        uint8_t texComponent = 0, texDimension = 0;
+        int predefined = -1;       // which of bgfx's predefined uniforms, or -1
+    };
+
+    struct ShaderVk {
+        bool alive = false;
+        bool released = false;   // destroyed by its owner, kept while a program still uses it
+        int programs = 0;
+        bool fragment = false;
+        VkShaderModule module = VK_NULL_HANDLE;
+        std::vector<ShaderUniform> uniforms;   // values and predefined ones; samplers below
+        std::vector<ShaderUniform> samplers;
+        std::vector<uint16_t> attributes;      // bgfx attribute ids, in location order
+        uint16_t blockSize = 0;
+        std::string name;
+    };
+
+    struct PipelineKey {
+        std::array<VkFormat, 8> formats{};
+        uint8_t count = 0;
+        Blend blend = Blend::None;
+        bool operator==(const PipelineKey&) const = default;
+    };
+    struct PipelineKeyHash {
+        size_t operator()(const PipelineKey& k) const {
+            size_t h = size_t(k.blend) * 31 + k.count;
+            for (uint8_t i = 0; i < k.count; i++) h = h * 131 + size_t(k.formats[i]);
+            return h;
+        }
+    };
+
+    struct ProgramVk {
+        bool alive = false;
+        Shader vertex, fragment;
+        bool destroyShaders = false;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        std::unordered_map<PipelineKey, VkPipeline, PipelineKeyHash> pipelines;
+    };
+
+    struct UniformVk {
+        bool alive = false;
+        std::string name;
+        UniformType type = UniformType::Vec4;
+        uint16_t count = 1;
+        int refs = 0;
+        std::vector<float> value;   // as set: 4, 9 or 16 floats an element
+    };
+
+    // What a draw binds at one stage.
+    struct Binding {
+        Texture texture;
+        uint32_t flags = ~0u;
+    };
+
+    // Everything a pass does in a frame, in submission order (V1.4).
+    struct Draw {
+        Program program;
+        Blend blend = Blend::None;
+        std::array<Binding, STAGES> stages{};
+        VkBuffer blocks = VK_NULL_HANDLE;                   // the frame's uniform buffer, as it was then
+        VkDeviceSize vertexBlock = 0, fragmentBlock = 0;
+    };
+    struct Copy {
+        Texture dst, src;
+        uint16_t dstLayer = 0, srcLayer = 0, layers = 1;
+        int dstX = 0, dstY = 0, srcX = 0, srcY = 0, width = 0, height = 0;
+    };
+    // Recorded inside the view's rendering, after its draws (the ImGui renderer).
+    struct Callback {
+        std::function<void(VkCommandBuffer)> record;
+        std::vector<Texture> sampled;   // made shader-readable first
+    };
+
+    struct View {
+        // Kept across frames, as bgfx keeps them.
+        Target target;
+        core::ivec2 size{0, 0};
+        bool clear = false;
+        uint32_t clearRgba = 0x000000ff;
+        std::string name;
+        // This frame's.
+        bool touched = false;
+        std::vector<Draw> draws;
+        std::vector<Copy> copies;
+        std::vector<Callback> callbacks;
+    };
+
+    struct Upload {
+        Texture texture;
+        uint16_t layer = 0, layers = 1;
+        int x = 0, y = 0, width = 0, height = 0;
+        VkBuffer buffer = VK_NULL_HANDLE;   // the frame's staging buffer it is in
+        VkDeviceSize offset = 0;
+        uint32_t rowTexels = 0;             // 0: tightly packed
+    };
+    struct Readback {
+        Texture texture;
+        void* dst = nullptr;
+        const uint8_t* mapped = nullptr;   // set at frame(): where in the readback buffer it lands
+        VkDeviceSize offset = 0;
+        VkDeviceSize bytes = 0;
+    };
+    struct Screenshot {
+        std::string path;
+        const uint8_t* mapped = nullptr;
+        int width = 0, height = 0;
+    };
+
+    // One frame in flight's resources.
+    struct Frame {
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkSemaphore acquired = VK_NULL_HANDLE;
+        std::vector<VkDescriptorPool> descriptorPools;
+        size_t descriptorPoolUsed = 0;
+        Buffer staging;           // uploads
+        VkDeviceSize stagingUsed = 0;
+        Buffer uniforms;          // uniform blocks
+        VkDeviceSize uniformsUsed = 0;
+        Buffer readback;          // readbacks and screenshots
+        VkDeviceSize readbackUsed = 0;
+        std::vector<Readback> readbacks;
+        std::vector<Screenshot> screenshots;
+        std::vector<std::function<void()>> destroys;   // run once this frame's fence has passed
+        VkQueryPool timestamps = VK_NULL_HANDLE;
+        std::vector<std::pair<ViewId, uint32_t>> timedViews;   // view, first query
+        uint32_t number = 0;      // which frame() it was
+        bool submitted = false;
+    };
+
+    struct State {
+        bool running = false;
+        bool validation = false;
+        bool vsync = false;
+        bool profiling = false;
+        Caps caps;
+
+        VkInstance instance = VK_NULL_HANDLE;
+        VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+        VkPhysicalDevice physical = VK_NULL_HANDLE;
+        VkPhysicalDeviceProperties properties{};
+        VkDevice device = VK_NULL_HANDLE;
+        uint32_t queueFamily = 0;
+        VkQueue queue = VK_NULL_HANDLE;
+        VmaAllocator allocator = nullptr;
+        bool memoryBudget = false;
+
+        // The window (none: headless).
+        GLFWwindow* window = nullptr;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+        VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
+        bool swapchainFailing = false;   // the last vkCreateSwapchainKHR failed (logged once)
+        VkExtent2D swapchainExtent{0, 0};
+        std::vector<VkImage> swapchainImages;
+        std::vector<VkImageView> swapchainViews;
+        std::vector<VkImageLayout> swapchainLayouts;
+        std::vector<VkSemaphore> presented;   // one per swapchain image: rendering done, present may go
+        core::ivec2 windowSize{1, 1};
+        bool swapchainDirty = false;
+        uint32_t imageIndex = 0;
+        bool imageAcquired = false;
+
+        std::array<Frame, FRAMES> frames;
+        uint32_t frameIndex = 0;    // which of `frames` is being built
+        uint32_t frameNumber = 0;   // frame() calls so far
+
+        std::vector<TextureVk> textures;
+        std::vector<TargetVk> targets;
+        std::vector<ShaderVk> shaders;
+        std::vector<ProgramVk> programs;
+        std::vector<UniformVk> uniforms;
+        std::unordered_map<std::string, uint32_t> uniformByName;
+        std::vector<uint32_t> freeTextures, freeTargets, freeShaders, freePrograms, freeUniforms;
+
+        std::array<View, VIEWS> views;
+        std::array<Binding, STAGES> pending{};   // setTexture since the last draw
+        std::vector<Upload> uploads;             // this frame's, before its passes
+
+        Buffer quad;                              // the fullscreen quad's vertices, then its indices
+        std::array<VkSampler, 16> samplers{};     // by SamplePoint and SampleClamp* bits
+        // Bound where a shader samples a stage nothing was set on: by component (float, int, uint)
+        // and by 2D or array.
+        std::array<std::array<Texture, 2>, 3> placeholders{};
+
+        float timestampPeriod = 1.0f;
+        FrameStats stats;
+        std::vector<std::string> screenshotRequests;
+        std::vector<std::function<void(Texture)>> textureDestroyed;   // the ImGui renderer's caches
+
+        double lastFrameStart = 0.0;
+    };
+
+    State& state();
+    bool check(VkResult result, const char* what);
+
+    // Resources (vk_resources.cpp).
+    TextureVk* texture(Texture handle);
+    VkImageView opaqueView(Texture handle);
+    VkSampler sampler(uint32_t sampleFlags);
+    void destroyNow(TextureVk& texture);
+    void destroyProgramNow(ProgramVk& program);
+    VkFormat toVk(Format format);
+    Buffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, bool readback = false);
+    void destroyBuffer(Buffer& buffer);
+    // Space in a frame's growing host buffer; grows it (the old one retired with the frame) when full.
+    VkDeviceSize reserve(Buffer& buffer, VkDeviceSize& used, VkDeviceSize bytes, VkDeviceSize alignment,
+                         VkBufferUsageFlags usage, bool readback = false);
+    // Run `fn` once the frame being built has finished on the GPU.
+    void deferDestroy(std::function<void()> fn);
+
+    // Moves the texture's whole image to `layout`, with a full barrier.
+    void transition(VkCommandBuffer cmd, TextureVk& texture, VkImageLayout layout);
+
+    // Recording (vk_frame.cpp): adds `callback` to `view`'s work this frame.
+    void addCallback(ViewId view, Callback callback);
+    // The window's format, and the number of its images (the ImGui renderer's pipeline).
+    VkFormat windowFormat();
+    uint32_t windowImageCount();
+}
