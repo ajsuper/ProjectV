@@ -2,6 +2,7 @@
     "uniforms": [
         {"name": "labParams",  "type": "vec4"},
         {"name": "labParams2", "type": "vec4"},
+        {"name": "labParams3", "type": "vec4"},
         {"name": "labOrthoO",  "type": "vec4"},
         {"name": "labOrthoU",  "type": "vec4"},
         {"name": "labOrthoV",  "type": "vec4"},
@@ -16,7 +17,8 @@
         {"shaderID": 6, "path": "./renderer/shaders/lab_v5.bin"},
         {"shaderID": 7, "path": "./renderer/shaders/lab_v6.bin"},
         {"shaderID": 8, "path": "./renderer/shaders/lab_v7.bin"},
-        {"shaderID": 9, "path": "./renderer/shaders/lab_v8.bin"}
+        {"shaderID": 9, "path": "./renderer/shaders/lab_v8.bin"},
+        {"shaderID": 10, "path": "./renderer/shaders/lab_v9.bin"}
     ],
     "textures": [],
     "framebuffers": []

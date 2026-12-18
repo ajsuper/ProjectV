@@ -1,6 +1,6 @@
 # Transparency lab (temporary)
 
-Status: **lab** (ocean and many components added 2026-12-17) -- branch `lab/transparency`, worktree `../ProjectV-translab`. Nothing here is on `main`.
+Status: **lab** (ocean and many components 2026-12-17; speed round and the water's look 2026-12-18) -- branch `lab/transparency`, worktree `../ProjectV-translab`. Nothing here is on `main`.
 
 The transparency path (`shaders/include/pjv_scene.sc`, the peel) is slow and has visual bugs in every
 renderer that uses it. The lab is a program to measure approaches against each other and against a CPU
@@ -31,9 +31,15 @@ One pass (primary ray + sun shadow ray), compiled per variant:
 | 4 | `lean` | `skip` + `PJV_PEEL_SOLO_FROM_TMIN`, `PJV_PEEL_LEAN` (4 peel passes was tried: lost layers) |
 | 5 | `gate` | gate compiled in, the query does not ask |
 | 6 | `budget` | `base` + `PJV_PEEL_INTERFACE_BUDGET` only (what the tile skip itself buys) |
-| 7 | `run` | `lean` + `PJV_PEEL_RUN`: a body's voxels summed and applied once per body (or per 32 voxels), not pow/exp/log per voxel; the same palette entry recognised without decoding |
+| 7 | `run` | `lean` + `PJV_PEEL_RUN`: a body's voxels summed and applied once per body not pow/exp/log per voxel; the same palette entry recognised without decoding |
 | 8 | `grant` | `run` + `PJV_PEEL_GRANT` + `PJV_PEEL_TIE_OPAQUE` |
 | 9 | `notie` | `run` + `PJV_PEEL_GRANT` (4 peel passes was tried in this slot: the same binary byte for byte -- the pass loop is not unrolled) |
+| 10 (key 0) | `fast` | `notie` + `PJV_PEEL_REGION_SKIP` (a 64^3 region all of one medium in one step) |
+
+Options added in the speed round: `--variants 1,4,10` (bench or check only those), `--cutoff p,s` (the
+transmittance primary / shadow rays stop at; the reference stops at `p` too), `--auto` / key O (a map with
+no see-through voxel draws with `off`), `--shot dir` (the shaded views as TGA), `--opaque-shadows`,
+`--no-region-marks`.
 
 The CPU reference walks each component in its own frame and merges the runs: opaque beats see-through at the
 same place, a component's air carves nothing, and air shorter than half a voxel along the ray does not end a
@@ -165,13 +171,57 @@ did not finish a bench in 15 minutes: pass 0 walks every loose chunk linearly pe
 5. A big volume should be a grid: as one grid or as 16 loose chunks the cost is the same, 1024 loose chunks
    is unusable.
 
+## Results: the speed round (2026-12-18, same machine)
+
+The ocean's water was made clearer and given a glow (below), so its numbers are not comparable with the
+section above: rays go further. Correctness after every change: `notie` / `fast` <= 0.07% wrong on the ocean
+(grid, 16 chunks, objects), mixed, volumes, panes (0.47% on the panes' axis view, as every variant).
+
+| Map / view (ms) | off | base | lean | run | notie | fast | fast, cut 0.02/0.05 |
+|---|---|---|---|---|---|---|---|
+| ocean surface / kelp / reef | 3.6 / 1.2 / 1.2 | 8.7 / 6.4 / 6.3 | 40.9 / 33.0 / 40.0 | 45.2 / 28.5 / 33.0 | 45.1 / 28.9 / 33.1 | 45.1 / 29.2 / 33.7 | 41.8 / 28.3 / 30.7 |
+| ocean + objects | 3.5 / 1.7 / 1.7 | 9.0 / 7.1 / 6.9 | 57 / 107 / 44 | 93 / 109 / 34 | 46.9 / 36.4 / 34.1 | 47.1 / 36.5 / 34.1 | |
+| ocean dry | 7.7 / 8.2 / 7.3 | 11.4 / 11.1 / 12.3 | 17.0 / 18.8 / 17.1 | **12.5 / 11.8 / 13.4** (was 17.7 / 19.3 / 17.0) | 12.6 / 11.9 / 13.4 | 12.7 / 11.9 / 13.4 | |
+| mixed front / low | 2.3 / 2.4 | 6.9 / 6.5 | 12.5 / 13.9 | 11.8 / 10.9 | 8.3 / 11.1 | 8.3 / 11.1 | |
+| none front (fixed cost) | 1.89 | 3.16 | 3.40 | 3.88 | 4.13 | 4.14; **1.88 with `--auto`** | |
+
+`fast` without shadows: 38.2 / 19.3 / 26.0. Shader sizes: off 190 KB, base 289, lean 296, run 334, notie 341,
+fast 341.
+
+1. **The fixed cost on a scene with little to see through was the tile skip's code in the shadow ray's copy**
+   of the scene query. On the dry ocean `lean` cost 17-19 ms against `base`'s 11-12; with the shadow ray not
+   asking for transparency at all, still 17-19; with the skip compiled out of shadow rays only, 11.3-12.8.
+   Under `run` the skip now only chooses the step's size, and the body is lengthened where the step's exit is
+   worked out anyway; the periodic flush (absorption every 32 voxels, to notice a ray absorbed) became a
+   length worked out when the body begins (`runStop`), so extending a body is an add and a compare and
+   nothing inlines pjvPeelSegment in the step loop. Dry ocean: 17.7-19.3 -> 11.8-13.4 ms. Underwater `run`
+   also got faster (surface 51 -> 41 ms on the old water). One call site for both rays (a loop the compiler
+   cannot unroll) was tried first and made everything slower, `off` too (none map 1.9 -> 3.9 ms).
+2. **Per-scene binary choice**: a map with nothing see-through drawn with `off` costs exactly `off`
+   (none 4.14 -> 1.88 ms). A renderer would count see-through palette slots in use and switch shaders.
+3. **The absorption cut-off** at 0.02 for primary rays and 0.05 for shadows: 3-10% (surface 45 -> 42, reef
+   34 -> 31). With the water's glow the error is the glow's last 2%, not visible.
+4. **The region skip buys nothing** on this ocean (159 uniform 64^3 regions of 1024; fast = notie within
+   noise): open water is not where the time goes. The time is primary rays crossing kelp bricks voxel by voxel
+   and long paths through water. Not worth promoting as it stands.
+5. **Shadows are 15-35% of an ocean frame** (fast: 45 / 29 / 34 with, 38 / 19 / 26 without); a shadow layer
+   budget of 1 instead of 4 changes nothing. What made them expensive on opaque content was item 1.
+6. `run` is still ~10% slower than `lean` on the ocean surface view (45 vs 41) and 15-20% faster underwater.
+
+**The water's look.** It was dark because it only absorbed: nothing scattered light back toward the eye, so
+deep water went black. It now glows per voxel of path (the weakest emission the byte holds, in a blue-green
+chosen so that deep water converges to about (0.015, 0.07, 0.13) linear), which is constant in-scatter, and it
+absorbs less (1/e in 4.6 / 8 / 16 units for red / green / blue). Content only, no shader change.
+
 ## Open questions
 
 - Tint is applied per *voxel* (`tint ^ voxels`), so a volume's colour depends on its resolution, not its
   thickness in world units. A per-world-unit tint would need a material scale.
 - Which variant to promote (now: `lean` + `grant` without the tie, maybe `run`), and whether `PJV_Q_ANALYTIC`
   (expected attenuation for camera rays) belongs on `main`.
-- Why `run` is 40% slower on the ocean surface view.
-- Further speed: per-scene binary choice (the fixed cost); sun shadows through water (25% of an ocean frame);
-  skipping whole 64^3 regions of one medium; a higher absorption cut-off than 0.002; a static sea as an
-  analytic medium (a plane and an extinction) rather than voxels, for scenes that do not need voxel water.
+- Why `run` is still ~10% slower than `lean` on the ocean surface view.
+- What is left on the ocean is the medium itself: a ray steps voxel by voxel through every brick that holds
+  kelp and water. Storing a block's *background medium* (what its empty cells are filled with) instead of
+  water voxels would let the march see only the kelp, at the dry cost (~12 ms), and integrate the water
+  analytically between surfaces. A format change.
+- Constant in-scatter is a look; real in-scatter dims with the light that reaches it.

@@ -44,6 +44,8 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -80,8 +82,8 @@ constexpr int   SN = 64;           // the showcase chunk (mixed map)
 constexpr float VOX = 0.125f;      // world units per voxel, every component
 const ivec3 SHOW_AT{96, 120, 96};  // the showcase's corner, in main voxels
 
-constexpr int VARIANTS = 9;
-const char* VARIANT_NAMES[VARIANTS] = {"off", "base", "skip", "lean", "gate", "budget", "run", "grant", "notie"};
+constexpr int VARIANTS = 10;
+const char* VARIANT_NAMES[VARIANTS] = {"off", "base", "skip", "lean", "gate", "budget", "run", "grant", "notie", "fast"};
 
 // ---------------------------------------------------------------------------------------------------------
 // Materials
@@ -94,6 +96,7 @@ struct LabMaterial {
     float transmission;   // extinction byte (see pjvMediumAbsorption)
     float emission;       // strength
     float glossiness;
+    projv::Color glow{0, 0, 0};   // emission colour; black: the albedo's
 };
 
 // Index 0 is air. Every component gets this whole palette, in this order.
@@ -338,8 +341,13 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
     const bool dry = g_dry;
     OceanMaterials M{};
     // The water: nearly white, so the per-voxel tint does not take the red out within a few voxels, and an
-    // extinction for the depth -- about 9 world units to 1/e.
-    M.water = addMaterial("sea water", {244, 252, 255}, 0.9f, 0.30f);
+    // extinction for the depth: 1/e in about 4.6 world units for red, 8 for green, 16 for blue.
+    M.water = addMaterial("sea water", {250, 253, 255}, 0.9f, 0.25f, 0.0041f);
+    // ...and the light it scatters toward the eye, as a glow per voxel of path: with nothing behind it, water
+    // converges to glow / extinction per channel, so a deep view fades to blue-green instead of black. The
+    // weakest strength the byte holds (raw 1), in a colour picked so that limit is about (0.015, 0.07, 0.13)
+    // linear. Constant with depth (real in-scatter dims with the light that reaches it): a look, not physics.
+    if (!dry) g_materials[size_t(M.water)].glow = {88, 142, 136};
     M.sand = addMaterial("sand", {196, 180, 132}, 0);
     M.rock = addMaterial("rock", {104, 100, 96}, 0);
     M.stone = addMaterial("stone deep", {70, 66, 64}, 0);
@@ -627,6 +635,42 @@ LabMap buildMap(const std::string& name, int split, int gridCell, bool objects) 
 // Scene
 // ---------------------------------------------------------------------------------------------------------
 
+// LAB (PJV_PEEL_REGION_SKIP): a 64^3 region that is wholly one material says so in the block entries of its
+// blocks. A block that is a full tile stores nothing at its entry (the region's full bit answers for it), and
+// the march reads the entry anyway, every step -- so the mark costs the march no read. Written into words the
+// format leaves unused (occupied 0, so tileTableWellFormed skips them); an edit or a rebuild drops it, which
+// only turns the skip off. A framework version would have the builder write it.
+constexpr uint32_t REGION_UNIFORM_MARK = 0x52474E31u;   // must match pjv_scene.sc
+bool g_regionMarks = true;
+uint32_t markUniformRegions(projv::utils::TileTable& t) {
+    if (!g_regionMarks || t.texels.size() < 4) return 0;
+    const projv::utils::TileLayout L = projv::utils::tileTableLayout(t);
+    uint32_t marked = 0;
+    for (size_t rl = 0; rl < L.regionCount; ++rl) {
+        const uint32_t* region = &t.texels[(L.regionMasks + rl) * 4];
+        if (region[2] != 0xFFFFFFFFu || region[3] != 0xFFFFFFFFu) continue;   // not every block a full tile
+        const uint32_t start = t.texels[L.regionStarts * 4 + rl];
+        if (size_t(start) + 64 > t.materials.size()) continue;
+        bool same = true;
+        for (uint32_t k = 1; k < 64 && same; ++k) same = t.materials[start + k] == t.materials[start];
+        if (!same) continue;
+        const ivec3 r = L.regionOrigin + ivec3(int(rl % size_t(L.regionDims.x)), int(rl / size_t(L.regionDims.x) % size_t(L.regionDims.y)),
+                                               int(rl / (size_t(L.regionDims.x) * size_t(L.regionDims.y))));
+        for (int lz = 0; lz < 4; ++lz)
+            for (int ly = 0; ly < 4; ++ly)
+                for (int lx = 0; lx < 4; ++lx) {
+                    const int64_t bl = L.blockIndex(r * 4 + ivec3(lx, ly, lz));
+                    if (bl < 0) continue;
+                    uint32_t* block = &t.texels[(L.blockMasks + size_t(bl)) * 4];
+                    if (block[0] | block[1] | block[2] | block[3]) { projv::core::warn("region mark: block entry in use"); continue; }
+                    block[3] = REGION_UNIFORM_MARK;
+                }
+        ++marked;
+    }
+    return marked;
+}
+uint32_t g_regionsMarked = 0;
+
 projv::Scene buildScene(const LabMap& map, bool opaque) {
     projv::Scene scene;
     std::vector<uint8_t> slotOf(g_materials.size(), 0);
@@ -656,7 +700,9 @@ projv::Scene buildScene(const LabMap& map, bool opaque) {
                     if (uniform) builder.addSolid({bx, by, bz}, uint8_t(first - 1));
                     else builder.add({bx, by, bz}, cells);
                 }
-        return builder.finish();
+        projv::utils::TileTable table = builder.finish();
+        g_regionsMarked += markUniformRegions(table);
+        return table;
     };
     for (const Part& part : map.parts) {
         projv::ComponentHandle h = projv::INVALID_COMPONENT_HANDLE;
@@ -687,7 +733,8 @@ projv::Scene buildScene(const LabMap& map, bool opaque) {
         for (size_t i = 1; i < g_materials.size(); ++i) {
             const LabMaterial& m = g_materials[i];
             const uint8_t slot = projv::utils::addMaterial(scene, h, m.name, projv::packColor(m.colour));
-            projv::utils::setMaterialProperties(scene, h, slot, 0u,
+            const bool glowColour = m.glow.r || m.glow.g || m.glow.b;
+            projv::utils::setMaterialProperties(scene, h, slot, glowColour ? projv::packColor(m.glow) : 0u,
                                                 projv::packSurfaceWord(m.glossiness, 0.0f, opaque ? 0.0f : m.transparency, 1.0f),
                                                 projv::packExtraWord(m.emission, opaque ? 0.0f : m.transmission, 0u));
             slotOf[i] = slot;
@@ -736,6 +783,8 @@ projv::Scene buildScene(const LabMap& map, bool opaque) {
     }
     return scene;
 }
+
+float g_refCut = 0.002f;   // the primary rays' cut-off (--cutoff), which the reference stops at too
 
 // ---------------------------------------------------------------------------------------------------------
 // CPU reference: the intended model, across any number of components
@@ -860,7 +909,7 @@ RefResult referenceTrace(const LabMap& map, vec3 originWorld, vec3 direction) {
             T *= absorb;
             inMedium = true;
             previous = m;
-            if (std::max(T.x, std::max(T.y, T.z)) < 0.002f) { r.absorbed = true; break; }
+            if (std::max(T.x, std::max(T.y, T.z)) < g_refCut) { r.absorbed = true; break; }
         }
         t = tNext;
     }
@@ -964,7 +1013,19 @@ struct Options {
     bool stochastic = false;
     bool shadows = true;
     std::string out = "lab_out";
+    std::string shot;            // --shot dir: capture the shaded views and quit
+    std::vector<int> variants;   // --variants 1,4,9: the ones a bench runs (all when empty), 1-based as the keys
+    float cutPrimary = 0.002f, cutShadow = 0.002f;   // --cutoff p,s: the transmittance a ray is taken as absorbed at
+    bool opaqueShadows = false;   // --opaque-shadows: shadow rays do not ask for transparency (experiment)
+    bool autoPick = false;        // --auto: a map with nothing see-through draws with the off shader
 } g_options;
+
+std::vector<int> benchVariants() {   // 0-based
+    std::vector<int> v;
+    for (int x : g_options.variants) if (x >= 1 && x <= VARIANTS) v.push_back(x - 1);
+    if (v.empty()) for (int x = 0; x < VARIANTS; ++x) v.push_back(x);
+    return v;
+}
 
 struct Camera {
     vec3 position{0.0f};
@@ -975,6 +1036,8 @@ struct Lab {
     LabMap map;
     std::shared_ptr<projv::ConstructedRenderer> renderers[VARIANTS];
     int variant = 1;
+    bool autoPick = false;      // --auto / O: a scene with nothing see-through draws with the off shader
+    bool seeThrough = true;     // does any voxel of the map use a see-through material (and is it drawn so)
     int view = 0;
     int benchView = 0;
     bool shadows = true;
@@ -992,7 +1055,7 @@ void lookAt(Camera& c, vec3 position, vec3 target) {
 }
 
 void moveCamera(projv::Application& app) {
-    if (g_options.check || g_options.bench) return;
+    if (g_options.check || g_options.bench || !g_options.shot.empty()) return;
     auto& ri = app.world.ctx().get<projv::graphics::RenderInstance>();
     const auto& input = app.world.ctx().get<projv::Input>();
     auto& camera = app.world.ctx().get<Camera>();
@@ -1013,11 +1076,12 @@ void moveCamera(projv::Application& app) {
     if (input.down(projv::Key::R)) camera.position.y += speed;
     if (input.down(projv::Key::F)) camera.position.y -= speed;
     const projv::Key digits[VARIANTS] = {projv::Key::Num1, projv::Key::Num2, projv::Key::Num3, projv::Key::Num4, projv::Key::Num5,
-                                         projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9};
+                                         projv::Key::Num6, projv::Key::Num7, projv::Key::Num8, projv::Key::Num9, projv::Key::Num0};
     for (int i = 0; i < VARIANTS; ++i)
         if (input.pressed(digits[i])) { lab.variant = i; projv::core::info("variant {} ({})", i + 1, VARIANT_NAMES[i]); }
     if (input.pressed(projv::Key::V)) { lab.view = (lab.view + 1) % 5; projv::core::info("view {}", lab.view); }
     if (input.pressed(projv::Key::H)) lab.shadows = !lab.shadows;
+    if (input.pressed(projv::Key::O)) { lab.autoPick = !lab.autoPick; projv::core::info("per-scene shader choice {}", lab.autoPick); }
     if (input.pressed(projv::Key::T)) { lab.stochastic = !lab.stochastic; projv::core::info("stochastic {}", lab.stochastic); }
     if (input.pressed(projv::Key::B) && !lab.map.views.empty()) {
         lab.benchView = (lab.benchView + 1) % int(lab.map.views.size());
@@ -1046,7 +1110,7 @@ void startup(projv::Application& app) {
     auto& ri = app.world.ctx().emplace<projv::graphics::RenderInstance>();
     ri.initialize(g_options.width, g_options.height, "ProjectV Transparency Lab");
     projv::graphics::installPlatform(app, ri);
-    if (!g_options.check && !g_options.bench) {
+    if (!g_options.check && !g_options.bench && g_options.shot.empty()) {
         projv::ui::installUi(app, ri);
         projv::graphics::setCursorCaptured(app, ri, true);
     }
@@ -1057,12 +1121,27 @@ void startup(projv::Application& app) {
     lab.map = buildMap(g_options.map, g_options.split, g_options.cell, g_options.objects);
     scene = buildScene(lab.map, g_options.opaque);
     lab.variant = std::clamp(g_options.variant - 1, 0, VARIANTS - 1);
+    lab.autoPick = g_options.autoPick;
+    // The per-scene choice: one pass over the map's voxels for a material that is see-through. A renderer
+    // would keep this per palette (a count of see-through slots in use) and switch binaries when it changes.
+    {
+        std::vector<bool> used(g_materials.size(), false);
+        std::set<const Grid*> seen;
+        for (const Part& part : lab.map.parts)
+            if (seen.insert(part.grid.get()).second)
+                for (uint8_t m : part.grid->v) used[m] = true;
+        lab.seeThrough = false;
+        for (size_t i = 1; i < g_materials.size(); ++i)
+            if (used[i] && g_materials[i].transparency > 0.0f && !g_options.opaque) lab.seeThrough = true;
+        projv::core::info("map is {}see-through", lab.seeThrough ? "" : "not ");
+    }
     lab.stochastic = g_options.stochastic;
     lab.shadows = g_options.shadows;
     const size_t startView = g_options.map == "ocean" ? 1 : 0;
     lab.benchView = int(startView);
     lookAt(camera, lab.map.views[startView].position, lab.map.views[startView].target);
-    projv::core::info("map {}: {} materials, {} components", mapLabel(), g_materials.size() - 1, lab.map.parts.size());
+    projv::core::info("map {}: {} materials, {} components, {} uniform 64^3 regions marked", mapLabel(), g_materials.size() - 1,
+                      lab.map.parts.size(), g_regionsMarked);
 
     const std::string dir = (projv::core::executableDirectory() / "renderer").string() + "/";
     projv::RendererSpecification spec = projv::graphics::loadRendererSpecification(dir);
@@ -1077,6 +1156,7 @@ void startup(projv::Application& app) {
     gpu = projv::graphics::createTexturesForScene(scene);
 
     if (g_options.bench) {
+        if (lab.autoPick) projv::core::info("BENCH --auto: the map is {}see-through", lab.seeThrough ? "" : "not ");
         for (int v = 0; v < VARIANTS; ++v) {
             const auto path = projv::core::executableDirectory() / "renderer" / "shaders" / ("lab_v" + std::to_string(v) + ".bin");
             std::error_code ec;
@@ -1084,6 +1164,7 @@ void startup(projv::Application& app) {
         }
     }
     if (g_options.check) std::filesystem::create_directories(g_options.out);
+    if (!g_options.shot.empty()) std::filesystem::create_directories(g_options.shot);
 }
 
 void writePpm(const std::string& path, int W, int H, const std::vector<uint8_t>& img) {
@@ -1094,12 +1175,15 @@ void writePpm(const std::string& path, int W, int H, const std::vector<uint8_t>&
 
 // --check: for each variant, each check direction: a transmittance capture and a hit/stop capture.
 constexpr int CHECK_COUNT = int(sizeof(CHECKS) / sizeof(CHECKS[0]));
-constexpr int CHECK_VARIANTS[] = {1, 5, 2, 3, 6, 7, 8};   // base, budget, skip, lean, run, grant, grant4
-constexpr int CHECK_VARIANT_COUNT = int(sizeof(CHECK_VARIANTS) / sizeof(int));
+constexpr int CHECK_VARIANTS[] = {1, 5, 2, 3, 6, 7, 8, 9};   // base, budget, skip, lean, run, grant, notie, fast
+std::vector<int> checkVariants() {   // 0-based: --variants if given, else CHECK_VARIANTS
+    if (!g_options.variants.empty()) return benchVariants();
+    return std::vector<int>(std::begin(CHECK_VARIANTS), std::end(CHECK_VARIANTS));
+}
 
 void compareChecks(Lab& lab) {
     Image probe;
-    if (!readTga(g_options.out + "/base-axis-T.tga", probe)) { projv::core::error("CHECK: no captures"); return; }
+    if (!readTga(g_options.out + "/" + VARIANT_NAMES[checkVariants().front()] + "-axis-T.tga", probe)) { projv::core::error("CHECK: no captures"); return; }
     const int W = probe.w, H = probe.h;
     const float aspect = float(W) / float(H);
     projv::core::info("CHECK map {} target {}x{} budget {} primary, {}", mapLabel(), W, H, g_options.budget, g_options.stochastic ? "stochastic" : "analytic");
@@ -1117,7 +1201,7 @@ void compareChecks(Lab& lab) {
                 ref[size_t(i)] = referenceTrace(lab.map, g.centre + (ux - 0.5f) * g.u + (0.5f - uy) * g.v, g.d);
             }
         });
-        for (int vi : CHECK_VARIANTS) {
+        for (int vi : checkVariants()) {
             Image imT, imH;
             const std::string base = g_options.out + "/" + VARIANT_NAMES[vi] + "-" + CHECKS[c].name;
             if (!readTga(base + "-T.tga", imT) || !readTga(base + "-H.tga", imH)) {
@@ -1184,10 +1268,11 @@ void render(projv::Application& app) {
     if (g_options.check) {
         // Steps: (variant, check, view T|H) each held 6 frames, captured on its 4th.
         const int perStep = 6;
-        const int steps = CHECK_VARIANT_COUNT * CHECK_COUNT * 2;
+        const std::vector<int> checkList = checkVariants();
+        const int steps = int(checkList.size()) * CHECK_COUNT * 2;
         const int step = (app.frameCount - 30) / perStep;
         if (app.frameCount >= 30 && step < steps) {
-            const int vi = CHECK_VARIANTS[step / (CHECK_COUNT * 2)];
+            const int vi = checkList[size_t(step / (CHECK_COUNT * 2))];
             const int c = (step / 2) % CHECK_COUNT;
             const bool hView = step % 2 == 1;
             lab.variant = vi;
@@ -1204,14 +1289,30 @@ void render(projv::Application& app) {
         }
     }
     const int viewCount = int(lab.map.views.size());
+    if (!g_options.shot.empty()) {
+        // --shot dir: each view, shaded, in the variant asked for (dir/<map>-<variant>-<view>.tga).
+        const int perStep = 40;
+        const int step = (app.frameCount - 30) / perStep;
+        if (app.frameCount >= 30 && step < viewCount) {
+            lookAt(camera, lab.map.views[size_t(step)].position, lab.map.views[size_t(step)].target);
+            lab.view = 0;
+            if ((app.frameCount - 30) % perStep == 30) {
+                const std::string name = g_options.shot + "/" + mapLabel() + "-" + VARIANT_NAMES[lab.variant] + "-" + lab.map.views[size_t(step)].name;
+                bgfx::requestScreenShot(BGFX_INVALID_HANDLE, name.c_str());
+            }
+        } else if (app.frameCount >= 30 && step == viewCount + 1) {
+            app.closeRequested = true;
+        }
+    }
     if (g_options.bench) {
         // Per (variant, view): 40 frames to settle, 120 measured.
         const int warm = 40, measured = 120, perStep = warm + measured;
         if (app.frameCount == 1) bgfx::setDebug(BGFX_DEBUG_PROFILER);
         const int step = (app.frameCount - 20) / perStep;
-        const int steps = VARIANTS * viewCount;
+        const std::vector<int> list = benchVariants();
+        const int steps = int(list.size()) * viewCount;
         if (app.frameCount >= 20 && step < steps) {
-            const int vi = step / viewCount, view = step % viewCount;
+            const int vi = list[size_t(step / viewCount)], view = step % viewCount;
             lab.variant = vi;
             lab.view = 0;
             lookAt(camera, lab.map.views[size_t(view)].position, lab.map.views[size_t(view)].target);
@@ -1226,7 +1327,7 @@ void render(projv::Application& app) {
         } else if (app.frameCount >= 20 && step == steps) {
             projv::core::info("BENCH map {} budget {}/{}{} {} | ms (median)", mapLabel(), g_options.budget, g_options.shadowBudget,
                               g_options.shadows ? "" : " no-shadows", g_options.stochastic ? "stochastic" : "analytic");
-            for (int vi = 0; vi < VARIANTS; ++vi) {
+            for (int vi : list) {
                 std::string line = fmt::format("BENCH {:6}", VARIANT_NAMES[vi]);
                 for (int view = 0; view < viewCount; ++view) {
                     std::vector<double> t = lab.times[{vi, view}];
@@ -1239,7 +1340,9 @@ void render(projv::Application& app) {
         }
     }
 
-    ri.setActiveRenderer(lab.renderers[lab.variant]);
+    const bool asks = lab.variant != 0 && lab.variant != 4;
+    const int drawn = (lab.autoPick && !lab.seeThrough && asks) ? 0 : lab.variant;
+    ri.setActiveRenderer(lab.renderers[drawn]);
     auto renderer = ri.getActiveRenderer();
     projv::CameraView view;
     view.position = camera.position;
@@ -1248,6 +1351,7 @@ void render(projv::Application& app) {
     projv::graphics::setUniformToValue(renderer, "labParams", vec4(float(lab.view), lab.check ? 1.0f : 0.0f, 300.0f, lab.shadows ? 1.0f : 0.0f));
     projv::graphics::setUniformToValue(renderer, "labParams2",
                                        vec4(lab.stochastic ? 1.0f : 0.0f, float(g_options.budget), float(g_options.shadowBudget), 100.0f));
+    projv::graphics::setUniformToValue(renderer, "labParams3", vec4(g_options.cutPrimary, g_options.cutShadow, g_options.opaqueShadows ? 1.0f : 0.0f, 0.0f));
     projv::graphics::setUniformToValue(renderer, "labOrthoO", vec4(lab.ortho.centre, 0.0f));
     projv::graphics::setUniformToValue(renderer, "labOrthoU", vec4(lab.ortho.u, 0.0f));
     projv::graphics::setUniformToValue(renderer, "labOrthoV", vec4(lab.ortho.v, 0.0f));
@@ -1276,7 +1380,19 @@ bool parse(int argc, char** argv) {
         else if (a == "--shadow-budget") g_options.shadowBudget = std::atoi(next().c_str());
         else if (a == "--stochastic") g_options.stochastic = true;
         else if (a == "--no-shadows") g_options.shadows = false;
+        else if (a == "--opaque-shadows") g_options.opaqueShadows = true;
+        else if (a == "--no-region-marks") g_regionMarks = false;
+        else if (a == "--shot") g_options.shot = next();
+        else if (a == "--auto") g_options.autoPick = true;
         else if (a == "--out") g_options.out = next();
+        else if (a == "--variants") {
+            std::stringstream ss(next());
+            for (std::string t; std::getline(ss, t, ',');) g_options.variants.push_back(std::atoi(t.c_str()));
+        }
+        else if (a == "--cutoff") {
+            std::sscanf(next().c_str(), "%f,%f", &g_options.cutPrimary, &g_options.cutShadow);
+            g_refCut = g_options.cutPrimary;
+        }
         else if (a == "--size") std::sscanf(next().c_str(), "%dx%d", &g_options.width, &g_options.height);
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return false; }
     }

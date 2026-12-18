@@ -18,6 +18,7 @@ $input v_texcoord0
 //   LAB_VARIANT 7  grant     run + the component that won a pass consumes up to the next OTHER component's
 //                            content, and ties between components go to the opaque voxel (PJV_PEEL_GRANT)
 //   LAB_VARIANT 8  notie     grant without the tie rule (PJV_MAX_PEEL_ITERATIONS 4 was tried here: same binary)
+//   LAB_VARIANT 9  fast      notie + a 64^3 region all of one medium crossed in one step (PJV_PEEL_REGION_SKIP)
 //
 // One primary ray, one sun shadow ray through the same transparency, flat sky. labParams.x picks a view:
 //   0 shaded, 1 transmittance (raw, for the check), 2 hit distance / stop reason / layers (raw, for the check),
@@ -56,6 +57,9 @@ $input v_texcoord0
 #if LAB_VARIANT == 7
 #define PJV_PEEL_TIE_OPAQUE
 #endif
+#if LAB_VARIANT >= 9
+#define PJV_PEEL_REGION_SKIP
+#endif
 #define PJV_SCENE_MATERIAL
 
 #include <pjv_scene.sc>
@@ -64,6 +68,7 @@ $input v_texcoord0
 
 uniform vec4 labParams;    // x view, y check rays, z hit-distance scale (check view 2), w shadows on
 uniform vec4 labParams2;   // x stochastic primary interfaces, y primary layer budget, z shadow layer budget, w step budget
+uniform vec4 labParams3;   // x primary rays' absorption cut-off (transmittance), y shadow rays', z > 0.5: shadow rays opaque (experiment)
 uniform vec4 labOrthoO;    // check rays: the grid's centre
 uniform vec4 labOrthoU;    //   its full height, along the image's x (times the aspect: its width)
 uniform vec4 labOrthoV;    //   its full height, as a vector (up in the image)
@@ -104,6 +109,7 @@ void main() {
 #if LAB_ASKS
     pjvQueryTransparency(q, uint(labParams2.y), seed);
     if (labParams2.x < 0.5) q.flags |= PJV_Q_ANALYTIC;
+    q.minTransmittance = labParams3.x;
 #endif
     pjvQueryWantMaterial(q);
 
@@ -153,7 +159,8 @@ void main() {
             shadowRay.direction = SUN;
             PjvRayQuery sq = pjvShadowQuery(uint(labParams2.w), 1.0e4);
 #if LAB_ASKS
-            pjvQueryTransparency(sq, uint(labParams2.z), seed);
+            if (labParams3.z < 0.5) pjvQueryTransparency(sq, uint(labParams2.z), seed);
+            sq.minTransmittance = labParams3.y;
 #endif
             sunLight = pjvRaySceneTransmittance(shadowRay, sq);
         }

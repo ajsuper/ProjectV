@@ -29,6 +29,12 @@
 #if defined(PJV_PEEL_TILE_SKIP) && !defined(PJV_PEEL_INTERFACE_BUDGET)
 #error PJV_PEEL_TILE_SKIP needs PJV_PEEL_INTERFACE_BUDGET (its segments integrate glow by length)
 #endif
+#ifdef PJV_PEEL_REGION_SKIP
+#ifndef PJV_PEEL_RUN
+#error PJV_PEEL_REGION_SKIP needs PJV_PEEL_RUN (LAB)
+#endif
+#define PJV_REGION_UNIFORM_MARK 0x52474E31u
+#endif
 #if defined(PJV_PEEL_RUN) && !(defined(PJV_PEEL_TILE_SKIP) && defined(PJV_PEEL_LEAN))
 #error PJV_PEEL_RUN needs PJV_PEEL_TILE_SKIP and PJV_PEEL_LEAN (LAB)
 #endif
@@ -879,14 +885,14 @@ struct PjvPeelAccum {
 #ifdef PJV_PEEL_RUN
     // LAB: the body being crossed, not yet applied. Its voxels are one material, so their absorption and
     // glow are one segment of the summed length -- the same numbers as voxel by voxel, with one pow/exp/log
-    // per body (or per PJV_PEEL_RUN_FLUSH voxels, so a deep body still stops when it has absorbed the ray)
-    // instead of per voxel.
+    // per body instead of per voxel. A deep body still stops where it has absorbed the ray (runStop).
     float runLength;     // world units
     float runVoxel;      // the body's voxel size, world
     vec3  runAlbedo;
     vec3  runEmission;
     float runTransmission;
     uint  runPalette;    // the palette entry the body's last voxel came from (0xFFFFFFFF: unknown)
+    float runStop;       // the body's length (world units) at which it has absorbed the ray, worked out as it begins
 #endif
 #ifdef PJV_PEEL_GRANT
     // LAB: the component that won the last pass, and how far it may consume in place on this one: up to
@@ -920,7 +926,7 @@ PjvPeelAccum pjvNoPeel() {
     a.crossedInterface = false; a.refracting = false;
 #ifdef PJV_PEEL_RUN
     a.runLength = 0.0; a.runVoxel = 1.0; a.runAlbedo = vec3(1.0, 1.0, 1.0); a.runEmission = vec3(0.0, 0.0, 0.0);
-    a.runTransmission = 0.0; a.runPalette = 0xFFFFFFFFu;
+    a.runTransmission = 0.0; a.runPalette = 0xFFFFFFFFu; a.runStop = 1e30;
 #endif
 #ifdef PJV_PEEL_GRANT
     a.grantHeader = 0xFFFFFFFFu; a.grantLimit = -1.0; a.passWinner = 0xFFFFFFFFu; a.passOther = 1e30;
@@ -950,9 +956,6 @@ void pjvPeelSegment(inout PjvPeelAccum peel, PjvVoxelMaterial m, float length, f
 #endif
 
 #ifdef PJV_PEEL_RUN
-#ifndef PJV_PEEL_RUN_FLUSH
-#define PJV_PEEL_RUN_FLUSH 32.0
-#endif
 // LAB: apply the body crossed so far (see PjvPeelAccum::runLength). Sets `stopped` when that absorbed the ray.
 void pjvPeelFlush(inout PjvPeelAccum peel) {
     if (peel.runLength <= 0.0) return;
@@ -967,11 +970,33 @@ void pjvPeelFlush(inout PjvPeelAccum peel) {
         peel.stopReason = PJV_STOP_ABSORBED;
     }
 }
-// LAB: `length` more world units of the body being crossed; applied every PJV_PEEL_RUN_FLUSH voxels.
+// LAB: `length` more world units of the body being crossed. Nothing is applied: an add and a compare, so the
+// march's three callers (a voxel of the body, a voxel known by its palette entry, the rest of a tile) inline
+// no absorption arithmetic. Applying the body every 32 voxels to see whether it had absorbed the ray put
+// pjvPeelSegment inline at each of them, and the tile skip's copy alone made every shadow ray on the dry
+// ocean -- which crosses no water -- 50% slower (lean 17-19 ms against 11-13 with the skip compiled out of
+// shadow rays). Where the body absorbs the ray is known when it begins (runStop).
 void pjvPeelExtend(inout PjvPeelAccum peel, float length, float exitT) {
     peel.runLength += length;
     peel.previousExit = exitT;
-    if (peel.runLength >= PJV_PEEL_RUN_FLUSH * peel.runVoxel) pjvPeelFlush(peel);
+    if (peel.runLength >= peel.runStop) {
+        peel.stopped = true;
+        peel.stopReason = PJV_STOP_ABSORBED;   // applied by the flush every way out of the pass makes
+    }
+}
+// LAB: how far a body of `m` may run before what is left of the ray is below peel.minTransmittance: per
+// channel, the room left (ln T - ln min) over the channel's extinction per world unit (as pjvMediumAbsorption
+// has it); the ray is absorbed when its last channel is.
+float pjvPeelRunStop(PjvPeelAccum peel, PjvVoxelMaterial m, float voxelSize) {
+    float peak = max(max(m.albedo.r, max(m.albedo.g, m.albedo.b)), 1e-4);
+    vec3 tint = clamp(m.albedo / peak, vec3(1e-6, 1e-6, 1e-6), vec3(1.0, 1.0, 1.0));
+    float extinction = m.transmission <= 0.0 ? 0.0 : exp2(m.transmission * 255.0 / 16.0 - 8.0);
+    vec3 k = vec3(extinction, extinction, extinction) - log(tint) / max(voxelSize, 1e-9);
+    vec3 room = log(max(peel.transmittance, vec3(1e-30, 1e-30, 1e-30))) - log(max(peel.minTransmittance, 1e-30));
+    vec3 len = vec3(room.x <= 0.0 ? 0.0 : (k.x > 1e-9 ? room.x / k.x : 1e30),
+                    room.y <= 0.0 ? 0.0 : (k.y > 1e-9 ? room.y / k.y : 1e30),
+                    room.z <= 0.0 ? 0.0 : (k.z > 1e-9 ? room.z / k.z : 1e30));
+    return max(len.x, max(len.y, len.z));
 }
 #endif
 
@@ -1081,6 +1106,7 @@ int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
     peel.runVoxel = cellSize;
     peel.runLength = segmentLength;
     peel.runPalette = 0xFFFFFFFFu;
+    peel.runStop = pjvPeelRunStop(peel, m, cellSize);
     peel.layers++;
 #elif defined(PJV_PEEL_INTERFACE_BUDGET)
     pjvPeelSegment(peel, m, segmentLength, cellSize);
@@ -1711,6 +1737,9 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
 
         int shift = 0;        // log2 of the cube to leave
         bool coarse = false;  // a non-empty cube of edge 1 << shift, taken as solid (LOD)
+#ifdef PJV_PEEL_RUN
+        float skipFrom = -1.0;   // LAB: >= 0: the cube left is a tile of the body, consumed from here to its exit
+#endif
         if ((region.x | region.y) == 0u) {
             shift = 6;
         } else if (res > 64 && newRegion && targetLOD >= 3u) {
@@ -1815,15 +1844,26 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                         bool fullBrick = !solidBlock && pjvCheckZOrderInValidMasks(block.z, block.w, zBrick);
                         if (solidBlock || fullBrick) {
                             int tileShift = solidBlock ? 4 : 2;
+#ifdef PJV_PEEL_REGION_SKIP
+                            // LAB: the block is a tile of a region that is all one material (marked in the
+                            // block's unused entry, read above anyway): the whole 64^3 region is one step.
+                            if (solidBlock && block.w == PJV_REGION_UNIFORM_MARK) tileShift = 6;
+#endif
+#ifdef PJV_PEEL_RUN
+                            // LAB: only the size of the step is chosen here; the body is lengthened where the
+                            // step's exit is worked out anyway (below). Its own exit test, a second absorption
+                            // test and a return in this block made every shadow ray 50% slower on the dry
+                            // ocean, which has no water to skip. The interval is checked conservatively (the
+                            // tile's longest crossing): a tile that might reach past it is walked voxel by voxel.
+                            if (cellExitT + 1.7320508 * float(1 << tileShift) <= limitT / localToWorld) {
+                                shift = tileShift;
+                                skipFrom = cellExitT;
+                            }
+#else
                             ivec3 tileLo = (cell >> tileShift) << tileShift;
                             float tileExitT = pjvCellExitDistance(ray, invRayDir, tileLo, uint(1 << tileShift));
                             if (tileExitT > cellExitT && tileExitT * localToWorld <= limitT) {
-#ifdef PJV_PEEL_RUN
-                                // LAB: the rest of the tile lengthens the body; nothing is applied here.
-                                pjvPeelExtend(peel, (tileExitT - cellExitT) * localToWorld, tileExitT * localToWorld);
-#else
                                 pjvPeelSegment(peel, leafMaterial, (tileExitT - cellExitT) * localToWorld, localToWorld);
-#endif
                                 peel.previousExit = tileExitT * localToWorld;
                                 shift = tileShift;
                                 if (max(peel.transmittance.r, max(peel.transmittance.g, peel.transmittance.b))
@@ -1834,6 +1874,7 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
                                     return returnData;
                                 }
                             }
+#endif
                         }
                     }
 #endif
@@ -1863,7 +1904,15 @@ PjvSceneIntersectData pjvMarchRayThroughTree64_DDA(PjvRay ray, PjvRayQuery rayQu
         vec3 bound = vec3(cubeLo + positive * size);
         vec3 tt = (bound - ray.origin) * invRayDir;
         float tNext = min(min(tt.x, tt.y), tt.z);
+#ifdef PJV_PEEL_RUN
+        if (skipFrom >= 0.0) {   // LAB: the tile left is the body's (chosen above): lengthen it to the exit
+            float tileExitT = min(tNext, tExit);
+            pjvPeelExtend(peel, max(tileExitT - skipFrom, 0.0) * localToWorld, tileExitT * localToWorld);
+        }
+        if (tNext >= tExit || peel.stopped) return returnData;
+#else
         if (tNext >= tExit) return returnData;
+#endif
         rayT = max(tNext, rayT);
         ivec3 next = clamp(ivec3(floor(ray.origin + ray.direction * rayT)), cubeLo, cubeLo + ivec3(size - 1, size - 1, size - 1));
         // Ties go x, then y, then z, as the tree march's single-axis stepping did.
