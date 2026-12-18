@@ -38,6 +38,8 @@
                                     // see-through voxels are crossed, not in the way (the in-march peel, analytic), and
                                     // FilmHit::water says how far through them it went. Exact: a coarse brick of water
                                     // would be solid
+#define FILM_KIND_UNDER 12   // the camera's ray from inside water (gbuffer): FILM_KIND_WATER's, and it stops where it comes
+                             // back into water after a gap -- the far wall of a bubble -- to draw it
 #define FILM_KIND_PROBE 9   // the probe grid's rays (probe_update): nearest surface and its material within maxDistance,
                             // coarse from the start (FILM_PROBE_START_LOD, FILM_PROBE_FINISH_LOD): probes sit
                             // centimetres apart (docs/plans/probe-lighting.md)
@@ -91,6 +93,7 @@ struct FilmHit {
     bool  withCamera; // camera rays, with FILM_MOTION: its chunk is drawn where the camera is (a tool in hand:
                       // prevPoses w = 2), so a generated frame keeps it where it is on screen
     float water;      // FILM_KIND_WATER, FILM_KIND_SHADOW_WATER: world units of see-through voxels crossed on the way
+    bool  reentered;  // FILM_KIND_UNDER: the hit is water come back to after air (a bubble's far wall)
     uint  header;     // camera and water rays: the voxel hit (or started in): its chunk's header slot...
     ivec3 voxel;      // ...and its cell in the chunk
 };
@@ -209,7 +212,11 @@ vec3 filmWaterNormal(uint headerIndex, ivec3 voxel, vec3 fallback) {
     return normalize(pjvRotationFromQuat(header.rotation) * sum);
 }
 
-FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
+// filmTraceCarried: `carried` is the peel a chain of water rays carries from one ask to the next (FILM_KIND_WATER,
+// FILM_KIND_UNDER: the same ray, asked again from past where it was handed back; start a chain with pjvNoPeel()).
+// Carried, the march's grant goes with it -- how far it may cross in place past another component's bounds -- so
+// water overlapping a submarine's chunk is crossed in a few asks, not a voxel an ask. Other kinds leave it alone.
+FilmHit filmTraceCarried(vec3 origin, vec3 direction, int kind, float maxDistance, inout PjvPeelAccum carried) {
     PjvRay ray;
     ray.origin = origin;
     ray.direction = direction;
@@ -248,11 +255,16 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     // caller asks again from past it.
     PjvPeelAccum peel = pjvNoPeel();
 #ifdef PJV_SCENE_TRANSPARENCY
-    if (kind == FILM_KIND_WATER) {
+    // Water's rays cross water only (filmIsWaterMaterial's glossiness): a jellyfish, a pane of glass, is a surface.
+    if (kind == FILM_KIND_WATER || kind == FILM_KIND_UNDER) {
+        peel = carried;
+        peel.reentered = false;
         peel.active = true;
         peel.analytic = true;
         peel.maxLayers = 100000u;
         peel.minTransmittance = 0.0;
+        peel.crossGlossiness = 0.85;
+        peel.stopAtReentry = kind == FILM_KIND_UNDER;
         query.maxDistance = maxDistance + filmWater.w;
     }
     if (kind == FILM_KIND_SHADOW_WATER) {
@@ -260,9 +272,14 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
         peel.analytic = true;
         peel.maxLayers = 100000u;
         peel.minTransmittance = 0.0;
+        peel.crossGlossiness = 0.85;
     }
 #endif
-    PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, kind == FILM_KIND_FAR ? filmSky.x : (kind == FILM_KIND_WATER ? maxDistance : 0.0), peel);
+    float mediumBefore = peel.mediumLength;
+    PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, kind == FILM_KIND_FAR ? filmSky.x : (kind == FILM_KIND_WATER || kind == FILM_KIND_UNDER ? maxDistance : 0.0), peel);
+#ifdef PJV_SCENE_TRANSPARENCY
+    if (kind == FILM_KIND_WATER || kind == FILM_KIND_UNDER) carried = peel;
+#endif
     FilmHit h;
     h.hit = false;
     h.t = -1.0;
@@ -281,7 +298,8 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     h.rotation = vec4(0.0, 0.0, 0.0, 1.0);
     h.withCamera = false;
     h.previous = origin + direction * 1.0e4;   // a miss: a point far along the ray (moves with the camera only)
-    h.water = peel.mediumLength;
+    h.water = peel.mediumLength - mediumBefore;   // this ask's
+    h.reentered = peel.reentered;
     h.header = found.headerIndex;
     h.voxel = found.voxelCoord;
     // The sun's ray from a leaf (D14) asks what stopped it, or what it started in: foliage lets some through.
@@ -302,7 +320,7 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
         h.transparency = material.transparency;
         h.transmission = material.transmission;
     }
-    if (kind == FILM_KIND_CAMERA || kind == FILM_KIND_WATER) {   // (water: what the camera sees from under water)
+    if (kind == FILM_KIND_CAMERA || kind == FILM_KIND_WATER || kind == FILM_KIND_UNDER) {   // (water: what the camera sees through it)
         // What the reconstruction needs to know the whole voxel: its face's centre, its edge, and its
         // chunk's rotation (the voxel's minimum LOCAL corner plus the turned half-diagonal is its centre).
         h.rotation = pjvHeader(int(found.headerIndex)).rotation;
@@ -317,4 +335,9 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
 #endif
     }
     return h;
+}
+
+FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
+    PjvPeelAccum none = pjvNoPeel();
+    return filmTraceCarried(origin, direction, kind, maxDistance, none);
 }

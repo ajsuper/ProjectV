@@ -544,9 +544,11 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
     }
 
     // Jellyfish: a bell of one translucent glowing medium with a brighter core, tentacles below.
+    vec3 aJelly(0.0f), aBubble(0.0f);   // one of each, for film's views
     for (int i = 0; i < 60; ++i) {
         const float x = uni(560, 900), z = uni(480, 820);
         const float y = uni(float(F(int(x), int(z)) + 30), float(SEA - 20)), r = uni(4, 8);
+        if (i == 0) aJelly = vec3(x, y, z);
         for (int dz = -int(r); dz <= int(r); ++dz)
             for (int dy = 0; dy <= int(r); ++dy)
                 for (int dx = -int(r); dx <= int(r); ++dx) {
@@ -563,6 +565,7 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
     // Bubble columns: air inside the water.
     for (int c = 0; c < 10; ++c) {
         const float x = uni(100, 900), z = uni(100, 900);
+        if (c == 0) aBubble = vec3(x, float(F(int(x), int(z)) + 40), z);
         for (int y = F(int(x), int(z)) + 4; y < SEA - 4; y += 7) {
             const float r = 1.0f + 2.0f * hash01(int(x), y, int(z), 14);
             for (int dz = -3; dz <= 3; ++dz)
@@ -623,6 +626,12 @@ LabMap buildOcean(int split, int gridCell, bool objects) {
         {"kelp", vec3(kx - 110, ky, kz - 70) * VOX, vec3(kx, ky - 8, kz) * VOX},
         {"reef", vec3(reefCentre.x - 120, 140, reefCentre.z - 120) * VOX, vec3(reefCentre.x, 70, reefCentre.z) * VOX},
     };
+    if (g_filmMode) {   // film's own (the lab's benches keep their three): what lives in the water, close up
+        map.views.push_back({"jelly", (aJelly + vec3(-30, 6, -30)) * VOX, aJelly * VOX});
+        if (objects) map.views.push_back({"submarine", vec3(540, 160, 330) * VOX, vec3(592, 150, 412) * VOX});
+        map.views.push_back({"bubbles", (aBubble + vec3(-40, 10, -40)) * VOX, (aBubble + vec3(0, 10, 0)) * VOX});
+        map.views.push_back({"dome", (domeCentre + vec3(-70, 70, -70)) * VOX, (domeCentre + vec3(0, 50, 0)) * VOX});
+    }
     projv::core::info("ocean: {} kelp stalks; kelp view at voxel ({:.0f}, {:.0f}, {:.0f})", kelpCount, kx, ky, kz);
     map.orthoCentre = vec3(OW * 0.5f, 100.0f, OW * 0.5f) * VOX;
     map.orthoHeight = 70.0f;

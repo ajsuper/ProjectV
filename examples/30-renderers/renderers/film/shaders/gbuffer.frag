@@ -36,7 +36,9 @@ SAMPLER2D(prevPoses, 0);
 #define PJV_SCENE_TRANSPARENCY   // see-through water (film-water D3): the march peels it
 #include "film_trace.sc"
 
-#define FILM_UNDER_FOG 0.6    // how bright the water's own colour is under water: of the sky straight up's radiance
+#define FILM_UNDER_FOG 0.6
+#define FILM_UNDER_STEPS 16   // the camera's ray under water: as FILM_WATER_STEPS, more, since where another component's
+                              // bounds overlap the water (a submarine's) the march hands the ray back at each of its edges    // how bright the water's own colour is under water: of the sky straight up's radiance
 #define FILM_WATER_STEPS 4   // the most times the camera's ray is asked again through water (film-water D3): the march
                              // peels a body of water whole, so more only where other components' bounds overlap it
 
@@ -120,7 +122,7 @@ void main() {
     // See-through water (film-water D2-D3): the camera's ray goes on through water before the sun's is cast, up to
     // FILM_WATER_STEPS boxes or filmWater.w of water, and what it reaches tints the water's albedo.
     int waterRays = filmWater.w > 0.0 ? FILM_WATER_STEPS : 0;
-    int rays = 1 + waterRays + sunRays;
+    int rays = 1 + (waterRays > 0 ? FILM_UNDER_STEPS : 0) + sunRays;
     int sun = 0;              // the sun's rays cast so far
     float inWater = 0.0;      // the camera's ray's length in water
     int peeled = 0;
@@ -136,6 +138,7 @@ void main() {
     vec3 waterCentre = vec3(0.0, 0.0, 0.0);   // the water voxel the camera's ray hit: its centre
     bool under = false;
     float underWater = 0.0;   // world units of water the camera's ray crossed
+    PjvPeelAccum waterPeel = pjvNoPeel();   // carried along a chain of water rays (filmTraceCarried)
     PjvVoxelMaterial cameraIn;
     if (waterRays > 0 && filmPointInWater(origin, cameraIn)) {
         under = true;
@@ -143,10 +146,10 @@ void main() {
         float murk = 0.3 / max(cameraIn.transparency - 0.3, 0.01);
         waterClarity = murk * murk;
         traceFrom = 0.0;
-        kind = FILM_KIND_WATER;
+        kind = FILM_KIND_UNDER;
     }
     for (int i = 0; i < rays; i++) {   // one call site: the camera's ray, through water, then the sun's
-        FilmHit hit = filmTrace(origin, rayDir, kind, kind == FILM_KIND_WATER ? traceFrom : 1e30);
+        FilmHit hit = filmTraceCarried(origin, rayDir, kind, (kind == FILM_KIND_WATER || kind == FILM_KIND_UNDER) ? traceFrom : 1e30, waterPeel);
         if (kind == FILM_KIND_CAMERA) {
             if (!hit.hit) break;
             normal = dot(hit.normal, hit.normal) > 0.5 ? normalize(hit.normal) : -direction;
@@ -186,6 +189,7 @@ void main() {
                 waterExit = hit.exit;
                 traceFrom = hit.t + max(min(hit.edge * 0.01, inWater * 0.5), max(hit.t, 1.0) * 1.0e-6);
                 kind = FILM_KIND_WATER;
+                waterPeel = pjvNoPeel();
                 continue;
             }
             if (facing <= 0.0 && !leaf) break;
@@ -198,12 +202,18 @@ void main() {
             visible = 1.0;
             continue;
         }
-        if (kind == FILM_KIND_WATER && under) {
+        if (kind == FILM_KIND_UNDER) {
             peeled++;
             underWater += hit.water;
-            if (hit.hit && filmIsWaterMaterial(hit.transparency, hit.glossiness) && peeled < waterRays) {
-                // More water (another component's, or past the march's interval): on from past this voxel.
+            bool hitWater = hit.hit && filmIsWaterMaterial(hit.transparency, hit.glossiness);
+            // Water again after air on the way (FILM_KIND_UNDER stops there): the far wall of a bubble, a surface.
+            bool bubble = hitWater && hit.reentered;
+            if (hitWater && !bubble && peeled < FILM_UNDER_STEPS) {
+                // More water (another component's, or past the march's interval): on from past this voxel, which
+                // continues the water the ray is in (not a gap to come back from).
                 underWater += max(hit.exit - hit.t, 0.0);
+                waterPeel.previousExit = max(waterPeel.previousExit, hit.exit);
+                waterPeel.inMedium = true;
                 traceFrom = hit.t + max(min(hit.edge * 0.01, max(hit.exit - hit.t, 0.0) * 0.5), max(hit.t, 1.0) * 1.0e-6);
                 continue;
             }
@@ -214,12 +224,22 @@ void main() {
                 direct = direct * through + fog * (vec3(1.0, 1.0, 1.0) - through);
                 break;
             }
+            if (hitWater && !bubble) {   // still in water after every ray: deep, the water's own colour
+                direct = fog;
+                break;
+            }
             normal = dot(hit.normal, hit.normal) > 0.5 ? normalize(hit.normal) : -direction;
             position = vec4(pjvViewPosition() + direction * hit.t, hit.t);
             albedo = hit.albedo * through;
             direct = hit.emission * through + fog * (vec3(1.0, 1.0, 1.0) - through);
             float transmission = filmLook.w > 0.0 ? hit.transmission : 0.0;
             material = filmPackMaterial(max(hit.glossiness, filmPreset.w), hit.metallic) + filmPackTransmission(transmission);
+            if (bubble) {   // silvery (seen from water, air's surface mirrors), rounded by the water's shape round it
+                normal = filmWaterNormal(hit.header, hit.voxel, normal);
+                albedo = vec3(0.85, 0.9, 0.95) * through;
+                direct += pathSkyView(vec3(0.0, 1.0, 0.0)) * 0.35 * through;   // the sheen of the light caught in it
+                material = filmPackMaterial(0.5, 0.0);
+            }
             face = hit.face;
             rotation = hit.rotation;
             previous = hit.previous;

@@ -752,7 +752,12 @@ destructor (or a `destroy`) that releases what `constructRendererSpecification` 
 
 ---
 
-## 48. Film draws a black line along every step of a stepped water surface
+## 48. Film draws a black line along every step of a stepped water surface (fixed on `lab/transparency`)
+
+**Fixed** (`lab/transparency`, b3691c9): the step's riser voxels cast their sun ray from just under the next
+voxel's water and were shadowed by it. Water is now lit per voxel, its sun ray from the voxel's centre across
+water (`FILM_KIND_SHADOW_WATER`), and film draws from inside water (`filmPointInWater`). The original report:
+
 
 Film's see-through water (`docs/plans/film-water.md`) on water whose surface is not flat -- the transparency
 lab's ocean, waves a voxel or more high -- draws the side faces of the steps black, a contour line along

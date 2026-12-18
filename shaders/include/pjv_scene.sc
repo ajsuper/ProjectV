@@ -905,6 +905,14 @@ struct PjvPeelAccum {
     // How far the ray has gone through see-through voxels, world units: every segment applied. For a caller
     // with its own model of a medium (film's water fades by its own absorption over this length).
     float mediumLength;
+    // Which see-through voxels are a medium to cross: those at least this glossy (0, the default: all of them).
+    // Below it a see-through voxel is a surface the ray stops at -- a caller crossing one kind of medium only
+    // (film's water rays cross water and stop at a jellyfish or a pane of glass).
+    float crossGlossiness;
+    // Stop at the medium where the ray comes back into it after a gap: the far wall of a pocket of air inside it
+    // (a bubble), drawn as a surface rather than crossed.
+    bool  stopAtReentry;
+    bool  reentered;   // ...and it did: the hit handed back is that wall
 #ifdef PJV_PEEL_RUN
     // LAB: the body being crossed, not yet applied. Its voxels are one material, so their absorption and
     // glow are one segment of the summed length -- the same numbers as voxel by voxel, with one pow/exp/log
@@ -937,6 +945,7 @@ PjvPeelAccum pjvNoPeel() {
     PjvPeelAccum a;
     a.active = false; a.analytic = false;
     a.maxLayers = 0u; a.layers = 0u; a.seed = 0u; a.minTransmittance = 0.002; a.mediumLength = 0.0;
+    a.crossGlossiness = 0.0; a.stopAtReentry = false; a.reentered = false;
     a.transmittance = vec3(1.0); a.emission = vec3(0.0);
     a.inMedium = false; a.previousExit = 0.0;
 #ifdef PJV_PEEL_LEAN
@@ -1032,7 +1041,11 @@ float pjvPeelRunStop(PjvPeelAccum peel, PjvVoxelMaterial m, float voxelSize) {
 int pjvPeelConsume(inout PjvPeelAccum peel, PjvVoxelMaterial m,
                    float rayT, float exitT, float cellSize, float limitT) {
     // Not peeling, or a genuinely opaque voxel: this is the surface the caller asked for.
-    if (!peel.active || m.transparency <= 0.0) return PJV_PEEL_STOP_HERE;
+    if (!peel.active || m.transparency <= 0.0 || m.glossiness < peel.crossGlossiness) return PJV_PEEL_STOP_HERE;
+    if (peel.stopAtReentry && peel.inMedium && rayT > peel.previousExit + max(cellSize, 1e-9) * 0.5) {
+        peel.reentered = true;
+        return PJV_PEEL_STOP_HERE;
+    }
 
     // Outside the interval this march is allowed to consume in place. Hand it back and let the scene
     // query restart, which is the ordering-safe path and what this file did for every layer before.
@@ -3704,13 +3717,22 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
 #ifdef PJV_PEEL_GRANT
         if (tBB >= closestDistance && tBB < rayQuery.looseMaxDistance) peel.passOther = min(peel.passOther, tBB);
 #endif
-        if(tBB < 0 || tBB >= min(closestDistance, rayQuery.looseMaxDistance)) continue;
-
         float limitT = (soloKind == 0 && soloIndex == i) ? soloLimit : -1.0;
 #ifdef PJV_PEEL_GRANT
         if (headerIndex == peel.grantHeader) limitT = max(limitT, min(peel.grantLimit, rayQuery.maxDistance));
+        // A peeling ray whose nearest hit so far is see-through (another component's water, about to be crossed):
+        // this chunk is marched past it, to where its own content begins -- the grant the next pass crosses the
+        // water to. Capped at the nearest hit, a chunk inside a body of water (a submarine's bounds) let the
+        // water be crossed only to there: a voxel a pass. A hit past the nearest does not win (`better` below).
+        float marchTo = closestDistance;
+        if (peel.active && sceneIntersect.foundBox.size > 0.0 && winnerMaterialValid && winnerMaterial.transparency > 0.0)
+            marchTo = min(rayQuery.maxDistance, rayQuery.looseMaxDistance);
+        if (tBB < 0.0 || tBB >= min(marchTo, rayQuery.looseMaxDistance)) continue;
+#else
+        float marchTo = closestDistance;
+        if(tBB < 0 || tBB >= min(closestDistance, rayQuery.looseMaxDistance)) continue;
 #endif
-        PjvSceneIntersectData tree64Intersect = pjvCastRayThroughTree64(ray, rayQuery, tMin, int(headerIndex), limitT, closestDistance, peel);
+        PjvSceneIntersectData tree64Intersect = pjvCastRayThroughTree64(ray, rayQuery, tMin, int(headerIndex), limitT, marchTo, peel);
         #ifdef PJV_MARCH_STATS
         pjvStatMarch(tree64Intersect.steps);
         #endif

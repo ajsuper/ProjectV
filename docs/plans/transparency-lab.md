@@ -227,7 +227,28 @@ film-fast over the lab's ocean, the same image (both draw film's black step line
 known-latent-issues 48).
 
 `transparency_lab --renderer film-fast` (or `film`) draws any map with the gallery's film; on the ocean the water
-is film's water (sea blue, glossy, no glow; seen through up to 30 units), and film cannot draw from inside it.
+is film's water (sea blue, glossy, no glow; seen through up to 30 units).
+
+## Film's water, and the moving ocean (2026-12-18)
+
+- **From inside water.** The camera's position is looked up in the scene (`filmPointInWater`: the grids' cells,
+  then the loose chunks); in water its ray (`FILM_KIND_UNDER`) crosses water to the first thing that is not water,
+  faded into the water's colour by the water crossed (the peel's `mediumLength`), its sun ray across water.
+- **Per voxel, a shape's normal.** A water voxel's normal is the gradient of the empty cells within two of it
+  (`filmWaterNormal`, across chunk edges); its sun ray leaves from its centre. Film's normal waves are off in
+  the lab: the voxels are the waves.
+- **Water rays cross water only** (`PjvPeelAccum::crossGlossiness`): jellyfish and glass are surfaces. The
+  underwater ray stops where it comes back into water after air (`stopAtReentry`): a bubble's far wall, drawn.
+- **Overlapping components.** Film asks the scene again after each handback; the peel (and its grant) is now
+  carried along the chain (`filmTraceCarried`), and a peeling ray marches a loose chunk past a see-through
+  nearest hit to find where its content begins (`pjv_scene.sc`, the loose loop). Without both, water over a
+  submarine's chunk was crossed a voxel an ask, and the chunk's box showed as a solid cube. The lab's check is
+  unchanged (notie and fast at most 0.01% wrong on the objects ocean and mixed).
+- **The waves.** Three travelling waves; the columns that change are written into their 16^3 blocks and the
+  chunks' tables rebuilt (`editTileBlocks`), on threads, and flushed: about 4000 blocks a frame, 7.5 ms of CPU
+  editing and 3.7 ms uploading. 64^3 cells when moving; `--still` (and every check, bench and shot of the
+  lab's own renderer) keeps it still. Film's shots move. The ocean has film-only views of a jellyfish, the
+  submarine, a bubble column and the dome.
 
 ## Open questions
 
