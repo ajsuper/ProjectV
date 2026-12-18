@@ -1,6 +1,7 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **proposal**, full plan 2026-12-18 (first proposed 2026-12-08). Not agreed; nothing built.
+Status: **proposal**, full plan 2026-12-18 (first proposed 2026-12-08). Its open questions are decided
+(see the end); the plan as a whole is not yet agreed, and nothing is built.
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
 bgfx limits the engine, and whether drawing with Vulkan directly would be worth it, given that the work
@@ -260,13 +261,14 @@ and fast renderers; from then on, programs that use those can switch.
 - **xr**: the patch, the copies and the 512-framebuffer setting go in V6.
 - **frame-generation** D2: vendor frame generation becomes possible after V7 (V8).
 
-## Open questions (recommendation first)
+## Decided (2026-12-18)
 
-1. **macOS**: MoltenVK on a best-effort basis (D15), or drop macOS? *Recommend MoltenVK, not gating.*
-2. **D3D12 on Windows**: not needed while Vulkan works there. *Recommend no.*
-3. **The pool**: a sparse image array first (D10), and a buffer through device address in V8? *Recommend
-   yes, in that order*, because the image array keeps every shader that reads the pool as it is.
-4. **Ray queries need hardware RT**: the fragment path stays for GPUs without it. How long? *Recommend
-   until the engine's minimum GPU has RT*, which is the user's call.
-5. **V0's API change**: handles in place of bgfx types breaks every program. *Recommend doing it at
-   once in V0*, with no deprecation period, since the programs using it are few and in reach.
+The user answered the five open questions:
+
+| | Question | Decided |
+|---|---|---|
+| Q1 | macOS | MoltenVK on a best-effort basis: it builds and should run, but gates no milestone (D15) |
+| Q2 | D3D12 on Windows | No. Vulkan only (D15) |
+| Q3 | The pool | A sparse image array in V4, so the shaders read it unchanged; a buffer through device address in V8, measured as its own step (D10) |
+| Q4 | Ray queries need hardware RT | The fragment path stays until the user names a minimum GPU with hardware RT |
+| Q5 | V0's API change | All at once in V0, with no deprecation period; programs outside the repo change their types in the same step |
