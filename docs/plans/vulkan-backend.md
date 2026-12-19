@@ -529,5 +529,6 @@ Image and bench capture, Santa Fe's g-buffer dump and the GPU check; screenshots
   a headset asks for four now (`gpu::vk::setFramesInFlight`, D7's two displayed frames). And the VR example drew a
   third frame every headset frame with the basic renderer, falling through to its flat set-up when film drew the eyes
   (in the bgfx build too). With both fixed: 13.89 ms through WiVRn, held at 72 Hz, 4.4 ms GPU an eye; simulated,
-  8.5 ms a frame (11.3 before). How it looks in the headset is the user's to judge.
+  8.5 ms a frame (11.3 before). In the headset the user found it looks right (2026-12-19); their session held
+  13.89 ms a frame (worst 15.8), 3.2 ms GPU an eye.
 - `ctest --preset dev`, `vulkan`, `gpu`, `gpu-bgfx`, the docs test, and `ctest -L net` in `build-xr` pass.
