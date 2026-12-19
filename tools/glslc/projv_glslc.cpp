@@ -115,7 +115,10 @@ namespace {
     bool compile(const Options& o, const std::string& source, std::vector<uint32_t>& spirv) {
         const EShLanguage stage = o.compute ? EShLangCompute : o.fragment ? EShLangFragment : EShLangVertex;
         glslang::TShader shader(stage);
-        std::string preamble = "#version 450\n#extension GL_GOOGLE_include_directive : require\n"
+        // GLSL 4.50, or 4.60 for a shader asking for ray queries (docs/plans/ray-queries.md), which need it.
+        const bool rayQuery = source.find("GL_EXT_ray_query") != std::string::npos;
+        std::string preamble = std::string(rayQuery ? "#version 460\n" : "#version 450\n") +
+                               "#extension GL_GOOGLE_include_directive : require\n"
                                "#extension GL_GOOGLE_cpp_style_line_directive : require\n";
         if (o.compute) preamble += "#define PJV_STAGE_COMPUTE 1\n";
         for (const std::string& d : o.defines) {
@@ -139,7 +142,7 @@ namespace {
         shader.setGlobalUniformBinding(o.fragment || o.compute ? 1 : 0);
         const EShMessages messages = EShMessages(EShMsgDefault | EShMsgSpvRules | EShMsgVulkanRules);
         Includer includer(fs::absolute(o.input), o.includeDirs);
-        if (!shader.parse(GetDefaultResources(), 450, ECoreProfile, false, false, messages, includer)) {
+        if (!shader.parse(GetDefaultResources(), rayQuery ? 460 : 450, ECoreProfile, false, false, messages, includer)) {
             std::fprintf(stderr, "%s\n%s", shader.getInfoLog(), shader.getInfoDebugLog());
             return false;
         }

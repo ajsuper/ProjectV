@@ -249,14 +249,44 @@ namespace projv::gpu::vk {
             extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
             st.memoryBudget = hasDeviceExtension(st.physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             if (st.memoryBudget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            // Ray queries (docs/plans/ray-queries.md, R4): a prototype, asked for with PROJV_RAY_QUERY=1, where the
+            // device has them. Off, nothing below changes: no buffer device addresses, no extensions.
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR accelFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+            VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+            {
+                const char* asked = std::getenv("PROJV_RAY_QUERY");
+                const bool offered = hasDeviceExtension(st.physical, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                                     hasDeviceExtension(st.physical, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+                                     hasDeviceExtension(st.physical, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                st.caps.rayQuery = offered && asked != nullptr && std::strcmp(asked, "1") == 0;
+                if (asked != nullptr && std::strcmp(asked, "1") == 0 && !offered)
+                    core::warn("vulkan: PROJV_RAY_QUERY=1, and {} has no ray queries: the scene is traced in software",
+                               st.properties.deviceName);
+                if (st.caps.rayQuery) {
+                    extensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+                    extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+                    extensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                    accelFeatures.accelerationStructure = VK_TRUE;
+                    rayQueryFeatures.rayQuery = VK_TRUE;
+                    accelFeatures.pNext = &rayQueryFeatures;
+                    VkPhysicalDeviceAccelerationStructurePropertiesKHR accelProps{
+                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+                    VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &accelProps};
+                    vkGetPhysicalDeviceProperties2(st.physical, &props);
+                    st.scratchAlignment = std::max<VkDeviceSize>(accelProps.minAccelerationStructureScratchOffsetAlignment, 1);
+                    core::info("vulkan: ray queries on (PROJV_RAY_QUERY=1)");
+                }
+            }
 
             VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
             f13.dynamicRendering = VK_TRUE;
             f13.synchronization2 = VK_TRUE;
             f13.shaderDemoteToHelperInvocation = VK_TRUE;   // `discard` in SPIR-V 1.6 (projv_glslc)
+            if (st.caps.rayQuery) f13.pNext = &accelFeatures;
             VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
             f12.timelineSemaphore = VK_TRUE;
             f12.hostQueryReset = VK_TRUE;
+            f12.bufferDeviceAddress = st.caps.rayQuery;
             VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
             features.features.sparseBinding = st.caps.sparseTextures;
             features.features.sparseResidencyImage2D = st.caps.sparseTextures;
@@ -278,7 +308,8 @@ namespace projv::gpu::vk {
             functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
             functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
             VmaAllocatorCreateInfo allocator{};
-            allocator.flags = st.memoryBudget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0;
+            allocator.flags = (st.memoryBudget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0) |
+                              (st.caps.rayQuery ? VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT : 0);
             allocator.physicalDevice = st.physical;
             allocator.device = st.device;
             allocator.instance = st.instance;

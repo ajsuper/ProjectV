@@ -32,6 +32,8 @@ namespace projv::gpu::vk {
     // Storage buffer i at BUFFER_BINDING + i (pjv_compat.glsl's PJV_BUFFER; C2).
     constexpr uint32_t BUFFERS = 8;
     constexpr uint32_t BUFFER_BINDING = IMAGE_BINDING + IMAGES;
+    // The ray scene's (ray queries, a prototype): one top-level acceleration structure.
+    constexpr uint32_t RAY_SCENE_BINDING = BUFFER_BINDING + BUFFERS;
     // The fullscreen quad's buffer: four vertices (position, UV), six indices, then zeros.
     constexpr uint32_t QUAD_INDICES = 80, QUAD_ZEROS = 96;
 
@@ -109,6 +111,7 @@ namespace projv::gpu::vk {
         std::vector<ShaderUniform> samplers;
         std::vector<ShaderUniform> images;   // a compute shader's storage images; regIndex the binding
         std::vector<ShaderUniform> buffers;  // ... and its storage buffers
+        bool rayScene = false;               // it reads an acceleration structure at RAY_SCENE_BINDING
         struct Attribute {
             uint32_t location = 0;
             int quad = -1;   // what the fullscreen quad gives it: 0 the position, 1 the UV, -1 zeros
@@ -170,6 +173,7 @@ namespace projv::gpu::vk {
         std::array<StorageBuffer, BUFFERS> buffers{};
         uint32_t groups[3] = {0, 0, 0};
         StorageBuffer indirect;            // valid: the group counts are read from it, at indirectOffset
+        RayScene rayScene;                 // its ray scene, where its shaders read one
         VkDeviceSize indirectOffset = 0;
     };
     struct Copy {
@@ -260,6 +264,7 @@ namespace projv::gpu::vk {
         VkQueue queue = VK_NULL_HANDLE;
         VmaAllocator allocator = nullptr;
         bool memoryBudget = false;
+        VkDeviceSize scratchAlignment = 1;   // ray queries' build scratch (vk_rays.cpp)
 
         // The window (none: headless).
         GLFWwindow* window = nullptr;
@@ -293,6 +298,7 @@ namespace projv::gpu::vk {
         std::array<Binding, STAGES> pending{};   // setTexture since the last draw
         std::array<Texture, IMAGES> pendingImages{};   // setImage since the last dispatch
         std::array<StorageBuffer, BUFFERS> pendingBuffers{};   // setStorageBuffer since the last dispatch
+        RayScene pendingRayScene;                              // setRayScene since the last draw or dispatch
         std::vector<StorageBufferVk> storageBuffers;
         std::vector<uint32_t> freeStorageBuffers;
         struct BufferWrite {
@@ -348,6 +354,11 @@ namespace projv::gpu::vk {
 
     State& state();
     bool check(VkResult result, const char* what);
+
+    // Ray queries (vk_rays.cpp, a prototype).
+    void recordRayBuilds(VkCommandBuffer cmd);   // this frame's builds, at its start
+    VkAccelerationStructureKHR rayScene(RayScene handle);   // built, or null
+    void destroyRayResources();
 
     // Resources (vk_resources.cpp).
     TextureVk* texture(Texture handle);

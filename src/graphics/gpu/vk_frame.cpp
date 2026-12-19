@@ -265,6 +265,17 @@ namespace projv::gpu::vk {
             return out;
         }
 
+        // The ray scene's descriptor write (ray queries, vk_rays.cpp); `rays` holds the structure and outlives the write.
+        VkWriteDescriptorSet rayWrite(VkWriteDescriptorSetAccelerationStructureKHR& rays, const VkAccelerationStructureKHR& structure) {
+            rays.accelerationStructureCount = 1;
+            rays.pAccelerationStructures = &structure;
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &rays};
+            w.dstBinding = RAY_SCENE_BINDING;
+            w.descriptorCount = 1;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            return w;
+        }
+
         // The sampler declarations of both stages, once each, with the binding they use.
         template <typename F>
         void forEachSampler(const ProgramVk& p, F&& f) {
@@ -449,6 +460,13 @@ namespace projv::gpu::vk {
                 w.pImageInfo = &images.back();
                 writes.push_back(w);
             });
+            VkWriteDescriptorSetAccelerationStructureKHR rays{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+            VkAccelerationStructureKHR rayStructure = VK_NULL_HANDLE;
+            if (vs.rayScene || fs.rayScene) {
+                rayStructure = rayScene(d.rayScene);
+                if (rayStructure == VK_NULL_HANDLE) return;   // no ray scene built: not drawn
+                writes.push_back(rayWrite(rays, rayStructure));
+            }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
             if (!writes.empty())
                 vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout, 0, uint32_t(writes.size()), writes.data());
@@ -592,6 +610,13 @@ namespace projv::gpu {
                 w.pBufferInfo = &buffers.back();
                 writes.push_back(w);
             }
+            VkWriteDescriptorSetAccelerationStructureKHR rays{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+            VkAccelerationStructureKHR rayStructure = VK_NULL_HANDLE;
+            if (cs.rayScene) {
+                rayStructure = rayScene(d.rayScene);
+                if (rayStructure == VK_NULL_HANDLE) return;   // no ray scene built: not run
+                writes.push_back(rayWrite(rays, rayStructure));
+            }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.computePipeline);
             if (!writes.empty())
                 vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, uint32_t(writes.size()), writes.data());
@@ -620,6 +645,8 @@ namespace projv::gpu {
         st.pending = {};
         st.pendingImages = {};
         st.pendingBuffers = {};
+        const RayScene rays = st.pendingRayScene;
+        st.pendingRayScene = {};
         if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
         const ProgramVk& p = st.programs[program.id];
         if (!p.compute) {
@@ -663,6 +690,7 @@ namespace projv::gpu {
         d.groups[2] = groups[2];
         d.indirect = args;
         d.indirectOffset = argsOffset;
+        d.rayScene = rays;
         if (cs.blockSize > 0) {
             const VkDeviceSize align = std::max<VkDeviceSize>(st.properties.limits.minUniformBufferOffsetAlignment, 16);
             const VkDeviceSize at = reserve(f.uniforms, f.uniformsUsed, cs.blockSize, align, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -695,6 +723,8 @@ namespace projv::gpu {
         st.pending = {};   // bgfx's rule: bindings last one draw, uniform values until set again
         st.pendingImages = {};
         st.pendingBuffers = {};
+        const RayScene rays = st.pendingRayScene;
+        st.pendingRayScene = {};
         if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
         View& v = st.views[view];
         const ProgramVk& p = st.programs[program.id];
@@ -703,6 +733,7 @@ namespace projv::gpu {
         d.program = program;
         d.blend = blend;
         d.stages = stages;
+        d.rayScene = rays;
         const VkDeviceSize align = std::max<VkDeviceSize>(st.properties.limits.minUniformBufferOffsetAlignment, 16);
         for (Shader s : {p.vertex, p.fragment}) {
             const ShaderVk& shader = st.shaders[s.id];
@@ -814,6 +845,7 @@ namespace projv::gpu {
             vkCmdCopyBuffer(cmd, w.staging, b->memory.buffer, 1, &region);
         }
         st.bufferWrites.clear();
+        recordRayBuilds(cmd);   // acceleration structures made or changed this frame (ray queries)
         if (timed) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.timestamps, UPLOADS_END);
 
         uint32_t draws = 0, copies = 0, computes = 0, query = 0;

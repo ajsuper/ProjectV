@@ -34,6 +34,7 @@ sampler macros, `texture2D`, `mul`, `saturate`, `countbits`, `vec4_splat`, `mtxF
 | Varying (vertex out, fragment in) | `v_color`*n* at *n*, `v_texcoord`*n* at 4 + *n* |
 | Fragment output | `out vec4 pjv_FragColor;` (one target or the window) or `out vec4 pjv_FragData[N];` (a framebuffer's *N* textures), at 0 |
 | Compute output (`.comp`, compiled with `PJV_STAGE_COMPUTE`) | `PJV_OUTPUT(i, format, name)` (`PJV_UOUTPUT`, `PJV_IOUTPUT` for integer textures): output *i* as a storage image at binding 18 + *i*, 8×8 groups; `pjvComputePixel(pixel, uv)` ([compute pass](formats/renderer-folder.md#a-compute-pass)); `PJV_BUFFER(i) Name { ... } name;`: storage buffer *i* at binding 26 + *i*, std430 (`readonly` before it: only read) ([buffers](formats/renderer-folder.md#buffers-and-indirect-dispatch)) |
+| Ray scene (a prototype, [plan](../plans/ray-queries.md)) | `PJV_RAY_SCENE(name);`: the bound `gpu::RayScene` at binding 34, in a shader whose first line is `#extension GL_EXT_ray_query : require` (compiled as GLSL 4.60) |
 
 ```glsl
 layout(location = 0) in vec4 v_color0;

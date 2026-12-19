@@ -36,6 +36,8 @@ namespace projv::gpu {
     using Program = Handle<struct ProgramTag>;
     using Uniform = Handle<struct UniformTag>;   // a uniform or a sampler, by the name a shader declares it with
     using StorageBuffer = Handle<struct StorageBufferTag>;   // memory a compute shader reads and writes (PJV_BUFFER)
+    using RayBoxes = Handle<struct RayBoxesTag>;   // a bottom-level acceleration structure: boxes (ray queries)
+    using RayScene = Handle<struct RaySceneTag>;   // a top-level one: instances of RayBoxes, bound to shaders
 
     template <typename Tag> constexpr bool isValid(Handle<Tag> h) { return h.valid(); }
 
@@ -169,6 +171,24 @@ namespace projv::gpu {
     // Writes `data` at `offset` at the start of this frame, before its views (a counter reset each frame).
     void updateStorageBuffer(StorageBuffer buffer, size_t offset, std::span<const uint8_t> data);
 
+    // ---- Ray queries (docs/plans/ray-queries.md, a prototype; caps().rayQuery) --------------------------
+    // Acceleration structures for GL_EXT_ray_query: boxes the hardware finds a ray's candidates among (a shader
+    // decides each candidate's hit). Built on the GPU at the start of the frame they are made or updated in.
+    struct RayBox {
+        core::vec3 minimum{0.0f}, maximum{0.0f};
+    };
+    struct RayInstance {
+        float transform[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};   // local to world, 3x4, row-major
+        uint32_t customIndex = 0;   // what the shader reads back (24 bits)
+        RayBoxes boxes;
+    };
+    RayBoxes createRayBoxes(std::span<const RayBox> boxes);
+    RayScene createRayScene();
+    // Its instances from this frame on (rebuilt at the frame's start).
+    void updateRayScene(RayScene scene, std::span<const RayInstance> instances);
+    // Binds `scene` for the next draw or dispatch, at the binding a shader's accelerationStructureEXT takes (34).
+    void setRayScene(RayScene scene);
+
     // ---- Destruction --------------------------------------------------------------------------------
     // Freed once the GPU is done with them. Invalid handles are ignored.
     void destroy(Texture texture);
@@ -177,6 +197,8 @@ namespace projv::gpu {
     void destroy(Program program);
     void destroy(Uniform uniform);
     void destroy(StorageBuffer buffer);
+    void destroy(RayBoxes boxes);
+    void destroy(RayScene scene);
 
     // ---- Passes -------------------------------------------------------------------------------------
     // Where `view` draws: `target` (invalid: the window) over (0, 0, size). Clears nothing.
@@ -221,6 +243,7 @@ namespace projv::gpu {
         bool textureCopy = false;        // copyTexture works
         bool textureReadBack = false;    // readback works
         bool sparseTextures = false;     // Sparse textures work (2D arrays, a layer at a time)
+        bool rayQuery = false;           // ray queries are on (PROJV_RAY_QUERY=1 on a device with them): RayBoxes, RayScene
         uint64_t sparseAddressBytes = 0; // what the device's Sparse textures may span in all, memory or not
     };
     const Caps& caps();

@@ -317,6 +317,7 @@ namespace projv::gpu::vk {
             if (t.alive) destroyNow(t);
         for (StorageBufferVk& b : st.storageBuffers)
             if (b.alive) destroyBuffer(b.memory);
+        destroyRayResources();
         for (VkSampler& s : st.samplers)
             if (s != VK_NULL_HANDLE) vkDestroySampler(st.device, s, nullptr);
         destroyBuffer(st.quad);
@@ -652,6 +653,9 @@ namespace projv::gpu {
                 }
                 u.readOnly = readOnly;
                 s.buffers.push_back(u);
+            } else if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR &&
+                       b->binding == RAY_SCENE_BINDING && b->count <= 1 && st.caps.rayQuery) {
+                s.rayScene = true;   // ray queries (vk_rays.cpp, a prototype)
             } else {
                 core::error("vulkan: {} declares {} at set {} binding {}, outside the backend's binding model", label,
                             b->name != nullptr ? b->name : "a resource", b->set, b->binding);
@@ -714,6 +718,10 @@ namespace projv::gpu {
                 if (merged) continue;
                 bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr});
             }
+        if (vs->rayScene || fs->rayScene)
+            bindings.push_back({RAY_SCENE_BINDING, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1,
+                                VkShaderStageFlags((vs->rayScene ? VK_SHADER_STAGE_VERTEX_BIT : 0) |
+                                                   (fs->rayScene ? VK_SHADER_STAGE_FRAGMENT_BIT : 0)), nullptr});
         ProgramVk p;
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -753,6 +761,7 @@ namespace projv::gpu {
             bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stage, nullptr});
         for (const ShaderUniform& u : cs->buffers)
             bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stage, nullptr});
+        if (cs->rayScene) bindings.push_back({RAY_SCENE_BINDING, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, stage, nullptr});
         ProgramVk p;
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;

@@ -62,3 +62,15 @@ add_test(NAME gpu_pool_copied
          WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 set_tests_properties(gpu_pool gpu_pool_copied PROPERTIES LABELS gpu TIMEOUT 120)
 set_tests_properties(gpu_pool_copied PROPERTIES ENVIRONMENT "PROJV_VK_SPARSE=0")
+
+# Ray queries (docs/plans/ray-queries.md, Q1, a prototype): boxes in two bottom levels, three instances, a ray a
+# texel cast at them in a compute shader and the hits compared with the CPU's. Skipped (77) on a device without
+# ray queries.
+add_executable(projv_gpu_rays gpu_rays.cpp)
+target_link_libraries(projv_gpu_rays PRIVATE ProjectV::projectV)
+target_compile_features(projv_gpu_rays PRIVATE cxx_std_20)
+set_target_properties(projv_gpu_rays PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+projv_copy_runtime_dlls(projv_gpu_rays)
+projv_compile_shaders(TARGET projv_gpu_rays SHADER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/rays")
+add_test(NAME gpu_rays COMMAND projv_gpu_rays "${CMAKE_CURRENT_SOURCE_DIR}/rays/rays.spv")
+set_tests_properties(gpu_rays PROPERTIES LABELS gpu TIMEOUT 60 SKIP_RETURN_CODE 77)

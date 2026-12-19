@@ -48,6 +48,9 @@
 #define PJV_UOUTPUT(_slot, _format, _name) layout(binding = 18 + (_slot), _format) uniform writeonly uimage2D _name
 #define PJV_IOUTPUT(_slot, _format, _name) layout(binding = 18 + (_slot), _format) uniform writeonly iimage2D _name
 #define PJV_BUFFER(_slot)                  layout(std430, binding = 26 + (_slot)) buffer
+// The ray scene (docs/plans/ray-queries.md, a prototype): a top-level acceleration structure at binding 34, in a
+// shader that starts with `#extension GL_EXT_ray_query : require`.
+#define PJV_RAY_SCENE(_name)               layout(binding = 34) uniform accelerationStructureEXT _name
 
 #if defined(PJV_STAGE_COMPUTE)
 // The engine dispatches 8x8 groups over the pass's output (passTargetRes); invocations past its edge return.

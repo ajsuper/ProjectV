@@ -18,6 +18,11 @@ out of view added after the first build, each filling pages of its own (`PROJV_P
 deleted. The frame must still match, and on sparse banks the pages must have been given memory one by one and
 given back; elsewhere the banks must have grown by copy.
 
+`projv_gpu_rays` ([`gpu_rays.cpp`](gpu_rays.cpp), `gpu_rays`) checks ray queries, a prototype
+([`docs/plans/ray-queries.md`](../../docs/plans/ray-queries.md)): two bottom levels of boxes, three instances, a ray a
+texel cast at them by [`rays/rays.comp`](rays/rays.comp), and the hits compared with the CPU's exactly; then one
+instance is taken out. A device without ray queries (the Intel iGPU) skips it.
+
 ```bash
 ctest --preset gpu
 ```

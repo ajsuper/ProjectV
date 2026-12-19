@@ -1,6 +1,6 @@
 # Ray queries (a prototype)
 
-Status: **proposed** 2026-12-19. One of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)), as an
+Status: **in progress** (Q1 built 2026-12-19). One of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)), as an
 experiment: does the GPU's ray-tracing hardware make our rays cheaper? Kept only if it does.
 
 ## Why
@@ -38,6 +38,27 @@ tests the fallback.
 | **Q2** | **From the pool.** Bottom levels built from each blob's tile table when it is uploaded, rebuilt when its voxels change; the top level each frame from the chunks' transforms. Its memory in `voxelMemoryStats` | The structures follow a scene being edited and streamed (Voxel Mayhem's self-test with it on) |
 | **Q3** | **The shader path and the bench.** `pjvRaySceneIntersect` behind `PJV_SCENE_RAY_QUERY`; the R5 harness | Same hits as the software path; ms per ray kind, block and brick boxes |
 | **Q4** | **The verdict.** R6, recorded here with the numbers | Kept behind its switch, or removed |
+
+## Q1 as built (2026-12-19)
+
+* **Device** (`vk_device.cpp`): with `PROJV_RAY_QUERY=1`, where the device has `VK_KHR_acceleration_structure`,
+  `VK_KHR_ray_query` and `VK_KHR_deferred_host_operations`, they are enabled with buffer device addresses (and
+  VMA's flag for them), and `caps().rayQuery` is true. Otherwise none of it is: the device is made as before. Asked
+  for where it is not offered: a warning, and the software path.
+* **Backend** (`vk_rays.cpp`, all of it in one file so Q4 can remove it whole): `createRayBoxes(boxes)` (a bottom
+  level of opaque procedural AABBs), `createRayScene()`, `updateRayScene(scene, instances)` (3x4 transform, a
+  24-bit custom index, the bottom level), `setRayScene(scene)` for the next draw or dispatch. The structures
+  are built at the start of the frame that made or changed them, after the uploads, in one batch: bottom levels,
+  a barrier, top levels, a barrier to the shader stages, with one scratch buffer sliced per build. A top level
+  is made for half as many instances again as it was given, and its instance array is per frame in flight.
+* **Shaders**: `PJV_RAY_SCENE(name)` (binding 34). `projv_glslc` compiles a shader naming `GL_EXT_ray_query` as
+  GLSL 4.60 (ray queries need it), the rest as 4.50. Reflection takes an acceleration structure at 34 only
+  where ray queries are on, so a shader using one fails to load elsewhere, by name.
+* **Test**: `gpu_rays` (`tests/gpu/gpu_rays.cpp`, `rays/rays.comp`): two bottom levels (two boxes, one), three
+  instances (one scaled 2x), 64x64 rays straight down, every texel's instance, box and distance equal to the
+  CPU's; then an instance taken out. Passes on the RTX 3070 and llvmpipe, validation clean; the Intel iGPU
+  skips (77). An instance's id (`rayQueryGetIntersectionInstanceIdEXT`) is its place in the list given, so
+  anything a shader must look up per instance goes in the custom index.
 
 ## Estimate
 

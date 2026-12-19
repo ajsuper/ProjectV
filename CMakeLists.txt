@@ -492,6 +492,7 @@ add_library(projv_gpu_vulkan OBJECT
     src/graphics/gpu/vk_device.cpp
     src/graphics/gpu/vk_frame.cpp
     src/graphics/gpu/vk_memory.cpp
+    src/graphics/gpu/vk_rays.cpp
     src/graphics/gpu/vk_resources.cpp
     external/SPIRV-Reflect/spirv_reflect.c   # a shader's interface, read when it is loaded (V2.5)
 )
