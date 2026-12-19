@@ -1,6 +1,6 @@
 # Compute passes
 
-Status: **in progress** (C0 measured, C1 and C2 built, C3 kept 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
+Status: **done** (2026-12-19): C1 and C2 built; C3 kept (restir-pt reflections 3x); C4 measured and not kept. Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
 what the port was for, measured against the fragment path and kept where it wins.
 
 ## Why
@@ -108,6 +108,34 @@ Every capture matches the fragment pass's (`projv_imgdiff`, largest difference 1
 and synchronisation validation is clean. The gain follows how scattered the reflective texels are: on the mall's
 floors a warp held a few, and waited for them; where water covers the screen nearly every texel traces anyway.
 Voxel Mayhem, the terrain generator and the island demo draw with the same folder, and `MAYHEMTEST` passes.
+
+## C4: groupshared memory, measured and not kept (2026-12-19)
+
+Film's `reconstruct` (2.01 ms at the mall view: each output pixel reads a 3x3 window of half-resolution texels
+from four textures, and its comment says it is bound by those reads) as a compute pass whose 8x8 groups read their
+window once into groupshared memory (12x12 texels at most; the textures where a window is larger). The image matched
+(largest difference 5/255, from `texelFetch` against the fragment pass's sampling at texel centres). It was slower:
+
+| Form | ms |
+|---|---|
+| Fragment (as it is) | **2.01** |
+| Compute, the window in groupshared memory (9 KB a group) | 3.38 |
+| Compute, the same shader reading the textures (the 9 KB still declared) | 3.45 |
+| Compute, reading the textures, no groupshared memory | 3.07 |
+
+So on this GPU the compute form of a whole-screen filter costs half as much again, and sharing its reads did not win
+that back. Not pursued for the other filters (`normal_blur`, `shadow_soft`, the sky's). The register counts
+(`VK_KHR_pipeline_executable_properties`) would say why; not looked at.
+
+## What C0's other candidates turned out to be
+
+* **Film's `gbuffer` on Quilez Security (11.13 ms)**: its rays through water cost 8.8 ms of it (2.34 without
+  them, 1.29 with neither water nor the sun's rays; foliage's extra sun rays nothing there). Each water ray asks
+  the scene again from the camera for the nearest hit beyond the water so far (film-water D3: an origin inside a
+  voxel reads as a hit at 0). Water covers most of that view, so compaction has little to group; the lead is a
+  cheaper march through water, which is film's design, not this plan's.
+* **`gi_spatial`, restir-pt's `spatial`**: their rays sit inside the reservoirs' merge loops; compacting them means
+  carrying a reservoir between two passes. Not attempted.
 
 `multiPass` (open question 2) works on a compute pass as on a fragment one: nothing in the loop tells them apart
 but the last call.
