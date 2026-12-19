@@ -11,10 +11,26 @@
 #include <RmlUi/Core/DecorationTypes.h>
 #include <RmlUi/Core/Dictionary.h>
 #include <RmlUi/Core/Log.h>
-#include <bimg/decode.h>
-#include <bx/allocator.h>
 
 #include "core/log.h"
+
+// stb_image decodes the documents' images (PNG, TGA, JPEG, BMP...): its code compiled here, static, so a
+// program with its own copy of stb_image links beside it.
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_ONLY_TGA
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#include <stb_image.h>
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace projv::ui::user::render {
     Rml::Colourf toFloat(Rml::ColourbPremultiplied c) {
@@ -157,20 +173,20 @@ namespace projv::ui::user::render {
             return false;
         }
         std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        static bx::DefaultAllocator allocator;
-        bimg::ImageContainer* image = bimg::imageParse(&allocator, bytes.data(), uint32_t(bytes.size()), bimg::TextureFormat::RGBA8);
+        int width = 0, height = 0, channels = 0;
+        stbi_uc* image = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), int(bytes.size()), &width,
+                                               &height, &channels, 4);
         if (!image) {
-            core::warn("ui: '{}' is not an image bimg can read", source);
+            core::warn("ui: '{}' is not an image the UI can read ({})", source, stbi_failure_reason());
             return false;
         }
-        pixels.assign(static_cast<const Rml::byte*>(image->m_data),
-                      static_cast<const Rml::byte*>(image->m_data) + size_t(image->m_width) * image->m_height * 4);
+        pixels.assign(image, image + size_t(width) * height * 4);
+        stbi_image_free(image);
         for (size_t i = 0; i < pixels.size(); i += 4) {
             const unsigned a = pixels[i + 3];
             for (int c = 0; c < 3; c++) pixels[i + c] = Rml::byte((pixels[i + c] * a + 127) / 255);
         }
-        dimensions = {int(image->m_width), int(image->m_height)};
-        bimg::imageFree(image);
+        dimensions = {width, height};
         const std::string stem = std::filesystem::path(source).stem().string();
         pixelArt = stem.size() >= 6 && stem.compare(stem.size() - 6, 6, ".pixel") == 0;
         return true;

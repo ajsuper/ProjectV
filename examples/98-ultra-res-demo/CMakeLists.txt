@@ -4,7 +4,7 @@
 projv_add_example(ultra_res_demo
     SOURCES      main.cpp
     INCLUDE_DIRS ../shared   # film.h
-                 ../../external/bimg/3rdparty/stb   # stb_image.h, for the scans and the models' textures
+                 ${PROJV_STB_DIR}                   # stb_image.h, for the scans and the models' textures
                  external/cgltf                     # the models' glTF (docs/plans/scanned-models.md)
 )
 

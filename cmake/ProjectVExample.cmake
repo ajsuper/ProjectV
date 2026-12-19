@@ -70,7 +70,8 @@ function(projv_add_example name)
     target_compile_options(${name} PRIVATE ${PROJV_OPTIMISED_BUILD_FLAGS})
 
     foreach(dir IN LISTS ARG_INCLUDE_DIRS)
-        target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/${dir}")
+        get_filename_component(dir "${dir}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")   # relative to the example
+        target_include_directories(${name} PRIVATE "${dir}")
     endforeach()
 
     # Each example gets its own directory under the build tree, so its staged assets and its

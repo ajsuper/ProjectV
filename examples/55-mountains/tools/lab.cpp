@@ -12,8 +12,17 @@
 #include "mountains/landform.hpp"
 #include "mountains/surface.hpp"
 
-#include <bimg/bimg.h>
-#include <bx/file.h>
+// stb_image_write: the PNGs, its code compiled here, static.
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#include <stb_image_write.h>
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -43,13 +52,7 @@ struct Image {
         p[0] = enc(c.r); p[1] = enc(c.g); p[2] = enc(c.b); p[3] = 255;
     }
     bool save(const std::string& path) const {
-        bx::FileWriter writer;
-        bx::Error err;
-        if (!bx::open(&writer, path.c_str(), false, &err)) return false;
-        bimg::imageWritePng(&writer, uint32_t(w), uint32_t(h), uint32_t(w) * 4, px.data(),
-                            bimg::TextureFormat::RGBA8, false, &err);
-        bx::close(&writer);
-        return err.isOk();
+        return stbi_write_png(path.c_str(), w, h, 4, px.data(), w * 4) != 0;
     }
 };
 

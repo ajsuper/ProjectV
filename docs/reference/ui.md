@@ -139,7 +139,7 @@ A dev build (`UiOptions::userReload`, on with `PROJV_DEV_UI_DEFAULT`) reloads a 
 
 | Name | What |
 |---|---|
-| `UserLayer(app, renderInstance, reloadOnChange)` | An RmlUi context fed from `Input`, drawn through the engine's `vs_rmlui` and `rmlui*` shaders: geometry, textures (PNG, TGA, JPEG through bimg), scissor, clip masks, transforms, layers, filters and gradients. `renderInstance` nullptr is headless: a recording render interface (tests) |
+| `UserLayer(app, renderInstance, reloadOnChange)` | An RmlUi context fed from `Input`, drawn through the engine's `vs_rmlui` and `rmlui*` shaders: geometry, textures (PNG, TGA, JPEG through stb_image), scissor, clip masks, transforms, layers, filters and gradients. `renderInstance` nullptr is headless: a recording render interface (tests) |
 | `visible()` | Whether any document is shown |
 | `drawCallsRecorded()`, `elementText(document, id)`, `elementBox(document, id, ...)` | For tests: what the headless interface drew, an element's text and border box |
 

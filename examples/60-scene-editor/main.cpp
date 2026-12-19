@@ -80,9 +80,17 @@
 
 #include <glm/gtc/quaternion.hpp>
 
-#include <bimg/bimg.h>
-#include <bx/error.h>
-#include <bx/file.h>
+// stb_image_write: the PNGs, its code compiled here, static.
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#include <stb_image_write.h>
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 #include "imgui.h"
 #include "imgui_internal.h"   // DockBuilder — building the default dock layout is not in the public API.
@@ -25518,13 +25526,8 @@ void render(projv::Application& app) {
         bench.capturePixels.reset();
         app.closeRequested = true;
     } else if (bench.captureState == 2 && bench.capturePixels.ready()) {
-        bx::FileWriter writer;
-        bx::Error error;
-        if (bx::open(&writer, bench.capturePath.c_str(), false, &error)) {
-            bimg::imageWritePng(&writer, uint32_t(bench.captureWidth), uint32_t(bench.captureHeight),
-                                uint32_t(bench.captureWidth) * 4, bench.capturePixels.get()->texels.data(),
-                                bimg::TextureFormat::RGBA8, false, &error);
-            bx::close(&writer);
+        if (stbi_write_png(bench.capturePath.c_str(), bench.captureWidth, bench.captureHeight, 4,
+                           bench.capturePixels.get()->texels.data(), bench.captureWidth * 4)) {
             projv::core::info("BENCH   captured {} ({}x{})", bench.capturePath, bench.captureWidth, bench.captureHeight);
         } else {
             projv::core::error("BENCH   could not write {}", bench.capturePath);
@@ -25547,27 +25550,16 @@ void render(projv::Application& app) {
     } else if (const projv::gpu::Image* saved = editor.renderSavePixels.get()) {
         uint32_t width = uint32_t(saved->width);
         uint32_t height = uint32_t(saved->height);
-        bx::FileWriter writer;
-        bx::Error error;
-        if (bx::open(&writer, editor.renderSavePath.c_str(), false, &error)) {
-            // The target is RGBA8 and the rows are tight, so the pitch is width * 4. Not yflipped:
-            // the pass writes into an offscreen target top-down, the same orientation ImGui draws it
-            // in -- and the image on screen is the thing being saved.
-            int32_t written = bimg::imageWritePng(&writer, width, height, width * 4,
-                                                  saved->texels.data(),
-                                                  bimg::TextureFormat::RGBA8, false, &error);
-            bx::close(&writer);
-            if (written > 0 && error.isOk()) {
-                editor.statusMessage = "Saved " + editor.renderSavePath + "  (" +
-                                       std::to_string(width) + " x " + std::to_string(height) + ")";
-                projv::core::info("Save Image: wrote {} ({} x {})", editor.renderSavePath, width, height);
-            } else {
-                editor.statusMessage = "Could not write " + editor.renderSavePath;
-                projv::core::error("Save Image: imageWritePng failed for {}", editor.renderSavePath);
-            }
+        // The target is RGBA8 and the rows are tight, so the pitch is width * 4. Not yflipped: the pass writes
+        // into an offscreen target top-down, the same orientation ImGui draws it in -- and the image on screen is
+        // the thing being saved.
+        if (stbi_write_png(editor.renderSavePath.c_str(), int(width), int(height), 4, saved->texels.data(), int(width) * 4)) {
+            editor.statusMessage = "Saved " + editor.renderSavePath + "  (" +
+                                   std::to_string(width) + " x " + std::to_string(height) + ")";
+            projv::core::info("Save Image: wrote {} ({} x {})", editor.renderSavePath, width, height);
         } else {
-            editor.statusMessage = "Could not open " + editor.renderSavePath + " for writing.";
-            projv::core::error("Save Image: could not open {}", editor.renderSavePath);
+            editor.statusMessage = "Could not write " + editor.renderSavePath;
+            projv::core::error("Save Image: could not write {}", editor.renderSavePath);
         }
         editor.renderSavePixels.reset();
     }

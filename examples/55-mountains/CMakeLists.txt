@@ -4,7 +4,7 @@
 # mountains_lab: the landform in 2D (maps, profiles, a panorama from the Plaza) as PNGs.
 add_executable(mountains_lab tools/lab.cpp)
 target_include_directories(mountains_lab PRIVATE include)
-target_link_libraries(mountains_lab PRIVATE bgfx::bimg bgfx::bx)
+target_include_directories(mountains_lab PRIVATE ${PROJV_STB_DIR})   # stb_image_write: the PNGs
 set_target_properties(mountains_lab PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/examples/mountains")
 

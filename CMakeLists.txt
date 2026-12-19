@@ -146,6 +146,18 @@ endif()
 # Dependencies
 # =====================================================================================
 
+# stb (stb_image, stb_image_write; external/stb, pinned): the UI's images, and the tools' and examples' PNGs.
+# Header-only: each file that compiles its code makes it static. A tree without the submodule (vcpkg's `stb`)
+# finds the headers where they were installed.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/stb/stb_image.h")
+    set(PROJV_STB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/stb")
+else()
+    find_path(PROJV_STB_DIR stb_image.h PATH_SUFFIXES stb)
+    if(NOT PROJV_STB_DIR)
+        message(FATAL_ERROR "stb_image.h not found: run `git submodule update --init external/stb`, or install stb")
+    endif()
+endif()
+
 # bgfx. The config package is what vcpkg's `bgfx` port installs; the submodule fallback is
 # bgfx.cmake, which is what that port is *built from*, so both give the same targets and the
 # same bgfx_compile_shaders. This replaced an ExternalProject that shelled out to bgfx's GENie
@@ -769,12 +781,7 @@ if(PROJV_BUILD_UI)
     target_compile_definitions(projectV PUBLIC PROJV_UI)
 
     # The user layer (D5): RmlUi, compiled apart so its include paths reach src/ui/user/ and nothing else.
-    # Images for documents decode through bimg.
-    if(TARGET bgfx::bimg_decode)
-        set(PROJV_BIMG_DECODE_TARGET bgfx::bimg_decode)
-    else()
-        set(PROJV_BIMG_DECODE_TARGET bimg_decode)
-    endif()
+    # Images for documents decode through stb_image (render_common.cpp).
     add_library(projv_ui_user OBJECT
         src/ui/user/user_layer.cpp
         src/ui/user/render_common.cpp
@@ -784,6 +791,7 @@ if(PROJV_BUILD_UI)
     if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
         target_sources(projv_ui_user PRIVATE src/ui/user/render_bgfx.cpp)
         target_compile_definitions(projv_ui_user PRIVATE PROJV_GPU_BGFX)
+        target_link_libraries(projv_ui_user PRIVATE bgfx::bgfx bgfx::bx)
     else()
         target_sources(projv_ui_user PRIVATE src/ui/user/render_vulkan.cpp)
         set_source_files_properties(src/ui/user/render_vulkan.cpp PROPERTIES
@@ -791,7 +799,7 @@ if(PROJV_BUILD_UI)
         target_include_directories(projv_ui_user PRIVATE ${PROJV_VULKAN_INCLUDES})
         target_compile_definitions(projv_ui_user PRIVATE ${PROJV_VULKAN_DEFS})
     endif()
-    target_include_directories(projv_ui_user PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(projv_ui_user PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJV_STB_DIR})
     target_compile_features(projv_ui_user PRIVATE cxx_std_20)
     target_compile_definitions(projv_ui_user PRIVATE ${PROJV_LOG_DEFS})
     target_compile_options(projv_ui_user PRIVATE
@@ -800,16 +808,10 @@ if(PROJV_BUILD_UI)
         ${PROJV_OPTIMISED_BUILD_FLAGS}
     )
     target_link_libraries(projv_ui_user PRIVATE
-        ${PROJV_RMLUI_TARGET} ${PROJV_BIMG_DECODE_TARGET} bgfx::bgfx bgfx::bimg bgfx::bx ${PROJV_GLFW_TARGET}
+        ${PROJV_RMLUI_TARGET} ${PROJV_GLFW_TARGET}
         ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_ui_user>)
     projv_link_only(projectV ${PROJV_RMLUI_TARGET})
-    projv_link_only(projectV ${PROJV_BIMG_DECODE_TARGET})
-    if(NOT PROJV_RENDER_BACKEND STREQUAL "bgfx")
-        # What bimg's decoder needs, which the bgfx backend links anyway (V7 replaces bimg with stb_image).
-        projv_link_only(projectV bgfx::bimg)
-        projv_link_only(projectV bgfx::bx)
-    endif()
     # ui/dev.h includes imgui.h: a panel is ImGui code.
     target_include_directories(projectV PUBLIC
         $<BUILD_INTERFACE:${PROJV_IMGUI_DIR}>
@@ -850,9 +852,7 @@ if(PROJV_BUILD_MANUAL_TESTS)
 endif()
 
 # Tools for checking renderer changes (docs/plans/shader-library.md): projv_imgdiff compares captures.
-# It reads images with the stb_image that bgfx's bimg vendors, so it needs the submodule build.
-set(PROJV_STB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/bimg/3rdparty/stb")
-if((PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES) AND EXISTS "${PROJV_STB_DIR}/stb_image.h")
+if(PROJV_BUILD_TESTS OR PROJV_BUILD_EXAMPLES)
     add_executable(projv_imgdiff tools/imgdiff/main.cpp)
     target_include_directories(projv_imgdiff PRIVATE "${PROJV_STB_DIR}")
     target_compile_features(projv_imgdiff PRIVATE cxx_std_20)
@@ -860,7 +860,7 @@ endif()
 
 # The GPU check (tests/gpu): renderers drawn headless and compared with references. Needs the examples, whose
 # renderer folders it draws, and the stb_image the comparison reads with.
-if(PROJV_BUILD_TESTS AND PROJV_BUILD_EXAMPLES AND EXISTS "${PROJV_STB_DIR}/stb_image.h")
+if(PROJV_BUILD_TESTS AND PROJV_BUILD_EXAMPLES)
     add_subdirectory(tests/gpu)
 endif()
 

@@ -71,18 +71,14 @@ message(STATUS "layering: ENet is included only by src/net/transport_enet.cpp")
 
 # bgfx is reachable only from the GPU backend (docs/plans/vulkan-backend.md, V0): src/graphics/bgfx/,
 # and the backend halves of the layers that draw for themselves -- the dev UI's ImGui renderer, the
-# user UI's RmlUi renderer and its interface (and render_common.cpp, which decodes documents' images
-# with bimg until V7), and xr. Everything else, programs included, calls gpu::
-# (graphics/gpu/gpu.h), so the backend can be replaced without touching them. bx and bimg (bgfx's
-# base and image libraries) likewise stay out of the engine; four programs still write PNGs with
-# bimg until V7 replaces it.
+# user UI's RmlUi renderer and its interface. Everything else, programs included, calls gpu::
+# (graphics/gpu/gpu.h), so the backend can be replaced without touching them. bx and bimg (bgfx's base
+# and image libraries) are included by nothing else either: images are stb's (external/stb, V7).
 set(bgfxBackend
     "^${PROJV_ROOT}/src/graphics/bgfx/"
     "^${PROJV_ROOT}/src/ui/dev/imgui_bgfx\\.cpp$"
     "^${PROJV_ROOT}/src/ui/user/render_bgfx\\.cpp$"
-    "^${PROJV_ROOT}/src/ui/user/interfaces\\.h$"
-    "^${PROJV_ROOT}/src/ui/user/render_common\\.cpp$"
-    "^${PROJV_ROOT}/src/xr/xr\\.cpp$")
+    "^${PROJV_ROOT}/src/ui/user/interfaces\\.h$")
 set(bgfx_violations "")
 foreach(file IN LISTS everything)
     if(file MATCHES "/external/")
@@ -97,10 +93,7 @@ foreach(file IN LISTS everything)
     if(backend)
         continue()
     endif()
-    set(pattern "#[ \t]*include[ \t]*[<\"]bgfx/")
-    if(file MATCHES "^${PROJV_ROOT}/(include|src)/")
-        set(pattern "#[ \t]*include[ \t]*[<\"](bgfx|bx|bimg)/")
-    endif()
+    set(pattern "#[ \t]*include[ \t]*[<\"](bgfx|bx|bimg)/")
     file(STRINGS "${file}" hits REGEX "${pattern}")
     foreach(hit IN LISTS hits)
         file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")

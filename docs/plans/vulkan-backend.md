@@ -309,6 +309,16 @@ adds, and what it checks:
 | V6.5 | **`PROJV_XR` needs the Vulkan backend**; the `xr` and `windows-xr` presets select it, and the bgfx patch and the 512-framebuffer setting are gone | XR on bgfx needed the patch; V7 removes bgfx anyway |
 | V6.6 | **The default backend switches with V7**, not V6 | bgfx stays the reference the captures compare against until it is removed, and V6's last check (VR on WiVRn) needs the headset |
 
+### V7 in detail (decided 2026-12-19, as V7 starts)
+
+| | Decision | Why |
+|---|---|---|
+| V7.1 | **Three commits.** (1) The dependencies of our own, with bgfx still there: glslang, SPIRV-Tools and SPIRV-Headers as submodules at `vulkan-sdk-1.4.370.0` (Vulkan-Headers' version), built from commit 2 on (bgfx.cmake defines targets of the same names until it goes), stb pinned; stb_image decodes what bimg decoded (the UI's images), stb_image_write writes the four programs' PNGs. (2) bgfx removed and the shaders ported, together, since bgfx cannot compile the ported text. (3) Docs and CI where (2) did not already carry them | Each commit builds and passes; (1) is checked on both backends while both exist |
+| V7.2 | **The shaders keep their file names** (`vs_*.sc`, `*.frag`, the library's `pjv_*.sc`): only their text changes, once, through `projv_glslc --port`, and `varying.def.sc` and `bgfx_shader.sh` go. `projv_glslc` then compiles GLSL 4.50 with no port step | Renderer folders, `#include` lines and programs outside the repo keep working; a rename of 270 files buys nothing a reader needs |
+| V7.3 | **`resources.json` names `.spv`**, and `loadShader` reads what it is given | V2.3's swap was for two backends at once |
+| V7.4 | **`dev` is the Vulkan build**; `PROJV_RENDER_BACKEND`, the `vulkan`, `windows-vulkan` and `gpu-bgfx` presets go (`build-vk/` is left to be deleted by hand), `xr` is `dev` with `PROJV_XR` | One backend, one set of presets |
+| V7.5 | **The `vcpkg` preset finds `glslang`, `SPIRV-Tools` and `stb` as packages**, as it finds the others; `ProjectVConfig` finds glslang for `projv_compile_shaders` | D3: every dependency through `find_package` there |
+
 ## Testing
 
 | What | How |
@@ -532,3 +542,12 @@ Image and bench capture, Santa Fe's g-buffer dump and the GPU check; screenshots
   8.5 ms a frame (11.3 before). In the headset the user found it looks right (2026-12-19); their session held
   13.89 ms a frame (worst 15.8), 3.2 ms GPU an eye.
 - `ctest --preset dev`, `vulkan`, `gpu`, `gpu-bgfx`, the docs test, and `ctest -L net` in `build-xr` pass.
+
+**V7 (in progress).** *Commit 1 (2026-12-19):* stb (`external/stb`, pinned) in place of bimg outside the bgfx
+backend: the UI decodes its images with stb_image (static, beside the programs' own copies), the scene editor's Save
+Image and bench capture, the logo demo and the two labs write PNGs with stb_image_write, and `projv_imgdiff`, the GPU
+check and the examples read `${PROJV_STB_DIR}`. bx and bimg are included by nothing outside the bgfx backend now (the
+`layering` test). glslang, SPIRV-Tools and SPIRV-Headers are submodules at `vulkan-sdk-1.4.370.0`, used from commit 2:
+bgfx.cmake's targets of the same names are in the tree until then. Checked: both trees build and pass `ctest`; the user
+interface matches across backends, the island's hotbar icons decode as before, the logo demo and the mountains lab
+write their PNGs.

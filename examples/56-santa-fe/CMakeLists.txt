@@ -4,7 +4,7 @@
 
 add_executable(santa_fe_lab tools/lab.cpp)
 target_include_directories(santa_fe_lab PRIVATE include)
-target_link_libraries(santa_fe_lab PRIVATE bgfx::bimg bgfx::bx)
+target_include_directories(santa_fe_lab PRIVATE ${PROJV_STB_DIR})   # stb_image_write: the PNGs
 set_target_properties(santa_fe_lab PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/examples/santa_fe")
 

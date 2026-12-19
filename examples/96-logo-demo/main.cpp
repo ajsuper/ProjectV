@@ -38,8 +38,6 @@
 #include <vector>
 
 #include "graphics/gpu/gpu.h"
-#include <bimg/bimg.h>
-#include <bx/file.h>
 
 #include "core/application.h"
 #include "core/log.h"
@@ -62,6 +60,17 @@
 #define STBI_ONLY_PNG
 #define STBI_ONLY_TGA
 #include "stb_image.h"
+// stb_image_write: the PNGs, its code compiled here, static.
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#include <stb_image_write.h>
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 using projv::core::vec3;
 
@@ -104,14 +113,7 @@ namespace {
         stbi_uc* texels = stbi_load(tga.c_str(), &w, &h, &channels, 4);
         if (!texels) return false;
         for (size_t i = 0; i < size_t(w) * size_t(h); i++) texels[i * 4 + 3] = 255;   // opaque
-        bx::FileWriter writer;
-        bx::Error err;
-        bool ok = false;
-        if (bx::open(&writer, png.c_str(), false, &err)) {
-            bimg::imageWritePng(&writer, uint32_t(w), uint32_t(h), uint32_t(w) * 4, texels, bimg::TextureFormat::RGBA8, false, &err);
-            bx::close(&writer);
-            ok = err.isOk();
-        }
+        const bool ok = stbi_write_png(png.c_str(), w, h, 4, texels, w * 4) != 0;
         stbi_image_free(texels);
         if (ok) std::filesystem::remove(tga);
         return ok;

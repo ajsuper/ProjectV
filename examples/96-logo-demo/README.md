@@ -91,7 +91,7 @@ ffmpeg -framerate 30 -i loop/loop_%04d.png -c:v libx264 -crf 20 -preset slow -pi
 ffmpeg -framerate 30 -i loop/loop_%04d.png -vf "fps=10,scale=640:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a" -loop 0 projectv-logo-loop.gif
 ```
 
-The program writes PNGs unfiltered (bimg); the committed still was re-saved optimised (5.5 MB rather than 25).
+The program writes PNGs unfiltered (stb_image_write); the committed still was re-saved optimised (5.5 MB rather than 25).
 
 ## Cost
 
