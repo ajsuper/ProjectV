@@ -1,9 +1,23 @@
 #include "graphics/disk_io.h"
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 
 namespace projv::graphics {
-    gpu::Shader loadShader(const std::string &path) {
+    gpu::Shader loadShader(const std::string &requested) {
+        // A shader that asks for the RT cores (pjvQueryRTCores) has an RT variant beside it, <name>.rt.spv, which
+        // a device with ray queries loads instead (docs/plans/ray-queries.md).
+        std::string path = requested;
+        if (gpu::caps().rayQuery && path.size() > 4 && path.compare(path.size() - 4, 4, ".spv") == 0) {
+            // Written with its base file, after it: one clearly older is left from a shader that no longer asks
+            // (a staged copy the build did not delete).
+            const std::string rt = path.substr(0, path.size() - 4) + ".rt.spv";
+            std::error_code ec, ecBase;
+            const auto rtTime = std::filesystem::last_write_time(rt, ec);
+            const auto baseTime = std::filesystem::last_write_time(path, ecBase);
+            if (!ec && (ecBase || rtTime + std::chrono::seconds(2) >= baseTime)) path = rt;
+        }
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
             core::error("Failed to open shader: {}", path);

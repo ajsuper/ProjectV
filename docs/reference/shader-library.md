@@ -166,17 +166,19 @@ compiled the feature in, by defining its gate before including `pjv_scene.sc`:
 | `pjvQueryAnimationDebugSolid(q)` | `PJV_SCENE_DEBUG` (needs animation) | `PJV_Q_ANIM_DEBUG_SOLID` | Draw envelopes solid (diagnostic) |
 | `pjvQueryLinearLOD(q, finishLOD, rampVoxels)` | | | Coarsen linearly with distance |
 | `pjvQueryLODFootprint(q, crossoverVoxels, coarsest)` | | | Coarsen by pixel footprint |
+| `pjvQueryRTCores(q, use)` | | `PJV_Q_RT_CORES` | The GPU's ray-tracing hardware finds the bricks, where it has it (below) |
 
 ```glsl
 #define PJV_SCENE_TRANSPARENCY   // this shader sees through glass
 #include <pjv_scene.sc>
 ```
 
-`PJV_SCENE_RAY_QUERY` (a prototype, [plan](../plans/ray-queries.md)), in a shader whose first line is
-`#extension GL_EXT_ray_query : require`, finds the bricks a ray crosses with the GPU's ray-tracing hardware
-(`PJV_RAY_QUERY=1` on a device with ray queries: the engine builds the scene for it) and marches only those. Not with
-`PJV_SCENE_TRANSPARENCY` or `PJV_SCENE_ANIMATION`, which keep the software walk. Bounce rays are 1.35-2x faster with
-it, camera rays 0.8-1.4x.
+`pjvQueryRTCores(q, true)` ([plan](../plans/ray-queries.md)) has the GPU's ray-tracing hardware find the bricks a
+ray crosses, and the march resolve only those. `projv_glslc` compiles a shader that calls it twice, `name.spv` and
+`name.rt.spv` (ray queries in); `graphics::loadShader` takes the second on a device with ray queries, the first
+elsewhere, and the engine builds the ray scene while a loaded shader reads it. A query peeling transparency or
+resolving animation keeps the software walk. Bounce rays are 1.35-2x faster with it, camera rays 0.8-1.4x: ask for
+it on bounces and shadows. Pass a constant: a value the compiler cannot see keeps both walks in the shader.
 
 Off, a feature's code is not in the shader at all: a shader's size costs speed, and a feature it
 never asks for used to be compiled in anyway (the editor's viewport and path tracer carried the

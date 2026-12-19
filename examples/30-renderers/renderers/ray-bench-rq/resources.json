@@ -20,15 +20,15 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./renderers/ray-bench/shaders/primary_rq.spv"
+            "path": "./renderers/ray-bench/shaders/primary_rt.spv"
         },
         {
             "shaderID": 2,
-            "path": "./renderers/ray-bench/shaders/shadow_rq.spv"
+            "path": "./renderers/ray-bench/shaders/shadow_rt.spv"
         },
         {
             "shaderID": 3,
-            "path": "./renderers/ray-bench/shaders/bounce_rq.spv"
+            "path": "./renderers/ray-bench/shaders/bounce_rt.spv"
         },
         {
             "shaderID": 4,

@@ -33,6 +33,7 @@ layout(location = 0) out vec4 pjv_FragData[7];
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 SAMPLER2D(prevPoses, 0);
 #define RESTIR_MOTION
+#define RESTIR_RT_CORES 0   // camera rays: the software walk (restir_trace.sc)
 #include "restir_trace.sc"
 
 // Overcast's wet ground (pjvOvercast, sunDir.w): only the material written here changes -- no ray. From

@@ -190,6 +190,8 @@ namespace projv::gpu {
     void updateRayScene(RayScene scene, std::span<const RayInstance> instances);
     // Binds `scene` for the next draw or dispatch, at the binding a shader's accelerationStructureEXT takes (34).
     void setRayScene(RayScene scene);
+    // Whether a live program reads a ray scene: the engine builds the scene's only while one does.
+    bool rayScenesRead();
 
     // ---- Destruction --------------------------------------------------------------------------------
     // Freed once the GPU is done with them. Invalid handles are ignored.
@@ -245,7 +247,7 @@ namespace projv::gpu {
         bool textureCopy = false;        // copyTexture works
         bool textureReadBack = false;    // readback works
         bool sparseTextures = false;     // Sparse textures work (2D arrays, a layer at a time)
-        bool rayQuery = false;           // ray queries are on (PROJV_RAY_QUERY=1 on a device with them): RayBoxes, RayScene
+        bool rayQuery = false;           // ray queries are on (a device with them, PROJV_RAY_QUERY not 0): RayBoxes, RayScene
         uint64_t sparseAddressBytes = 0; // what the device's Sparse textures may span in all, memory or not
     };
     const Caps& caps();

@@ -235,7 +235,7 @@ static int  g_restirStride = 4;   // --restir-gi: GI for one window pixel in str
 static constexpr float RESTIR_RENDER_SCALE = restir_pt::RENDER_SCALE;   // its G-buffer, each way
 
 // The environment's starting values: RESTIR_VIEW the view; RESTIR_POST=0 (the raw ReSTIR PT output),
-// RESTIR_FOG=0, RESTIR_SHAFTS=0, RESTIR_AIR=0, RESTIR_FAR_AO=0, RESTIR_BLOOM=0, RESTIR_MBLUR=0, RESTIR_GRAIN=0, RESTIR_ABERRATION=0, RESTIR_SOFTNESS=x,
+// RESTIR_FOG=0, RESTIR_SHAFTS=0, RESTIR_REFLECTIONS=0, RESTIR_WAVES=0, RESTIR_AIR=0, RESTIR_FAR_AO=0, RESTIR_BLOOM=0, RESTIR_MBLUR=0, RESTIR_GRAIN=0, RESTIR_ABERRATION=0, RESTIR_SOFTNESS=x,
 // RESTIR_EXPOSURE=0 and RESTIR_SOFT=0 start with that part off; RESTIR_VALIDATE=1 the paths' validation on;
 // RESTIR_REUSE=0 the reuse off, RESTIR_TEMPORAL=0 / RESTIR_SPATIAL=0 / RESTIR_VISIBILITY=0 one part of it;
 // RESTIR_SSAO=0 the SSAO (for comparing with pt-reference, which has none); RESTIR_ATROUS=0 the a-trous;
@@ -269,6 +269,8 @@ static void readRestirEnvironment() {
     flag("RESTIR_EXPOSURE", g_restir.post.exposure);
     flag("RESTIR_FOG", g_restir.fog);
     flag("RESTIR_SHAFTS", g_restir.shafts);
+    flag("RESTIR_REFLECTIONS", g_restir.reflections);
+    flag("RESTIR_WAVES", g_restir.waterWaves);
     flag("RESTIR_AIR", g_restir.air);
     flag("RESTIR_FAR_AO", g_restir.farAO);
     flag("RESTIR_SOFT", g_restir.softShadow);
@@ -440,8 +442,8 @@ static std::vector<RendererModule> buildRendererRegistry() {
     });
 
     // The ray-query bench (docs/plans/ray-queries.md, R5): camera, shadow and bounce rays a pass each, timed
-    // apart by --bench; ray-bench-rq is the same with the loose chunks' blocks found by the GPU's ray-tracing
-    // hardware (PJV_RAY_QUERY=1, where the device has it). Not a renderer to look at: a prototype's measure.
+    // apart by --bench; ray-bench-rq is the same asking for the RT cores (pjvQueryRTCores),
+    // where the device has them. Not a renderer to look at: a prototype's measure.
     registry.push_back({
         "ray-bench",
         "Ray-query bench: camera, shadow and bounce rays a pass each, marched in software.",

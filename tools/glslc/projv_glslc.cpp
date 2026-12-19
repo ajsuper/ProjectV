@@ -112,14 +112,19 @@ namespace {
         std::vector<fs::path> stack_;
     };
 
-    bool compile(const Options& o, const std::string& source, std::vector<uint32_t>& spirv) {
+    // `rtCores`: the variant for a device with ray queries (docs/plans/ray-queries.md): GL_EXT_ray_query on and
+    // PJV_RT_CORES_COMPILED defined, so pjv_scene.sc compiles the hardware walk. `asksRtCores`, when given, is set
+    // to whether the shader calls pjvQueryRTCores (its preprocessed text names it past the library's definition).
+    bool compile(const Options& o, const std::string& source, std::vector<uint32_t>& spirv, bool rtCores = false,
+                 bool* asksRtCores = nullptr) {
         const EShLanguage stage = o.compute ? EShLangCompute : o.fragment ? EShLangFragment : EShLangVertex;
         glslang::TShader shader(stage);
-        // GLSL 4.50, or 4.60 for a shader asking for ray queries (docs/plans/ray-queries.md), which need it.
-        const bool rayQuery = source.find("GL_EXT_ray_query") != std::string::npos;
+        // GLSL 4.50, or 4.60 for a shader asking for ray queries, which need it.
+        const bool rayQuery = rtCores || source.find("GL_EXT_ray_query") != std::string::npos;
         std::string preamble = std::string(rayQuery ? "#version 460\n" : "#version 450\n") +
                                "#extension GL_GOOGLE_include_directive : require\n"
                                "#extension GL_GOOGLE_cpp_style_line_directive : require\n";
+        if (rtCores) preamble += "#extension GL_EXT_ray_query : require\n#define PJV_RT_CORES_COMPILED 1\n";
         if (o.compute) preamble += "#define PJV_STAGE_COMPUTE 1\n";
         for (const std::string& d : o.defines) {
             const size_t eq = d.find('=');
@@ -141,6 +146,21 @@ namespace {
         shader.setGlobalUniformSet(0);
         shader.setGlobalUniformBinding(o.fragment || o.compute ? 1 : 0);
         const EShMessages messages = EShMessages(EShMsgDefault | EShMsgSpvRules | EShMsgVulkanRules);
+        if (asksRtCores != nullptr) {
+            glslang::TShader probe(stage);
+            probe.setStringsWithLengthsAndNames(strings, lengths, names, 1);
+            probe.setEntryPoint("main");
+            probe.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 100);
+            probe.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_3);
+            probe.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_6);
+            probe.setEnvInputVulkanRulesRelaxed();
+            Includer probeIncludes(fs::absolute(o.input), o.includeDirs);
+            std::string text;
+            size_t mentions = 0;
+            if (probe.preprocess(GetDefaultResources(), rayQuery ? 460 : 450, ECoreProfile, false, false, messages, &text, probeIncludes))
+                for (size_t at = text.find("pjvQueryRTCores"); at != std::string::npos; at = text.find("pjvQueryRTCores", at + 1)) mentions++;
+            *asksRtCores = mentions >= 2;
+        }
         Includer includer(fs::absolute(o.input), o.includeDirs);
         if (!shader.parse(GetDefaultResources(), rayQuery ? 460 : 450, ECoreProfile, false, false, messages, includer)) {
             std::fprintf(stderr, "%s\n%s", shader.getInfoLog(), shader.getInfoDebugLog());
@@ -283,13 +303,23 @@ int main(int argc, char** argv) {
     }
 
     glslang::InitializeProcess();
-    std::vector<uint32_t> spirv;
-    const bool compiled = compile(o, *source, spirv);
+    std::vector<uint32_t> spirv, rtSpirv;
+    bool asksRtCores = false;
+    bool compiled = compile(o, *source, spirv, false, o.header.empty() ? &asksRtCores : nullptr);
+    // A shader calling pjvQueryRTCores gets a second file beside the first, <name>.rt.spv, the hardware walk
+    // compiled in; the loader takes it where the device has ray queries. Gone again when the call is.
+    Options rt = o;
+    rt.output = fs::path(o.output).replace_extension(".rt.spv");
+    if (compiled && asksRtCores) compiled = compile(o, *source, rtSpirv, true);
     glslang::FinalizeProcess();
     if (!compiled) return 1;
-    if (!writeOutput(o, spirv)) {
+    if (!writeOutput(o, spirv) || (asksRtCores && !writeOutput(rt, rtSpirv))) {
         std::fprintf(stderr, "projv_glslc: cannot write %s\n", o.output.string().c_str());
         return 1;
+    }
+    if (!asksRtCores && o.header.empty()) {
+        std::error_code ec;
+        fs::remove(rt.output, ec);
     }
     return 0;
 }

@@ -42,11 +42,11 @@ USAMPLER2D(gridInfo, 12);
 USAMPLER2D(cellMap, 13);
 USAMPLER2D(looseList, 11);
 
-// Ray queries (docs/plans/ray-queries.md, a prototype): a shader that defines PJV_SCENE_RAY_QUERY, and starts with
-// `#extension GL_EXT_ray_query : require`, finds the chunks' bricks -- loose and in grids -- with the GPU's
-// ray-tracing hardware (the engine's ray scene: a box per occupied 4^3 brick) and marches only the bricks it is
-// handed. Transparency keeps the software walk; so does animation, which this walk does not resolve.
-#if defined(PJV_SCENE_RAY_QUERY) && !defined(PJV_SCENE_TRANSPARENCY) && !defined(PJV_SCENE_ANIMATION)
+// The RT cores (docs/plans/ray-queries.md): in a shader's RT variant (PJV_RT_CORES_COMPILED, which projv_glslc
+// defines in <name>.rt.spv), a query that asks for them (pjvQueryRTCores) has the chunks' bricks -- loose and in
+// grids -- found by the GPU's ray-tracing hardware, from the engine's ray scene (a box per occupied 4^3 brick),
+// and marches only the bricks it is handed.
+#ifdef PJV_RT_CORES_COMPILED
 #define PJV_SCENE_RAY_QUERY_WALK 1
 PJV_RAY_SCENE(pjvRayScene);
 #endif
@@ -102,6 +102,8 @@ PJV_RAY_SCENE(pjvRayScene);
 // appearing means the geometry never had anywhere to be drawn in the first place. The two look
 // identical on screen -- a hole with the background through it -- and are nowhere near each other.
 #define PJV_Q_ANIM_DEBUG_SOLID 0x20u
+// Find the bricks the ray crosses with the GPU's ray-tracing hardware where it has them (pjvQueryRTCores).
+#define PJV_Q_RT_CORES 0x40u
 
 // A starting LOD no ordinary ramp can mean; selects footprint mode in pjvComputeTargetLOD, which
 // reinterprets finishLOD and distanceToFinishLOD. Defined here so pjvQueryLODFootprint can name it;
@@ -240,6 +242,15 @@ void pjvQueryAnimationDebugSolid(inout PjvRayQuery q) { q.flags |= PJV_Q_ANIM_DE
 #endif
 // Loose chunks only within `distance` of the ray's origin (see PjvRayQuery::looseMaxDistance).
 void pjvQueryLooseReach(inout PjvRayQuery q, float distance) { q.looseMaxDistance = distance; }
+// The RT cores, asked for (docs/plans/ray-queries.md). Where the device has ray queries the shader is loaded in
+// its RT variant (projv_glslc writes <name>.rt.spv for any shader calling this) and the hardware finds the bricks
+// the ray crosses, the march resolving only those; elsewhere, and for a query peeling transparency or resolving
+// animation, the software walk runs as ever. The same hits either way. Pass a constant where you can: a value the
+// compiler cannot see puts both walks in the RT variant.
+void pjvQueryRTCores(inout PjvRayQuery q, bool use) {
+    if (use) q.flags |= PJV_Q_RT_CORES;
+    else q.flags &= ~PJV_Q_RT_CORES;
+}
 void pjvQueryLinearLOD(inout PjvRayQuery q, uint finishLOD, uint rampDistanceVoxels) {
     q.startLOD = 0u;
     q.finishLOD = finishLOD;
@@ -3198,83 +3209,12 @@ void pjvSceneMarchGrids(PjvRay ray, PjvRayQuery rayQuery, float tMin, int gridCo
     }
 }
 
-PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery, float tMin, inout PjvPeelAccum peel) {
-    // Nothing beyond the query's own limit can be the answer, so the search starts pruned there.
-    float closestDistance = min(100000000.0, rayQuery.maxDistance);
-    // (An any-hit opt-in for shadow rays -- stop at the first chunk with a hit -- was tried here and
-    // measured: no gain on the gallery scenes, and its checks cost Voxel Mayhem's G-buffer 0.2 ms more
-    // than the early exits saved. The grid walk already stops at a grid's first occupied hit.)
-    PjvSceneIntersectData sceneIntersect;
-    sceneIntersect.foundBox.size = -1;
-    sceneIntersect.voxelCoord = ivec3(0);
-    sceneIntersect.steps = 0;
-    sceneIntersect.rayT = -1.0;
-    sceneIntersect.exitT = -1.0;
-    sceneIntersect.normal = vec3(0.0);
-    sceneIntersect.materialListIndex = PJV_MATERIAL_INDEX_NEEDS_DESCENT;
-    sceneIntersect.paletteOffset = 0u;
-
-    int looseCount = int(pjvSceneLooseCount());
-    int gridCount = int(pjvSceneGridCount());
-
-    // ---- Pass 0: find the solo interval ------------------------------------------------------
-    // The component whose bounding volume the ray enters FIRST is the only one live between its own
-    // entry and the entry of the next component, whichever that is. So the nearest entry identifies
-    // the one component allowed to peel in place, and the second-nearest is how far it may go.
-    //
-    // Only that component gets an interval. Every other one is handed -1 and behaves exactly as this
-    // file always did, restarting the query per layer -- which is the correct answer whenever
-    // ordering is genuinely in question, and is still what happens for interpenetrating geometry.
-    //
-    // Cost is one slab test per component, against a whole march saved per transparent layer. It is
-    // skipped outright when the caller is not peeling.
-    float soloLimit = -1.0;
-    int   soloKind = -1;    // 0 = loose, 1 = grid
-    int   soloIndex = -1;
-#ifdef PJV_SCENE_TRANSPARENCY
-    if (peel.enabled) {
-        float bestEntry = 1e30;
-        float secondEntry = 1e30;
-        for (int i = 0; i < looseCount; i++) {
-            float e = pjvLooseEntryT(ray, pjvLooseListValue(uint(i)));
-            if (e < 0.0) continue;
-            e = max(e, 0.0);
-            if (e < bestEntry) { secondEntry = bestEntry; bestEntry = e; soloKind = 0; soloIndex = i; }
-            else if (e < secondEntry) { secondEntry = e; }
-        }
-        for (int gi = 0; gi < gridCount; gi++) {
-            float e = pjvGridEntryT(ray, gi);
-            if (e < 0.0) continue;
-            e = max(e, 0.0);
-            if (e < bestEntry) { secondEntry = bestEntry; bestEntry = e; soloKind = 1; soloIndex = gi; }
-            else if (e < secondEntry) { secondEntry = e; }
-        }
-        // A lone component owns the whole ray; two sharing an entry own none of it.
-        soloLimit = min(secondEntry, rayQuery.maxDistance);
-        if (soloLimit <= bestEntry) { soloKind = -1; soloIndex = -1; soloLimit = -1.0; }
-    }
-#endif
-
-    // The winner's material, saved as it wins. Every march writes peel.hitMaterial, and the march
-    // that wrote it LAST is not necessarily the one that won on distance -- a far chunk marched after
-    // a near one would otherwise hand the near one its own material. This is the whole of the
-    // save/restore that a file-scope static would need eleven copies of.
-    PjvVoxelMaterial winnerMaterial = pjvEmptyVoxelMaterial();
-    bool winnerMaterialValid = false;
-
-#if defined(PJV_SCENE_GRIDS_FIRST) && !defined(PJV_SCENE_RAY_QUERY_WALK)
-    // The grids first, so the loose walk below is cut off at the ground (see pjvSceneMarchGrids).
-    pjvSceneMarchGrids(ray, rayQuery, tMin, gridCount, soloKind, soloIndex, soloLimit, closestDistance, sceneIntersect,
-                       winnerMaterial, winnerMaterialValid, peel);
-#endif
-
-    // Loose (transform-placed) chunks. With a BVH (utils/loose_bvh.h) only the chunks in leaves the
-    // ray reaches before the nearest hit so far are visited, nearest leaves first; without one, the
-    // whole list is. Both feed ONE loop body with ONE pjvCastRayThroughTree64 call: the loop asks for
-    // the next list index -- the next in a leaf's range, or, when a range runs out, the next leaf the
-    // traversal finds -- rather than duplicating the march into a second loop. (A second inlined
-    // march call site was measured to cost every renderer about 2x, even where it never ran.)
 #ifdef PJV_SCENE_RAY_QUERY_WALK
+// The hardware's walk (pjvQueryRTCores): every chunk, loose and in grids, in one ray query over the engine's ray
+// scene. Updates the nearest hit so far as the software walk does.
+void pjvHardwareWalk(PjvRay ray, PjvRayQuery rayQuery, float tMin, inout float closestDistance,
+                     inout PjvSceneIntersectData sceneIntersect, inout PjvVoxelMaterial winnerMaterial,
+                     inout bool winnerMaterialValid, inout PjvPeelAccum peel) {
     // The hardware finds the occupied bricks the ray crosses, in no particular order; each is marched alone, in
     // the chunk's voxels (the hardware's object-space ray), and a hit there is handed back, which ends the search
     // beyond it. Only the winner is taken back to the world, once, after the walk.
@@ -3346,7 +3286,93 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
         best.headerIndex = bestHeader;
         sceneIntersect = best;
     }
-#else
+}
+#endif
+
+PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery, float tMin, inout PjvPeelAccum peel) {
+    // Nothing beyond the query's own limit can be the answer, so the search starts pruned there.
+    float closestDistance = min(100000000.0, rayQuery.maxDistance);
+    // (An any-hit opt-in for shadow rays -- stop at the first chunk with a hit -- was tried here and
+    // measured: no gain on the gallery scenes, and its checks cost Voxel Mayhem's G-buffer 0.2 ms more
+    // than the early exits saved. The grid walk already stops at a grid's first occupied hit.)
+    PjvSceneIntersectData sceneIntersect;
+    sceneIntersect.foundBox.size = -1;
+    sceneIntersect.voxelCoord = ivec3(0);
+    sceneIntersect.steps = 0;
+    sceneIntersect.rayT = -1.0;
+    sceneIntersect.exitT = -1.0;
+    sceneIntersect.normal = vec3(0.0);
+    sceneIntersect.materialListIndex = PJV_MATERIAL_INDEX_NEEDS_DESCENT;
+    sceneIntersect.paletteOffset = 0u;
+
+    int looseCount = int(pjvSceneLooseCount());
+    int gridCount = int(pjvSceneGridCount());
+
+    // ---- Pass 0: find the solo interval ------------------------------------------------------
+    // The component whose bounding volume the ray enters FIRST is the only one live between its own
+    // entry and the entry of the next component, whichever that is. So the nearest entry identifies
+    // the one component allowed to peel in place, and the second-nearest is how far it may go.
+    //
+    // Only that component gets an interval. Every other one is handed -1 and behaves exactly as this
+    // file always did, restarting the query per layer -- which is the correct answer whenever
+    // ordering is genuinely in question, and is still what happens for interpenetrating geometry.
+    //
+    // Cost is one slab test per component, against a whole march saved per transparent layer. It is
+    // skipped outright when the caller is not peeling.
+    float soloLimit = -1.0;
+    int   soloKind = -1;    // 0 = loose, 1 = grid
+    int   soloIndex = -1;
+#ifdef PJV_SCENE_TRANSPARENCY
+    if (peel.enabled) {
+        float bestEntry = 1e30;
+        float secondEntry = 1e30;
+        for (int i = 0; i < looseCount; i++) {
+            float e = pjvLooseEntryT(ray, pjvLooseListValue(uint(i)));
+            if (e < 0.0) continue;
+            e = max(e, 0.0);
+            if (e < bestEntry) { secondEntry = bestEntry; bestEntry = e; soloKind = 0; soloIndex = i; }
+            else if (e < secondEntry) { secondEntry = e; }
+        }
+        for (int gi = 0; gi < gridCount; gi++) {
+            float e = pjvGridEntryT(ray, gi);
+            if (e < 0.0) continue;
+            e = max(e, 0.0);
+            if (e < bestEntry) { secondEntry = bestEntry; bestEntry = e; soloKind = 1; soloIndex = gi; }
+            else if (e < secondEntry) { secondEntry = e; }
+        }
+        // A lone component owns the whole ray; two sharing an entry own none of it.
+        soloLimit = min(secondEntry, rayQuery.maxDistance);
+        if (soloLimit <= bestEntry) { soloKind = -1; soloIndex = -1; soloLimit = -1.0; }
+    }
+#endif
+
+    // The winner's material, saved as it wins. Every march writes peel.hitMaterial, and the march
+    // that wrote it LAST is not necessarily the one that won on distance -- a far chunk marched after
+    // a near one would otherwise hand the near one its own material. This is the whole of the
+    // save/restore that a file-scope static would need eleven copies of.
+    PjvVoxelMaterial winnerMaterial = pjvEmptyVoxelMaterial();
+    bool winnerMaterialValid = false;
+
+#ifdef PJV_SCENE_RAY_QUERY_WALK
+    // The hardware's walk where it was asked for and can answer: not a peel (its layers need the walk's order),
+    // not animated geometry (resolved by the software walk's chunk march).
+    bool hardware = (rayQuery.flags & PJV_Q_RT_CORES) != 0u && !peel.enabled && (rayQuery.flags & PJV_Q_ANIMATION) == 0u;
+    if (hardware) {
+        pjvHardwareWalk(ray, rayQuery, tMin, closestDistance, sceneIntersect, winnerMaterial, winnerMaterialValid, peel);
+    } else {
+#endif
+#ifdef PJV_SCENE_GRIDS_FIRST
+    // The grids first, so the loose walk below is cut off at the ground (see pjvSceneMarchGrids).
+    pjvSceneMarchGrids(ray, rayQuery, tMin, gridCount, soloKind, soloIndex, soloLimit, closestDistance, sceneIntersect,
+                       winnerMaterial, winnerMaterialValid, peel);
+#endif
+
+    // Loose (transform-placed) chunks. With a BVH (utils/loose_bvh.h) only the chunks in leaves the
+    // ray reaches before the nearest hit so far are visited, nearest leaves first; without one, the
+    // whole list is. Both feed ONE loop body with ONE pjvCastRayThroughTree64 call: the loop asks for
+    // the next list index -- the next in a leaf's range, or, when a range runs out, the next leaf the
+    // traversal finds -- rather than duplicating the march into a second loop. (A second inlined
+    // march call site was measured to cost every renderer about 2x, even where it never ran.)
     int bvhNodes = int(pjvSceneLooseBVHNodeCount());
     vec3 inverseDirection = vec3(1.0) / ray.direction;
     int bvhStack[PJV_LOOSE_BVH_STACK];
@@ -3416,12 +3442,14 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
             winnerMaterialValid = peel.hitMaterialValid;
         }
     }
-#endif   // PJV_SCENE_RAY_QUERY_WALK
 
-#if !defined(PJV_SCENE_GRIDS_FIRST) && !defined(PJV_SCENE_RAY_QUERY_WALK)
+#ifndef PJV_SCENE_GRIDS_FIRST
     // Grid volumes: top-level uniform-grid DDA, pruned by the closest loose hit so far.
     pjvSceneMarchGrids(ray, rayQuery, tMin, gridCount, soloKind, soloIndex, soloLimit, closestDistance, sceneIntersect,
                        winnerMaterial, winnerMaterialValid, peel);
+#endif
+#ifdef PJV_SCENE_RAY_QUERY_WALK
+    }
 #endif
 
     peel.hitMaterial = winnerMaterial;

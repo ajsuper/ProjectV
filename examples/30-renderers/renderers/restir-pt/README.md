@@ -314,7 +314,7 @@ shows each frame's estimate alone (no GI accumulation, no image history), `RESTI
 `RESTIR_SPATIAL=0` and `RESTIR_VISIBILITY=0` turn off one part of the reuse. `RESTIR_JITTER=0` goes back to the four window-pixel
 centres instead of the TAA's Halton jitter; `GALLERY_BYPASS=1` starts with the reconstruction bypassed.
 
-For `--capture`: `RESTIR_VIEW=n`, and `RESTIR_POST=0` (the raw ReSTIR PT output), `RESTIR_FOG=0`, `RESTIR_SHAFTS=0`, `RESTIR_SOFT=0`, `RESTIR_SSAO=0`,
+For `--capture`: `RESTIR_VIEW=n`, and `RESTIR_POST=0` (the raw ReSTIR PT output), `RESTIR_FOG=0`, `RESTIR_SHAFTS=0`, `RESTIR_REFLECTIONS=0`, `RESTIR_WAVES=0`, `RESTIR_SOFT=0`, `RESTIR_SSAO=0`,
 `RESTIR_REUSE=0`, `RESTIR_VALIDATE=0`, `RESTIR_ATROUS=0` each start with that part off; `RESTIR_UNTOLD=1`
 hides the sun's moves from the renderer (with `GALLERY_SUN_STEP_AT`); `RESTIR_EXPOSURE=0` a fixed exposure, to
 compare captures; `GALLERY_SUN=n` the sun n scroll notches from its default.
@@ -348,6 +348,10 @@ twice pt-reference's (whose GI-free loop is lighter, and whose full-resolution r
 a sixteenth of the pixels). Slimming that state took Lee Chemicals from 19.7 to 16.7 ms. Coarse secondary
 rays (restir's 64 and 16 voxels) save under a millisecond and cost the image a fifth of its indirect light,
 so they are off. Halving the spatial ray budget (24 → 12) saved little: replays are not most of it.
+
+Bounces and their shadows, in every pass but the G-buffer, ask for the RT cores (`RESTIR_RT_CORES`,
+`restir_trace.sc`; [plan](../../../../docs/plans/ray-queries.md)): 2560x1440, the mall 16.3 → 15.1 ms and Quilez
+22.5 → 17.0 ms. `PROJV_RAY_QUERY=0` traces them in software, for comparing.
 
 ## Motion vectors
 

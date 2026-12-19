@@ -1,7 +1,7 @@
 // ray_bench.sc -- the ray-query bench (docs/plans/ray-queries.md, R5): one kind of ray a pass, so the gallery's
 // --bench times each apart. RAY_BENCH_KIND 0 casts the camera's rays, 1 a shadow ray to the sun from each hit,
-// 2 a bounce in a cosine-weighted direction from each hit. The *_rq.comp shaders are the same with
-// PJV_SCENE_RAY_QUERY: the loose chunks' blocks found by the GPU's ray-tracing hardware (the ray-bench-rq folder).
+// 2 a bounce in a cosine-weighted direction from each hit. The *_rt.comp shaders are the same asking for the RT
+// cores (pjvQueryRTCores; the ray-bench-rq folder): their .rt.spv variants, on a device with ray queries.
 #include <pjv_compat.glsl>
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>
@@ -36,6 +36,9 @@ void main() {
     q.startLOD = 0u;
     q.finishLOD = 0u;
     q.distanceToFinishLOD = 10000u;
+#ifdef RAY_BENCH_RT
+    pjvQueryRTCores(q, true);
+#endif
     PjvSceneIntersectData found = pjvRaySceneIntersect(ray, q).hit;
     bool hit = found.foundBox.size > 0.0 && found.rayT > 0.0 && dot(found.normal, found.normal) > 0.5;
     imageStore(s_hit, pixel, hit ? vec4(ray.origin + ray.direction * found.rayT, found.rayT) : vec4(0.0, 0.0, 0.0, -1.0));
@@ -59,6 +62,9 @@ void main() {
     float r = sqrt(u1), phi = 6.2831853 * u2;
     ray.direction = normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(1.0 - u1, 0.0)));
     PjvRayQuery q = pjvBounceQuery(128u);
+#endif
+#ifdef RAY_BENCH_RT
+    pjvQueryRTCores(q, true);
 #endif
     PjvSceneIntersectData found = pjvRaySceneIntersect(ray, q).hit;
     bool blocked = found.foundBox.size > 0.0 && found.rayT >= 0.0;

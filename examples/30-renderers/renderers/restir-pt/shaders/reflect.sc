@@ -101,7 +101,10 @@ vec3 restirScreenReflection(vec3 origin, vec3 face, vec3 R, vec3 sky) {
 
 // Whether texel p reflects anything: a surface glossier than the paths' cap, or water. Its outputs are zero
 // where it does not.
+uniform vec4 restirNormals;   // w: reflections on (restir_pt::Settings::reflections)
+
 bool restirReflects(ivec2 p) {
+    if (restirNormals.w < 0.5) return false;
     vec4 surface = texelFetch(gPos, p, 0);
     float packed = texelFetch(gDirect, p, 0).a;
     vec2 material = restirUnpackMaterial(packed);

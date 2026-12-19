@@ -1077,11 +1077,31 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 }
             }
 
-            // The ray scene (ray queries, a prototype): the loose chunks and every chunk a grid cell draws, remade
-            // when either changes.
-            if (gpu::caps().rayQuery) {
+            // The ray scene (ray queries), while a program reads it: the loose chunks and every chunk a grid cell
+            // draws, remade when either changes.
+            if (gpu::caps().rayQuery && !gpu::rayScenesRead() && gpuData.rayScene.valid()) {
+                // Nothing reads it any more: its memory back.
+                for (gpu::RayBoxes& b : gpuData.rayBlobs) if (b.valid()) gpu::destroy(b);
+                gpu::destroy(gpuData.rayScene);
+                gpuData.rayScene = {};
+                gpuData.rayBlobs.clear();
+                gpuData.rayBlobStamps.clear();
+            }
+            if (gpu::caps().rayQuery && gpu::rayScenesRead()) {
+                // The loose list's signature (its chunks' content stamps in it), then each cell's chunk and its blob's
+                // content stamp: a grid chunk whose voxels change in place (water re-voxelized as it moves) keeps
+                // its cell, and its bottom level must still follow it.
                 uint64_t cells = signature;
-                for (uint32_t c : cellMapData) { cells ^= c; cells *= 1099511628211ull; }
+                for (uint32_t c : cellMapData) {
+                    cells ^= c;
+                    cells *= 1099511628211ull;
+                    if (c == 0xFFFFFFFFu || c >= scene.chunks.size()) continue;
+                    const int32_t pool = scene.chunks[c].geometryPoolIndex;
+                    if (pool >= 0 && size_t(pool) < scene.geometryPool.size()) {
+                        cells ^= scene.geometryPool[size_t(pool)].contentStamp;
+                        cells *= 1099511628211ull;
+                    }
+                }
                 if (!gpuData.rayScene.valid() || cells != gpuData.raySignature) {
                     std::vector<uint32_t> chunks(looseList.begin(), looseList.begin() + gpuData.looseCount);
                     for (uint32_t c : cellMapData)

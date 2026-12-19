@@ -1,7 +1,8 @@
-# Ray queries (a prototype)
+# Ray queries
 
-Status: **done** 2026-12-19: **kept behind its switch** (`PROJV_RAY_QUERY=1`). Bounce rays 1.35x and 1.99x faster at the
-reference views, camera rays 0.81x and 1.38x; 130-180 MB of structures. No renderer uses it yet: see [what is next](#what-is-next). One of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)), as an
+Status: **done** 2026-12-19: **asked for per query** (`pjvQueryRTCores`, [Q5](#q5-asked-for-per-query-and-restir-pt)), on where the
+device has ray queries. Bounce rays 1.35x and 1.99x faster at the reference views, camera rays 0.81x and 1.38x;
+130-180 MB of structures. restir-pt's bounce passes use it: frames 7% and 25% faster at the reference views. One of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)), as an
 experiment: does the GPU's ray-tracing hardware make our rays cheaper? Kept only if it does.
 
 ## Why
@@ -29,6 +30,7 @@ tests the fallback.
 | R3 | **Inside a box the shader marches as now**: the candidate block's tile table, from the hardware's entry point, with the existing block-level march. Confirmed hits commit; the nearest wins | Only the walk to the block moves to the hardware; materials, LOD and hits stay one code path |
 | R4 | **Opt-in while a prototype**: `caps().rayQuery`, built only when asked (`PROJV_RAY_QUERY=1`, or `GPUData` asking for it), and a shader define (`PJV_SCENE_RAY_QUERY`). Anything it does not handle yet takes the software path: transparency, refraction, animation, envelopes | A prototype must not change any image or cost by default |
 | R5 | **Measured by a bench of its own**: one harness tracing primary, shadow and bounce rays over a fixed scene, both ways, in ms and in hits (the same voxel, within float tolerance), at 2560x1440 | Renderers mix ray kinds; the harness separates them |
+| R7 | **Asked for per query, with its fallback built in** (Q5, after the verdict; replaces R4): `pjvQueryRTCores(q, true)`, two compiled variants chosen at load, on by default where the device has them, the scene built only while a shader reads it | The user's call: a developer asks for the RT cores where they pay, and nothing else changes for anyone |
 | R6 | **Kept if a ray kind is at least 1.3x faster** at the reference views, rebuild cost included (a Voxel Mayhem break: rebuild ms per broken blob). Otherwise the numbers are recorded here and the code is removed | A prototype that loses is still worth its numbers |
 
 ## Milestones
@@ -39,6 +41,7 @@ tests the fallback.
 | **Q2** | **From the pool.** Bottom levels built from each blob's tile table when it is uploaded, rebuilt when its voxels change; the top level each frame from the chunks' transforms. Its memory in `voxelMemoryStats` | The structures follow a scene being edited and streamed (Voxel Mayhem's self-test with it on) |
 | **Q3** | **The shader path and the bench.** `pjvRaySceneIntersect` behind `PJV_SCENE_RAY_QUERY`; the R5 harness | Same hits as the software path; ms per ray kind, block and brick boxes |
 | **Q4** | **The verdict.** R6, recorded here with the numbers | Kept behind its switch, or removed |
+| **Q5** | **Asked for per query** (R7), and restir-pt's bounces using it | restir-pt's frames measured both ways; the images the same by eye |
 
 ## Q1 as built (2026-12-19)
 
@@ -127,17 +130,43 @@ with ray queries on and the validation layer clean. A break's rebuild is noise.
 **Memory**: mall 181 MB of structures (454 MB before compaction) and 64 MB of scratch, against its 0.5 GB voxel pool;
 Quilez 129 MB (328 before). Mayhem's maps: 5-10 MB. The boxes are freed once built (276 MB at the mall).
 
-**R6 is met** (bounce rays 1.35x and 1.99x at both reference views, rebuild included), so it stays, behind its
-switch. Nothing changes without `PROJV_RAY_QUERY=1`: the device, the shaders and every image are as before.
+**R6 is met** (bounce rays 1.35x and 1.99x at both reference views, rebuild included), so it stays.
+
+## Q5: asked for per query, and restir-pt
+
+The user's call after Q4: a query asks for the RT cores, and falls back by itself where there are none.
+
+* **The ask**: `pjvQueryRTCores(q, true)` sets `PJV_Q_RT_CORES`, in any shader, with no gate. The walk takes the
+  hardware's path when the flag is set and the query is neither peeling transparency nor resolving animation;
+  otherwise the software walk, as before. The two are one runtime branch in `pjvRaySceneIntersectFrom`, so a
+  constant flag folds the other away.
+* **Two variants**: `projv_glslc` preprocesses each shader, and one that calls `pjvQueryRTCores` is compiled twice:
+  `name.spv` (the software walk) and `name.rt.spv` (`#version 460`, `GL_EXT_ray_query`, `PJV_RT_CORES_COMPILED`).
+  `graphics::loadShader` takes the `.rt.spv` where `caps().rayQuery`. A shader that stops calling it loses its
+  `.rt.spv`; a staged copy older than its `.spv` is ignored.
+* **On by default** where the device has ray queries; `PROJV_RAY_QUERY=0` turns them off (the fallback, to test it).
+* **Built only while read**: the engine builds the ray scene only while a live program reads one
+  (`gpu::rayScenesRead`), and frees it when none does. A program that never asks spends no VRAM on it.
+* **Grid chunks changed in place** (water, re-voxelized as it moves) are followed: the scene's signature takes each
+  cell's blob content stamp.
+* **restir-pt**: `restirTrace` asks for every kind but the camera (`RESTIR_RT_CORES`, 0 in `gbuffer.frag`), so
+  sample, spatial, shafts and the reflection passes have RT variants. 2560x1440, RTX 3070:
+
+| View | Software | RT cores | sample | spatial | reflect_trace |
+|---|---|---|---|---|---|
+| Mall | 16.32 ms | 15.13 ms | 4.10 → 3.29 | 2.30 → 1.97 | 0.82 → 0.78 |
+| Quilez | 22.48 ms | 16.96 ms | 7.16 → 3.45 | 2.62 → 1.87 | 2.99 → 2.25 |
+| Mall, no reflections or waves | 15.44 ms | 14.31 ms | 4.12 → 3.31 | 2.58 → 2.21 | |
+| Quilez, no reflections or waves | 15.18 ms | 11.92 ms | 5.03 → 2.40 | 2.61 → 1.90 | |
+
+  The images differ (Quilez 6.5% mean against 0.9% between two software runs, the water most), and the user judged
+  them the same by eye. The ray bench's images are the same to 0/255.
 
 ## What is next
 
 Not done here; each is the user's call.
 
-1. **A renderer using it.** The bench is not a renderer. The ray kind that wins, bounces, is what film's sky and
-   ground bounce, restir-pt's paths and the GI passes cast. Each would compile a `PJV_SCENE_RAY_QUERY` variant of
-   its tracing passes, chosen at load where `caps().rayQuery`. Transparency (film's water, restir's glass) keeps
-   the software walk, so a pass mixing them needs the two paths in two passes.
+1. **More renderers**: film's sky and ground bounce, and its probes, cast bounces too.
 2. **Invisible, by the occupancy rule.** It is already built by the engine with nothing for a program to manage.
    What it is not yet: on without being asked, and sized to spare memory. The rule set for an occupancy volume
    would fit it as it fits that: built where the device has ray queries and the VRAM budget has 130-180 MB to

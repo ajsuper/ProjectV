@@ -32,6 +32,13 @@
 #ifndef RESTIR_SHADOW_LOD
 #define RESTIR_SHADOW_LOD 0             // the camera hit's sun: exact
 #endif
+// The RT cores (pjvQueryRTCores, docs/plans/ray-queries.md): bounces and their shadows, in every pass that traces
+// them, find their bricks with the GPU's ray-tracing hardware where it has them (1.35-2x faster in the ray bench).
+// The G-buffer's camera rays do not (gbuffer.frag sets 0): they gained nothing at the mall, and a pass mixing the
+// two would carry both walks.
+#ifndef RESTIR_RT_CORES
+#define RESTIR_RT_CORES 1
+#endif
 #ifndef RESTIR_CAMERA_FOOTPRINT
 #define RESTIR_CAMERA_FOOTPRINT 0       // camera rays coarsen where a node is smaller than a pixel
 #endif
@@ -88,6 +95,9 @@ RestirHit restirTrace(vec3 origin, vec3 direction, int kind, float maxDistance) 
 #if RESTIR_CAMERA_FOOTPRINT
     // Where one voxel covers one pixel: the target's height over the view's tangent span.
     if (kind == RESTIR_KIND_CAMERA) pjvQueryLODFootprint(query, uint(passTargetRes.y / (2.0 * pjvViewTanHalfFov())), 2u);
+#endif
+#if RESTIR_RT_CORES
+    pjvQueryRTCores(query, true);
 #endif
     PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, 0.0);
     RestirHit h;

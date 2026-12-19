@@ -249,8 +249,9 @@ namespace projv::gpu::vk {
             extensions.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
             st.memoryBudget = hasDeviceExtension(st.physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             if (st.memoryBudget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-            // Ray queries (docs/plans/ray-queries.md, R4): a prototype, asked for with PROJV_RAY_QUERY=1, where the
-            // device has them. Off, nothing below changes: no buffer device addresses, no extensions.
+            // Ray queries (docs/plans/ray-queries.md): on where the device has them, unless PROJV_RAY_QUERY=0 (the
+            // software walk everywhere, as on a device without them). Off, nothing below changes: no buffer device
+            // addresses, no extensions.
             VkPhysicalDeviceAccelerationStructureFeaturesKHR accelFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
             VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
             {
@@ -258,7 +259,7 @@ namespace projv::gpu::vk {
                 const bool offered = hasDeviceExtension(st.physical, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
                                      hasDeviceExtension(st.physical, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
                                      hasDeviceExtension(st.physical, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
-                st.caps.rayQuery = offered && asked != nullptr && std::strcmp(asked, "1") == 0;
+                st.caps.rayQuery = offered && !(asked != nullptr && std::strcmp(asked, "0") == 0);
                 if (asked != nullptr && std::strcmp(asked, "1") == 0 && !offered)
                     core::warn("vulkan: PROJV_RAY_QUERY=1, and {} has no ray queries: the scene is traced in software",
                                st.properties.deviceName);
@@ -274,7 +275,7 @@ namespace projv::gpu::vk {
                     VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &accelProps};
                     vkGetPhysicalDeviceProperties2(st.physical, &props);
                     st.scratchAlignment = std::max<VkDeviceSize>(accelProps.minAccelerationStructureScratchOffsetAlignment, 1);
-                    core::info("vulkan: ray queries on (PROJV_RAY_QUERY=1)");
+                    core::info("vulkan: ray queries on");
                 }
             }
 

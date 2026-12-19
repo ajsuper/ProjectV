@@ -29,7 +29,7 @@ SAMPLER2D(gNormal, 1);
 SAMPLER2D(gDirect, 3);
 SAMPLER2D(gFace, 4);
 
-uniform vec4 restirNormals;   // x the blur's width, in voxel edges (0: off); y seconds, for the waves
+uniform vec4 restirNormals;   // x the blur's width, in voxel edges (0: off); y seconds, for the waves; z the waves on
 
 // The water: flow noise (Perlin and Neyret, "Flow Noise", 2001). Gradient noise whose lattice gradients
 // each turn on the spot -- at its own speed, in its own sense -- so the surface churns: nothing travels
@@ -139,7 +139,7 @@ void main() {
     float texel = max(restirSettings.w * surface.w, 1.0e-6);
     if (restirIsWater(texelFetch(gDirect, p, 0).a)) {
         float lost = 0.0;
-        vec3 waves = N.y > 0.5 ? restirWaves(surface.xyz, texel, normalize(pjvViewPosition() - surface.xyz), lost) : N;
+        vec3 waves = N.y > 0.5 && restirNormals.z > 0.5 ? restirWaves(surface.xyz, texel, normalize(pjvViewPosition() - surface.xyz), lost) : N;
         pjv_FragColor = vec4(waves, lost);
         return;
     }

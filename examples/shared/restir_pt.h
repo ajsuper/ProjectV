@@ -107,6 +107,8 @@ namespace restir_pt {
         int   spatialNeighbours = 5;   // the spatial reuse's neighbours (at most 5)
         float cameraShadowLod = 0.0f;  // the camera hit's sun coarse past this many voxels (0: exact)
         bool  screenReflections = false;   // mirrors and water reflected in screen space, not by a traced ray
+        bool  reflections = true;          // off: no reflection pass at all, the paths' own specular only
+        bool  waterWaves = true;           // off: the water flat, and still (its waves move by the clock)
         bool  simpleLighting = false;      // no paths: the sky and a ground bounce, clean (their passes skipped)
         float sharpen = 0.35f;             // how much an image drawn below the window's size is sharpened
         float softness = SOFTNESS;         // the reconstruction's pixel width (1: one pixel)
@@ -259,7 +261,7 @@ namespace restir_pt {
         // y: the clock the water's waves move by (seconds, wrapped every hour so a float keeps its precision).
         static float clock = 0.0f;
         clock = std::fmod(clock + frame.seconds, 3600.0f);
-        vec4 normals{s.normalBlur, clock, 0.0f, 0.0f};
+        vec4 normals{s.normalBlur, clock, s.waterWaves ? 1.0f : 0.0f, s.reflections ? 1.0f : 0.0f};
         setUniformToValue(renderer, "restirNormals", normals);
 
         projv::CameraView camera;

@@ -238,7 +238,7 @@ namespace projv {
         // rendering; the engine uploads whatever is here.
         AnimationState animation;
 
-        // Ray queries (docs/plans/ray-queries.md, a prototype; only where gpu::caps().rayQuery): the loose
+        // Ray queries (docs/plans/ray-queries.md; where gpu::caps().rayQuery, while a program reads it): the loose
         // and grid chunks as instances of their blobs' block boxes, rebuilt when they change. Bound to every pass.
         gpu::RayScene rayScene;
         std::vector<gpu::RayBoxes> rayBlobs;        // by geometry pool index

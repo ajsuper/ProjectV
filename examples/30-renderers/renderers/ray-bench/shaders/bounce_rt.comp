@@ -1,0 +1,4 @@
+// bounce rays, the bricks found by the RT cores where the device has them (ray_bench.sc).
+#define RAY_BENCH_KIND 2
+#define RAY_BENCH_RT 1
+#include "ray_bench.sc"

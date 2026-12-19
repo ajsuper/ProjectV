@@ -1,5 +1,5 @@
-// Ray queries on the Vulkan backend (docs/plans/ray-queries.md): a prototype, on only with PROJV_RAY_QUERY=1 on a
-// device that has them (caps().rayQuery). Bottom levels are boxes (procedural AABBs: the shader decides each
+// Ray queries on the Vulkan backend (docs/plans/ray-queries.md): on where the device has them (caps().rayQuery),
+// unless PROJV_RAY_QUERY=0. Bottom levels are boxes (procedural AABBs: the shader decides each
 // candidate's hit), a top level their instances. Both are built on the GPU at the start of the frame that made or
 // updated them, after its uploads, and read by shaders as an accelerationStructureEXT at RAY_SCENE_BINDING.
 //
@@ -504,6 +504,17 @@ namespace projv::gpu {
     }
 
     void setRayScene(RayScene scene) { state().pendingRayScene = scene; }
+
+    bool rayScenesRead() {
+        State& st = state();
+        for (const ProgramVk& p : st.programs) {
+            if (!p.alive) continue;
+            const ShaderVk* vs = p.vertex.id < st.shaders.size() ? &st.shaders[p.vertex.id] : nullptr;
+            const ShaderVk* fs = p.fragment.id < st.shaders.size() ? &st.shaders[p.fragment.id] : nullptr;
+            if ((vs != nullptr && vs->rayScene) || (fs != nullptr && fs->rayScene)) return true;
+        }
+        return false;
+    }
 
     void destroy(RayBoxes handle) {
         Rays& r = rays();

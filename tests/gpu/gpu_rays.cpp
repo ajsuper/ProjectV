@@ -3,7 +3,7 @@
 // (rays/rays.comp), reads the hits back and compares them with the same rays cast on the CPU. Then takes an
 // instance out of the scene and checks it is gone from the next frames' hits.
 //
-// Ray queries are a prototype, on with PROJV_RAY_QUERY=1 (the test sets it). A device without them skips (77).
+// Ray queries are on where the device has them (PROJV_RAY_QUERY=1 asks, to be sure). A device without them skips (77).
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
