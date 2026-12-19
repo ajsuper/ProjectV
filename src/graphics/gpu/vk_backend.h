@@ -25,6 +25,10 @@ namespace projv::gpu::vk {
     // combined image sampler.
     constexpr uint32_t VERTEX_UBO_BINDING = 0, FRAGMENT_UBO_BINDING = 1;
     constexpr uint32_t TEXTURE_BINDING = 2;   // stage s's combined image sampler: TEXTURE_BINDING + s
+    // A compute shader's (docs/plans/compute-passes.md): its uniform block at FRAGMENT_UBO_BINDING, then storage
+    // image i at IMAGE_BINDING + i (pjv_compat.glsl's PJV_OUTPUT).
+    constexpr uint32_t IMAGES = 8;
+    constexpr uint32_t IMAGE_BINDING = TEXTURE_BINDING + STAGES;
     // The fullscreen quad's buffer: four vertices (position, UV), six indices, then zeros.
     constexpr uint32_t QUAD_INDICES = 80, QUAD_ZEROS = 96;
 
@@ -86,9 +90,11 @@ namespace projv::gpu::vk {
         bool released = false;   // destroyed by its owner, kept while a program still uses it
         int programs = 0;
         bool fragment = false;
+        bool compute = false;   // its block is at FRAGMENT_UBO_BINDING, as a fragment shader's
         VkShaderModule module = VK_NULL_HANDLE;
         std::vector<ShaderUniform> uniforms;   // values and predefined ones; samplers below
         std::vector<ShaderUniform> samplers;
+        std::vector<ShaderUniform> images;   // a compute shader's storage images; regIndex the binding
         struct Attribute {
             uint32_t location = 0;
             int quad = -1;   // what the fullscreen quad gives it: 0 the position, 1 the UV, -1 zeros
@@ -114,7 +120,9 @@ namespace projv::gpu::vk {
 
     struct ProgramVk {
         bool alive = false;
-        Shader vertex, fragment;
+        Shader vertex, fragment;   // a compute program's shader is both (the samplers are found once)
+        bool compute = false;
+        VkPipeline computePipeline = VK_NULL_HANDLE;
         bool destroyShaders = false;
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;   // pushed each draw (V3.2)
         VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -143,6 +151,9 @@ namespace projv::gpu::vk {
         std::array<Binding, STAGES> stages{};
         VkBuffer blocks = VK_NULL_HANDLE;                   // the frame's uniform buffer, as it was then
         VkDeviceSize vertexBlock = 0, fragmentBlock = 0;
+        // A dispatch's (compute programs only): its storage images, and the groups it runs.
+        std::array<Texture, IMAGES> images{};
+        uint32_t groups[3] = {0, 0, 0};
     };
     struct Copy {
         Texture dst, src;
@@ -168,6 +179,7 @@ namespace projv::gpu::vk {
         // This frame's.
         bool touched = false;
         std::vector<Draw> draws;
+        std::vector<Draw> dispatches;   // run after the copies and callbacks, before the draws
         std::vector<Copy> copies;
         std::vector<Callback> callbacks;
     };
@@ -262,6 +274,7 @@ namespace projv::gpu::vk {
 
         std::array<View, VIEWS> views;
         std::array<Binding, STAGES> pending{};   // setTexture since the last draw
+        std::array<Texture, IMAGES> pendingImages{};   // setImage since the last dispatch
         std::vector<Upload> uploads;             // this frame's, before its passes
         // Sparse memory (V4): binds and unbinds, made before the frame's commands run; and layers to take
         // memory from once no frame in flight may read them (requested in an earlier frame than this one).

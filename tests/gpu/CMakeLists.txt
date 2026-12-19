@@ -12,6 +12,15 @@ target_compile_features(projv_gpu_check PRIVATE cxx_std_20)
 set_target_properties(projv_gpu_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 projv_copy_runtime_dlls(projv_gpu_check)
 
+# The basic renderer as a compute pass (docs/plans/compute-passes.md, C1), against basic's reference: run from
+# here, where its folder is.
+projv_compile_shaders(TARGET projv_gpu_check SHADER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/renderers/basic-compute/shaders")
+add_test(NAME gpu_basic_compute
+         COMMAND projv_gpu_check basic-compute --compare "${CMAKE_CURRENT_SOURCE_DIR}/refs/basic.tga"
+                 --out "${CMAKE_CURRENT_BINARY_DIR}/basic-compute.tga"
+         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+set_tests_properties(gpu_basic_compute PROPERTIES LABELS gpu TIMEOUT 120)
+
 # Where each renderer is staged: its resources.json names its shaders from there.
 set(gpuCheckDirs
     "basic=${CMAKE_CURRENT_BINARY_DIR}"

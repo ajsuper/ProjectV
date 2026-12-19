@@ -67,8 +67,9 @@ projv_compile_shaders(TARGET my_app SHADER_DIRS myRenderer/shaders)
 projv_compile_shaders(TARGET my_app SHADER_DIRS myRenderer/shaders INCLUDE_DIRS sharedShaders)
 ```
 
-`projv_glslc` compiles `vs_*.sc` as vertex shaders and `*.frag` as fragment shaders, each to a `.spv`
-beside it; other `.sc` files are includes. The engine's shader library (`shaders/include/`:
+`projv_glslc` compiles `vs_*.sc` as vertex shaders, `*.frag` as fragment shaders and `*.comp` as compute
+shaders (a pass with `"kind": "compute"`:
+[renderer folder](../reference/formats/renderer-folder.md#a-compute-pass)), each to a `.spv` beside it; other `.sc` files are includes. The engine's shader library (`shaders/include/`:
 `pjv_compat.glsl`, `pjv_camera.sc`, `pjv_scene.sc`, ...) is always on the path. In-repo:
 `projv_add_example(... SHADERS dir SHADER_INCLUDE_DIRS dir)`.
 

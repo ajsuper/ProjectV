@@ -32,4 +32,14 @@ uniform vec4 pjvPrevCameraUp;
 uniform vec4 pjvPrevCameraFrustum;
 uniform vec4 pjvCameraFoveation;  // x this camera's foveation (atan-warped image axes; 0 none), y the previous camera's
 
+#if defined(PJV_STAGE_COMPUTE)
+// A compute pass's pixel (docs/plans/compute-passes.md): its invocation's texel of the output, and the uv a
+// fragment pass's v_texcoord0 holds there (the texel's centre). False past the output's edge: return then.
+bool pjvComputePixel(out ivec2 pixel, out vec2 uv) {
+    pixel = ivec2(gl_GlobalInvocationID.xy);
+    uv = (vec2(pixel) + 0.5) * passTargetRes.zw;
+    return pixel.x < int(passTargetRes.x) && pixel.y < int(passTargetRes.y);
+}
+#endif
+
 #endif

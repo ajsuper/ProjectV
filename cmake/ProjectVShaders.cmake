@@ -13,7 +13,8 @@
 # still gets one <target>_shaders custom target, rather than seven that collide on the name.
 #
 # Convention, matching every renderer in the tree: vs_*.sc are vertex shaders, *.frag are
-# fragment shaders, and any other .sc is a shared include compiled by nobody. The shaders are GLSL
+# fragment shaders, *.comp compute shaders (docs/plans/compute-passes.md), and any other .sc is a
+# shared include compiled by nobody. The shaders are GLSL
 # 4.50 with the engine's pjv_compat.glsl (docs/reference/shader-library.md).
 
 function(projv_compile_shaders)
@@ -53,10 +54,11 @@ function(projv_compile_shaders)
 
         file(GLOB vertexShaders "${shaderDir}/vs_*.sc")
         file(GLOB fragmentShaders "${shaderDir}/*.frag")
+        file(GLOB computeShaders "${shaderDir}/*.comp")
 
-        if(NOT vertexShaders AND NOT fragmentShaders)
+        if(NOT vertexShaders AND NOT fragmentShaders AND NOT computeShaders)
             message(FATAL_ERROR
-                "projv_compile_shaders: no vs_*.sc or *.frag found in ${shaderDir}")
+                "projv_compile_shaders: no vs_*.sc, *.frag or *.comp found in ${shaderDir}")
         endif()
 
         # A shared .sc include cannot be compiled on its own, but every shader that includes it must
@@ -67,16 +69,18 @@ function(projv_compile_shaders)
         if(vertexShaders)
             list(REMOVE_ITEM sharedIncludes ${vertexShaders})
         endif()
-        list(APPEND sharedIncludes ${fragmentShaders})
+        list(APPEND sharedIncludes ${fragmentShaders} ${computeShaders})
         list(APPEND sharedIncludes ${includeDirSources})
         if(engineShaderInclude)
             file(GLOB engineShaderSources "${engineShaderInclude}/*.sc" "${engineShaderInclude}/*.glsl")
             list(APPEND sharedIncludes ${engineShaderSources})
         endif()
 
-        foreach(shader IN LISTS vertexShaders fragmentShaders)
+        foreach(shader IN LISTS vertexShaders fragmentShaders computeShaders)
             if(shader IN_LIST vertexShaders)
                 set(shaderType v)
+            elseif(shader IN_LIST computeShaders)
+                set(shaderType c)
             else()
                 set(shaderType f)
             endif()

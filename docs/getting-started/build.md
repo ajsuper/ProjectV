@@ -124,7 +124,7 @@ scene = projv::utils::loadComposeFromDisk((assets / "scenes/Castle").string());
 
 `projv_compile_shaders()` ([`cmake/ProjectVShaders.cmake`](../../cmake/ProjectVShaders.cmake)) runs
 `projv_glslc` ([`tools/glslc/`](../../tools/glslc/projv_glslc.cpp), on glslang) over `vs_*.sc` (vertex)
-and `*.frag` (fragment), writing each `<name>.spv` beside its source, with the engine's
+`*.frag` (fragment) and `*.comp` (compute), writing each `<name>.spv` beside its source, with the engine's
 [shader library](../reference/shader-library.md) on the include path. Other `.sc` files in a shader
 directory are includes.
 
@@ -135,7 +135,7 @@ projv_compile_shaders(TARGET my_app SHADER_DIRS myRenderer/shaders [INCLUDE_DIRS
 By hand:
 
 ```bash
-build/bin/projv_glslc -f shader.frag -o shader.spv --type f -i shaders/include
+build/bin/projv_glslc -f shader.frag -o shader.spv --type f -i shaders/include   # v, f or c
 build/bin/projv_glslc --reflect shader.spv     # its uniforms, samplers and inputs
 ```
 

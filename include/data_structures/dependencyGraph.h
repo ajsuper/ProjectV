@@ -12,6 +12,9 @@ namespace projv {
         int frameBufferOutputID;
         uint32_t multiPassPassNumber; // 0 if multipass is 0.
         uint32_t multiPass;
+        // render.json's "kind": "compute" (docs/plans/compute-passes.md): the shader is a compute shader
+        // writing the framebuffer's textures with imageStore, run in 8x8 groups over them.
+        bool compute = false;
     };
 
     struct DependencyGraph {

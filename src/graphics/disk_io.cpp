@@ -1,4 +1,5 @@
 #include "graphics/disk_io.h"
+#include <algorithm>
 #include <fstream>
 
 namespace projv::graphics {
@@ -270,6 +271,15 @@ namespace projv::graphics {
 
             renderPassDescription.frameBufferOutputID = renderPass["frameBufferOutputID"];
             renderPassDescription.multiPass = renderPass["multiPass"];
+            const std::string kind = renderPass.contains("kind") ? renderPass["kind"].get<std::string>() : "fragment";
+            if (kind != "fragment" && kind != "compute") {
+                core::error("render.json: a pass's \"kind\" is \"{}\"; it is \"fragment\" (the default) or \"compute\"", kind);
+            }
+            renderPassDescription.compute = kind == "compute";
+            if (renderPassDescription.compute && renderPassDescription.frameBufferOutputID < 0) {
+                core::error("render.json: a compute pass cannot write the window (frameBufferOutputID -1); it is run as a "
+                            "fragment pass would be, and draws nothing");
+            }
             renderPassDescription.multiPassPassNumber = 1; // 0 Unless specified below.
             
             renderPasses.emplace_back(renderPassDescription);
@@ -298,6 +308,17 @@ namespace projv::graphics {
         renderer.dependencyGraph.renderPasses = loadRenderPasses(dependencyGraphData);
         renderer.resources.FrameBuffers = setPingPongFrameBuffers(renderer.resources.FrameBuffers, renderer.dependencyGraph.renderPasses);
         renderer.resources.textures = setPingPongTextures(renderer.resources.textures, renderer.dependencyGraph.renderPasses, renderer.resources.FrameBuffers); // Ping pong textures depend on other resources to be specified.
+
+        // The textures a compute pass writes are storage images (docs/plans/compute-passes.md).
+        for (const RenderPass& pass : renderer.dependencyGraph.renderPasses) {
+            if (!pass.compute) continue;
+            for (const FrameBuffer& frameBuffer : renderer.resources.FrameBuffers) {
+                if (int(frameBuffer.frameBufferID) != pass.frameBufferOutputID) continue;
+                for (Texture& texture : renderer.resources.textures)
+                    if (std::find(frameBuffer.TextureIDs.begin(), frameBuffer.TextureIDs.end(), texture.textureID) != frameBuffer.TextureIDs.end())
+                        texture.storage = true;
+            }
+        }
 
         // Refused here rather than at bind time: a framebuffer whose attachments resolve to different
         // sizes cannot be created correctly at any resolution.

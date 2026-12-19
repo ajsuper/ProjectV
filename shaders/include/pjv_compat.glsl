@@ -41,6 +41,19 @@
 #define ISAMPLER2DARRAY(_name, _reg)      PJV_STAGE_BINDING(_reg) uniform isampler2DArray _name
 #define USAMPLER2DARRAY(_name, _reg)      PJV_STAGE_BINDING(_reg) uniform usampler2DArray _name
 
+// A compute pass (docs/plans/compute-passes.md): output i of its framebuffer at binding 18 + i, written with
+// imageStore; storage buffer i at binding 26 + i. The format names the texture's (rgba8, rgba16f, rgba32f,
+// r32ui, ...: GLSL's image formats).
+#define PJV_OUTPUT(_slot, _format, _name)  layout(binding = 18 + (_slot), _format) uniform writeonly image2D _name
+#define PJV_UOUTPUT(_slot, _format, _name) layout(binding = 18 + (_slot), _format) uniform writeonly uimage2D _name
+#define PJV_IOUTPUT(_slot, _format, _name) layout(binding = 18 + (_slot), _format) uniform writeonly iimage2D _name
+#define PJV_BUFFER(_slot)                  layout(std430, binding = 26 + (_slot)) buffer
+
+#if defined(PJV_STAGE_COMPUTE)
+// The engine dispatches 8x8 groups over the pass's output (passTargetRes); invocations past its edge return.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#endif
+
 #define texture2D(_sampler, _coord)                         texture(_sampler, _coord)
 #define texture2DArray(_sampler, _coord)                    texture(_sampler, _coord)
 #define texture3D(_sampler, _coord)                         texture(_sampler, _coord)

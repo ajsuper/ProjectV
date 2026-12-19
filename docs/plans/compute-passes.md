@@ -1,6 +1,6 @@
 # Compute passes
 
-Status: **in progress** (C0 measured 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
+Status: **in progress** (C0 measured, C1 built 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
 what the port was for, measured against the fragment path and kept where it wins.
 
 ## Why
@@ -69,6 +69,21 @@ What each candidate is:
 | restir-pt `sample` | Paths at a sixteenth of the pixels, every texel of its own pass traces | Little: already a pass of its own at its resolution |
 | `reconstruct` (every renderer, ~2 ms), `normal_blur`, `shadow_soft`, sky filters | Bound by texture reads of a neighbourhood | Groupshared memory (C4) |
 
+## C1 as built (2026-12-19)
+
+| Piece | What |
+|---|---|
+| `projv_glslc --type c` | A `*.comp` compiled as a compute shader with `PJV_STAGE_COMPUTE` defined; its uniforms in a block at binding 1, as a fragment shader's. `--reflect` lists `image name slot` and `buffer name slot` |
+| `pjv_compat.glsl` | `PJV_OUTPUT(i, format, name)` (and `PJV_UOUTPUT`, `PJV_IOUTPUT`): a write-only storage image at binding 18 + *i* (`IMAGE_BINDING`, after the 16 sampler stages); `PJV_BUFFER(i)` at 26 + *i*, for C2. The 8x8 `local_size` |
+| `pjv_engine.sc` | `pjvComputePixel(out pixel, out uv)`: the invocation's texel and the uv a fragment pass sees there; false past the edge |
+| `gpu::` | `createComputeProgram`, `setImage`, `dispatch(view, program, x, y, z)`, `formatStorable`, `TextureFlags::Storage`, `FrameStats::counts.computes` (D8 without the buffers, which are C2's) |
+| Backend | A compute pipeline made with the program; dispatches recorded after a view's copies and callbacks and before its draws, each one after a barrier batch of its own (`SAMPLED_COMPUTE`, `STORAGE`: `GENERAL`, written); push descriptors as for draws |
+| Loader | `"kind"` read in `loadRenderPasses`; the textures of a compute pass's framebuffer get `Texture::storage`, so `constructTextures` makes them `Storage`; a compute pass with output -1 is an error and draws nothing (open question 1: no) |
+| Test | `tests/gpu/renderers/basic-compute`: `basic.frag` as a compute pass, then a fragment pass copying it to the window. `gpu_basic_compute` matches `refs/basic.tga` (largest difference 1/255) on the RTX 3070 and on llvmpipe, validation clean |
+
+`multiPass` (open question 2) works on a compute pass as on a fragment one: nothing in the loop tells them apart
+but the last call.
+
 ## Estimate
 
 C1 is about one Vulkan milestone of work (half a day to a day); C2 half a day; C3 and C4 half a day
@@ -76,7 +91,7 @@ each, most of it measuring.
 
 ## Open questions
 
-1. Does `"kind": "compute"` read the window (`frameBufferOutputID: -1`)? The swapchain image needs storage use,
+1. *(Settled in C1: no.)* Does `"kind": "compute"` read the window (`frameBufferOutputID: -1`)? The swapchain image needs storage use,
    which not every surface format offers. Proposed: no; a compute pass writes a framebuffer, and a fragment
    pass copies it out.
-2. `multiPass` on a compute pass: the same meaning (the pass runs again, its number in a uniform)? Proposed: yes.
+2. *(Settled in C1: yes.)* `multiPass` on a compute pass: the same meaning (the pass runs again, its number in a uniform)? Proposed: yes.

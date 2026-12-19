@@ -33,6 +33,7 @@ sampler macros, `texture2D`, `mul`, `saturate`, `countbits`, `vec4_splat`, `mtxF
 | Vertex input, by semantic | position 0 (`a_position`), normal 1, tangent 2, bitangent 3, colour *n* 4 + *n* (`a_color0`), blend indices 8, blend weight 9, texcoord *n* 10 + *n* (`a_texcoord0`) |
 | Varying (vertex out, fragment in) | `v_color`*n* at *n*, `v_texcoord`*n* at 4 + *n* |
 | Fragment output | `out vec4 pjv_FragColor;` (one target or the window) or `out vec4 pjv_FragData[N];` (a framebuffer's *N* textures), at 0 |
+| Compute output (`.comp`, compiled with `PJV_STAGE_COMPUTE`) | `PJV_OUTPUT(i, format, name)` (`PJV_UOUTPUT`, `PJV_IOUTPUT` for integer textures): output *i* as a storage image at binding 18 + *i*, 8×8 groups; `pjvComputePixel(pixel, uv)` ([compute pass](formats/renderer-folder.md#a-compute-pass)) |
 
 ```glsl
 layout(location = 0) in vec4 v_color0;

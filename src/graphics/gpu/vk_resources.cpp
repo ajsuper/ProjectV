@@ -274,6 +274,7 @@ namespace projv::gpu::vk {
     void destroyProgramNow(ProgramVk& p) {
         State& st = state();
         for (auto& [key, pipeline] : p.pipelines) vkDestroyPipeline(st.device, pipeline, nullptr);
+        if (p.computePipeline != VK_NULL_HANDLE) vkDestroyPipeline(st.device, p.computePipeline, nullptr);
         if (p.layout != VK_NULL_HANDLE) vkDestroyPipelineLayout(st.device, p.layout, nullptr);
         if (p.setLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(st.device, p.setLayout, nullptr);
         p = ProgramVk{};
@@ -342,6 +343,13 @@ namespace projv::gpu {
         info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         if (desc.flags & RenderTarget)
             info.usage |= depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        if (desc.flags & Storage) {
+            if (depth || !formatStorable(desc.format)) {
+                core::error("vulkan: a {} texture cannot be written by a compute shader on this device", formatName(desc.format));
+                return {};
+            }
+            info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        }
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VmaAllocationCreateInfo alloc{};
         alloc.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -583,7 +591,8 @@ namespace projv::gpu {
         ShaderVk s;
         s.name = name;
         s.fragment = reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT;
-        bool ok = s.fragment || reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_VERTEX_BIT;
+        s.compute = reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT;
+        bool ok = s.fragment || s.compute || reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_VERTEX_BIT;
 
         uint32_t n = 0;
         spvReflectEnumerateDescriptorBindings(&reflected, &n, nullptr);
@@ -592,7 +601,7 @@ namespace projv::gpu {
         for (const SpvReflectDescriptorBinding* b : bindings) {
             if (b->set != 0) ok = false;
             if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER &&
-                b->binding == (s.fragment ? FRAGMENT_UBO_BINDING : VERTEX_UBO_BINDING)) {
+                b->binding == (s.fragment || s.compute ? FRAGMENT_UBO_BINDING : VERTEX_UBO_BINDING)) {
                 s.blockSize = uint16_t(b->block.padded_size);
                 for (uint32_t m = 0; m < b->block.member_count; m++) {
                     const SpvReflectBlockVariable& v = b->block.members[m];
@@ -618,13 +627,20 @@ namespace projv::gpu {
                 u.texDimension = b->image.arrayed ? 0x03 : 0x02;
                 if (b->image.dim != SpvDim2D) ok = false;
                 s.samplers.push_back(u);
+            } else if (s.compute && b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
+                       b->binding >= IMAGE_BINDING && b->binding < IMAGE_BINDING + IMAGES && b->count <= 1 &&
+                       b->image.dim == SpvDim2D && !b->image.arrayed) {
+                ShaderUniform u;
+                u.name = b->name != nullptr ? b->name : "";
+                u.regIndex = uint16_t(b->binding);
+                s.images.push_back(u);
             } else {
                 core::error("vulkan: {} declares {} at set {} binding {}, outside the backend's binding model", label,
                             b->name != nullptr ? b->name : "a resource", b->set, b->binding);
                 ok = false;
             }
         }
-        if (!s.fragment) {
+        if (!s.fragment && !s.compute) {
             spvReflectEnumerateInputVariables(&reflected, &n, nullptr);
             std::vector<SpvReflectInterfaceVariable*> inputs(n);
             spvReflectEnumerateInputVariables(&reflected, &n, inputs.data());
@@ -636,7 +652,7 @@ namespace projv::gpu {
         }
         spvReflectDestroyShaderModule(&reflected);
         if (!ok) {
-            core::error("vulkan: {} is not a vertex or fragment shader in the backend's binding model", label);
+            core::error("vulkan: {} is not a vertex, fragment or compute shader in the backend's binding model", label);
             return {};
         }
 
@@ -656,7 +672,7 @@ namespace projv::gpu {
         ShaderVk* fs = lookup(st.shaders, fragment.id);
         if (vs != nullptr && vs->released) vs = nullptr;
         if (fs != nullptr && fs->released) fs = nullptr;
-        if (vs == nullptr || fs == nullptr || vs->fragment || !fs->fragment) {
+        if (vs == nullptr || fs == nullptr || vs->fragment || vs->compute || !fs->fragment) {
             if (destroyShaders) {
                 destroy(vertex);
                 destroy(fragment);
@@ -699,6 +715,63 @@ namespace projv::gpu {
         const uint32_t id = allocate(st.programs, st.freePrograms);
         st.programs[id] = std::move(p);
         return {id};
+    }
+
+    Program createComputeProgram(Shader compute, bool destroyShader) {
+        State& st = state();
+        ShaderVk* cs = lookup(st.shaders, compute.id);
+        if (cs != nullptr && cs->released) cs = nullptr;
+        if (cs == nullptr || !cs->compute) {
+            if (cs != nullptr) core::error("vulkan: {} is not a compute shader", cs->name);
+            if (destroyShader) destroy(compute);
+            return {};
+        }
+        const VkShaderStageFlags stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        std::vector<VkDescriptorSetLayoutBinding> bindings;
+        if (cs->blockSize > 0) bindings.push_back({FRAGMENT_UBO_BINDING, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, stage, nullptr});
+        for (const ShaderUniform& u : cs->samplers)
+            bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr});
+        for (const ShaderUniform& u : cs->images)
+            bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stage, nullptr});
+        ProgramVk p;
+        VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
+        setInfo.bindingCount = uint32_t(bindings.size());
+        setInfo.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(st.device, &setInfo, nullptr, &p.setLayout), "vkCreateDescriptorSetLayout");
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = 1;
+        layoutInfo.pSetLayouts = &p.setLayout;
+        check(vkCreatePipelineLayout(st.device, &layoutInfo, nullptr, &p.layout), "vkCreatePipelineLayout");
+        VkComputePipelineCreateInfo info{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        info.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        info.stage.module = cs->module;
+        info.stage.pName = "main";
+        info.layout = p.layout;
+        // Made now, not at first use as a draw's are: a compute pipeline depends on nothing a view sets.
+        if (!check(vkCreateComputePipelines(st.device, VK_NULL_HANDLE, 1, &info, nullptr, &p.computePipeline),
+                   "vkCreateComputePipelines")) {
+            destroyProgramNow(p);
+            if (destroyShader) destroy(compute);
+            return {};
+        }
+        p.alive = true;
+        p.compute = true;
+        cs->programs++;
+        p.vertex = p.fragment = compute;
+        p.destroyShaders = destroyShader;
+        const uint32_t id = allocate(st.programs, st.freePrograms);
+        st.programs[id] = std::move(p);
+        return {id};
+    }
+
+    bool formatStorable(Format format) {
+        const VkFormat vk = toVk(format);
+        if (vk == VK_FORMAT_UNDEFINED) return false;
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(state().physical, vk, &properties);
+        return (properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
     }
 
     std::vector<UniformInfo> shaderUniforms(Shader shader) {
@@ -815,7 +888,9 @@ namespace projv::gpu {
         State& st = state();
         ProgramVk* p = lookup(st.programs, handle.id);
         if (p == nullptr) return;
-        for (Shader shader : {p->vertex, p->fragment}) {
+        // A compute program holds its one shader once, though it is both of the fields.
+        const std::vector<Shader> held = p->compute ? std::vector<Shader>{p->fragment} : std::vector<Shader>{p->vertex, p->fragment};
+        for (Shader shader : held) {
             if (ShaderVk* s = lookup(st.shaders, shader.id)) {
                 s->programs--;
                 if (p->destroyShaders) s->released = true;

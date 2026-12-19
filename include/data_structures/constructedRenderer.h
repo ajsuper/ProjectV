@@ -104,6 +104,8 @@ namespace projv {
         // The application owns the decision, and owns invalidating any history the pass keeps when it
         // turns it back on.
         bool enabled = true;
+        // A compute pass (render.json "kind": "compute"): dispatched over its target's textures, not drawn.
+        bool compute = false;
         // What the profiler calls it (gpu::setViewName, each frame it is drawn): its shader file's
         // name, numbered when a renderer runs one shader in more than one pass. "pass <i>" for a
         // shader with no file.

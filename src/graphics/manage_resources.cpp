@@ -73,7 +73,12 @@ namespace projv::graphics {
             // Opt-in (Texture::readBack): lets this texture be copied into and read back to the CPU
             // with gpu::readback. Off by default so every other texture is unaffected.
             uint32_t textureFlags = gpu::RenderTarget | gpu::SampleClamp
-                                  | (texture.readBack ? (gpu::ReadBack | gpu::CopyDst) : 0u);
+                                  | (texture.readBack ? (gpu::ReadBack | gpu::CopyDst) : 0u)
+                                  | (texture.storage ? gpu::Storage : 0u);
+            if (texture.storage && !gpu::formatStorable(texture.format)) {
+                core::error("Texture \"{}\" is written by a compute pass, and its format ({}) cannot be on this device",
+                            texture.name, gpu::formatName(texture.format));
+            }
             const gpu::TextureDesc desc{.width = textureWidth, .height = textureHeight, .format = texture.format, .flags = textureFlags};
             // Remembered so a resize can rebuild this texture as the same kind of texture. See
             // ConstructedTextures::textureFlags.
@@ -204,7 +209,15 @@ namespace projv::graphics {
             dependencyGraph.renderPassID = uint32_t(i);
             // Before the program is made: it takes over the shader's handle.
             checkSceneStages(dependencyGraph, renderPass.shaderID, constructedResources.shaderHandles.at(renderPass.shaderID));
-            dependencyGraph.shaderProgram = createShaderProgram(constructedResources.defaultVertexShader, constructedResources.shaderHandles.at(renderPass.shaderID));
+            dependencyGraph.compute = renderPass.compute && renderPass.frameBufferOutputID >= 0;
+            dependencyGraph.shaderProgram = dependencyGraph.compute
+                ? gpu::createComputeProgram(constructedResources.shaderHandles.at(renderPass.shaderID), true)
+                : createShaderProgram(constructedResources.defaultVertexShader, constructedResources.shaderHandles.at(renderPass.shaderID));
+            if (!gpu::isValid(dependencyGraph.shaderProgram)) {
+                core::error("Render pass {} (shader {}): its program could not be made -- a {} pass needs a {} shader",
+                            i, renderPass.shaderID, renderPass.compute ? "compute" : "fragment",
+                            renderPass.compute ? "compute (.comp)" : "fragment (.frag)");
+            }
             dependencyGraph.multiPassPassNumber = renderPass.multiPassPassNumber;
             dependencyGraph.multiPassPassNumberUniform = gpu::createUniform("multiPassPassNumber" + std::to_string(i), gpu::UniformType::Vec4);
 

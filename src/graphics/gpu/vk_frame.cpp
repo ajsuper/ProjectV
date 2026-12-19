@@ -41,6 +41,12 @@ namespace projv::gpu::vk {
                               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false};
         constexpr Use ATTACHMENT{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                                  VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, true};
+        // A compute pass's (docs/plans/compute-passes.md): sampled in the compute stage, and written as a storage
+        // image (GENERAL; written whole, so a write after a write or read is ordered, as an attachment's).
+        constexpr Use SAMPLED_COMPUTE{VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                      VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false};
+        constexpr Use STORAGE{VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                              VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, true};
         constexpr Use COPY_SRC{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, false};
         constexpr Use COPY_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
         constexpr Use CLEAR_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
@@ -486,6 +492,101 @@ namespace projv::gpu {
         if (view < VIEWS) state().views[view].touched = true;
     }
 
+    // A dispatch's bindings, as a draw's are made (V3.2): the block, the samplers, the storage images.
+    namespace {
+        void recordDispatch(VkCommandBuffer cmd, const Draw& d) {
+            State& st = state();
+            ProgramVk& p = st.programs[d.program.id];
+            const ShaderVk& cs = st.shaders[p.fragment.id];
+            std::vector<VkWriteDescriptorSet> writes;
+            VkDescriptorBufferInfo block{d.blocks, d.fragmentBlock, cs.blockSize};
+            std::vector<VkDescriptorImageInfo> images;
+            images.reserve(STAGES + IMAGES);
+            if (cs.blockSize > 0) {
+                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstBinding = FRAGMENT_UBO_BINDING;
+                w.descriptorCount = 1;
+                w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                w.pBufferInfo = &block;
+                writes.push_back(w);
+            }
+            forEachSampler(p, [&](uint32_t stage, const ShaderUniform& u) {
+                TextureVk& t = st.textures[sampledTexture(d, stage, u).id];
+                const uint32_t flags = d.stages[stage].flags != ~0u ? d.stages[stage].flags : t.flags;
+                images.push_back({sampler(flags), u.texDimension == 0x03 ? t.viewArray : t.view2D,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstBinding = u.regIndex;
+                w.descriptorCount = 1;
+                w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w.pImageInfo = &images.back();
+                writes.push_back(w);
+            });
+            for (const ShaderUniform& u : cs.images) {
+                const TextureVk* t = texture(d.images[u.regIndex - IMAGE_BINDING]);
+                if (t == nullptr) return;   // checked at dispatch(); gone since
+                images.push_back({VK_NULL_HANDLE, t->view2D, VK_IMAGE_LAYOUT_GENERAL});
+                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstBinding = u.regIndex;
+                w.descriptorCount = 1;
+                w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                w.pImageInfo = &images.back();
+                writes.push_back(w);
+            }
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.computePipeline);
+            if (!writes.empty())
+                vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, uint32_t(writes.size()), writes.data());
+            vkCmdDispatch(cmd, d.groups[0], d.groups[1], d.groups[2]);
+        }
+    }
+
+    void setImage(uint8_t slot, Texture texture) {
+        if (slot < IMAGES) state().pendingImages[slot] = texture;
+    }
+
+    void dispatch(ViewId view, Program program, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
+        State& st = state();
+        const std::array<Binding, STAGES> stages = st.pending;
+        const std::array<Texture, IMAGES> images = st.pendingImages;
+        st.pending = {};
+        st.pendingImages = {};
+        if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
+        const ProgramVk& p = st.programs[program.id];
+        if (!p.compute) {
+            core::error("vulkan: dispatch with a program that is not a compute program");
+            return;
+        }
+        if (groupsX == 0 || groupsY == 0 || groupsZ == 0) return;
+        const ShaderVk& cs = st.shaders[p.fragment.id];
+        for (const ShaderUniform& u : cs.images) {
+            const TextureVk* t = texture(images[u.regIndex - IMAGE_BINDING]);
+            if (t == nullptr || !(t->flags & Storage)) {
+                static int told = 0;
+                if (told++ < 8)
+                    core::error("vulkan: {} writes image {} ({}), and no Storage texture is bound there: not run", cs.name,
+                                u.regIndex - IMAGE_BINDING, u.name);
+                return;
+            }
+        }
+        View& v = st.views[view];
+        Frame& f = st.frames[st.frameIndex];
+        Draw d;
+        d.program = program;
+        d.stages = stages;
+        d.images = images;
+        d.groups[0] = groupsX;
+        d.groups[1] = groupsY;
+        d.groups[2] = groupsZ;
+        if (cs.blockSize > 0) {
+            const VkDeviceSize align = std::max<VkDeviceSize>(st.properties.limits.minUniformBufferOffsetAlignment, 16);
+            const VkDeviceSize at = reserve(f.uniforms, f.uniformsUsed, cs.blockSize, align, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+            writeBlock(f.uniforms.mapped + at, cs, v.size);
+            d.fragmentBlock = at;
+            d.blocks = f.uniforms.buffer;
+        }
+        v.dispatches.push_back(d);
+    }
+
     void setTexture(uint8_t stage, Uniform, Texture texture, uint32_t flags) {
         if (stage < STAGES) state().pending[stage] = {texture, flags};
     }
@@ -494,6 +595,7 @@ namespace projv::gpu {
         State& st = state();
         const std::array<Binding, STAGES> stages = st.pending;
         st.pending = {};   // bgfx's rule: bindings last one draw, uniform values until set again
+        st.pendingImages = {};
         if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
         View& v = st.views[view];
         const ProgramVk& p = st.programs[program.id];
@@ -605,7 +707,7 @@ namespace projv::gpu {
         st.uploads.clear();
         if (timed) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.timestamps, UPLOADS_END);
 
-        uint32_t draws = 0, copies = 0, query = 0;
+        uint32_t draws = 0, copies = 0, computes = 0, query = 0;
         VkImageLayout noWindow = VK_IMAGE_LAYOUT_UNDEFINED;
         VkImageLayout& windowLayout = st.imageAcquired ? st.swapchainLayouts[st.imageIndex] : noWindow;
         bool windowDrawn = false;
@@ -633,7 +735,7 @@ namespace projv::gpu {
             const bool before = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return c.beforeRendering; });
             const bool inside = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return !c.beforeRendering; });
             const bool renders = !v.draws.empty() || inside || (v.touched && v.clear);
-            if (!renders && !before && v.copies.empty()) {
+            if (!renders && !before && v.copies.empty() && v.dispatches.empty()) {
                 v.touched = false;
                 continue;
             }
@@ -668,6 +770,31 @@ namespace projv::gpu {
             // Work of its own outside the rendering (the RmlUi renderer's layers), then the view's draws.
             for (const Callback& c : v.callbacks)
                 if (c.beforeRendering) c.record(cmd);
+            // Its dispatches, each ordered after what came before (a dispatch may read what the last wrote).
+            for (const Draw& d : v.dispatches) {
+                ProgramVk& p = st.programs[d.program.id];
+                if (!p.alive) continue;
+                const ShaderVk& cs = st.shaders[p.fragment.id];
+                bool ok = true;
+                for (const ShaderUniform& u : cs.images)
+                    if (texture(d.images[u.regIndex - IMAGE_BINDING]) == nullptr) ok = false;
+                if (!ok) continue;
+                forEachSampler(p, [&](uint32_t stage, const ShaderUniform& u) {
+                    barriers.need(st.textures[sampledTexture(d, stage, u).id], SAMPLED_COMPUTE);
+                });
+                for (const ShaderUniform& u : cs.images) {
+                    const Texture image = d.images[u.regIndex - IMAGE_BINDING];
+                    for (uint32_t stage = 0; stage < STAGES; stage++)
+                        if (d.stages[stage].texture.id == image.id && texture(d.stages[stage].texture) != nullptr) {
+                            static int told = 0;
+                            if (told++ < 8) core::warn("vulkan: view {} ({}) samples texture {} and writes it", vi, v.name, image.id);
+                        }
+                    barriers.need(*texture(image), STORAGE);
+                }
+                barriers.flush(cmd);
+                recordDispatch(cmd, d);
+                computes++;
+            }
 
             if (renders) {
                 // Where it draws.
@@ -764,6 +891,7 @@ namespace projv::gpu {
             }
             v.touched = false;
             v.draws.clear();
+            v.dispatches.clear();
             v.copies.clear();
             v.callbacks.clear();
         }
@@ -863,6 +991,7 @@ namespace projv::gpu {
         f.number = st.frameNumber;
         f.submitted = true;
         st.stats.counts.draws = draws;
+        st.stats.counts.computes = computes;
         st.stats.counts.copies = copies;
         st.stats.counts.barriers = barriers.issued() + callbackBarriers;
         callbackBarriers = 0;

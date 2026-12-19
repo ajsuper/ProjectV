@@ -68,6 +68,7 @@ namespace projv::gpu {
         SampleClampW     = 1u << 6,
         SampleClamp      = SampleClampU | SampleClampV,
         Sparse           = 1u << 7,   // its layers have no memory until committed (commitLayers; caps().sparseTextures)
+        Storage          = 1u << 8,   // written by a compute shader (setImage; formatStorable says which formats can)
     };
 
     struct TextureDesc {
@@ -133,11 +134,16 @@ namespace projv::gpu {
     Target createTarget(std::span<const Texture> colour, bool ownsTextures = false);
     // The target's attachment at `index` (invalid: none there).
     Texture targetTexture(Target target, uint8_t index = 0);
+    // Whether a texture of `format` can be made Storage, and so written by a compute shader.
+    bool formatStorable(Format format);
 
     // ---- Shaders and programs -----------------------------------------------------------------------
     // `bytes` is a compiled shader as the build makes them (projv_compile_shaders); copied.
     Shader createShader(std::span<const uint8_t> bytes, std::string_view name = {});
     Program createProgram(Shader vertex, Shader fragment, bool destroyShaders = false);
+    // A compute program (a shader compiled `--type c`; docs/plans/compute-passes.md). Invalid if `compute`
+    // is not one.
+    Program createComputeProgram(Shader compute, bool destroyShader = false);
 
     enum class UniformType : uint8_t { Sampler, Vec4, Mat3, Mat4 };
     struct UniformInfo {
@@ -183,6 +189,13 @@ namespace projv::gpu {
     // Draws a quad over the view with `program`, its vertex shader given the quad's position and UV
     // (0,0 at the top left). Uses the textures and uniforms set since the last draw.
     void drawFullscreen(ViewId view, Program program, Blend blend = Blend::None);
+
+    // Binds `texture` (made Storage) as storage image `slot` (0..7, the shader's PJV_OUTPUT slot) for the
+    // next dispatch.
+    void setImage(uint8_t slot, Texture texture);
+    // Runs `program` (createComputeProgram) in groupsX x groupsY x groupsZ workgroups, in `view`, before the view's draws,
+    // with the textures, images and uniforms set since the last draw or dispatch.
+    void dispatch(ViewId view, Program program, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1);
 
     // ---- The frame ----------------------------------------------------------------------------------
     struct Caps {
@@ -232,7 +245,7 @@ namespace projv::gpu {
         } counts;
     };
     const FrameStats& frameStats();
-    // Per-pass GPU timing. Off by default: on NVIDIA the timer crashes now and then (known-latent-issues #25).
+    // Per-pass GPU timing (timestamps around each view). Off by default.
     void setProfiling(bool on);
     bool profiling();
 

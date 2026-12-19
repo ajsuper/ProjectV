@@ -87,13 +87,14 @@ Engine uniforms (`passTargetRes`, `passInputRes`, `pjvMotionSets`, `pjvAnimTime`
 
 | Key | Values |
 |---|---|
-| `shaderID` | The fragment shader this pass runs |
+| `shaderID` | The shader this pass runs: a fragment shader (`.frag`), or a compute shader (`.comp`) with `"kind": "compute"` |
 | `frameBufferInputIDs` | Framebuffers whose textures this pass reads |
 | `resourceTexturesIDs` | Other textures it reads (typically `CPUBuffer` ones) |
 | `frameBufferOutputID` | Where it writes; `-1` is the window |
 | `multiPass` | Run this pass this many extra times. Each copy gets a `multiPassPassNumber<i>` uniform (`i` = its index in the expanded pass list) holding its repeat number. |
+| `kind` | Optional. `"fragment"` (the default): the shader is drawn over the output. `"compute"`: it is dispatched in 8×8 groups over the output, which it writes with `imageStore` ([below](#a-compute-pass)); not the window |
 
-Every key is required. Passes run in array order, every frame. A pass draws at the size of its
+Every key but `kind` is required. Passes run in array order, every frame. A pass draws at the size of its
 output.
 
 ### Ping-pong (feedback)
@@ -142,6 +143,36 @@ pjv_FragData[1] = vec4(normal, 0.0);     // texture 3, "normal"
 ```
 
 Declaring them: [shader library](../shader-library.md#the-dialect).
+
+### A compute pass
+
+A pass with `"kind": "compute"` reads as a fragment pass does (the same slots, the scene, the uniforms) and
+writes its framebuffer's textures as storage images: output *i* (its position in `textureIDs`) is
+`PJV_OUTPUT(i, format, name)`, the format GLSL's name for the texture's (`rgba8`, `rgba16f`, `rgba32f`,
+`r32ui` with `PJV_UOUTPUT`, ...). The engine makes those textures storage textures at load (a format the
+device cannot write is an error). One invocation a pixel; `pjvComputePixel` gives the pixel and the uv a
+fragment pass's `v_texcoord0` would hold there, and is false past the edge. Plan:
+[compute-passes](../../plans/compute-passes.md).
+
+```glsl
+#include <pjv_compat.glsl>
+#include <pjv_scene.sc>
+
+PJV_OUTPUT(0, rgba16f, s_colour);
+
+void main() {
+    ivec2 pixel;
+    vec2 uv;
+    if (!pjvComputePixel(pixel, uv)) return;
+    ...
+    imageStore(s_colour, pixel, vec4(colour, 1.0));
+}
+```
+
+What a compute pass gains is control over which invocations do work: one that traces for a few pixels in
+a tile wastes less of the GPU than the same fragment pass does. A whole-screen pass that does the same work
+for every pixel draws at about the same speed either way. The GPU check's
+[`basic-compute`](../../../tests/gpu/renderers/basic-compute/) is the basic renderer as one.
 
 
 ## What the loader refuses

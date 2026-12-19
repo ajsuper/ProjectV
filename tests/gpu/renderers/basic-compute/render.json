@@ -1,0 +1,19 @@
+{
+    "renderer": [
+        {
+            "kind": "compute",
+            "shaderID": 1,
+            "frameBufferInputIDs": [],
+            "resourceTexturesIDs": [],
+            "frameBufferOutputID": 1,
+            "multiPass": 0
+        },
+        {
+            "shaderID": 2,
+            "frameBufferInputIDs": [],
+            "resourceTexturesIDs": [1],
+            "frameBufferOutputID": -1,
+            "multiPass": 0
+        }
+    ]
+}

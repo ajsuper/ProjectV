@@ -28,16 +28,17 @@ its name (`Intel`, `llvmpipe`), else the first discrete one; `PROJV_VK_SPARSE=0`
 |---|---|
 | `gpu::Texture`, `Target`, `Shader`, `Program`, `Uniform` | Handles: values, invalid when default-made (`{}`); `.valid()`, `gpu::isValid(h)` |
 | `gpu::Format`, `bytesPerTexel`, `formatName` | Texture formats |
-| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
+| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`, `Storage`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
 | `readback(texture)` → `Pending<Image>` | Layer 0 of a `ReadBack` texture as it is after this frame's views, handed back a frame or two later; nothing waits for it. `ready()`, `failed()`, `get()` (the `Image`: size, format, texels row 0 first), on the thread that calls `frame()` |
 | `commitLayers(texture, first, count, resident)` | Give a `Sparse` array's layers memory, or take it back (a frame later); false when the GPU has none. Where `caps().sparseTextures` |
 | `createTarget(textures)`, `targetTexture` | Colour attachments drawn into together; an invalid target is the window |
-| `createShader(bytes)`, `createProgram`, `shaderUniforms` | Compiled shaders (`projv_compile_shaders`) |
+| `createShader(bytes)`, `createProgram`, `createComputeProgram`, `shaderUniforms` | Compiled shaders (`projv_compile_shaders`); a compute program from one compute shader |
 | `createUniform(name, type, count)`, `setUniform`, `uniformInfo` | Uniforms and samplers by name; a set value holds for every later draw |
 | `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
+| `setImage(slot, texture)`, `dispatch(view, program, x, y, z)`, `formatStorable(format)` | A compute program's storage images (`Storage` textures), then its workgroups, run in the view before its draws, ordered after what came before |
 | `caps()` | Renderer name, shader profile (`spirv`), limits, what works |
-| `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling; `uploadGpuMs`, the texture uploads before them), memory, counts (`barriers`, `uploadBytes`: Vulkan) |
+| `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling; `uploadGpuMs`, the texture uploads before them), memory, counts (`draws`, `computes`, `barriers`, `uploadBytes`) |
 | `requestScreenshot(path)` | The window's next frame as `path.tga` (Vulkan: written off the main thread; `shutdownDevice` waits for it) |
 | `initDevice`, `shutdownDevice`, `resetBackBuffer`, `frame()` | The device: `RenderInstance` calls these |
 

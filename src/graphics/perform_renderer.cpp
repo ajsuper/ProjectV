@@ -279,7 +279,17 @@ namespace projv::graphics {
                 gpu::setUniform(gpuData->paletteDimsUniform, paletteDims);
             }
 
-            gpu::drawFullscreen(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram);
+            if (renderPass.compute) {
+                // Its framebuffer's textures as storage images, PJV_OUTPUT slot i for attachment i, and 8x8
+                // groups over them (docs/plans/compute-passes.md).
+                const auto mapping = constructedRenderer->resources.framebuffers.frameBufferTextureMapping.find(renderPass.targetFrameBufferID);
+                const size_t outputs = mapping != constructedRenderer->resources.framebuffers.frameBufferTextureMapping.end() ? mapping->second.size() : 0;
+                for (size_t slot = 0; slot < outputs; slot++) gpu::setImage(uint8_t(slot), gpu::targetTexture(target, uint8_t(slot)));
+                gpu::dispatch(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, uint32_t(targetSize.x + 7) / 8,
+                              uint32_t(targetSize.y + 7) / 8);
+            } else {
+                gpu::drawFullscreen(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram);
+            }
         }
         constructedRenderer->drawnCamera = constructedRenderer->camera;
         constructedRenderer->hasDrawnCamera = true;

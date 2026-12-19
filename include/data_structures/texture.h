@@ -39,6 +39,9 @@ namespace projv{
         // read back to the CPU with gpu::readback. Default false so every
         // existing resources.json (which never declares "readBack") is unaffected.
         bool readBack = false;
+        // Written by a compute pass (docs/plans/compute-passes.md): made gpu::Storage. Not read from
+        // resources.json; set at load for the textures of a compute pass's framebuffer.
+        bool storage = false;
     };
 
     struct ConstructedTextures {

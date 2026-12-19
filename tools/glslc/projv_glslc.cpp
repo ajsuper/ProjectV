@@ -2,9 +2,10 @@
 // The shaders are GLSL 4.50 with the engine's compat header (pjv_compat.glsl: bgfx's spellings, mul(),
 // SAMPLER2D, ...), their inputs and outputs declared with locations (V7 ported them once from bgfx's
 // $input/$output). glslang's relaxed Vulkan rules gather every loose uniform into one block: binding 0 in
-// a vertex shader, 1 in a fragment.
+// a vertex shader, 1 in a fragment or compute shader (docs/plans/compute-passes.md). A compute shader is
+// compiled with PJV_STAGE_COMPUTE defined.
 //
-//   projv_glslc -f shader.frag -o shader.spv --type v|f [-i dir]... [--define A;B=1] [--header symbol]
+//   projv_glslc -f shader.frag -o shader.spv --type v|f|c [-i dir]... [--define A;B=1] [--header symbol]
 //   projv_glslc --reflect shader.spv      the interface, one line each, sorted
 
 #include <algorithm>
@@ -63,6 +64,7 @@ namespace {
         std::vector<std::string> defines;
         std::string header;
         bool fragment = false;
+        bool compute = false;
     };
 
     const std::regex includeLine(R"(^\s*#\s*include\s*([<"])([^>"]+)[>"])");
@@ -111,10 +113,11 @@ namespace {
     };
 
     bool compile(const Options& o, const std::string& source, std::vector<uint32_t>& spirv) {
-        const EShLanguage stage = o.fragment ? EShLangFragment : EShLangVertex;
+        const EShLanguage stage = o.compute ? EShLangCompute : o.fragment ? EShLangFragment : EShLangVertex;
         glslang::TShader shader(stage);
         std::string preamble = "#version 450\n#extension GL_GOOGLE_include_directive : require\n"
                                "#extension GL_GOOGLE_cpp_style_line_directive : require\n";
+        if (o.compute) preamble += "#define PJV_STAGE_COMPUTE 1\n";
         for (const std::string& d : o.defines) {
             const size_t eq = d.find('=');
             preamble += "#define " + (eq == std::string::npos ? d : d.substr(0, eq) + " " + d.substr(eq + 1)) + "\n";
@@ -133,7 +136,7 @@ namespace {
         shader.setEnvInputVulkanRulesRelaxed();
         shader.setGlobalUniformBlockName("pjv_uniforms");
         shader.setGlobalUniformSet(0);
-        shader.setGlobalUniformBinding(o.fragment ? 1 : 0);
+        shader.setGlobalUniformBinding(o.fragment || o.compute ? 1 : 0);
         const EShMessages messages = EShMessages(EShMsgDefault | EShMsgSpvRules | EShMsgVulkanRules);
         Includer includer(fs::absolute(o.input), o.includeDirs);
         if (!shader.parse(GetDefaultResources(), 450, ECoreProfile, false, false, messages, includer)) {
@@ -182,7 +185,8 @@ namespace {
 
     // ---- --reflect --------------------------------------------------------------------------------
     // One line per uniform the shader reads ("uniform name type count"), per sampler ("sampler name
-    // stage") and per vertex input ("attribute name"), sorted.
+    // stage"), storage image ("image name slot"), storage buffer ("buffer name slot") and vertex input
+    // ("attribute name"), sorted.
     bool reflectSpv(const std::vector<uint8_t>& b, std::vector<std::string>& lines) {
         SpvReflectShaderModule module;
         if (spvReflectCreateShaderModule(b.size(), b.data(), &module) != SPV_REFLECT_RESULT_SUCCESS) return false;
@@ -202,6 +206,10 @@ namespace {
                     const uint32_t count = v.array.dims_count > 0 ? v.array.dims[0] : 1;
                     lines.push_back(std::string("uniform ") + v.name + " " + type + " " + std::to_string(count));
                 }
+            } else if (d->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+                lines.push_back(std::string("image ") + d->name + " " + std::to_string(int(d->binding) - 18));
+            } else if (d->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+                lines.push_back(std::string("buffer ") + d->name + " " + std::to_string(int(d->binding) - 26));
             } else {
                 lines.push_back(std::string("other ") + d->name);
             }
@@ -258,12 +266,13 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (o.input.empty() || o.output.empty() || (type != "v" && type != "f")) {
-        std::fprintf(stderr, "usage: projv_glslc -f shader -o out.spv --type v|f [-i dir]... [--define A;B=1] [--header symbol]\n"
+    if (o.input.empty() || o.output.empty() || (type != "v" && type != "f" && type != "c")) {
+        std::fprintf(stderr, "usage: projv_glslc -f shader -o out.spv --type v|f|c [-i dir]... [--define A;B=1] [--header symbol]\n"
                              "       projv_glslc --reflect shader.spv\n");
         return 2;
     }
     o.fragment = type == "f";
+    o.compute = type == "c";
     const std::optional<std::string> source = readText(o.input);
     if (!source) {
         std::fprintf(stderr, "projv_glslc: cannot read %s\n", o.input.string().c_str());
