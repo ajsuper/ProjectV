@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 to V6 done 2026-12-18, but V6's VR on WiVRn by hand, which needs the headset; V7 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 to V6 done 2026-12-19; V7 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -522,7 +522,12 @@ Image and bench capture, Santa Fe's g-buffer dump and the GPU check; screenshots
   `--foveation 0`; nothing reported. The captured eyes (read back from the eyes' images) show the arena, the
   strokes, the menu and the pointer. `VR_BENCH`: film-fast 4.2 ms GPU an eye, 11.3 ms a frame for both eyes and the
   window (the xr plan measured 5.5 and 11.5 on bgfx with film, at another scene).
-- **Not checked here: the real OpenXR path** (the hooks, the swapchain wrapped, acquire and release). No OpenXR
-  runtime is registered on this machine, and a simulated one (Monado's) is not built here; it needs WiVRn and the
-  headset by hand, the milestone's last check.
+- **Through WiVRn and the Quest 3** (wired, the runtime's manifest named by `XR_RUNTIME_JSON`): the runtime made the
+  device on the RTX 3070, the swapchains wrapped (3 images an eye), and `VR_SELFTEST` passes 20 of 20 with validation
+  clean; the capture, read back from the runtime's own image, is right. It ran at 19 ms a frame against 72 Hz's 13.9,
+  for two reasons. Each eye is a GPU frame, so with two frames in flight each eye's frame waited for the other's:
+  a headset asks for four now (`gpu::vk::setFramesInFlight`, D7's two displayed frames). And the VR example drew a
+  third frame every headset frame with the basic renderer, falling through to its flat set-up when film drew the eyes
+  (in the bgfx build too). With both fixed: 13.89 ms through WiVRn, held at 72 Hz, 4.4 ms GPU an eye; simulated,
+  8.5 ms a frame (11.3 before). How it looks in the headset is the user's to judge.
 - `ctest --preset dev`, `vulkan`, `gpu`, `gpu-bgfx`, the docs test, and `ctest -L net` in `build-xr` pass.

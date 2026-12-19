@@ -911,6 +911,7 @@ namespace projv::xr {
             rt.simulated = true;
             if (const char* w = std::getenv("PROJV_XR_SIMULATE_SWAY")) rt.sway = w[0] == '1';
             core::info("xr: simulating a headset (PROJV_XR_SIMULATE)");
+            gpu::vk::setFramesInFlight(4);
             gpu::vk::setWindowNeverWaits(true);   // the window mirrors the headset: it never holds a frame to the monitor
             app.world.ctx().insert_or_assign(RuntimeHolder{runtime});
             return true;
@@ -980,6 +981,7 @@ namespace projv::xr {
         // The runtime makes the backend's instance and device, on the GPU the headset is wired to; the backend
         // renders on this thread, so it and the runtime never use the queue at once.
         installDeviceHooks(rt);
+        gpu::vk::setFramesInFlight(4);   // an eye a GPU frame: two headset frames in flight, not one
         gpu::vk::setWindowNeverWaits(true);   // the window mirrors the headset: it never holds a frame to the monitor
 
         app.world.ctx().insert_or_assign(RuntimeHolder{runtime});

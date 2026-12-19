@@ -91,7 +91,8 @@ namespace projv::ui::dev {
         info.Queue = st.queue;
         info.DescriptorPoolSize = 1024;   // ImGui's atlases and every engine texture shown
         info.MinImageCount = 2;
-        info.ImageCount = std::max<uint32_t>(gpu::vk::windowImageCount(), 2);
+        // Its vertex buffers rotate by ImageCount: as many as the frames in flight, so none is rewritten while in use.
+        info.ImageCount = std::max<uint32_t>({gpu::vk::windowImageCount(), gpu::vk::state().framesInFlight, 2});
         info.UseDynamicRendering = true;
         info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
         info.PipelineInfoMain.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;

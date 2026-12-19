@@ -60,7 +60,8 @@ Environment variables, for working without looking through the headset:
 | `PROJV_XR_SIMULATE=1` | No OpenXR at all: the backend's device made as for any program, two Quest 3-sized eyes drawn every frame exactly as for a headset, nothing submitted, not paced -- the headset's rendering, tested and timed with none. A standing head, no hands (a self-test writes `Headset::hands` itself) |
 | `PROJV_XR_SIMULATE_SWAY=1`, `PROJV_XR_SIMULATE_LOOK=<yaw>,<pitch>` | The simulated head turns slowly side to side; or looks that way (degrees, yaw to the left, pitch up) |
 | `PROJV_XR_CAPTURE=<dir>` | On `SIGUSR1`, the next frame's eyes to `xr_left.ppm` and `xr_right.ppm`, read back from the swapchain images and written once the GPU hands them back; `PROJV_XR_CAPTURE_TEXTURES=<id,...>` adds those renderer textures |
-| `PROJV_XR_ALWAYS_RENDER=1` | Draw and submit even while the runtime says nobody is looking |
+| `PROJV_XR_ALWAYS_RENDER=1` | Draw and submit even while the runtime says nobody is looking (a headset off a face draws nothing otherwise) |
+| `XR_RUNTIME_JSON=<manifest>` | The OpenXR loader's own: a runtime that registers none, as WiVRn's flatpak (its `share/openxr/1/openxr_wivrn.json`, by its resolved path, not through `current/active`) |
 
 Needs the Vulkan backend: the runtime creates its instance and device through hooks the backend offers `src/xr/`
 (`gpu::vk::setDeviceHooks`), and each eye's swapchain images are wrapped as backend textures (`gpu::vk::wrapImage`), drawn

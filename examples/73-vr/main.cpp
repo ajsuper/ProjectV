@@ -716,6 +716,7 @@ void startup(projv::Application& app) {
         // far as the head does.
         app.world.ctx().get<projv::xr::Headset>().rig = mode.start;
         if (std::getenv("VR_BENCH")) projv::gpu::setProfiling(true);
+        return;   // not on to the flat basic renderer: it would draw a frame of its own every headset frame
     } else if (mode.vr) {
         // One renderer per eye. Each needs the look set before it draws.
         std::array<std::shared_ptr<projv::ConstructedRenderer>, 2> eyes = {projv::graphics::createBasicRenderer(),

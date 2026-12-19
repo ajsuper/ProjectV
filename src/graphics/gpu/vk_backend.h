@@ -17,7 +17,7 @@
 #include "graphics/gpu/gpu.h"
 
 namespace projv::gpu::vk {
-    constexpr uint32_t FRAMES = 2;          // frames in flight (D7)
+    constexpr uint32_t FRAMES = 4;          // the most frames in flight (D7): st.framesInFlight of them are used
     constexpr uint32_t VIEWS = 256;
     constexpr uint32_t STAGES = 16;         // texture stages, as bgfx's binding model has them (V1.2)
 
@@ -303,6 +303,7 @@ namespace projv::gpu::vk {
             std::function<VkResult(VkPhysicalDevice, const VkDeviceCreateInfo&, VkDevice&)> createDevice;
         } hooks;
         bool windowNeverWaits = false;   // a frame with no free window image is not drawn to the window
+        uint32_t framesInFlight = 2;     // two displayed frames; a headset's, drawn an eye a frame, four
         std::vector<std::pair<Texture, VkImageLayout>> finalLayouts;   // this frame's, after everything else
     };
 
@@ -335,6 +336,9 @@ namespace projv::gpu::vk {
     // ---- OpenXR's (src/xr/; docs/plans/vulkan-backend.md V6) ------------------------------------------------
     // Before initDevice: who creates the instance and device, and picks the GPU.
     void setDeviceHooks(State::DeviceHooks hooks);
+    // Frames in flight, 1 to FRAMES, before initDevice. A headset draws each eye in a frame of its own, so it asks
+    // for four: two displayed frames, as a window has. With two, each eye's frame would wait for the other's.
+    void setFramesInFlight(uint32_t frames);
     // A window that mirrors a headset never waits for a free image of its own (without vsync): a frame with none
     // free is not drawn to it or presented, so the window cannot hold up the headset's frame.
     void setWindowNeverWaits(bool neverWaits);

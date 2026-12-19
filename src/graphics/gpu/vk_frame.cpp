@@ -518,6 +518,7 @@ namespace projv::gpu {
 
     uint32_t frame() {
         State& st = state();
+
         const double start = nowMs();
         if (st.lastFrameStart > 0.0) st.stats.cpuFrameMs = start - st.lastFrameStart;
         st.lastFrameStart = start;
@@ -869,7 +870,7 @@ namespace projv::gpu {
 
         // The next frame's slot: wait for the GPU to finish what it last held (D7), then free it.
         st.frameNumber++;
-        st.frameIndex = (st.frameIndex + 1) % FRAMES;
+        st.frameIndex = (st.frameIndex + 1) % st.framesInFlight;
         Frame& next = st.frames[st.frameIndex];
         const double waitStart = nowMs();
         vkWaitForFences(st.device, 1, &next.fence, VK_TRUE, UINT64_MAX);

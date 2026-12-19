@@ -398,6 +398,10 @@ namespace projv::gpu::vk {
 
     void setDeviceHooks(State::DeviceHooks hooks) { state().hooks = std::move(hooks); }
     void setWindowNeverWaits(bool neverWaits) { state().windowNeverWaits = neverWaits; }
+    void setFramesInFlight(uint32_t frames) {
+        State& st = state();
+        if (!st.running) st.framesInFlight = std::clamp<uint32_t>(frames, 1, FRAMES);
+    }
 
     VkFormat windowFormat() { return state().surface != VK_NULL_HANDLE ? state().swapchainFormat : VK_FORMAT_R8G8B8A8_UNORM; }
     uint32_t windowImageCount() { return std::max<uint32_t>(uint32_t(state().swapchainImages.size()), 2); }
@@ -448,7 +452,7 @@ namespace projv::gpu {
         out.counts.uniforms = uniforms;
         out.counts.textureMemory = textureMemory;
         out.counts.targetMemory = targetMemory;
-        out.counts.gpuLatency = FRAMES;
+        out.counts.gpuLatency = st.framesInFlight;
         return out;
     }
 
