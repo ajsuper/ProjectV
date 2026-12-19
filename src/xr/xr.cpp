@@ -12,14 +12,12 @@
 #include <cstdlib>
 #include <string>
 
+// The Vulkan backend's own state (V6): its device is the one the runtime made, and the eyes draw into the
+// runtime's swapchain images, wrapped as backend textures. volk loads Vulkan, as the backend does.
+#include "../graphics/gpu/vk_backend.h"
 #define XR_USE_GRAPHICS_API_VULKAN
-#include <vulkan/vulkan.h>
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
-#include <bgfx/bgfx.h>
-#include <bgfx/platform.h>
-
-#include "../graphics/bgfx/bgfx_backend.h"
 #include <glm/gtc/quaternion.hpp>
 
 #include "core/application.h"
@@ -36,23 +34,26 @@
 
 namespace projv::xr {
     namespace {
-        // One eye's image: the runtime's swapchain, the bgfx texture its renderer draws into, and the
-        // Vulkan commands that copy one into the other.
+        // One eye: the runtime's swapchain and its images, which the output pass draws into, and the image its
+        // renderer draws (smaller when foveated), which the output pass unwarps and sharpens.
         struct Eye {
             XrSwapchain swapchain = XR_NULL_HANDLE;
             int32_t width = 0, height = 0;
-            std::vector<VkImage> images;
-            bgfx::TextureHandle texture = BGFX_INVALID_HANDLE;        // the swapchain's size: what is copied to it
-            bgfx::FrameBufferHandle framebuffer = BGFX_INVALID_HANDLE;
-            bgfx::TextureHandle source = BGFX_INVALID_HANDLE;         // what the eye's renderer draws: the output
-            bgfx::FrameBufferHandle sourceFramebuffer = BGFX_INVALID_HANDLE;   // pass unwarps and sharpens it
+            std::vector<gpu::Texture> images;   // the swapchain's, wrapped (simulated: one of our own)
+            std::vector<gpu::Target> targets;   // one each
+            uint32_t current = 0;               // the image this frame draws into
+            gpu::Texture source;                // what the eye's renderer draws: the output
+            gpu::Target sourceTarget;           // pass unwarps and sharpens it
             int32_t sourceWidth = 0, sourceHeight = 0;
-            VkCommandBuffer commands = VK_NULL_HANDLE;
-            VkFence fence = VK_NULL_HANDLE;
         };
 
-        // Everything OpenXR, and the Vulkan objects the runtime created for bgfx. Held by shared_ptr
-        // in world.ctx() (RuntimeHolder) and in the systems, so nothing moves it.
+        // A capture asked for (PROJV_XR_CAPTURE): written once the GPU hands it back.
+        struct Capture {
+            gpu::Pending<gpu::Image> image;
+            std::string path;
+        };
+
+        // Everything OpenXR. Held by shared_ptr in world.ctx() (RuntimeHolder) and in the systems, so nothing moves it.
         struct Runtime {
             Options options;
             XrInstance instance = XR_NULL_HANDLE;
@@ -61,13 +62,7 @@ namespace projv::xr {
             PFN_xrCreateVulkanDeviceKHR createVulkanDevice = nullptr;
             PFN_xrGetVulkanGraphicsDevice2KHR getVulkanGraphicsDevice = nullptr;
             bool refreshRateExtension = false;   // XR_FB_display_refresh_rate enabled
-
-            // As the bgfx hooks saw them created.
-            VkInstance vkInstance = VK_NULL_HANDLE;
-            VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
-            VkDevice device = VK_NULL_HANDLE;
-            uint32_t queueFamily = 0;
-            VkQueue queue = VK_NULL_HANDLE;
+            bool deviceThroughRuntime = false;   // the backend's device was made by the hooks
 
             XrSession session = XR_NULL_HANDLE;
             XrSpace stage = XR_NULL_HANDLE;     // the play space: STAGE, or LOCAL dropped to the floor
@@ -86,15 +81,12 @@ namespace projv::xr {
             std::array<XrSpace, 2> gripSpace{}, aimSpace{};
 
             VkFormat format = VK_FORMAT_UNDEFINED;
-            bool rawCopy = true;   // the eye texture and the swapchain hold the same bytes: copy, not blit
             std::array<Eye, 2> eyes;
-            VkCommandPool commandPool = VK_NULL_HANDLE;
+            bool mirrorFromSource = false;   // the swapchain cannot be sampled: the window mirrors the renderer's image
 
-            // The output pass (xr_output.frag): each eye's image to its swapchain texture.
-            bgfx::ProgramHandle outputProgram = BGFX_INVALID_HANDLE;
-            bgfx::UniformHandle outputSampler = BGFX_INVALID_HANDLE;
-            bgfx::UniformHandle outputParams = BGFX_INVALID_HANDLE;
-            bgfx::UniformHandle outputFrustum = BGFX_INVALID_HANDLE;
+            // The output pass (xr_output.frag): each eye's image to its swapchain image.
+            gpu::Program outputProgram;
+            gpu::Uniform outputSampler, outputParams, outputFrustum;
 
             std::array<std::shared_ptr<ConstructedRenderer>, 2> renderers;
             EyeSetup setup;
@@ -102,17 +94,18 @@ namespace projv::xr {
 
             // Debugging without looking through the headset (both environment variables):
             //   PROJV_XR_ALWAYS_RENDER=1  draw and submit even when the runtime says nobody is looking
-            //   PROJV_XR_CAPTURE=<dir>     on SIGUSR1, write the next frame's eyes there (xr_left.ppm, xr_right.ppm);
-            //                              PROJV_XR_CAPTURE_TEXTURES=<id,...> adds those renderer textures (RGBA16F)
+            //   PROJV_XR_CAPTURE=<dir>     on SIGUSR1, write the next frame's eyes there (xr_left.ppm, xr_right.ppm),
+            //                              once the GPU hands them back; PROJV_XR_CAPTURE_TEXTURES=<id,...> adds those
+            //                              renderer textures (RGBA16F)
             bool alwaysRender = false;
-            // PROJV_XR_SIMULATE=1: no OpenXR at all. bgfx's Vulkan is created directly, two eyes the Quest 3's
-            // size and shape are drawn every frame exactly as for a headset (the copy and the capture included)
-            // and nothing is submitted: the headset's rendering, testable and timed with no headset. Not paced,
+            // PROJV_XR_SIMULATE=1: no OpenXR at all. The backend makes its device as usual, two eyes the Quest 3's
+            // size and shape are drawn every frame exactly as for a headset (the output pass and the capture
+            // included), into images of our own, and nothing is submitted: the headset's rendering, testable and timed with no headset. Not paced,
             // so a frame takes what it costs. PROJV_XR_SIMULATE_SWAY=1 turns the head slowly from side to side.
             bool simulated = false;
             bool sway = false;
             std::string captureDirectory;
-            bool textureBgra = false;   // the eye textures' channel order
+            std::vector<Capture> captures;
 
             Runtime() = default;
             Runtime(const Runtime&) = delete;
@@ -126,7 +119,6 @@ namespace projv::xr {
         void onCaptureSignal(int) { g_captureRequested = true; }
 #endif
 
-        // Writes an eye's bgfx texture (as copyEye left it: in the layout bgfx tracks) to a binary PPM.
         float halfToFloat(uint16_t h) {
             const uint32_t sign = uint32_t(h >> 15) << 31, exponent = (h >> 10) & 0x1f, mantissa = h & 0x3ff;
             uint32_t bits;
@@ -138,96 +130,51 @@ namespace projv::xr {
             return f;
         }
 
-        // Writes a texture to a binary PPM: 8-bit RGBA as it is, RGBA16F tone-mapped (x / (1 + x)).
-        void captureImage(Runtime& rt, bgfx::TextureHandle texture, int32_t width, int32_t height, bool half, const std::string& path) {
-            const auto image = VkImage(bgfx::getNativeTexture(texture));
-            const auto layout = VkImageLayout(bgfx::getNativeTextureLayout(texture));
-            if (image == VK_NULL_HANDLE || layout == VK_IMAGE_LAYOUT_UNDEFINED) return;
-            struct { int32_t width, height; } eye{width, height};
-            const VkDeviceSize size = VkDeviceSize(eye.width) * VkDeviceSize(eye.height) * (half ? 8 : 4);
-            VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            bufferInfo.size = size;
-            bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            VkBuffer buffer = VK_NULL_HANDLE;
-            vkCreateBuffer(rt.device, &bufferInfo, nullptr, &buffer);
-            VkMemoryRequirements req;
-            vkGetBufferMemoryRequirements(rt.device, buffer, &req);
-            VkPhysicalDeviceMemoryProperties memory;
-            vkGetPhysicalDeviceMemoryProperties(rt.physicalDevice, &memory);
-            const VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            uint32_t type = 0;
-            for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
-                if ((req.memoryTypeBits & (1u << i)) && (memory.memoryTypes[i].propertyFlags & wanted) == wanted) { type = i; break; }
-            VkMemoryAllocateInfo allocInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-            allocInfo.allocationSize = req.size;
-            allocInfo.memoryTypeIndex = type;
-            VkDeviceMemory bufferMemory = VK_NULL_HANDLE;
-            vkAllocateMemory(rt.device, &allocInfo, nullptr, &bufferMemory);
-            vkBindBufferMemory(rt.device, buffer, bufferMemory, 0);
-
-            VkCommandBufferAllocateInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-            cmdInfo.commandPool = rt.commandPool;
-            cmdInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            cmdInfo.commandBufferCount = 1;
-            VkCommandBuffer cmd = VK_NULL_HANDLE;
-            vkAllocateCommandBuffers(rt.device, &cmdInfo, &cmd);
-            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(cmd, &begin);
-            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-            b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
-            b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            b.oldLayout = layout;
-            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.image = image;
-            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-            VkBufferImageCopy region{};
-            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageExtent = {uint32_t(eye.width), uint32_t(eye.height), 1};
-            vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
-            std::swap(b.oldLayout, b.newLayout);
-            b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-            vkEndCommandBuffer(cmd);
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &cmd;
-            vkQueueSubmit(rt.queue, 1, &submit, VK_NULL_HANDLE);
-            vkQueueWaitIdle(rt.queue);
-
-            const uint8_t* pixels = nullptr;
-            vkMapMemory(rt.device, bufferMemory, 0, size, 0, (void**)&pixels);
-            if (FILE* f = std::fopen(path.c_str(), "wb")) {
-                std::fprintf(f, "P6\n%d %d\n255\n", eye.width, eye.height);
-                std::vector<uint8_t> row(size_t(eye.width) * 3);
-                for (int32_t y = 0; y < eye.height; ++y) {
-                    if (half) {
-                        const uint16_t* src = reinterpret_cast<const uint16_t*>(pixels) + size_t(y) * size_t(eye.width) * 4;
-                        for (int32_t x = 0; x < eye.width; ++x)
-                            for (int c = 0; c < 3; ++c) {
-                                const float v = std::max(halfToFloat(src[4 * x + c]), 0.0f);
-                                row[3 * x + c] = uint8_t(255.0f * std::pow(v / (1.0f + v), 1.0f / 2.2f));
-                            }
-                    } else {
-                        const uint8_t* src = pixels + size_t(y) * size_t(eye.width) * 4;
-                        for (int32_t x = 0; x < eye.width; ++x) {
-                            row[3 * x + 0] = src[4 * x + (rt.textureBgra ? 2 : 0)];
-                            row[3 * x + 1] = src[4 * x + 1];
-                            row[3 * x + 2] = src[4 * x + (rt.textureBgra ? 0 : 2)];
-                        }
-                    }
-                    std::fwrite(row.data(), 1, row.size(), f);
-                }
-                std::fclose(f);
-                core::info("xr: wrote {}", path);
+        // An image read back to a binary PPM: 8-bit RGBA or BGRA as it is, RGBA16F tone-mapped (x / (1 + x)).
+        void writeCapture(const gpu::Image& image, const std::string& path) {
+            const bool half = image.format == gpu::Format::RGBA16F;
+            const bool bgra = image.format == gpu::Format::BGRA8;
+            if (!half && image.format != gpu::Format::RGBA8 && !bgra) {
+                core::warn("xr: cannot write a {} image to {}", gpu::formatName(image.format), path);
+                return;
             }
-            vkUnmapMemory(rt.device, bufferMemory);
-            vkFreeCommandBuffers(rt.device, rt.commandPool, 1, &cmd);
-            vkDestroyBuffer(rt.device, buffer, nullptr);
-            vkFreeMemory(rt.device, bufferMemory, nullptr);
+            FILE* f = std::fopen(path.c_str(), "wb");
+            if (!f) {
+                core::error("xr: cannot write {}", path);
+                return;
+            }
+            std::fprintf(f, "P6\n%d %d\n255\n", image.width, image.height);
+            std::vector<uint8_t> row(size_t(image.width) * 3);
+            for (int32_t y = 0; y < image.height; ++y) {
+                if (half) {
+                    const uint16_t* src = reinterpret_cast<const uint16_t*>(image.texels.data()) + size_t(y) * size_t(image.width) * 4;
+                    for (int32_t x = 0; x < image.width; ++x)
+                        for (int c = 0; c < 3; ++c) {
+                            const float v = std::max(halfToFloat(src[4 * x + c]), 0.0f);
+                            row[3 * x + c] = uint8_t(255.0f * std::pow(v / (1.0f + v), 1.0f / 2.2f));
+                        }
+                } else {
+                    const uint8_t* src = image.texels.data() + size_t(y) * size_t(image.width) * 4;
+                    for (int32_t x = 0; x < image.width; ++x) {
+                        row[3 * x + 0] = src[4 * x + (bgra ? 2 : 0)];
+                        row[3 * x + 1] = src[4 * x + 1];
+                        row[3 * x + 2] = src[4 * x + (bgra ? 0 : 2)];
+                    }
+                }
+                std::fwrite(row.data(), 1, row.size(), f);
+            }
+            std::fclose(f);
+            core::info("xr: wrote {}", path);
+        }
+
+        // The captures the GPU has handed back, written.
+        void writeCaptures(Runtime& rt) {
+            std::erase_if(rt.captures, [](Capture& c) {
+                if (c.image.failed()) core::warn("xr: the capture {} could not be read back", c.path);
+                else if (const gpu::Image* image = c.image.get()) writeCapture(*image, c.path);
+                else return false;
+                return true;
+            });
         }
 
         struct RuntimeHolder {
@@ -259,22 +206,32 @@ namespace projv::xr {
         core::quat toQuat(const XrQuaternionf& q) { return {q.w, q.x, q.y, q.z}; }
 
         void Runtime::destroySession() {
-            // Called twice on the way out: by the "xr shutdown" system, then by ~Runtime once the platform
-            // module has shut bgfx down and destroyed the device -- so wait on it only with work of ours left.
-            bool vulkanLeft = commandPool != VK_NULL_HANDLE;
-            for (const Eye& eye : eyes) vulkanLeft = vulkanLeft || eye.fence != VK_NULL_HANDLE;
-            if (device != VK_NULL_HANDLE && vulkanLeft) vkDeviceWaitIdle(device);
+            // Called twice on the way out: by the "xr shutdown" system, then by ~Runtime, once the backend may be gone.
+            gpu::vk::State& st = gpu::vk::state();
+            bool gpuLeft = outputProgram.valid();
+            for (const Eye& eye : eyes) gpuLeft = gpuLeft || !eye.images.empty() || eye.source.valid();
+            if (gpuLeft && st.device != VK_NULL_HANDLE) {
+                // The swapchains' images go with them: nothing in flight may still use them.
+                vkDeviceWaitIdle(st.device);
+                for (Eye& eye : eyes) {
+                    for (gpu::Target t : eye.targets) gpu::destroy(t);
+                    for (gpu::Texture t : eye.images) {
+                        if (simulated) gpu::destroy(t);
+                        else gpu::vk::forgetImage(t);
+                    }
+                    gpu::destroy(eye.sourceTarget);
+                    gpu::destroy(eye.source);
+                }
+                gpu::destroy(outputProgram);
+                for (gpu::Uniform u : {outputSampler, outputParams, outputFrustum}) gpu::destroy(u);
+            }
+            outputProgram = {};
+            outputSampler = outputParams = outputFrustum = {};
+            captures.clear();
             for (Eye& eye : eyes) {
-                if (eye.fence) vkDestroyFence(device, eye.fence, nullptr);
-                if (bgfx::isValid(eye.framebuffer)) bgfx::destroy(eye.framebuffer);
-                if (bgfx::isValid(eye.texture)) bgfx::destroy(eye.texture);
-                if (bgfx::isValid(eye.sourceFramebuffer)) bgfx::destroy(eye.sourceFramebuffer);
-                if (bgfx::isValid(eye.source)) bgfx::destroy(eye.source);
                 if (eye.swapchain) xrDestroySwapchain(eye.swapchain);
                 eye = Eye{};
             }
-            if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
-            commandPool = VK_NULL_HANDLE;
             for (int h = 0; h < 2; ++h) {
                 if (gripSpace[h]) xrDestroySpace(gripSpace[h]);
                 if (aimSpace[h]) xrDestroySpace(aimSpace[h]);
@@ -292,119 +249,50 @@ namespace projv::xr {
 
         Runtime::~Runtime() {
             destroySession();
-            // The VkInstance and VkDevice are bgfx's: it destroys them. The XrInstance is ours.
+            // The VkInstance and VkDevice are the backend's: it destroys them. The XrInstance is ours.
             if (instance) xrDestroyInstance(instance);
         }
 
-        // --- The bgfx hooks: the runtime creates bgfx's VkInstance and VkDevice ----------------------
+        // --- The backend's device, made by the runtime (XR_KHR_vulkan_enable2) ---------------------------
 
-        int32_t createInstanceHook(void* userData, void* getInstanceProcAddr, const void* createInfo,
-                                   const void* allocator, void* instanceOut) {
-            Runtime& runtime = *static_cast<Runtime*>(userData);
-            if (runtime.simulated) {
-                auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(getInstanceProcAddr);
-                auto create = reinterpret_cast<PFN_vkCreateInstance>(gipa(VK_NULL_HANDLE, "vkCreateInstance"));
-                VkInstance* out = static_cast<VkInstance*>(instanceOut);
-                const VkResult result = create(static_cast<const VkInstanceCreateInfo*>(createInfo),
-                                               static_cast<const VkAllocationCallbacks*>(allocator), out);
-                if (result == VK_SUCCESS) runtime.vkInstance = *out;
+        void installDeviceHooks(Runtime& runtime) {
+            Runtime* rt = &runtime;   // the hooks are cleared by installXr, while rt is alive
+            gpu::vk::State::DeviceHooks hooks;
+            hooks.createInstance = [rt](const VkInstanceCreateInfo& createInfo, VkInstance& out) {
+                XrVulkanInstanceCreateInfoKHR info{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
+                info.systemId = rt->system;
+                info.pfnGetInstanceProcAddr = vkGetInstanceProcAddr;   // volk's, loaded by the backend
+                info.vulkanCreateInfo = &createInfo;
+                VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+                if (!check(rt->instance, rt->createVulkanInstance(rt->instance, &info, &out, &result), "xrCreateVulkanInstanceKHR"))
+                    return VK_ERROR_INITIALIZATION_FAILED;
                 return result;
-            }
-            XrVulkanInstanceCreateInfoKHR info{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
-            info.systemId = runtime.system;
-            info.pfnGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(getInstanceProcAddr);
-            info.vulkanCreateInfo = static_cast<const VkInstanceCreateInfo*>(createInfo);
-            info.vulkanAllocator = static_cast<const VkAllocationCallbacks*>(allocator);
-            VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-            VkInstance* out = static_cast<VkInstance*>(instanceOut);
-            if (!check(runtime.instance, runtime.createVulkanInstance(runtime.instance, &info, out, &result),
-                       "xrCreateVulkanInstanceKHR"))
-                return VK_ERROR_INITIALIZATION_FAILED;
-            if (result == VK_SUCCESS) runtime.vkInstance = *out;
-            return result;
-        }
-
-        int32_t createDeviceHook(void* userData, void* getInstanceProcAddr, void* physicalDevice, const void* createInfo,
-                                 const void* allocator, void* deviceOut) {
-            Runtime& runtime = *static_cast<Runtime*>(userData);
-            if (runtime.simulated) {
-                auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(getInstanceProcAddr);
-                auto create = reinterpret_cast<PFN_vkCreateDevice>(gipa(runtime.vkInstance, "vkCreateDevice"));
-                const auto* deviceInfo = static_cast<const VkDeviceCreateInfo*>(createInfo);
-                VkDevice* out = static_cast<VkDevice*>(deviceOut);
-                const VkResult result = create(static_cast<VkPhysicalDevice>(physicalDevice), deviceInfo,
-                                               static_cast<const VkAllocationCallbacks*>(allocator), out);
-                if (result == VK_SUCCESS) {
-                    runtime.device = *out;
-                    runtime.physicalDevice = static_cast<VkPhysicalDevice>(physicalDevice);
-                    runtime.queueFamily = deviceInfo->pQueueCreateInfos[0].queueFamilyIndex;
+            };
+            hooks.physicalDevice = [rt](VkInstance instance) {
+                XrVulkanGraphicsDeviceGetInfoKHR get{XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
+                get.systemId = rt->system;
+                get.vulkanInstance = instance;
+                VkPhysicalDevice gpu = VK_NULL_HANDLE;
+                if (check(rt->instance, rt->getVulkanGraphicsDevice(rt->instance, &get, &gpu), "xrGetVulkanGraphicsDevice2KHR")) {
+                    VkPhysicalDeviceProperties properties;
+                    vkGetPhysicalDeviceProperties(gpu, &properties);
+                    core::info("xr: the headset renders on {}", properties.deviceName);
                 }
+                return gpu;
+            };
+            hooks.createDevice = [rt](VkPhysicalDevice physical, const VkDeviceCreateInfo& createInfo, VkDevice& out) {
+                XrVulkanDeviceCreateInfoKHR info{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
+                info.systemId = rt->system;
+                info.pfnGetInstanceProcAddr = vkGetInstanceProcAddr;
+                info.vulkanPhysicalDevice = physical;
+                info.vulkanCreateInfo = &createInfo;
+                VkResult result = VK_ERROR_INITIALIZATION_FAILED;
+                if (!check(rt->instance, rt->createVulkanDevice(rt->instance, &info, &out, &result), "xrCreateVulkanDeviceKHR"))
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                if (result == VK_SUCCESS) rt->deviceThroughRuntime = true;
                 return result;
-            }
-            // The runtime names the GPU; bgfx chose by the vendor and device ids prepareXr gave it.
-            XrVulkanGraphicsDeviceGetInfoKHR get{XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
-            get.systemId = runtime.system;
-            get.vulkanInstance = runtime.vkInstance;
-            VkPhysicalDevice wanted = VK_NULL_HANDLE;
-            if (!check(runtime.instance, runtime.getVulkanGraphicsDevice(runtime.instance, &get, &wanted),
-                       "xrGetVulkanGraphicsDevice2KHR"))
-                return VK_ERROR_INITIALIZATION_FAILED;
-            if (wanted != static_cast<VkPhysicalDevice>(physicalDevice)) {
-                core::error("xr: bgfx chose a different GPU from the one the headset is wired to");
-                return VK_ERROR_INITIALIZATION_FAILED;
-            }
-            const auto* deviceInfo = static_cast<const VkDeviceCreateInfo*>(createInfo);
-            XrVulkanDeviceCreateInfoKHR info{XR_TYPE_VULKAN_DEVICE_CREATE_INFO_KHR};
-            info.systemId = runtime.system;
-            info.pfnGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(getInstanceProcAddr);
-            info.vulkanPhysicalDevice = wanted;
-            info.vulkanCreateInfo = deviceInfo;
-            info.vulkanAllocator = static_cast<const VkAllocationCallbacks*>(allocator);
-            VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-            VkDevice* out = static_cast<VkDevice*>(deviceOut);
-            if (!check(runtime.instance, runtime.createVulkanDevice(runtime.instance, &info, out, &result),
-                       "xrCreateVulkanDeviceKHR"))
-                return VK_ERROR_INITIALIZATION_FAILED;
-            if (result == VK_SUCCESS) {
-                runtime.device = *out;
-                runtime.physicalDevice = wanted;
-                runtime.queueFamily = deviceInfo->pQueueCreateInfos[0].queueFamilyIndex;
-            }
-            return result;
-        }
-
-        // The headset's GPU, found before bgfx starts: a throwaway VkInstance through the runtime.
-        bool findHeadsetGpu(Runtime& runtime, uint16_t& vendorId, uint16_t& deviceId) {
-            VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-            app.apiVersion = VK_API_VERSION_1_1;
-            VkInstanceCreateInfo vkInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-            vkInfo.pApplicationInfo = &app;
-            XrVulkanInstanceCreateInfoKHR info{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
-            info.systemId = runtime.system;
-            info.pfnGetInstanceProcAddr = &vkGetInstanceProcAddr;
-            info.vulkanCreateInfo = &vkInfo;
-            VkInstance probe = VK_NULL_HANDLE;
-            VkResult result = VK_ERROR_INITIALIZATION_FAILED;
-            if (!check(runtime.instance, runtime.createVulkanInstance(runtime.instance, &info, &probe, &result),
-                       "xrCreateVulkanInstanceKHR") || result != VK_SUCCESS) {
-                core::error("xr: could not create a Vulkan instance through the runtime ({})", int(result));
-                return false;
-            }
-            XrVulkanGraphicsDeviceGetInfoKHR get{XR_TYPE_VULKAN_GRAPHICS_DEVICE_GET_INFO_KHR};
-            get.systemId = runtime.system;
-            get.vulkanInstance = probe;
-            VkPhysicalDevice gpu = VK_NULL_HANDLE;
-            const bool found = check(runtime.instance, runtime.getVulkanGraphicsDevice(runtime.instance, &get, &gpu),
-                                     "xrGetVulkanGraphicsDevice2KHR");
-            if (found) {
-                VkPhysicalDeviceProperties properties;
-                vkGetPhysicalDeviceProperties(gpu, &properties);
-                vendorId = uint16_t(properties.vendorID);
-                deviceId = uint16_t(properties.deviceID);
-                core::info("xr: the headset renders on {}", properties.deviceName);
-            }
-            vkDestroyInstance(probe, nullptr);
-            return found;
+            };
+            gpu::vk::setDeviceHooks(std::move(hooks));
         }
 
         // --- Session ----------------------------------------------------------------------------
@@ -505,59 +393,56 @@ namespace projv::xr {
             return check(rt.instance, xrCreateReferenceSpace(rt.session, &info, &rt.view), "view space");
         }
 
-        // The command pool the eyes' copies (and the capture) record into.
-        bool createCopyPool(Runtime& rt) {
-            VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-            poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-            poolInfo.queueFamilyIndex = rt.queueFamily;
-            if (vkCreateCommandPool(rt.device, &poolInfo, nullptr, &rt.commandPool) != VK_SUCCESS) {
-                core::error("xr: vkCreateCommandPool failed");
-                return false;
-            }
-            return true;
-        }
-
-        // An eye's bgfx texture (its renderer's output) at the eye's size, and its copy's command buffer.
-        bool createEyeTarget(Runtime& rt, int e, bgfx::TextureFormat::Enum textureFormat) {
+        // What an eye's renderer draws: the swapchain's size, or smaller when foveated (its centre as dense as the
+        // swapchain's, its edges sparser; Quest 3's tangents, about -1.25..1.0 across and 1.0..-1.2 down, set how much).
+        bool createEyeSource(Runtime& rt, int e) {
             Eye& eye = rt.eyes[e];
-            eye.texture = bgfx::createTexture2D(uint16_t(eye.width), uint16_t(eye.height), false, 1, textureFormat,
-                                                BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-            eye.framebuffer = bgfx::createFrameBuffer(1, &eye.texture, false);
-            bgfx::setName(eye.texture, e == 0 ? "xr left eye" : "xr right eye");
-            // Foveated, the renderer's image is smaller: its centre as dense as the swapchain's, its edges sparser.
-            // Quest 3's tangents (about -1.25..1.0 across, 1.0..-1.2 down) set how much.
             const float k = std::max(rt.options.foveation, 0.0f);
             auto shrink = [k](float a, float b) {
                 return k > 0.0f ? (std::atan(k * b) - std::atan(k * a)) / (k * (b - a)) : 1.0f;
             };
             eye.sourceWidth = std::max(16, int32_t(std::lround(float(eye.width) * shrink(-1.25f, 1.0f))));
             eye.sourceHeight = std::max(16, int32_t(std::lround(float(eye.height) * shrink(-1.2f, 1.0f))));
-            eye.source = bgfx::createTexture2D(uint16_t(eye.sourceWidth), uint16_t(eye.sourceHeight), false, 1, textureFormat,
-                                               BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-            eye.sourceFramebuffer = bgfx::createFrameBuffer(1, &eye.source, false);
-            bgfx::setName(eye.source, e == 0 ? "xr left eye (renderer)" : "xr right eye (renderer)");
-            VkCommandBufferAllocateInfo allocInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-            allocInfo.commandPool = rt.commandPool;
-            allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-            allocInfo.commandBufferCount = 1;
-            VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-            fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-            if (vkAllocateCommandBuffers(rt.device, &allocInfo, &eye.commands) != VK_SUCCESS ||
-                vkCreateFence(rt.device, &fenceInfo, nullptr, &eye.fence) != VK_SUCCESS) {
-                core::error("xr: could not create the eye copy's command buffer");
-                return false;
+            gpu::TextureDesc desc;
+            desc.width = eye.sourceWidth;
+            desc.height = eye.sourceHeight;
+            desc.format = gpu::Format::RGBA8;
+            desc.flags = gpu::RenderTarget | gpu::ReadBack | gpu::SampleClamp;
+            eye.source = gpu::createTexture(desc);
+            if (!eye.source.valid()) return false;
+            gpu::setName(eye.source, e == 0 ? "xr left eye (renderer)" : "xr right eye (renderer)");
+            const gpu::Texture colour[1] = {eye.source};
+            eye.sourceTarget = gpu::createTarget(colour);
+            return eye.sourceTarget.valid();
+        }
+
+        // Targets for an eye's images.
+        bool createEyeTargets(Eye& eye) {
+            for (gpu::Texture t : eye.images) {
+                const gpu::Texture colour[1] = {t};
+                eye.targets.push_back(gpu::createTarget(colour));
+                if (!eye.targets.back().valid()) return false;
             }
             return true;
         }
 
-        // The simulated headset's eyes: Quest 3's recommended image (3096x3243) at the resolution scale.
+        // The simulated headset's eyes: Quest 3's recommended image (3096x3243) at the resolution scale, each one
+        // image of our own where a headset would have its swapchain.
         bool createSimulatedEyes(Runtime& rt) {
-            if (!createCopyPool(rt)) return false;
             const float scale = std::clamp(rt.options.resolutionScale, 0.1f, 2.0f);
             for (int e = 0; e < 2; ++e) {
-                rt.eyes[e].width = int32_t(std::lround(3096 * scale));
-                rt.eyes[e].height = int32_t(std::lround(3243 * scale));
-                if (!createEyeTarget(rt, e, bgfx::TextureFormat::RGBA8)) return false;
+                Eye& eye = rt.eyes[e];
+                eye.width = int32_t(std::lround(3096 * scale));
+                eye.height = int32_t(std::lround(3243 * scale));
+                gpu::TextureDesc desc;
+                desc.width = eye.width;
+                desc.height = eye.height;
+                desc.format = gpu::Format::RGBA8;
+                desc.flags = gpu::RenderTarget | gpu::ReadBack | gpu::SampleClamp;
+                eye.images.push_back(gpu::createTexture(desc));
+                if (!eye.images.back().valid()) return false;
+                gpu::setName(eye.images.back(), e == 0 ? "xr left eye" : "xr right eye");
+                if (!createEyeTargets(eye) || !createEyeSource(rt, e)) return false;
             }
             core::info("xr: simulated headset, each eye {}x{} ({} of Quest 3's 3096x3243)", rt.eyes[0].width,
                        rt.eyes[0].height, scale);
@@ -577,29 +462,30 @@ namespace projv::xr {
                 return false;
             }
 
-            // The renderers write display-ready (sRGB-encoded) bytes into RGBA8. An sRGB swapchain of the
-            // same channel order takes those bytes as they are, and the runtime decodes them right.
+            // The renderers write display-ready (sRGB-encoded) bytes. An sRGB swapchain takes them through a
+            // UNORM view (the image made mutable), so they are stored as they are and the runtime decodes them
+            // right; drawing through an sRGB view would encode them twice.
             xrEnumerateSwapchainFormats(rt.session, 0, &count, nullptr);
             std::vector<int64_t> formats(count);
             xrEnumerateSwapchainFormats(rt.session, count, &count, formats.data());
             auto offered = [&](VkFormat f) { return std::find(formats.begin(), formats.end(), int64_t(f)) != formats.end(); };
-            bgfx::TextureFormat::Enum textureFormat = bgfx::TextureFormat::RGBA8;
+            gpu::Format viewFormat = gpu::Format::RGBA8;
+            bool srgb = true;
             if (offered(VK_FORMAT_R8G8B8A8_SRGB)) {
                 rt.format = VK_FORMAT_R8G8B8A8_SRGB;
             } else if (offered(VK_FORMAT_B8G8R8A8_SRGB)) {
                 rt.format = VK_FORMAT_B8G8R8A8_SRGB;
-                textureFormat = bgfx::TextureFormat::BGRA8;
-                rt.textureBgra = true;
-            } else if (offered(VK_FORMAT_R8G8B8A8_UNORM)) {
-                rt.format = VK_FORMAT_R8G8B8A8_UNORM;
+                viewFormat = gpu::Format::BGRA8;
+            } else if (offered(VK_FORMAT_R8G8B8A8_UNORM) || offered(VK_FORMAT_B8G8R8A8_UNORM)) {
+                rt.format = offered(VK_FORMAT_R8G8B8A8_UNORM) ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+                viewFormat = rt.format == VK_FORMAT_R8G8B8A8_UNORM ? gpu::Format::RGBA8 : gpu::Format::BGRA8;
+                srgb = false;
                 core::warn("xr: no sRGB swapchain; the headset may show the image too dark or too bright");
             } else {
-                rt.format = formats.empty() ? VK_FORMAT_UNDEFINED : VkFormat(formats.front());
-                rt.rawCopy = false;
-                core::warn("xr: no 8-bit RGBA swapchain; blitting into format {}", int(rt.format));
+                core::error("xr: the runtime offers no 8-bit RGBA or BGRA swapchain");
+                return false;
             }
 
-            if (!createCopyPool(rt)) return false;
             const float scale = std::clamp(rt.options.resolutionScale, 0.1f, 2.0f);
             for (int e = 0; e < 2; ++e) {
                 Eye& eye = rt.eyes[e];
@@ -608,7 +494,9 @@ namespace projv::xr {
                 eye.height = std::clamp(int32_t(std::lround(configs[e].recommendedImageRectHeight * scale)), 16,
                                         int32_t(configs[e].maxImageRectHeight));
                 XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
-                info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+                // Drawn into; sampled by the window's mirror and copied by a capture.
+                info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+                                  XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT | (srgb ? XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT : 0);
                 info.format = rt.format;
                 info.sampleCount = 1;
                 info.width = uint32_t(eye.width);
@@ -616,16 +504,27 @@ namespace projv::xr {
                 info.faceCount = 1;
                 info.arraySize = 1;
                 info.mipCount = 1;
-                if (!check(rt.instance, xrCreateSwapchain(rt.session, &info, &eye.swapchain), "xrCreateSwapchain")) return false;
+                if (XR_FAILED(xrCreateSwapchain(rt.session, &info, &eye.swapchain))) {
+                    // Drawn into only: the window mirrors what the renderer drew, and there are no captures.
+                    info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | (srgb ? XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT : 0);
+                    if (!check(rt.instance, xrCreateSwapchain(rt.session, &info, &eye.swapchain), "xrCreateSwapchain")) return false;
+                    rt.mirrorFromSource = true;
+                    core::warn("xr: the swapchain cannot be sampled or copied: the window mirrors the renderer's image");
+                }
                 xrEnumerateSwapchainImages(eye.swapchain, 0, &count, nullptr);
                 std::vector<XrSwapchainImageVulkan2KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
-                xrEnumerateSwapchainImages(eye.swapchain, count, &count,
-                                           reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
-                for (auto& image : images) eye.images.push_back(image.image);
-                if (!createEyeTarget(rt, e, textureFormat)) return false;
+                xrEnumerateSwapchainImages(eye.swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
+                // The runtime hands its images over as colour attachments, and takes them back so (wrapImage,
+                // leaveInLayout).
+                for (auto& image : images) {
+                    eye.images.push_back(gpu::vk::wrapImage(image.image, viewFormat, eye.width, eye.height,
+                                                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL));
+                    if (!eye.images.back().valid()) return false;
+                }
+                if (!createEyeTargets(eye) || !createEyeSource(rt, e)) return false;
             }
-            core::info("xr: each eye {}x{} ({} of the runtime's {}x{})", rt.eyes[0].width, rt.eyes[0].height, scale,
-                       configs[0].recommendedImageRectWidth, configs[0].recommendedImageRectHeight);
+            core::info("xr: each eye {}x{} ({} of the runtime's {}x{}), {} swapchain images", rt.eyes[0].width, rt.eyes[0].height,
+                       scale, configs[0].recommendedImageRectWidth, configs[0].recommendedImageRectHeight, rt.eyes[0].images.size());
             if (rt.options.foveation > 0.0f)
                 core::info("xr: foveated {}: each eye drawn at {}x{}", rt.options.foveation, rt.eyes[0].sourceWidth, rt.eyes[0].sourceHeight);
             return true;
@@ -772,6 +671,7 @@ namespace projv::xr {
 
         // "xr frame", PreUpdate: wait for the runtime's next frame and fill Headset for it.
         void beginFrame(Runtime& rt, Application& app) {
+            writeCaptures(rt);
             Headset& headset = app.world.ctx().get<Headset>();
             if (rt.simulated) {
                 beginSimulatedFrame(rt, headset);
@@ -842,117 +742,57 @@ namespace projv::xr {
             }
         }
 
-        // Copies an eye's bgfx texture into its swapchain image, on bgfx's queue after bgfx's frame.
-        // Returns false (nothing acquired) when the texture is not on the GPU yet.
-        bool copyEye(Runtime& rt, int e) {
-            Eye& eye = rt.eyes[e];
-            const auto source = VkImage(bgfx::getNativeTexture(eye.texture));
-            const auto sourceLayout = VkImageLayout(bgfx::getNativeTextureLayout(eye.texture));
-            if (source == VK_NULL_HANDLE || sourceLayout == VK_IMAGE_LAYOUT_UNDEFINED) return false;
-            if (rt.simulated) return true;   // no swapchain: nothing to copy into
-
+        // The swapchain image this frame draws the eye into (simulated: the one image). False when none came.
+        bool acquireImage(Runtime& rt, Eye& eye) {
+            if (rt.simulated) {
+                eye.current = 0;
+                return true;
+            }
             uint32_t index = 0;
             XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-            if (!check(rt.instance, xrAcquireSwapchainImage(eye.swapchain, &acquire, &index), "xrAcquireSwapchainImage"))
-                return false;
+            if (!check(rt.instance, xrAcquireSwapchainImage(eye.swapchain, &acquire, &index), "xrAcquireSwapchainImage")) return false;
             XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
             wait.timeout = XR_INFINITE_DURATION;
-            check(rt.instance, xrWaitSwapchainImage(eye.swapchain, &wait), "xrWaitSwapchainImage");
-            const VkImage target = eye.images[index];
-
-            vkWaitForFences(rt.device, 1, &eye.fence, VK_TRUE, UINT64_MAX);
-            vkResetFences(rt.device, 1, &eye.fence);
-            vkResetCommandBuffer(eye.commands, 0);
-            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            vkBeginCommandBuffer(eye.commands, &begin);
-
-            const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            auto barrier = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
-                               VkAccessFlags dstAccess) {
-                VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                b.srcAccessMask = srcAccess;
-                b.dstAccessMask = dstAccess;
-                b.oldLayout = from;
-                b.newLayout = to;
-                b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                b.image = image;
-                b.subresourceRange = range;
-                return b;
-            };
-            // Before: whatever bgfx last did to its texture (it is on this queue, earlier), and the
-            // swapchain image's old contents are not needed.
-            VkImageMemoryBarrier before[2] = {
-                barrier(source, sourceLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT,
-                        VK_ACCESS_TRANSFER_READ_BIT),
-                barrier(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
-                        VK_ACCESS_TRANSFER_WRITE_BIT),
-            };
-            vkCmdPipelineBarrier(eye.commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
-                                 nullptr, 0, nullptr, 2, before);
-            if (rt.rawCopy) {
-                VkImageCopy region{};
-                region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                region.dstSubresource = region.srcSubresource;
-                region.extent = {uint32_t(eye.width), uint32_t(eye.height), 1};
-                vkCmdCopyImage(eye.commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-            } else {
-                VkImageBlit region{};
-                region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                region.dstSubresource = region.srcSubresource;
-                region.srcOffsets[1] = {eye.width, eye.height, 1};
-                region.dstOffsets[1] = {eye.width, eye.height, 1};
-                vkCmdBlitImage(eye.commands, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target,
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_NEAREST);
+            if (!check(rt.instance, xrWaitSwapchainImage(eye.swapchain, &wait), "xrWaitSwapchainImage")) {
+                XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                xrReleaseSwapchainImage(eye.swapchain, &release);
+                return false;
             }
-            // After: bgfx's texture back in the layout bgfx tracks it in; the swapchain image where
-            // OpenXR wants it on release.
-            VkImageMemoryBarrier after[2] = {
-                barrier(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sourceLayout, VK_ACCESS_TRANSFER_READ_BIT,
-                        VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
-                barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT),
-            };
-            vkCmdPipelineBarrier(eye.commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
-                                 nullptr, 0, nullptr, 2, after);
-            vkEndCommandBuffer(eye.commands);
+            eye.current = std::min<uint32_t>(index, uint32_t(eye.images.size()) - 1);
+            return true;
+        }
 
-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &eye.commands;
-            vkQueueSubmit(rt.queue, 1, &submit, eye.fence);
-
+        // Back to the runtime, once the frame that drew it is submitted.
+        void releaseImage(Runtime& rt, Eye& eye) {
+            if (rt.simulated) return;
             XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             check(rt.instance, xrReleaseSwapchainImage(eye.swapchain, &release), "xrReleaseSwapchainImage");
-            return true;
         }
 
         // The view the output pass draws in: after every renderer pass (they are views 0..62 from their first, film's
         // ~40), before the window's copy (FRAME_COPY_VIEW, 63).
-        constexpr bgfx::ViewId OUTPUT_VIEW = 62;
+        constexpr gpu::ViewId OUTPUT_VIEW = 62;
 
-        // An eye's renderer image to its swapchain-sized texture: unwarped (F1) and sharpened (xr_output.frag).
-        void submitOutput(Runtime& rt, int e, const CameraView& view, graphics::RenderInstance& renderInstance) {
+        // An eye's renderer image to its swapchain image: unwarped (F1) and sharpened (xr_output.frag), drawn straight
+        // into the image the runtime gave, which is a colour attachment again once the frame is done.
+        void submitOutput(Runtime& rt, int e, const CameraView& view) {
             const Eye& eye = rt.eyes[e];
-            bgfx::setViewName(OUTPUT_VIEW, "xr output");
-            bgfx::setViewFrameBuffer(OUTPUT_VIEW, eye.framebuffer);
-            bgfx::setViewRect(OUTPUT_VIEW, 0, 0, uint16_t(eye.width), uint16_t(eye.height));
-            bgfx::setViewClear(OUTPUT_VIEW, BGFX_CLEAR_NONE);
-            bgfx::setViewTransform(OUTPUT_VIEW, nullptr, nullptr);
+            gpu::setViewName(OUTPUT_VIEW, "xr output");
+            gpu::setView(OUTPUT_VIEW, eye.targets[eye.current], {eye.width, eye.height});
+            gpu::setViewClear(OUTPUT_VIEW, false);
             const float params[4] = {std::clamp(rt.options.sharpen, 0.0f, 1.0f), view.foveation, 1.0f / float(eye.sourceWidth),
                                      1.0f / float(eye.sourceHeight)};
             const float frustum[4] = {view.frustum.x, view.frustum.y, view.frustum.z, view.frustum.w};
-            bgfx::setUniform(rt.outputParams, params);
-            bgfx::setUniform(rt.outputFrustum, frustum);
-            bgfx::setTexture(0, rt.outputSampler, eye.source);
-            gpu::bgfxb::setFullscreenQuad();
-            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A);
-            bgfx::submit(OUTPUT_VIEW, rt.outputProgram);
+            gpu::setUniform(rt.outputParams, params);
+            gpu::setUniform(rt.outputFrustum, frustum);
+            gpu::setTexture(0, rt.outputSampler, eye.source);
+            gpu::drawFullscreen(OUTPUT_VIEW, rt.outputProgram);
+            if (!rt.simulated) gpu::vk::leaveInLayout(eye.images[eye.current], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         }
 
-        // "xr render", Render: each eye in its own bgfx frame, copied into the headset; the window
-        // mirrors the left eye. Then the frame goes to the runtime.
+        // "xr render", Render: each eye in a frame of its own (a renderer's passes are views, and a view has one
+        // target a frame), drawn into the headset's image; the window mirrors the left eye, drawn last for that (its
+        // image is still ours in its frame). Then the frame goes to the runtime.
         void renderFrame(Runtime& rt, Application& app, graphics::RenderInstance& renderInstance) {
             if (renderInstance.pollEventsInRender) {
                 glfwPollEvents();
@@ -986,9 +826,15 @@ namespace projv::xr {
                     if (Scene* scene = context.find<Scene>()) graphics::flushSceneUpdates(*scene, *gpuData);
                 submitted = true;
                 for (int i = 0; i < 2; ++i) {
-                    const int e = i;
+                    const int e = 1 - i;   // right, then left: the window mirrors the left eye
                     const std::shared_ptr<ConstructedRenderer>& renderer = rt.renderers[e];
-                    const Eye& eye = rt.eyes[e];
+                    Eye& eye = rt.eyes[e];
+                    const bool last = i == 1;
+                    if (!acquireImage(rt, eye)) {
+                        submitted = false;
+                        if (last) graphics::endFrame(renderInstance, window);
+                        continue;
+                    }
                     if (rt.setup) rt.setup(app, e, renderer);
                     graphics::setCamera(*renderer, headset.eyes[e]);
                     graphics::updateUniforms(renderer->resources.uniformHandles, renderer->resources.uniformValues);
@@ -996,32 +842,33 @@ namespace projv::xr {
                     graphics::resizeRenderTargets(renderer->resources.textures, renderer->resources.framebuffers, targets.x, targets.y);
                     // The window is touched in the last eye's frame only -- the left eye mirrored, and the overlays --
                     // so it is presented once a headset frame, not twice.
-                    const bool last = i == 1;
-                    renderInstance.setFrameOutput(gpu::bgfxb::fromBgfx(eye.sourceFramebuffer),
-                                                  last ? gpu::bgfxb::fromBgfx(rt.eyes[0].texture) : gpu::Texture{});
+                    renderInstance.setFrameOutput(eye.sourceTarget,
+                                                  last ? (rt.mirrorFromSource ? eye.source : eye.images[eye.current]) : gpu::Texture{});
                     graphics::performRenderPasses(true, renderer, renderInstance, eye.sourceWidth, eye.sourceHeight, core::mat4(1.0f),
                                                   core::mat4(1.0f), gpuData);
-                    submitOutput(rt, e, headset.eyes[e], renderInstance);
-                    if (last) graphics::endFrame(renderInstance, window);   // bgfx::frame: this eye, on this thread
-                    else gpu::frame();
-                    renderInstance.clearFrameOutput();
-                    submitted = copyEye(rt, e) && submitted;
+                    submitOutput(rt, e, headset.eyes[e]);
                     if (capture) {
-                        captureImage(rt, eye.texture, eye.width, eye.height, false,
-                                     rt.captureDirectory + (e == 0 ? "/xr_left.ppm" : "/xr_right.ppm"));
+                        // Read back with this frame, written once the GPU hands them back (writeCaptures).
+                        if (!rt.mirrorFromSource || rt.simulated)
+                            rt.captures.push_back({gpu::readback(eye.images[eye.current]),
+                                                   rt.captureDirectory + (e == 0 ? "/xr_left.ppm" : "/xr_right.ppm")});
                         // PROJV_XR_CAPTURE_TEXTURES=108,83: those renderer textures too (RGBA16F), xr_eye<e>_tex<id>.ppm.
                         if (const char* ids = std::getenv("PROJV_XR_CAPTURE_TEXTURES")) {
                             for (const char* p = ids; *p;) {
                                 const uint32_t id = uint32_t(std::strtoul(p, const_cast<char**>(&p), 10));
                                 if (*p == ',') ++p;
+                                else if (*p) ++p;
                                 auto& textures = renderer->resources.textures;
                                 if (!textures.textureHandles.count(id)) continue;
-                                const core::ivec2 res = textures.textureResolutions.at(id);
-                                captureImage(rt, gpu::bgfxb::toBgfx(textures.textureHandles.at(id)), res.x, res.y, true,
-                                             rt.captureDirectory + "/xr_eye" + std::to_string(e) + "_tex" + std::to_string(id) + ".ppm");
+                                rt.captures.push_back({gpu::readback(textures.textureHandles.at(id)),
+                                                       rt.captureDirectory + "/xr_eye" + std::to_string(e) + "_tex" + std::to_string(id) + ".ppm"});
                             }
                         }
                     }
+                    if (last) graphics::endFrame(renderInstance, window);   // gpu::frame: this eye, submitted
+                    else gpu::frame();
+                    renderInstance.clearFrameOutput();
+                    releaseImage(rt, eye);
                 }
             } else {
                 graphics::endFrame(renderInstance, window);
@@ -1053,23 +900,18 @@ namespace projv::xr {
     }
 
     bool prepareXr(Application& app, graphics::RenderInstance& renderInstance, const Options& options) {
+        (void)renderInstance;   // the device is chosen through the backend's hooks, not the instance's GPU ids
         auto runtime = std::make_shared<Runtime>();
         Runtime& rt = *runtime;
         rt.options = options;
 
         if (const char* v = std::getenv("PROJV_XR_SIMULATE"); v && v[0] == '1') {
-            // No OpenXR: the hooks create bgfx's Vulkan directly, bgfx picks the GPU, and installXr draws two
-            // Quest 3 eyes every frame for nobody.
+            // No OpenXR: the backend makes its device as for any program, and installXr draws two Quest 3 eyes
+            // every frame for nobody.
             rt.simulated = true;
             if (const char* w = std::getenv("PROJV_XR_SIMULATE_SWAY")) rt.sway = w[0] == '1';
             core::info("xr: simulating a headset (PROJV_XR_SIMULATE)");
-            bgfx::renderFrame();
-            bgfx::VulkanHooks hooks{};
-            hooks.userData = runtime.get();
-            hooks.createInstance = createInstanceHook;
-            hooks.createDevice = createDeviceHook;
-            bgfx::setVulkanHooks(&hooks);
-            bgfx::setWindowNeverWaits(true);   // the window mirrors the headset: it never holds a frame to the monitor
+            gpu::vk::setWindowNeverWaits(true);   // the window mirrors the headset: it never holds a frame to the monitor
             app.world.ctx().insert_or_assign(RuntimeHolder{runtime});
             return true;
         }
@@ -1129,20 +971,16 @@ namespace projv::xr {
         if (!check(rt.instance, requirements(rt.instance, rt.system, &required), "xrGetVulkanGraphicsRequirements2KHR"))
             return false;
 
-        uint16_t vendorId = BGFX_PCI_ID_NONE, deviceId = 0;
-        if (!findHeadsetGpu(rt, vendorId, deviceId)) return false;
+        // The backend asks for Vulkan 1.3.
+        if (XR_VERSION_MAJOR(required.maxApiVersionSupported) < 1 ||
+            (XR_VERSION_MAJOR(required.maxApiVersionSupported) == 1 && XR_VERSION_MINOR(required.maxApiVersionSupported) < 3))
+            core::warn("xr: the runtime says it supports Vulkan up to {}.{}; the backend asks for 1.3",
+                       XR_VERSION_MAJOR(required.maxApiVersionSupported), XR_VERSION_MINOR(required.maxApiVersionSupported));
 
-        // bgfx renders on this thread from here on (renderFrame before init), so the runtime and bgfx
-        // never use the queue at once; and the runtime creates its instance and device.
-        bgfx::renderFrame();
-        bgfx::VulkanHooks hooks{};
-        hooks.userData = runtime.get();
-        hooks.createInstance = createInstanceHook;
-        hooks.createDevice = createDeviceHook;
-        bgfx::setVulkanHooks(&hooks);
-        bgfx::setWindowNeverWaits(true);   // the window mirrors the headset: it never holds a frame to the monitor
-        renderInstance.gpuVendorId = vendorId;
-        renderInstance.gpuDeviceId = deviceId;
+        // The runtime makes the backend's instance and device, on the GPU the headset is wired to; the backend
+        // renders on this thread, so it and the runtime never use the queue at once.
+        installDeviceHooks(rt);
+        gpu::vk::setWindowNeverWaits(true);   // the window mirrors the headset: it never holds a frame to the monitor
 
         app.world.ctx().insert_or_assign(RuntimeHolder{runtime});
         return true;
@@ -1150,7 +988,7 @@ namespace projv::xr {
 
     bool installXr(Application& app, graphics::RenderInstance& renderInstance,
                    std::array<std::shared_ptr<ConstructedRenderer>, 2> renderers, EyeSetup setup) {
-        bgfx::setVulkanHooks(nullptr);   // bgfx is up: the hooks have done their work
+        gpu::vk::setDeviceHooks({});   // the device is up: the hooks have done their work
         RuntimeHolder* holder = app.world.ctx().find<RuntimeHolder>();
         if (!holder || !holder->runtime) {
             core::error("xr: installXr without a successful prepareXr");
@@ -1158,8 +996,9 @@ namespace projv::xr {
         }
         std::shared_ptr<Runtime> runtime = holder->runtime;
         Runtime& rt = *runtime;
-        if (rt.device == VK_NULL_HANDLE) {
-            core::error("xr: bgfx did not create its device through the runtime (is it on Vulkan, and was "
+        gpu::vk::State& st = gpu::vk::state();
+        if (st.device == VK_NULL_HANDLE || (!rt.simulated && !rt.deviceThroughRuntime)) {
+            core::error("xr: the GPU device was not made through the runtime (is the program on the Vulkan backend, and was "
                         "prepareXr called before RenderInstance::initialize?)");
             return false;
         }
@@ -1167,8 +1006,6 @@ namespace projv::xr {
             core::error("xr: installXr needs two distinct renderers, one per eye");
             return false;
         }
-        vkGetDeviceQueue(rt.device, rt.queueFamily, 0, &rt.queue);
-
         if (rt.simulated) {
             if (!createSimulatedEyes(rt)) {
                 rt.destroySession();
@@ -1178,10 +1015,10 @@ namespace projv::xr {
             rt.alwaysRender = true;
         }
         XrGraphicsBindingVulkan2KHR binding{XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
-        binding.instance = rt.vkInstance;
-        binding.physicalDevice = rt.physicalDevice;
-        binding.device = rt.device;
-        binding.queueFamilyIndex = rt.queueFamily;
+        binding.instance = st.instance;
+        binding.physicalDevice = st.physical;
+        binding.device = st.device;
+        binding.queueFamilyIndex = st.queueFamily;
         binding.queueIndex = 0;
         XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};
         sessionInfo.next = &binding;
@@ -1206,11 +1043,11 @@ namespace projv::xr {
         }
         if (rt.refreshRateExtension) requestRefreshRate(rt);
 
-        rt.outputProgram = gpu::bgfxb::toBgfx(gpu::createProgram(graphics::loadEngineShader("vs_quad"), graphics::loadEngineShader("xr_output"), true));
-        rt.outputSampler = bgfx::createUniform("s_xrSource", bgfx::UniformType::Sampler);
-        rt.outputParams = bgfx::createUniform("u_xrOutput", bgfx::UniformType::Vec4);
-        rt.outputFrustum = bgfx::createUniform("u_xrFrustum", bgfx::UniformType::Vec4);
-        if (!bgfx::isValid(rt.outputProgram)) {
+        rt.outputProgram = gpu::createProgram(graphics::loadEngineShader("vs_quad"), graphics::loadEngineShader("xr_output"), true);
+        rt.outputSampler = gpu::createUniform("s_xrSource", gpu::UniformType::Sampler);
+        rt.outputParams = gpu::createUniform("u_xrOutput", gpu::UniformType::Vec4);
+        rt.outputFrustum = gpu::createUniform("u_xrFrustum", gpu::UniformType::Vec4);
+        if (!rt.outputProgram.valid()) {
             core::error("xr: no xr_output shader in the library");
             rt.destroySession();
             return false;

@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 to V5 done 2026-12-18; V6 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 to V6 done 2026-12-18, but V6's VR on WiVRn by hand, which needs the headset; V7 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -298,6 +298,17 @@ adds, and what it checks:
 | V5.3 | **The default backend stays bgfx until V6**: on Vulkan the user layer draws nothing and XR is refused until then | Every program must look the same on the default |
 | V5.4 | Matched by the same capture script, the film at frame 1500 (its exposure adapts in real seconds, so a faster build differs at 300), and frame generation at a real and a generated frame | The renderers are data: V5 is the check that all of them, and every program, run |
 
+### V6 in detail (decided 2026-12-18, as V6 starts)
+
+| | Decision | Why |
+|---|---|---|
+| V6.1 | **The RmlUi renderer's backend-free half is shared** (`src/ui/user/render_common.*`: filters, shaders, gradients, blur weights, image decoding), and each backend has its own interface (`render_bgfx.cpp`, `render_vulkan.cpp`, `GpuRenderInterface` naming the one built) | The two must agree on everything RmlUi decides; only how a layer, a stencil and a draw reach the GPU differs |
+| V6.2 | **The Vulkan interface records its commands into the last view** as one callback outside the rendering (`Callback::beforeRendering`), with its own layers (RGBA8, MSAA x4 where it can, resolved lazily), one shared stencil and pipelines cached by write, stencil and target; backend textures it samples go through `gpu::vk::useTexture` | RmlUi's layers and filters change targets inside one view; a callback that opens its own renderings keeps them off the pass graph, as ImGui's draws are |
+| V6.3 | **XR draws through hooks the backend offers `src/xr/` only** (`vk_backend.h`: `setDeviceHooks`, `wrapImage`, `forgetImage`, `leaveInLayout`, `setWindowNeverWaits`), not a public interop header | One user; a public header would be a promise to programs before V8 says what one needs |
+| V6.4 | **The swapchain is viewed UNORM** (made `MUTABLE_FORMAT` when sRGB) and drawn into by the output pass; acquired and waited for before the eye's frame, released after it is submitted; captures through `gpu::readback` | The renderers write display-ready bytes, as the copy kept them; no copy, no command pool of xr's own |
+| V6.5 | **`PROJV_XR` needs the Vulkan backend**; the `xr` and `windows-xr` presets select it, and the bgfx patch and the 512-framebuffer setting are gone | XR on bgfx needed the patch; V7 removes bgfx anyway |
+| V6.6 | **The default backend switches with V7**, not V6 | bgfx stays the reference the captures compare against until it is removed, and V6's last check (VR on WiVRn) needs the headset |
+
 ## Testing
 
 | What | How |
@@ -329,7 +340,7 @@ adds, and what it checks:
   meaning under D8. **It does not wait for this plan.** It becomes V4's upload benchmark. Later, the
   re-voxelization is a V8 candidate for compute.
 - **world-scale S2** (a texture over 4 GB) is replaced by D10, then by V8's buffer pool.
-- **xr**: the patch, the copies and the 512-framebuffer setting go in V6.
+- **xr**: the patch, the copies and the 512-framebuffer setting went in V6.
 - **frame-generation** D2: vendor frame generation becomes possible after V7 (V8).
 
 ## Decided (2026-12-18)
@@ -498,3 +509,20 @@ Image and bench capture, Santa Fe's g-buffer dump and the GPU check; screenshots
 - The GPU check reads through `readback` on the RTX 3070, the Intel iGPU and lavapipe; the Mesa results are V3's
   (pt-reference's clouds, #48).
 - Not checked here: the RTX 4070 SUPER on Windows (the plan's Testing row), which needs that machine.
+
+**V6 (2026-12-18).** The RmlUi renderer on Vulkan (V6.1, V6.2) and XR on the Vulkan backend with no patch (V6.3-V6.5).
+
+- **The UI**: `user_interface` on Vulkan against bgfx at frame 400 (`UI_CAPTURE_AT`; the menu opens in real seconds,
+  so frame 90 differs): pass, mean 0.0021%, the largest difference (84/255) in the fps counter only; validation and
+  synchronization validation clean. The island demo's HUD at `--seed 42` matches (the compass mean 1.86/255, the
+  hotbar 0.54/255; the scene around it runs on the clock) and `ISLAND_SELFTEST` passes. The falling-sand demo's
+  UI draws, validation clean (its tool glyphs are missing from its font on both backends: known-latent #49).
+- **VR without a headset** (`PROJV_XR_SIMULATE=1 VR_SELFTEST=1`, the RTX 3070, validation on): 20 of 20 with
+  film-fast, basic and film, under synchronization validation, with `PROJV_XR_SIMULATE_SWAY=1` and with
+  `--foveation 0`; nothing reported. The captured eyes (read back from the eyes' images) show the arena, the
+  strokes, the menu and the pointer. `VR_BENCH`: film-fast 4.2 ms GPU an eye, 11.3 ms a frame for both eyes and the
+  window (the xr plan measured 5.5 and 11.5 on bgfx with film, at another scene).
+- **Not checked here: the real OpenXR path** (the hooks, the swapchain wrapped, acquire and release). No OpenXR
+  runtime is registered on this machine, and a simulated one (Monado's) is not built here; it needs WiVRn and the
+  headset by hand, the milestone's last check.
+- `ctest --preset dev`, `vulkan`, `gpu`, `gpu-bgfx`, the docs test, and `ctest -L net` in `build-xr` pass.

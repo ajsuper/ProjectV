@@ -71,7 +71,8 @@ message(STATUS "layering: ENet is included only by src/net/transport_enet.cpp")
 
 # bgfx is reachable only from the GPU backend (docs/plans/vulkan-backend.md, V0): src/graphics/bgfx/,
 # and the backend halves of the layers that draw for themselves -- the dev UI's ImGui renderer, the
-# user UI's RmlUi renderer and its interface, and xr. Everything else, programs included, calls gpu::
+# user UI's RmlUi renderer and its interface (and render_common.cpp, which decodes documents' images
+# with bimg until V7), and xr. Everything else, programs included, calls gpu::
 # (graphics/gpu/gpu.h), so the backend can be replaced without touching them. bx and bimg (bgfx's
 # base and image libraries) likewise stay out of the engine; four programs still write PNGs with
 # bimg until V7 replaces it.
@@ -80,6 +81,7 @@ set(bgfxBackend
     "^${PROJV_ROOT}/src/ui/dev/imgui_bgfx\\.cpp$"
     "^${PROJV_ROOT}/src/ui/user/render_bgfx\\.cpp$"
     "^${PROJV_ROOT}/src/ui/user/interfaces\\.h$"
+    "^${PROJV_ROOT}/src/ui/user/render_common\\.cpp$"
     "^${PROJV_ROOT}/src/xr/xr\\.cpp$")
 set(bgfx_violations "")
 foreach(file IN LISTS everything)
@@ -158,8 +160,8 @@ message(STATUS "layering: nothing beneath ui/ includes it; ImGui only in the dev
 # OpenXR (xr/, PROJV_XR). It sits on core, graphics and the data structures, so nothing beneath it includes
 # it; and OpenXR's headers are reachable only from src/xr/ -- compiled apart as projv_xr, the only target
 # given their include paths. Vulkan (its headers, volk, VMA, the backend's own vk_backend.h) is reachable
-# from three places: src/xr/, the Vulkan backend (src/graphics/gpu/, docs/plans/vulkan-backend.md) and the
-# ImGui renderer that records into it (src/ui/dev/imgui_vulkan.cpp).
+# from four places: src/xr/, the Vulkan backend (src/graphics/gpu/, docs/plans/vulkan-backend.md) and the
+# two UI renderers that record into it (src/ui/dev/imgui_vulkan.cpp, src/ui/user/render_vulkan.cpp).
 file(GLOB_RECURSE beneathXr
     "${PROJV_ROOT}/include/core/*" "${PROJV_ROOT}/src/core/*"
     "${PROJV_ROOT}/include/graphics/*" "${PROJV_ROOT}/src/graphics/*"
@@ -185,7 +187,8 @@ foreach(file IN LISTS everything)
         file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
         string(APPEND xr_violations "\n  ${relative} includes OpenXR outside src/xr/: ${hit}")
     endforeach()
-    if(file MATCHES "^${PROJV_ROOT}/src/graphics/gpu/" OR file MATCHES "^${PROJV_ROOT}/src/ui/dev/imgui_vulkan\\.cpp$")
+    if(file MATCHES "^${PROJV_ROOT}/src/graphics/gpu/" OR file MATCHES "^${PROJV_ROOT}/src/ui/dev/imgui_vulkan\\.cpp$" OR
+       file MATCHES "^${PROJV_ROOT}/src/ui/user/render_vulkan\\.cpp$")
         continue()
     endif()
     file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"]([^>\"]*/)?(vulkan/|volk\\.h|vk_mem_alloc\\.h|vk_backend\\.h|imgui_impl_vulkan\\.h)")

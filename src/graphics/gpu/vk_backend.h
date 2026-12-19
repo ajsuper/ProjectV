@@ -56,6 +56,7 @@ namespace projv::gpu::vk {
         VkPipelineStageFlags2 readStages = 0;
         int64_t bytes = 0;
         std::string name;
+        bool external = false;   // an image someone else made (wrapImage): its views are ours, the image is not
         // A Sparse texture's (V4): each layer's memory (null: none), what a layer takes, and what it may be.
         bool sparse = false;
         std::vector<VmaAllocation> layerMemory;
@@ -148,10 +149,13 @@ namespace projv::gpu::vk {
         uint16_t dstLayer = 0, srcLayer = 0, layers = 1;
         int dstX = 0, dstY = 0, srcX = 0, srcY = 0, width = 0, height = 0;
     };
-    // Recorded inside the view's rendering, after its draws (the ImGui renderer).
+    // Recorded inside the view's rendering, after its draws (the ImGui renderer); or, `beforeRendering`,
+    // outside it, after the view's copies and before its barriers (the RmlUi renderer, which draws into
+    // images of its own and orders them itself, through useTexture for the backend's).
     struct Callback {
         std::function<void(VkCommandBuffer)> record;
-        std::vector<Texture> sampled;   // made shader-readable first
+        std::vector<Texture> sampled;   // made shader-readable first (inside the rendering only)
+        bool beforeRendering = false;
     };
 
     struct View {
@@ -289,6 +293,17 @@ namespace projv::gpu::vk {
         std::vector<std::function<void(Texture)>> textureDestroyed;   // the ImGui renderer's caches
 
         double lastFrameStart = 0.0;
+
+        // OpenXR's (src/xr/, V6).
+        struct DeviceHooks {
+            // Set, each replaces the backend's own step: the runtime creates the instance and the device (adding
+            // what it needs to what the backend asks for), and names the GPU the headset is wired to.
+            std::function<VkResult(const VkInstanceCreateInfo&, VkInstance&)> createInstance;
+            std::function<VkPhysicalDevice(VkInstance)> physicalDevice;
+            std::function<VkResult(VkPhysicalDevice, const VkDeviceCreateInfo&, VkDevice&)> createDevice;
+        } hooks;
+        bool windowNeverWaits = false;   // a frame with no free window image is not drawn to the window
+        std::vector<std::pair<Texture, VkImageLayout>> finalLayouts;   // this frame's, after everything else
     };
 
     State& state();
@@ -317,6 +332,27 @@ namespace projv::gpu::vk {
 
     // Recording (vk_frame.cpp): adds `callback` to `view`'s work this frame.
     void addCallback(ViewId view, Callback callback);
+    // ---- OpenXR's (src/xr/; docs/plans/vulkan-backend.md V6) ------------------------------------------------
+    // Before initDevice: who creates the instance and device, and picks the GPU.
+    void setDeviceHooks(State::DeviceHooks hooks);
+    // A window that mirrors a headset never waits for a free image of its own (without vsync): a frame with none
+    // free is not drawn to it or presented, so the window cannot hold up the headset's frame.
+    void setWindowNeverWaits(bool neverWaits);
+    // An image someone else made (an OpenXR swapchain's), as a texture to draw into and sample: viewed as `format`
+    // (`image` made with that format, or mutable to it), in `layout` now. Destroying the texture destroys only
+    // what the backend made for it; it is never cleared.
+    Texture wrapImage(VkImage image, Format format, int width, int height, VkImageLayout layout);
+    // A wrapped texture whose image is about to go (an OpenXR swapchain destroyed): what the backend made for it
+    // is destroyed now, and the handle with it. The device must be idle.
+    void forgetImage(Texture texture);
+    // The texture is in `layout` once this frame's commands are done, whatever they last did with it (an OpenXR
+    // swapchain image is released as a colour attachment).
+    void leaveInLayout(Texture texture, VkImageLayout layout);
+
+    // From a beforeRendering callback, outside any rendering: orders `texture` after what the frame did with
+    // it so far, for what comes next (V3.1's tracking, one texture at a time).
+    enum class TextureUse : uint8_t { Sampled, CopySrc, CopyDst };
+    void useTexture(VkCommandBuffer cmd, Texture texture, TextureUse use);
     // The window's format, and the number of its images (the ImGui renderer's pipeline).
     VkFormat windowFormat();
     uint32_t windowImageCount();

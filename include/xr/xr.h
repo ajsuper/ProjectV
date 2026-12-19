@@ -21,11 +21,11 @@
 // the headset and mirrors the left eye in the window. A program reads Headset for input and moves
 // Headset::rig to move the player; it must not also call renderConstructedRenderer.
 //
-// How it works, and what it needs from bgfx (cmake/patches/bgfx-vulkan-hooks.patch): the runtime
-// creates bgfx's VkInstance and VkDevice (XR_KHR_vulkan_enable2) on the GPU wired to the headset;
-// bgfx renders on the calling thread, so it and the runtime never share the queue concurrently;
-// each eye is drawn in its own bgfx frame (a renderer's passes are bgfx views, and a view has one
-// target per frame), into a bgfx texture that is then copied into the eye's swapchain image.
+// How it works, on the Vulkan backend (PROJV_XR needs PROJV_RENDER_BACKEND=vulkan): the runtime
+// creates the backend's VkInstance and VkDevice (XR_KHR_vulkan_enable2) on the GPU wired to the
+// headset; the backend renders on the calling thread, so it and the runtime never share the queue
+// concurrently; each eye is drawn in its own GPU frame (a renderer's passes are views, and a view has
+// one target per frame), and its output pass draws straight into the eye's swapchain image.
 namespace projv {
     class Application;
     struct ConstructedRenderer;
@@ -102,9 +102,9 @@ namespace projv::xr {
     };
 
     /**
-     * Step 1, before RenderInstance::initialize: starts OpenXR, finds the headset, and sets bgfx up
-     * so the runtime creates its Vulkan instance and device, on the headset's GPU, with bgfx
-     * rendering on this thread. Keeps its state in world.ctx().
+     * Step 1, before RenderInstance::initialize: starts OpenXR, finds the headset, and sets the
+     * Vulkan backend up so the runtime creates its instance and device, on the headset's GPU, with
+     * the backend rendering on this thread. Keeps its state in world.ctx().
      * @return False (logged) when there is no OpenXR runtime or no headset connected. Nothing is
      *         changed then, and the program can carry on flat. **Check it.**
      */
@@ -114,7 +114,7 @@ namespace projv::xr {
     using EyeSetup = std::function<void(Application& app, int eye, const std::shared_ptr<ConstructedRenderer>& renderer)>;
 
     /**
-     * Step 2, once bgfx is up and the renderers exist: creates the session and the eyes' images,
+     * Step 2, once the GPU device is up and the renderers exist: creates the session and the eyes' images,
      * emplaces Headset, and adds the "xr frame" (PreUpdate) and "xr render" (Render) systems, and
      * "xr shutdown". Two renderers built from the same specification, one per eye, so each keeps
      * its own history (a temporal pass would otherwise reproject one eye's frame into the other's).

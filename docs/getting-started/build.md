@@ -64,8 +64,8 @@ cmake --build --preset windows-examples
 |---|---|---|
 | `dev` | `build/` | Day to day. Submodule deps, `RelWithDebInfo`, examples and tests on. |
 | `release` | `build-release/` | Optimised, optional log categories compiled out (`PROJV_LOG_MINIMAL=ON`), Jolt asserts off. |
-| `xr` | `build-xr/` | `dev` with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs the Vulkan SDK's headers and loader (`vulkan-headers`, `vulkan-loader-devel`); OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
-| `vulkan` | `build-vk/` | `dev` on the [Vulkan backend](../plans/vulkan-backend.md) (`PROJV_RENDER_BACKEND=vulkan`), with the validation layer on by default. Shaders are compiled by `projv_glslc` to `.spv` beside the bgfx build's `.bin`. Needs the `Vulkan-Headers`, `volk`, `VulkanMemoryAllocator` and `SPIRV-Reflect` submodules; the loader is found at run time. Test preset `gpu`: four renderers drawn headless against references ([`tests/gpu/`](../../tests/gpu/README.md); `gpu-bgfx` on `dev`). Not yet drawn: the user layer; `PROJV_XR` is refused. |
+| `xr` | `build-xr/` | `dev` on the Vulkan backend with `PROJV_XR`: the OpenXR module and the VR example ([73-vr](../../examples/73-vr/README.md)). Needs what `vulkan` needs; OpenXR's loader is an installed package or fetched, pinned. To run: an OpenXR runtime (WiVRn, Monado, SteamVR). |
+| `vulkan` | `build-vk/` | `dev` on the [Vulkan backend](../plans/vulkan-backend.md) (`PROJV_RENDER_BACKEND=vulkan`), with the validation layer on by default. Shaders are compiled by `projv_glslc` to `.spv` beside the bgfx build's `.bin`. Needs the `Vulkan-Headers`, `volk`, `VulkanMemoryAllocator` and `SPIRV-Reflect` submodules; the loader is found at run time. Test preset `gpu`: four renderers drawn headless against references ([`tests/gpu/`](../../tests/gpu/README.md); `gpu-bgfx` on `dev`). `PROJV_XR` needs it (the `xr` preset). |
 | `clang` | `build-clang/` | `dev` with Clang: the golden physics recording must replay bit for bit on a second compiler (`ctest --preset clang`). |
 | `windows` | `build-windows/` | `dev` on Windows: MSVC and Ninja, GLFW through `CMAKE_PREFIX_PATH`. Library and tests (test presets `windows`, `windows-net`, `windows-soak`). |
 | `windows-examples` | `build-windows-examples/` | `windows` with the examples. |
@@ -97,7 +97,7 @@ cmake --preset release && cmake --build --preset release -j$(nproc)
 | `PROJV_USE_X11` | `OFF` | X11 instead of Wayland for GLFW |
 | `PROJV_RENDER_BACKEND` | `bgfx` (`vulkan` in `vulkan`) | What draws: `bgfx` or `vulkan` ([plan](../plans/vulkan-backend.md)). Defines `PROJV_GPU_BGFX` or `PROJV_GPU_VULKAN` inside the library |
 | `PROJV_VK_VALIDATION_DEFAULT` | `ON` (`OFF` in `release`) | On Vulkan: the validation layer is on unless `PROJV_VK_VALIDATION=0` (when the layer is installed) |
-| `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR, Vulkan only. Defines `PROJV_XR` for consumers; builds `73-vr` |
+| `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR, on the Vulkan backend only (`PROJV_RENDER_BACKEND=vulkan`). Defines `PROJV_XR` for consumers; builds `73-vr` |
 | `PROJV_BGFX_STAGING_MB` | `128` | bgfx's Vulkan staging buffer, per frame in flight (three, in VRAM where resizable BAR exposes it: 384 MB at 128); a flush uploads at most three quarters of it ([known-latent-issues](../plans/known-latent-issues.md) #45). Only when bgfx is built from the submodule; an installed bgfx keeps its 32 MB |
 | `PROJV_LOG_MINIMAL` | `OFF` | Compile out every log category except `WARN` and `ERROR` |
 | `PROJV_LOG_TRACE` `PERF` `EDIT` `RENDER` `INFO` `WARN` `ERROR` | `ON` | One switch per [log category](../guides/logging.md) |
@@ -171,7 +171,6 @@ instead, as in `vcpkg`, has none):
 |---|---|---|
 | `jolt-applied-impulses.patch` | `external/JoltPhysics` | The solver's contact impulses, for breaking under load. Without it, breaking is on impact energy alone. |
 | `bgfx-frame-timer-opt-in.patch` | `external/bgfx` | Vulkan's whole-frame GPU timer runs only while bgfx's profiler is on (`BGFX_DEBUG_PROFILER`), as the per-view timers already do. The NVIDIA driver segfaults in that timer now and then ([known issue #25](../plans/known-latent-issues.md)). |
-| `bgfx-vulkan-hooks.patch` | `external/bgfx` | With `PROJV_XR` only: hooks through which the OpenXR runtime creates bgfx's `VkInstance` and `VkDevice`, and a texture's `VkImage` ([xr](../reference/xr.md)). Unset, the hooks change nothing, so a build without `PROJV_XR` that finds them applied (the submodule is shared between build folders) keeps them. |
 
 **GPU times are opt-in.** With the profiler off, `bgfx::Stats::gpuTimerFreq` is 0 and no timer query
 is recorded. Everything that reads GPU times turns the profiler on first: the dev layer while shown,

@@ -760,3 +760,10 @@ different by vendor; the GPU check's pt-reference passes on NVIDIA only. Fix: an
 cell (`pjvHashSeed`), as the voxel renderer's probes now use -- which changes the clouds' texture, so it is the
 look's owner's call.
 
+
+## 49. The falling-sand demo's tool glyphs are not in its font
+
+`examples/92-falling-sand-demo/ui/hud.rml` labels the tools with symbols (`&#9670;` and others) that LatoLatin, the only
+font the demo loads, does not have: RmlUi draws the missing-glyph box for each, on both backends (seen while checking
+the Vulkan UI, [vulkan-backend](vulkan-backend.md) V6). Fix: a font with those symbols loaded as a fallback, or
+images; how they should look is the demo's call.

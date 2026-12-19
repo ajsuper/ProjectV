@@ -7,7 +7,7 @@
 //
 // What it shows:
 //
-//   1. xr::prepareXr before RenderInstance::initialize: the runtime creates bgfx's Vulkan device, on the GPU the
+//   1. xr::prepareXr before RenderInstance::initialize: the runtime creates the Vulkan backend's device, on the GPU the
 //      headset is wired to; two renderers, one per eye, handed to xr::installXr.
 //   2. Reading xr::Headset in Update for the controllers, and moving the player by its Rig.
 //   3. Editing voxels from the hands: the sculpture is its own component, changed through the edit queue
@@ -792,9 +792,9 @@ void frameStats(projv::Application& app) {
     const double ms = app.time().unscaledDelta * 1000.0;
     total += ms;
     worst = std::max(worst, ms);
-    // VR_BENCH=1: the GPU time of each renderer pass, one eye's (the last bgfx frame is the right eye).
+    // VR_BENCH=1: the GPU time of each renderer pass, one eye's (the last GPU frame is the left eye).
     static std::array<double, 64> passMs{};
-    static double gpuFrameMs = 0.0, cpuFrameMs = 0.0;   // bgfx's whole frame (the last eye's), GPU and CPU
+    static double gpuFrameMs = 0.0, cpuFrameMs = 0.0;   // the GPU frame (the last eye's), GPU and CPU
     const bool bench = std::getenv("VR_BENCH") != nullptr;
     if (bench) {
         const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
@@ -825,7 +825,7 @@ void frameStats(projv::Application& app) {
             std::string top;
             for (size_t i = 0; i < std::min<size_t>(ranked.size(), 10); ++i)
                 top += fmt::format(" {} {:.2f}", ranked[i].second, ranked[i].first);
-            projv::core::info("bench, one eye: {:.2f} ms GPU in passes, {:.2f} ms GPU frame, {:.2f} ms bgfx CPU;{}", sum,
+            projv::core::info("bench, one eye: {:.2f} ms GPU in passes, {:.2f} ms GPU frame, {:.2f} ms CPU;{}", sum,
                               gpuFrameMs / frames, cpuFrameMs / frames, top);
         }
         passMs.fill(0.0);

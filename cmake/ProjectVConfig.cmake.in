@@ -29,10 +29,9 @@ if(PROJV_UI_BUILT AND NOT PROJV_VENDORED_RMLUI)
 elseif(PROJV_UI_BUILT AND NOT PROJV_VENDORED_FREETYPE)
     find_dependency(Freetype)   # a vendored RmlUi's font engine, found on the system (FindFreetype)
 endif()
-# The xr module, when it was built in (PROJV_XR): its OpenXR loader and Vulkan, linked privately, needed to link.
+# The xr module, when it was built in (PROJV_XR): its OpenXR loader, linked privately, needed to link.
 set(PROJV_XR_BUILT @PROJV_XR@)
 if(PROJV_XR_BUILT)
-    find_dependency(Vulkan)
     find_dependency(OpenXR CONFIG)
 endif()
 

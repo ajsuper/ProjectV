@@ -100,8 +100,8 @@ set_property(CACHE PROJV_RENDER_BACKEND PROPERTY STRINGS bgfx vulkan)
 if(NOT PROJV_RENDER_BACKEND MATCHES "^(bgfx|vulkan)$")
     message(FATAL_ERROR "PROJV_RENDER_BACKEND must be bgfx or vulkan, not ${PROJV_RENDER_BACKEND}")
 endif()
-if(PROJV_RENDER_BACKEND STREQUAL "vulkan" AND PROJV_XR)
-    message(FATAL_ERROR "PROJV_XR needs the bgfx backend until the Vulkan backend's V6 (docs/plans/vulkan-backend.md)")
+if(PROJV_XR AND NOT PROJV_RENDER_BACKEND STREQUAL "vulkan")
+    message(FATAL_ERROR "PROJV_XR draws through the Vulkan backend: configure with PROJV_RENDER_BACKEND=vulkan (the xr preset does)")
 endif()
 option(PROJV_VK_VALIDATION_DEFAULT "The Vulkan backend's validation is on unless PROJV_VK_VALIDATION=0 (D12)" ON)
 
@@ -181,30 +181,17 @@ else()
     set(BGFX_BUILD_TOOLS_TEXTURE  OFF CACHE BOOL "" FORCE)
     set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
     set(BGFX_INSTALL        ${PROJV_INSTALL} CACHE BOOL "" FORCE)
-    if(PROJV_XR)
-        # Two renderers (a headset's eyes) of film's size hold ~100 framebuffers, and a resize briefly holds a
-        # renderer's old ones and its new ones at once (bgfx frees at the end of the frame). Past bgfx's default
-        # 128, createFrameBuffer fails and the passes whose targets it was making draw into the window instead.
-        set(BGFX_CONFIG_MAX_FRAME_BUFFERS 512 CACHE STRING "" FORCE)
-    endif()
-    # Patches to the bgfx submodule, applied here in this order when they are not already, as Jolt's
-    # patch is (a bgfx found elsewhere has neither):
+    # A patch to the bgfx submodule, applied here when it is not already, as Jolt's patch is (a bgfx
+    # found elsewhere lacks it):
     # - bgfx-frame-timer-opt-in.patch: Vulkan's whole-frame GPU timer runs only while the profiler is
     #   on (BGFX_DEBUG_PROFILER), as the per-view timers already do. The NVIDIA driver segfaults in
     #   that timer now and then (docs/plans/known-latent-issues.md #25), and nothing reads GPU times
     #   without turning the profiler on.
-    # - bgfx-vulkan-hooks.patch (PROJV_XR): hooks that let the OpenXR runtime create bgfx's VkInstance
-    #   and VkDevice (XR_KHR_vulkan_enable2), and bgfx::getNativeTexture, the VkImage behind a texture,
-    #   for copying each eye into the headset's swapchain (src/xr/). Unset, the hooks change nothing,
-    #   so a non-xr build that finds them applied (by an xr configure: the submodule is shared) leaves them.
-    # Both touch src/renderer_vk.cpp, in hunks apart, so each applies with or without the other.
+    # (The xr module's bgfx-vulkan-hooks.patch is gone with V6: OpenXR draws through the Vulkan backend. A
+    # submodule that still has it applied is harmless: unset, its hooks change nothing.)
     # Each is applied from an LF copy (projv_lf_patch), so a checkout with CRLF line endings still applies.
     projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch" PROJV_BGFX_TIMER_PATCH)
     set(PROJV_BGFX_PATCHES "${PROJV_BGFX_TIMER_PATCH}")
-    if(PROJV_XR)
-        projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-vulkan-hooks.patch" PROJV_BGFX_HOOKS_PATCH)
-        list(APPEND PROJV_BGFX_PATCHES "${PROJV_BGFX_HOOKS_PATCH}")
-    endif()
     find_package(Git QUIET)
     if(GIT_FOUND)
         foreach(PROJV_BGFX_PATCH IN LISTS PROJV_BGFX_PATCHES)
@@ -218,9 +205,8 @@ else()
                                 RESULT_VARIABLE PROJV_BGFX_PATCH_CLEAN OUTPUT_QUIET ERROR_QUIET)
                 if(NOT PROJV_BGFX_PATCH_CLEAN EQUAL 0 AND PROJV_BGFX_PATCH_NAME STREQUAL "bgfx-frame-timer-opt-in.patch")
                     # An earlier version of the timer patch may be in place: src/renderer_vk.cpp goes back
-                    # to the pinned commit before this one is applied -- and with it the Vulkan hooks'
-                    # part of that file, so their other files go back too and the hooks are re-applied
-                    # next, when PROJV_XR asks for them.
+                    # to the pinned commit before this one is applied -- and with it the old Vulkan hooks'
+                    # part of that file, so their other files go back too.
                     message(STATUS "Replacing an earlier bgfx-frame-timer-opt-in.patch in external/bgfx")
                     execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- src/renderer_vk.cpp src/bgfx.cpp include/bgfx/platform.h
                                     WORKING_DIRECTORY "${BGFX_DIR}" OUTPUT_QUIET ERROR_QUIET)
@@ -235,8 +221,6 @@ else()
                 message(STATUS "Applied cmake/patches/${PROJV_BGFX_PATCH_NAME} to external/bgfx")
             endif()
         endforeach()
-    elseif(PROJV_XR)
-        message(FATAL_ERROR "PROJV_XR needs git, to apply cmake/patches/bgfx-vulkan-hooks.patch to external/bgfx")
     else()
         message(WARNING "git was not found to patch external/bgfx: Vulkan times every frame on the GPU")
     endif()
@@ -248,10 +232,6 @@ else()
     set(PROJV_BGFX_STAGING_MB 128 CACHE STRING "bgfx's Vulkan scratch staging buffer, MB per frame in flight")
     math(EXPR PROJV_BGFX_STAGING_BYTES "${PROJV_BGFX_STAGING_MB} * 1048576")
     target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE=${PROJV_BGFX_STAGING_BYTES})
-endif()
-if(PROJV_XR AND bgfx_FOUND)
-    message(FATAL_ERROR "PROJV_XR needs the submodule bgfx (cmake/patches/bgfx-vulkan-hooks.patch); "
-                        "an installed bgfx package lacks the Vulkan hooks.")
 endif()
 
 # bgfx.cmake names its libraries `bgfx`, `bx` and `bimg` with no namespace; the installed
@@ -695,12 +675,11 @@ set_source_files_properties(src/runtime/physics.cpp src/runtime/fracture.cpp PRO
 projv_link_only(projectV Jolt::Jolt)
 
 # OpenXR (xr/, PROJV_XR): VR through a headset runtime, on the Vulkan backend. Compiled apart, as the
-# UI is, so OpenXR's and Vulkan's headers reach src/xr/ and no other file. The Khronos SDK (headers
-# and loader) is fetched, pinned, when no installed OpenXR package is found; Vulkan's headers and
-# loader are the system's (bgfx loads the same libvulkan at run time). Installed, a fetched loader installs
-# itself (OpenXRConfig.cmake, as the vendored dependencies do), and ProjectVConfig finds both again.
+# UI is, so OpenXR's headers reach src/xr/ and no other file. The Khronos SDK (headers and loader) is
+# fetched, pinned, when no installed OpenXR package is found; Vulkan is the backend's (its headers, and
+# volk loading libvulkan at run time). Installed, a fetched loader installs itself (OpenXRConfig.cmake,
+# as the vendored dependencies do), and ProjectVConfig finds it again.
 if(PROJV_XR)
-    find_package(Vulkan REQUIRED)
     find_package(OpenXR CONFIG QUIET)
     if(NOT TARGET OpenXR::openxr_loader)
         include(FetchContent)
@@ -730,10 +709,13 @@ if(PROJV_XR)
         $<$<CXX_COMPILER_ID:MSVC>:/W4>
         ${PROJV_OPTIMISED_BUILD_FLAGS}
     )
-    target_link_libraries(projv_xr PRIVATE OpenXR::openxr_loader Vulkan::Vulkan bgfx::bgfx bgfx::bx
+    # The backend's own state (src/graphics/gpu/vk_backend.h), through volk: the system's Vulkan is not linked.
+    target_include_directories(projv_xr PRIVATE ${PROJV_VULKAN_INCLUDES})
+    target_compile_definitions(projv_xr PRIVATE ${PROJV_VULKAN_DEFS})
+    target_link_libraries(projv_xr PRIVATE OpenXR::openxr_loader
         ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT ${PROJV_GLFW_TARGET})
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_xr>)
-    target_link_libraries(projectV PRIVATE $<LINK_ONLY:OpenXR::openxr_loader> $<LINK_ONLY:Vulkan::Vulkan>)
+    target_link_libraries(projectV PRIVATE $<LINK_ONLY:OpenXR::openxr_loader>)
     target_compile_definitions(projectV PUBLIC PROJV_XR)
 endif()
 
@@ -795,12 +777,19 @@ if(PROJV_BUILD_UI)
     endif()
     add_library(projv_ui_user OBJECT
         src/ui/user/user_layer.cpp
+        src/ui/user/render_common.cpp
     )
-    # The user layer draws through bgfx until the Vulkan backend's V6; on Vulkan its documents run and
-    # nothing is drawn (the headless recording interface, V1.8).
+    # The user layer draws through the backend's own render interface (V6: render_vulkan.cpp records its
+    # commands with the backend's Vulkan state, as the ImGui renderer does).
     if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
         target_sources(projv_ui_user PRIVATE src/ui/user/render_bgfx.cpp)
         target_compile_definitions(projv_ui_user PRIVATE PROJV_GPU_BGFX)
+    else()
+        target_sources(projv_ui_user PRIVATE src/ui/user/render_vulkan.cpp)
+        set_source_files_properties(src/ui/user/render_vulkan.cpp PROPERTIES
+            COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-missing-field-initializers>")
+        target_include_directories(projv_ui_user PRIVATE ${PROJV_VULKAN_INCLUDES})
+        target_compile_definitions(projv_ui_user PRIVATE ${PROJV_VULKAN_DEFS})
     endif()
     target_include_directories(projv_ui_user PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_compile_features(projv_ui_user PRIVATE cxx_std_20)
@@ -816,6 +805,11 @@ if(PROJV_BUILD_UI)
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_ui_user>)
     projv_link_only(projectV ${PROJV_RMLUI_TARGET})
     projv_link_only(projectV ${PROJV_BIMG_DECODE_TARGET})
+    if(NOT PROJV_RENDER_BACKEND STREQUAL "bgfx")
+        # What bimg's decoder needs, which the bgfx backend links anyway (V7 replaces bimg with stb_image).
+        projv_link_only(projectV bgfx::bimg)
+        projv_link_only(projectV bgfx::bx)
+    endif()
     # ui/dev.h includes imgui.h: a panel is ImGui code.
     target_include_directories(projectV PUBLIC
         $<BUILD_INTERFACE:${PROJV_IMGUI_DIR}>

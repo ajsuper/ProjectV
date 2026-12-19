@@ -167,7 +167,7 @@ namespace projv::gpu::vk {
             if (t.image != VK_NULL_HANDLE) vkDestroyImage(st.device, t.image, nullptr);
             for (VmaAllocation a : t.layerMemory)
                 if (a != nullptr) vmaFreeMemory(st.allocator, a);
-        } else if (t.image != VK_NULL_HANDLE) {
+        } else if (t.image != VK_NULL_HANDLE && !t.external) {
             vmaDestroyImage(st.allocator, t.image, t.allocation);
         }
         t = TextureVk{};
@@ -386,6 +386,39 @@ namespace projv::gpu {
             st.clears.push_back(handle);
         }
         return handle;
+    }
+
+    Texture vk::wrapImage(VkImage image, Format format, int width, int height, VkImageLayout layout) {
+        State& st = state();
+        const VkFormat vkFormat = toVk(format);
+        if (image == VK_NULL_HANDLE || vkFormat == VK_FORMAT_UNDEFINED || width <= 0 || height <= 0) return {};
+        const uint32_t id = allocate(st.textures, st.freeTextures);
+        TextureVk& t = st.textures[id];
+        t.alive = true;
+        t.external = true;
+        t.image = image;
+        t.vkFormat = vkFormat;
+        t.format = format;
+        t.width = width;
+        t.height = height;
+        t.flags = RenderTarget | SampleClamp;
+        t.layout = layout;
+        t.view2D = makeView(image, vkFormat, t.aspect, VK_IMAGE_VIEW_TYPE_2D, 1);
+        t.viewArray = makeView(image, vkFormat, t.aspect, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 1);
+        return Texture{id};
+    }
+
+    void vk::forgetImage(Texture handle) {
+        State& st = state();
+        TextureVk* t = texture(handle);
+        if (t == nullptr || !t->external) return;
+        std::erase(st.doomedTextures, handle);
+        destroyNow(*t);
+        st.freeTextures.push_back(handle.id);
+    }
+
+    void vk::leaveInLayout(Texture handle, VkImageLayout layout) {
+        if (texture(handle) != nullptr) state().finalLayouts.emplace_back(handle, layout);
     }
 
     void updateTexture(Texture handle, uint16_t layer, int x, int y, int width, int height, std::span<const uint8_t> data,

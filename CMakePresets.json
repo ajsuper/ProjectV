@@ -31,10 +31,11 @@
             "name": "xr",
             "inherits": "dev",
             "displayName": "VR (OpenXR)",
-            "description": "The dev build with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run.",
+            "description": "The dev build on the Vulkan backend with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run, or PROJV_XR_SIMULATE=1.",
             "binaryDir": "${sourceDir}/build-xr",
             "cacheVariables": {
-                "PROJV_XR": "ON"
+                "PROJV_XR": "ON",
+                "PROJV_RENDER_BACKEND": "vulkan"
             }
         },
         {
@@ -90,11 +91,11 @@
         },
         {
             "name": "windows-xr",
-            "inherits": "windows",
+            "inherits": "windows-vulkan",
             "displayName": "Windows with the xr module",
-            "description": "The windows preset with PROJV_XR and the examples (73-vr among them). Needs Vulkan's headers and loader where find_package(Vulkan) looks: the Vulkan SDK, or vcpkg install vulkan-headers vulkan-loader on CMAKE_PREFIX_PATH.",
+            "description": "The windows-vulkan preset with PROJV_XR (73-vr among the examples). OpenXR draws through the Vulkan backend.",
             "binaryDir": "${sourceDir}/build-windows-xr",
-            "cacheVariables": { "PROJV_XR": "ON", "PROJV_BUILD_EXAMPLES": "ON" }
+            "cacheVariables": { "PROJV_XR": "ON" }
         },
         {
             "name": "vcpkg",

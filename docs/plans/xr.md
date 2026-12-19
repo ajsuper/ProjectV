@@ -8,10 +8,10 @@ the lighting's extras (GI, the bounce) second.
 
 | Piece | Where |
 |---|---|
-| bgfx patch: the runtime creates bgfx's `VkInstance`/`VkDevice`; a texture's `VkImage` and its tracked layout; without vsync, `MAILBOX` before `FIFO`, and (`setWindowNeverWaits`, the XR module only) a window image never waited for | `cmake/patches/bgfx-vulkan-hooks.patch`, applied when `PROJV_XR`, after main's `bgfx-frame-timer-opt-in.patch` (both touch `renderer_vk.cpp`, in hunks apart) |
+| The Vulkan backend's hooks (since [vulkan-backend](vulkan-backend.md) V6; before, a bgfx patch): the runtime creates its `VkInstance`/`VkDevice` and names the GPU; a swapchain image wrapped as a texture and handed back as a colour attachment; (`setWindowNeverWaits`, the XR module only) a window image never waited for | `gpu::vk::setDeviceHooks`, `wrapImage`, `leaveInLayout`, `setWindowNeverWaits` (`src/graphics/gpu/vk_backend.h`) |
 | A camera that rolls (`CameraView::up`) and an off-centre frustum (`CameraView::frustum`), on the CPU and in `pjv_camera.sc` (`pjvViewUV`, `pjvViewBasis`); zero keeps the old camera exactly | `camera_view.h`, `camera.cpp`, `pjv_camera.sc` |
 | The XR module: `prepareXr` before `RenderInstance::initialize`, `installXr` after; `Headset` (eyes, hands, rig) in `world.ctx()` | `include/xr/xr.h`, `src/xr/xr.cpp` |
-| An external frame output (a pass that writes the window writes an eye) and the GPU bgfx asks for | `RenderInstance::setFrameOutput`, `gpuVendorId` |
+| An external frame output (a pass that writes the window writes an eye) | `RenderInstance::setFrameOutput` |
 | `graphics::scaleReducedTargets`: a renderer's below-output targets shrunk, its output kept | `manage_resources.h` |
 | Film in VR: eye cameras (`film::Frame::view`), per-renderer history, one exposure for both eyes (`film::shareExposure`), its G-buffer at a fraction of the eye (`film::Frame::renderScale`); film's world-space probe grid (`Settings::probeGrid`, from main) runs per eye, each eye's renderer its own atlas, and film-fast (`makeLean`) drops it | `examples/shared/film.h` |
 | The example: the diorama or a compose folder, film or basic, fly/turn/teleport | `examples/73-vr` |
@@ -20,18 +20,20 @@ the lighting's extras (GI, the bounce) second.
 
 1. **WiVRn's OpenXR runtime, wired (adb reverse).** Monado-based, OpenXR 1.0 with `XR_KHR_vulkan_enable2`;
    SteamVR not needed. The program is an ordinary OpenXR app.
-2. **bgfx keeps its renderer; the runtime creates its device** (`XR_KHR_vulkan_enable2` through two hooks).
-   The GPU is the runtime's: found first through a throwaway instance, then asked of bgfx by vendor and
-   device id. bgfx runs single-threaded (`renderFrame` before `init`), so it and the runtime never use the
-   queue at once.
-3. **Each eye its own bgfx frame and its own renderer.** A renderer's passes are bgfx views (0..62) and a
+2. **The engine keeps its renderer; the runtime creates its device** (`XR_KHR_vulkan_enable2` through the
+   Vulkan backend's hooks). The GPU is the runtime's (`xrGetVulkanGraphicsDevice2KHR`). The backend renders on
+   the calling thread, so it and the runtime never use the queue at once. (On bgfx, until vulkan-backend V6:
+   two hooks in a patch, and the GPU asked of bgfx by vendor and device id.)
+3. **Each eye its own GPU frame and its own renderer.** A renderer's passes are views (0..62) and a
    view has one target a frame, so two eyes cannot share a frame; two renderers keep two histories (TAA,
    ReSTIR, the sky's accumulation) instead of one reprojected between eyes every frame.
-4. **Copy, not render, into the swapchain.** bgfx cannot render into an image it did not create
-   (`overrideInternal` is a stub under Vulkan); each eye renders into a bgfx texture that is copied
-   (`vkCmdCopyImage`, sRGB swapchain, the same bytes) into the swapchain image on bgfx's queue.
+4. **The output pass draws into the swapchain image** (since vulkan-backend V6). The image is wrapped as a
+   backend texture through a UNORM view of the sRGB swapchain (made `MUTABLE_FORMAT`, so the display-ready bytes
+   are stored as they are), acquired and waited for before the eye's frame, released after it, and left a colour
+   attachment. (On bgfx, which cannot render into an image it did not create, each eye was copied with
+   `vkCmdCopyImage`.)
 5. **The window mirrors the left eye and never paces the headset**: drawn in the last eye's frame only, and
-   without vsync bgfx never waits for one of its images (the patch); a frame with none free skips the window.
+   without vsync the window never waits for one of its images; a frame with none free skips the window.
 6. **Film's look, minus a camera's.** Barrel distortion, aberration, vignette, depth of field, motion blur and
    grain are off in a headset (its lens is real, and grain differs between the eyes); one exposure for both
    eyes, metered by the left.
@@ -52,13 +54,14 @@ the lighting's extras (GI, the bounce) second.
 - **bgfx's 128 framebuffers.** Two film renderers hold ~100, and a resize holds a renderer's old and new ones
   until the frame ends: the first eye's last few targets (the bloom chain) failed to be created, so those
   passes drew into the window -- one eye without bloom, the window flickering. `BGFX_CONFIG_MAX_FRAME_BUFFERS`
-  is 512 under `PROJV_XR`, and a failed target is now logged (`manage_resources.cpp`).
+  was 512 under `PROJV_XR` until the Vulkan backend (no such limit) took XR over; a failed target is logged
+  (`manage_resources.cpp`).
 - **The rig in film mode.** The example applied its start (spawn and 10 units a metre) only for the basic renderer;
   film's eyes stood at the origin at 1 unit a metre, so a head's movement barely moved the camera (seen in the
   headset). Applied for both now.
 - **Flat windows skipping frames.** The patch's never-wait acquire applied to every window without vsync, so the
   gallery built with `PROJV_XR` dropped frames whenever the compositor held its images: a high frame rate, a
-  choppy image. It is opt-in now (`bgfx::setWindowNeverWaits`), and only the XR module opts in.
+  choppy image. It is opt-in now (`gpu::vk::setWindowNeverWaits`; on bgfx, the patch's), and only the XR module opts in.
 - **`pickVoxel` and axis-aligned rays**: a ray with a zero component returns a bogus hit (NaN distance). Not
   fixed; the example tilts its spawn ray. Belongs in `known-latent-issues.md`.
 - `renderer_gallery --bench` crashes on exit (segfault, floating-point exception) after its results.
@@ -66,8 +69,8 @@ the lighting's extras (GI, the bounce) second.
 
 ## Debugging without a headset
 
-`PROJV_XR_SIMULATE=1` draws two Quest 3 eyes every frame exactly as for a headset, with no OpenXR (bgfx's
-Vulkan created directly); `PROJV_XR_SIMULATE_SWAY=1` turns the head. `PROJV_XR_CAPTURE=<dir>` and SIGUSR1
+`PROJV_XR_SIMULATE=1` draws two Quest 3 eyes every frame exactly as for a headset, with no OpenXR (the
+backend's device made as for any program); `PROJV_XR_SIMULATE_SWAY=1` turns the head. `PROJV_XR_CAPTURE=<dir>` and SIGUSR1
 write both eyes (and `PROJV_XR_CAPTURE_TEXTURES=<id,...>`, renderer textures) as PPMs. `VR_BENCH=1` (the
 example) prints each pass's GPU time.
 

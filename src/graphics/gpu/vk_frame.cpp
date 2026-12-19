@@ -21,6 +21,8 @@ namespace projv::gpu::vk {
             return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
 
+        uint32_t callbackBarriers = 0;   // issued by useTexture this frame
+
         // Two a view, then the frame's start and end and the end of its uploads.
         constexpr uint32_t FRAME_START = 2 * VIEWS, FRAME_END = FRAME_START + 1, UPLOADS_END = FRAME_START + 2;
         constexpr uint32_t QUERIES = FRAME_START + 3;
@@ -410,6 +412,15 @@ namespace projv::gpu::vk {
         if (view < VIEWS) state().views[view].callbacks.push_back(std::move(callback));
     }
 
+    void useTexture(VkCommandBuffer cmd, Texture handle, TextureUse use) {
+        TextureVk* t = texture(handle);
+        if (t == nullptr) return;
+        Barriers barriers;
+        barriers.need(*t, use == TextureUse::Sampled ? SAMPLED : use == TextureUse::CopySrc ? COPY_SRC : COPY_DST);
+        barriers.flush(cmd);
+        callbackBarriers += barriers.issued();
+    }
+
     void createFrameResources() {
         State& st = state();
         for (Frame& f : st.frames) {
@@ -517,10 +528,12 @@ namespace projv::gpu {
         if (st.surface != VK_NULL_HANDLE) {
             if (st.swapchainDirty || st.swapchain == VK_NULL_HANDLE) createSwapchain();
             if (st.swapchain != VK_NULL_HANDLE) {
-                const VkResult r = vkAcquireNextImageKHR(st.device, st.swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &st.imageIndex);
+                // A mirror (windowNeverWaits) takes an image only if one is free now.
+                const uint64_t timeout = st.windowNeverWaits && !st.vsync ? 0 : UINT64_MAX;
+                const VkResult r = vkAcquireNextImageKHR(st.device, st.swapchain, timeout, f.acquired, VK_NULL_HANDLE, &st.imageIndex);
                 if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) st.imageAcquired = true;
                 if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) st.swapchainDirty = true;
-                else if (r != VK_SUCCESS) check(r, "vkAcquireNextImageKHR");
+                else if (r != VK_SUCCESS && r != VK_NOT_READY && r != VK_TIMEOUT) check(r, "vkAcquireNextImageKHR");
             }
         }
 
@@ -616,8 +629,10 @@ namespace projv::gpu {
 
         for (uint32_t vi = 0; vi < VIEWS; vi++) {
             View& v = st.views[vi];
-            const bool renders = !v.draws.empty() || !v.callbacks.empty() || (v.touched && v.clear);
-            if (!renders && v.copies.empty()) {
+            const bool before = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return c.beforeRendering; });
+            const bool inside = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return !c.beforeRendering; });
+            const bool renders = !v.draws.empty() || inside || (v.touched && v.clear);
+            if (!renders && !before && v.copies.empty()) {
                 v.touched = false;
                 continue;
             }
@@ -649,6 +664,9 @@ namespace projv::gpu {
                                &region);
                 copies++;
             }
+            // Work of its own outside the rendering (the RmlUi renderer's layers), then the view's draws.
+            for (const Callback& c : v.callbacks)
+                if (c.beforeRendering) c.record(cmd);
 
             if (renders) {
                 // Where it draws.
@@ -668,7 +686,8 @@ namespace projv::gpu {
                     });
                 }
                 for (const Callback& c : v.callbacks)
-                    for (Texture t : c.sampled)
+                    if (!c.beforeRendering)
+                        for (Texture t : c.sampled)
                         if (TextureVk* tv = texture(t)) barriers.need(*tv, SAMPLED);
 
                 if (target != nullptr) {
@@ -733,7 +752,8 @@ namespace projv::gpu {
                         recordDraw(cmd, d, key);
                         draws++;
                     }
-                    for (const Callback& c : v.callbacks) c.record(cmd);
+                    for (const Callback& c : v.callbacks)
+                        if (!c.beforeRendering) c.record(cmd);
                     vkCmdEndRendering(cmd);
                 }
             }
@@ -762,6 +782,16 @@ namespace projv::gpu {
             region.imageExtent = {uint32_t(t->width), uint32_t(t->height), 1};
             vkCmdCopyImageToBuffer(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, f.readback.buffer, 1, &region);
         }
+        // Textures handed back in a layout of the frame's choosing (an OpenXR swapchain image, released after
+        // this frame is submitted): after everything, readbacks included.
+        for (const auto& [handle, layout] : st.finalLayouts)
+            if (TextureVk* t = texture(handle))
+                barriers.need(*t, layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                      ? ATTACHMENT
+                                      : Use{layout, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                            VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT, true});
+        barriers.flush(cmd);
+        st.finalLayouts.clear();
 
         if (st.imageAcquired) {
             if (!windowDrawn) {   // nothing drew in the window: black, not whatever the image held
@@ -833,7 +863,8 @@ namespace projv::gpu {
         f.submitted = true;
         st.stats.counts.draws = draws;
         st.stats.counts.copies = copies;
-        st.stats.counts.barriers = barriers.issued();
+        st.stats.counts.barriers = barriers.issued() + callbackBarriers;
+        callbackBarriers = 0;
         st.stats.cpuSubmitMs = nowMs() - start;
 
         // The next frame's slot: wait for the GPU to finish what it last held (D7), then free it.

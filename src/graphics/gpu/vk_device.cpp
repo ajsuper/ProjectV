@@ -114,7 +114,11 @@ namespace projv::gpu::vk {
             info.enabledLayerCount = uint32_t(layers.size());
             info.ppEnabledLayerNames = layers.data();
             if (st.validation && level == 2) info.pNext = &features;
-            if (!check(vkCreateInstance(&info, nullptr, &st.instance), "vkCreateInstance")) return false;
+            if (st.hooks.createInstance) {
+                if (!check(st.hooks.createInstance(info, st.instance), "creating the Vulkan instance through the hook")) return false;
+            } else if (!check(vkCreateInstance(&info, nullptr, &st.instance), "vkCreateInstance")) {
+                return false;
+            }
             volkLoadInstance(st.instance);
 
             if (st.validation) {
@@ -181,7 +185,18 @@ namespace projv::gpu::vk {
             }
 
             const Candidate* chosen = nullptr;
-            if (desc.vendorId != 0)
+            if (st.hooks.physicalDevice) {
+                // The GPU the headset is wired to, or none.
+                const VkPhysicalDevice wanted = st.hooks.physicalDevice(st.instance);
+                for (const Candidate& c : usable)
+                    if (c.device == wanted) chosen = &c;
+                if (chosen == nullptr) {
+                    core::error("vulkan: the GPU the headset needs is not one the backend can use (Vulkan 1.3, dynamic rendering, "
+                                "synchronization2, push descriptors{})", st.surface != VK_NULL_HANDLE ? ", presenting to the window" : "");
+                    return false;
+                }
+            }
+            if (chosen == nullptr && desc.vendorId != 0)
                 for (const Candidate& c : usable)
                     if (c.props.vendorID == desc.vendorId && (desc.deviceId == 0 || c.props.deviceID == desc.deviceId)) chosen = &c;
             if (chosen == nullptr)
@@ -251,7 +266,11 @@ namespace projv::gpu::vk {
             info.pQueueCreateInfos = &queue;
             info.enabledExtensionCount = uint32_t(extensions.size());
             info.ppEnabledExtensionNames = extensions.data();
-            if (!check(vkCreateDevice(st.physical, &info, nullptr, &st.device), "vkCreateDevice")) return false;
+            if (st.hooks.createDevice) {
+                if (!check(st.hooks.createDevice(st.physical, info, st.device), "creating the Vulkan device through the hook")) return false;
+            } else if (!check(vkCreateDevice(st.physical, &info, nullptr, &st.device), "vkCreateDevice")) {
+                return false;
+            }
             volkLoadDevice(st.device);
             vkGetDeviceQueue(st.device, st.queueFamily, 0, &st.queue);
 
@@ -376,6 +395,9 @@ namespace projv::gpu::vk {
                    mode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "immediate");
         return true;
     }
+
+    void setDeviceHooks(State::DeviceHooks hooks) { state().hooks = std::move(hooks); }
+    void setWindowNeverWaits(bool neverWaits) { state().windowNeverWaits = neverWaits; }
 
     VkFormat windowFormat() { return state().surface != VK_NULL_HANDLE ? state().swapchainFormat : VK_FORMAT_R8G8B8A8_UNORM; }
     uint32_t windowImageCount() { return std::max<uint32_t>(uint32_t(state().swapchainImages.size()), 2); }
