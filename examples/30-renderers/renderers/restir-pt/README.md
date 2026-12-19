@@ -35,7 +35,7 @@ of. Plan and delivery log: `docs/plans/restir-pt.md`. Its reference is [pt-refer
 | 10 | `ssao` | ½ × ½ | Subtle screen-space AO, in a fixed 4×4 rotation pattern |
 | 10b | `shadow_soft` | ½ × ½ | The sun through the BSDF — diffuse and highlight — with a soft shadow (PCSS-style, in screen space, 32 taps). The lobe is widened by the sun's disc, so a mirror shows a sun the disc's size |
 | 10b' | `shadow_blur` | ½ × ½ | The penumbra's visibility blurred over 0.6 of its half-width (8 texels at most), on this surface: smooth within the frame, so the direct sun keeps no history and never lags it |
-| 10c | `reflect` | ½ × ½ | Everything glossier than the paths' cap: one ray, reflected about the shading normal on mirrors and water, about a half vector from the surface's own GGX lobe on glossy ones; what it finds is lit from last frame's image where this frame shows it, else by the ray's own estimate (albedo, the sun and the sky each through a ray) |
+| 10c | `reflect_classify`, `reflect_trace` | ½ × ½ | Compute (`reflect.sc`): the first writes zeros where a texel reflects nothing and lists the rest; the second, dispatched indirectly over the list, traces them in full groups (0.88 ms at Evertides Mall against 2.62 as one fragment pass). Everything glossier than the paths' cap: one ray, reflected about the shading normal on mirrors and water, about a half vector from the surface's own GGX lobe on glossy ones; what it finds is lit from last frame's image where this frame shows it, else by the ray's own estimate (albedo, the sun and the sky each through a ray) |
 | 10d | `reflect_spatial` | ½ × ½ | The glossy ray shared with its neighbours: 12 taps on a turning Vogel disc, as wide as the lobe spreads the reflection (ray length × alpha, at most 24 texels), same face, plane and glossiness, weighted 1 / (1 + luminance) |
 | 10e | `reflect_temporal` | ½ × ½ | The glossy reflection's history, reprojected by the motion vectors, the same surface only, clamped to the 3×3 (YCoCg, ±1.25σ): 32 frames at the cap down to 4 just under the mirrors. Mirrors and water pass through both |
 | 11 | `composite` | ½ × ½ | Edge-aware upsample of both lobes, the specular from GI pixels of this texel's glossiness only; the diffuse times the texel's diffuse albedo, the specular times its specular albedo: the demodulation put back at full resolution |
@@ -63,7 +63,7 @@ textures.
 | secondary rays | exact | coarse past 64 / 16 voxels | restir's; costs the material room about a fifth of its indirect light |
 | random replay | `RESTIR_REPLAY 1` | compiled out | never used under the cap; its state on every ray cost occupancy. The spatial pass traces one visibility ray |
 | validation | `RESTIR_VALIDATE 1` (and `RESTIR_VALIDATE=1`) | compiled out | measured no benefit |
-| glossy and mirrors | the paths | a traced reflection ray (`reflect`), filtered on glossy lobes | the cap blurs them, and above ~0.55 a path cannot reconnect at all |
+| glossy and mirrors | the paths | a traced reflection ray (`reflect_trace`), filtered on glossy lobes | the cap blurs them, and above ~0.55 a path cannot reconnect at all |
 
 The camera ray keeps the real glossiness: the sun's highlight (`shadow_soft`) and the mirror test use it,
 and the composite multiplies the paths' specular back by the capped lobe's albedo, as the paths saw it.
@@ -74,7 +74,7 @@ takes over from the paths' specular over the first 0.1 above the cap, so nothing
 `reflect_spatial` shares each ray with the neighbours the lobe could have sent it to and `reflect_temporal`
 accumulates it on the surface; together 0.17 ms.
 
-**Mirrors and water** (`reflect.frag`): one ray, reflected about the shading normal, finds what is
+**Mirrors and water** (`reflect.sc`): one ray, reflected about the shading normal, finds what is
 reflected. Where this frame's G-buffer shows that same point (within a voxel), its light is last frame's
 image there, read bilinearly through last frame's camera -- shadows and GI included; off the screen or
 hidden, the ray's own estimate stands in (emission, plus the albedo under the sun and the sky, each through
@@ -287,7 +287,7 @@ pixels changing between still frames to none.
 | indirect light | paths, 2 bounces | **simple** (`restirPreset.w`, `composite.frag`): the sky over the normal and a ground bounce, under a wide SSAO -- no paths, no noise; the path passes and the a-trous skipped |
 | image history while moving | 16 frames | 6 (nothing to average: nothing smears) |
 | the camera hit's sun (`restirPreset.z`) | exact | coarse past 16 voxels |
-| mirrors and water | `reflect`'s traced ray | screen space (`restirPreset.x`): a march through the G-buffer, last frame's image where it hits, the sky where it leaves the screen |
+| mirrors and water | `reflect_trace`'s ray | screen space (`restirPreset.x`): a march through the G-buffer, last frame's image where it hits, the sky where it leaves the screen |
 | bloom, light shafts | on | off, and their passes skipped (`graphics::setPassEnabled`) |
 | depth of field, motion blur | on | off (their passes run as copies: the post chain reads them) |
 

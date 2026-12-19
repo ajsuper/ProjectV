@@ -1,0 +1,28 @@
+// reflect_trace.comp -- restir-pt's reflections as compute (docs/plans/compute-passes.md, C3), second pass:
+// dispatched indirectly, one invocation for each texel reflect_classify.comp listed: restirReflect (reflect.sc).
+
+#include <pjv_compat.glsl>
+#include "reflect.sc"
+
+PJV_OUTPUT(0, rgba16f, s_reflection);
+PJV_OUTPUT(1, rgba16f, s_reflectHit);
+
+readonly PJV_BUFFER(0) ReflectArgs {
+    uint groups[3];
+    uint count;
+} args;
+
+readonly PJV_BUFFER(1) ReflectTexels {
+    uint texels[];
+} list;
+
+void main() {
+    uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (i >= args.count) return;
+    uint packed = list.texels[i];
+    ivec2 p = ivec2(int(packed & 0xffffu), int(packed >> 16));
+    vec4 reflection, reflectHit;
+    restirReflect(p, reflection, reflectHit);
+    imageStore(s_reflection, p, reflection);
+    imageStore(s_reflectHit, p, reflectHit);
+}

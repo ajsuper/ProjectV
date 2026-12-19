@@ -1,0 +1,33 @@
+// reflect_classify.comp -- restir-pt's reflections as compute (docs/plans/compute-passes.md, C3), first pass:
+// every texel that reflects nothing gets zeros here; the rest are listed for reflect_trace.comp,
+// a group added to its dispatch every 64th, so its rays run in full groups, not beside texels with none.
+// Inputs: reflect.sc's.
+
+#include <pjv_compat.glsl>
+#include "reflect.sc"
+
+PJV_OUTPUT(0, rgba16f, s_reflection);
+PJV_OUTPUT(1, rgba16f, s_reflectHit);
+
+PJV_BUFFER(0) ReflectArgs {
+    uint groups[3];   // reflect_trace's: (0, 1, 1) each frame (resources.json "clear")
+    uint count;
+} args;
+
+PJV_BUFFER(1) ReflectTexels {
+    uint texels[];    // x | y << 16
+} list;
+
+void main() {
+    ivec2 p;
+    vec2 uv;
+    if (!pjvComputePixel(p, uv)) return;
+    if (!restirReflects(p)) {
+        imageStore(s_reflection, p, vec4(0.0, 0.0, 0.0, 0.0));
+        imageStore(s_reflectHit, p, vec4(0.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    uint i = atomicAdd(args.count, 1u);
+    if (i % 64u == 0u) atomicAdd(args.groups[0], 1u);
+    list.texels[i] = uint(p.x) | (uint(p.y) << 16);
+}

@@ -81,7 +81,7 @@ differ, the README is what the code does.
 |---|---|---|
 | [shader-library.md](shader-library.md) | built (S0–S5) | Shared shader mechanisms (camera, sampling, filters, reflection models, atmospherics), the scene query split by subject with compile-time feature gates, and the basic renderer, in the engine |
 | [vulkan-backend.md](vulkan-backend.md) | in progress (V0 to V6 done 2026-12-19; V7 built 2026-12-19, its Windows check to come) | Replacing bgfx with Vulkan 1.3: what bgfx costs, what there is to port, a thin layer of our own behind a seam, derived barriers, a staging ring, a sparse voxel pool, a headless GPU test preset; V0-V7 a port matched by imgdiff, V8 what it opens |
-| [compute-passes.md](compute-passes.md) | in progress (C0 measured, C1 and C2 built 2026-12-19) | Compute passes in `render.json`, storage images, buffers and indirect dispatch for ray compaction; measured first (C0), kept where they win |
+| [compute-passes.md](compute-passes.md) | in progress (C0 measured, C1 and C2 built, C3 kept: restir-pt reflections 3x 2026-12-19) | Compute passes in `render.json`, storage images, buffers and indirect dispatch for ray compaction; measured first (C0), kept where they win |
 | [ray-queries.md](ray-queries.md) | proposed 2026-12-19 | A prototype: the RT hardware walking to the scene's blocks (ray queries over block boxes), built from the pool invisibly, kept only if a ray kind is 1.3x faster |
 | [render-target-sizing.md](render-target-sizing.md) | built | Render targets sized by rule (`sizeMode`), per-pass sizes |
 | [loose-chunk-bvh.md](loose-chunk-bvh.md) | partly built (H1, H3, H5) | A BVH over loose chunks for rendering, picking and physics |

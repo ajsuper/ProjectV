@@ -248,5 +248,5 @@ A `shaderID` or `texID` ≤ 0 is logged as an error but not refused.
 | Renderer | Shows |
 |---|---|
 | [`examples/00-hello-voxel/renderer`](../../../examples/00-hello-voxel/renderer/) | One pass, no textures, no uniforms of its own |
-| [`examples/30-renderers/renderers/restir-pt`](../../../examples/30-renderers/renderers/restir-pt/) | G-buffer, reservoirs, history ping-pong, denoise, post |
+| [`examples/30-renderers/renderers/restir-pt`](../../../examples/30-renderers/renderers/restir-pt/) | G-buffer, reservoirs, history ping-pong, denoise, post; its reflections are compute passes, compacted (`reflect_classify`, `reflect_trace`) |
 | [`examples/40-advanced-renderer/advancedRenderer`](../../../examples/40-advanced-renderer/) | Fourteen passes |

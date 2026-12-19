@@ -3,7 +3,7 @@ layout(location = 4) in vec2 v_texcoord0;
 layout(location = 0) out vec4 pjv_FragData[5];
 #define pjv_FragColor pjv_FragData[0]
 
-// reflect_spatial.frag -- render resolution, after reflect.frag: the glossy reflection's one ray a texel,
+// reflect_spatial.frag -- render resolution, after reflect.sc: the glossy reflection's one ray a texel,
 // shared with the neighbours whose rays the lobe could have sent. (Stochastic screen-space reflections'
 // resolve, Stachowiak 2015, without the BRDF-ratio weights: a lobe's rays are alike enough across one
 // surface that an even average is close, and it is what keeps a grazing glossy floor from sparkling.)
@@ -19,7 +19,7 @@ layout(location = 0) out vec4 pjv_FragData[5];
 // weighted 1 / (1 + luminance) (Karis): a lone bright ray (the sun's disc through a rough lobe) is spread,
 // not stamped as a blotch. Mirrors and water pass through: their one ray is exact.
 //
-// Inputs: 0 reflection, 1 reflectHit (reflect.frag); 2 gPos, 3 gNormal, 4 gDirect (resources).
+// Inputs: 0 reflection, 1 reflectHit (reflect.sc); 2 gPos, 3 gNormal, 4 gDirect (resources).
 // Output: reflectSpatial -- as reflection (rgb the light times the specular albedo, a how much it replaces).
 
 #include <pjv_compat.glsl>

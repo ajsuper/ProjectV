@@ -1,6 +1,6 @@
 # Compute passes
 
-Status: **in progress** (C0 measured, C1 and C2 built 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
+Status: **in progress** (C0 measured, C1 and C2 built, C3 kept 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
 what the port was for, measured against the fragment path and kept where it wins.
 
 ## Why
@@ -90,6 +90,24 @@ What each candidate is:
 | Loader | `"buffers"` in resources.json (`bufferID`, `name`, `elements` a count or `"pixels"`, `stride`, `clear`), a compute pass's `"bufferIDs"` and `"dispatchIndirect"`; a fragment pass naming either, or an undeclared buffer, is refused. D5's `"clear": true` became a list of uints, since an indirect dispatch's count needs `(0, 1, 1)`, not zeros |
 | Per frame | `performRenderPasses` sizes each `"pixels"` buffer to the largest output of the passes using it (made again when that grows), then writes each buffer's `clear` |
 | Test | `tests/gpu/renderers/compaction`: `classify.comp` draws three pixels in five and lists the rest, adding a group every 64th; `trace.comp`, dispatched indirectly, draws the list. `gpu_compaction` matches `refs/basic.tga` on the RTX 3070 and llvmpipe, synchronisation validation clean. Both test renderers share `renderers/shared/basic_shade.sc` |
+
+## C3: restir-pt's reflections, kept (2026-12-19)
+
+`reflect.frag` became `reflect.sc` (the texel's work: `restirReflects`, `restirReflect`) and two compute passes:
+`reflect_classify.comp` writes zeros where a texel reflects nothing and lists the rest (`reflectArgs`, cleared to
+`(0, 1, 1, 0)`; `reflectTexels`, a uint a pixel); `reflect_trace.comp`, dispatched from `reflectArgs`, runs the
+list. The fragment pass was then removed. RTX 3070, 2560x1440, `--bench`:
+
+| View | Fragment `reflect` | `reflect_classify` + `reflect_trace` | Frame |
+|---|---|---|---|
+| Evertides Mall (`GALLERY_SUN=-12`) | 2.62 | 0.05 + 0.83 = **0.88 (3.0x)** | 18.18 → 16.26 |
+| Quilez Security (water fills the view) | 3.57 | 0.05 + 3.08 = 3.13 (1.14x) | 22.85 → 22.57 |
+| Evertides Mall, `--preset performance` (screen-space) | 0.17 | 0.09 + 0.04 = 0.13 | 4.76 → 4.72 |
+
+Every capture matches the fragment pass's (`projv_imgdiff`, largest difference 1/255, as two runs of one build),
+and synchronisation validation is clean. The gain follows how scattered the reflective texels are: on the mall's
+floors a warp held a few, and waited for them; where water covers the screen nearly every texel traces anyway.
+Voxel Mayhem, the terrain generator and the island demo draw with the same folder, and `MAYHEMTEST` passes.
 
 `multiPass` (open question 2) works on a compute pass as on a fragment one: nothing in the loop tells them apart
 but the last call.

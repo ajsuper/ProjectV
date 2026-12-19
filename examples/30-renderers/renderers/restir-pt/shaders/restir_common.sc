@@ -58,7 +58,7 @@ uniform vec4 restirLook;      // x SSAO radius (world units), y its strength on 
 uniform vec4 restirHaze;      // the height fog: x density at the ground per world unit (0: off), y the ground's
                               // height, z the height it thins over (e-folding), w the most it hides
 uniform vec4 restirAir;       // the aerial haze: x, y, z as restirHaze's, w the distance its onset grows over
-uniform vec4 restirPreset;    // what a preset (restir_pt::Preset) trades for time: x screen-space reflections (reflect.frag)
+uniform vec4 restirPreset;    // what a preset (restir_pt::Preset) trades for time: x screen-space reflections (reflect.sc)
                               // instead of its traced ray, y spatial neighbours (at most RESTIR_SPATIAL_SAMPLES),
                               // z the camera hit's sun traced coarse past this many voxels (0: exact),
                               // w simple lighting: no paths, the sky and a ground bounce instead (composite.frag)
@@ -133,7 +133,7 @@ vec2 restirUnpackMaterial(float f) {
 // Water: a see-through material polished almost to a mirror -- the Teardown importer's (transparency 0.55,
 // glossiness 0.9); its glass is half as glossy. The G-buffer marks it in the bit above the material's
 // sixteen (restirUnpackMaterial ignores it), and it shades with waves (normal_blur) and reflects a ray
-// (reflect.frag) rather than drawing as a flat mirror.
+// (reflect.sc) rather than drawing as a flat mirror.
 #define RESTIR_WATER_BIT 65536.0
 bool restirIsWaterMaterial(float transparency, float glossiness) { return transparency > 0.3 && glossiness >= 0.85; }
 bool restirIsWater(float packed) { return ((uint(packed) >> 16u) & 1u) != 0u; }

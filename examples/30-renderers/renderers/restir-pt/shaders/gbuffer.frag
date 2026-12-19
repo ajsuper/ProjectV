@@ -43,7 +43,7 @@ SAMPLER2D(prevPoses, 0);
 // rather than a smooth curve; the same noise above the threshold is the puddle's depth -- a shallow one is
 // darker ground showing through and a little rougher, a deep one a still mirror -- and a margin just below
 // it is soaked ground around the shore. A puddle has no metal, its glossiness rising through the glossy
-// range to RESTIR_PUDDLE_GLOSS, so the specular passes that draw every glossy surface (reflect.frag, its
+// range to RESTIR_PUDDLE_GLOSS, so the specular passes that draw every glossy surface (reflect.sc, its
 // filters, the mirrors' sharp ray) draw it too. Nothing tests for a roof: a covered floor gets puddles as an
 // open one does.
 #define RESTIR_WET_FROM       0.35

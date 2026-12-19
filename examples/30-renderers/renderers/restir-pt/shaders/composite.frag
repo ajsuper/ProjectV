@@ -11,7 +11,7 @@ layout(location = 0) out vec4 pjv_FragData[5];
 // thin edge) widens to the 4x4 round it, then falls back to the nearest. They are kept apart for
 // ao_apply, which darkens only the indirect.
 //
-// Mirrors (glossiness RESTIR_MIRROR_GLOSSINESS and up) and water take their specular from reflect.frag
+// Mirrors (glossiness RESTIR_MIRROR_GLOSSINESS and up) and water take their specular from reflect.sc
 // instead: the paths see them with their glossiness capped, so what the paths bring is a blurred
 // reflection. The sun's own highlight on a mirror is the direct light's (shadow_soft.frag), as before.
 //
@@ -24,7 +24,7 @@ layout(location = 0) out vec4 pjv_FragData[5];
 //
 // Inputs, each bound by itself (resourceTexturesIDs): 0 giDiffFinal, 1 giSpecFinal (the last a-trous
 // level), 2 surf0, 3 surf1 (the GI pixels' surfaces), 4 gPos, 5 gNormal, 6 gAlbedo, 7 gDirect, 8 reflection
-// (reflect.frag: a mirror's specular, a 1 where it replaces the paths').
+// (reflect.sc: a mirror's specular, a 1 where it replaces the paths').
 // Outputs: litDirect, litIndirect.
 
 #include <pjv_compat.glsl>

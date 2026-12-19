@@ -53,7 +53,8 @@
         {"shaderID": 37, "path": "./renderers/restir-pt/shaders/bloom_up2.spv"},
         {"shaderID": 38, "path": "./renderers/restir-pt/shaders/bloom_up1.spv"},
         {"shaderID": 23, "path": "./renderers/restir-pt/shaders/normal_blur.spv"},
-        {"shaderID": 24, "path": "./renderers/restir-pt/shaders/reflect.spv"},
+        {"shaderID": 39, "path": "./renderers/restir-pt/shaders/reflect_classify.spv"},
+        {"shaderID": 40, "path": "./renderers/restir-pt/shaders/reflect_trace.spv"},
         {"shaderID": 25, "path": "./renderers/restir-pt/shaders/reflect_spatial.spv"},
         {"shaderID": 26, "path": "./renderers/restir-pt/shaders/reflect_temporal.spv"},
         {"shaderID": 27, "path": "./renderers/restir-pt/shaders/shadow_blur.spv"},
@@ -163,5 +164,9 @@
         {"fboID": 33, "textureIDs": [113, 114]},
         {"fboID": 34, "textureIDs": [116, 117]},
         {"fboID": 35, "textureIDs": [118, 119]}
+    ],
+    "buffers": [
+        {"bufferID": 1, "name": "reflectArgs", "elements": 4, "stride": 4, "clear": [0, 1, 1, 0]},
+        {"bufferID": 2, "name": "reflectTexels", "elements": "pixels", "stride": 4}
     ]
 }

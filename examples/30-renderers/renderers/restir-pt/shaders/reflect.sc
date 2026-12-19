@@ -1,8 +1,8 @@
-layout(location = 0) in vec4 v_color0;
-layout(location = 4) in vec2 v_texcoord0;
-layout(location = 0) out vec4 pjv_FragData[5];
-
-// reflect.frag -- render resolution, before the composite: what glossy surfaces, mirrors and water reflect.
+// reflect.sc -- restir-pt's reflections (docs/plans/compute-passes.md, C3): render resolution, before the
+// composite, what glossy surfaces, mirrors and water reflect. Two compute passes: reflect_classify.comp writes
+// zeros where a texel reflects nothing (restirReflects) and lists the rest; reflect_trace.comp, dispatched
+// indirectly over the list, runs restirReflect for each, so its rays run in full groups. As one fragment pass,
+// the texels with no ray waited on those beside them: 2.62 ms against 0.88 at Evertides Mall, 2560x1440.
 // The paths see every surface with its glossiness capped at RESTIR_GI_MAX_GLOSSINESS (they can only
 // reconnect at a rough vertex), so what they bring anything glossier is a blurred reflection; this
 // replaces it.
@@ -38,10 +38,11 @@ layout(location = 0) out vec4 pjv_FragData[5];
 // Outputs: reflection -- rgb the reflected light times the surface's specular albedo (its Fresnel and lobe,
 // for the view and the shading normal), a how much of the paths' specular it replaces (0: not glossy);
 // reflectHit -- x the ray's length (1e4: the sky, and screen-space reflections), for the filter's footprint.
-// Inputs (resources): 0 gPos, 1 gNormal, 2 gAlbedo, 3 gDirect, 4 gSoftNormal, 5 resolved (last frame),
+// Inputs (resources, both passes): 0 gPos, 1 gNormal, 2 gAlbedo, 3 gDirect, 4 gSoftNormal, 5 resolved (last frame),
 // 6 gFace (w: a voxel's edge, the "same point" tolerance).
+#ifndef RESTIR_REFLECT_SC
+#define RESTIR_REFLECT_SC
 
-#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_trace.sc"
 
@@ -98,17 +99,22 @@ vec3 restirScreenReflection(vec3 origin, vec3 face, vec3 R, vec3 sky) {
     return sky;
 }
 
-void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
+// Whether texel p reflects anything: a surface glossier than the paths' cap, or water. Its outputs are zero
+// where it does not.
+bool restirReflects(ivec2 p) {
+    vec4 surface = texelFetch(gPos, p, 0);
+    float packed = texelFetch(gDirect, p, 0).a;
+    vec2 material = restirUnpackMaterial(packed);
+    return surface.w >= 0.0 && (material.x > RESTIR_GI_MAX_GLOSSINESS || restirIsWater(packed));
+}
+
+// The reflection of texel p, which restirReflects: reflection (rgb the light times the specular albedo, a how
+// much of the paths' specular it replaces) and reflectHit (x the ray's length).
+void restirReflect(ivec2 p, out vec4 reflection, out vec4 reflectHit) {
     vec4 surface = texelFetch(gPos, p, 0);
     float packed = texelFetch(gDirect, p, 0).a;
     vec2 material = restirUnpackMaterial(packed);
     bool water = restirIsWater(packed);
-    if (surface.w < 0.0 || (material.x <= RESTIR_GI_MAX_GLOSSINESS && !water)) {
-        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-        return;
-    }
     vec3 P = surface.xyz;
     vec3 face = normalize(texelFetch(gNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
     vec3 N = normalize(texelFetch(gSoftNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
@@ -132,8 +138,8 @@ void main() {
     if (restirPreset.x > 0.5) {
         float cover;
         light = restirScreenReflection(origin, face, R, pathClouds(R, pathSky(R), cover));
-        pjv_FragData[0] = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
-        pjv_FragData[1] = vec4(1.0e4, 0.0, 0.0, 0.0);
+        reflection = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
+        reflectHit = vec4(1.0e4, 0.0, 0.0, 0.0);
         return;
     }
     RestirHit hit = restirTrace(origin, R, RESTIR_KIND_BOUNCE_SHARP, 1e30);
@@ -178,6 +184,8 @@ void main() {
             }
         }
     }
-    pjv_FragData[0] = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
-    pjv_FragData[1] = vec4(rayLength, 0.0, 0.0, 0.0);
+    reflection = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
+    reflectHit = vec4(rayLength, 0.0, 0.0, 0.0);
 }
+
+#endif
