@@ -237,6 +237,14 @@ namespace projv {
         // `inline Camera cam` is the pattern this deliberately does not repeat. Assign it before
         // rendering; the engine uploads whatever is here.
         AnimationState animation;
+
+        // Ray queries (docs/plans/ray-queries.md, a prototype; only where gpu::caps().rayQuery): the loose
+        // and grid chunks as instances of their blobs' block boxes, rebuilt when they change. Bound to every pass.
+        gpu::RayScene rayScene;
+        std::vector<gpu::RayBoxes> rayBlobs;        // by geometry pool index
+        std::vector<uint64_t> rayBlobStamps;        // the content stamp each was built from
+        uint32_t rayBlobBuilds = 0;                 // bottom levels built, all told
+        uint64_t raySignature = 0;                  // the loose list's and the cell map's, as last built
     };
 }
 

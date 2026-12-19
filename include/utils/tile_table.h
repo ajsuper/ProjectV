@@ -110,6 +110,10 @@ namespace projv::utils {
     // Whether voxel `v` is set, looked up the way the shader does: region, block, then a tile or a leaf.
     // On a hit, `slot` is its palette slot.
     bool tileTableVoxel(const TileTable& table, const core::ivec3& v, uint8_t* slot = nullptr);
+    // Whether 16^3 block `block` (in blocks) has a voxel, read off its region's mask.
+    bool tileTableBlockOccupied(const TileTable& table, const TileLayout& layout, const core::ivec3& block);
+    // Whether 4^3 brick `brick` (in bricks) has a voxel.
+    bool tileTableBrickOccupied(const TileTable& table, const TileLayout& layout, const core::ivec3& brick);
 
     // One voxel edit: set `voxel` to palette slot `slot` (`add`), or clear it.
     struct TileEdit {

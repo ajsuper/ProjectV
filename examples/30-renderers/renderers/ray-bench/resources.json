@@ -1,0 +1,93 @@
+{
+    "uniforms": [
+        {
+            "name": "windowRes",
+            "type": "vec4"
+        },
+        {
+            "name": "sunDir",
+            "type": "vec4"
+        },
+        {
+            "name": "frameCount",
+            "type": "vec4"
+        },
+        {
+            "name": "texelSize",
+            "type": "vec4"
+        }
+    ],
+    "shaders": [
+        {
+            "shaderID": 1,
+            "path": "./renderers/ray-bench/shaders/primary.spv"
+        },
+        {
+            "shaderID": 2,
+            "path": "./renderers/ray-bench/shaders/shadow.spv"
+        },
+        {
+            "shaderID": 3,
+            "path": "./renderers/ray-bench/shaders/bounce.spv"
+        },
+        {
+            "shaderID": 4,
+            "path": "./renderers/ray-bench/shaders/display.spv"
+        }
+    ],
+    "textures": [
+        {
+            "texID": 1,
+            "name": "gHit",
+            "format": "RGBA32_FLOAT",
+            "sizeMode": "relative",
+            "scale": 1.0,
+            "origin": "CreateNew"
+        },
+        {
+            "texID": 2,
+            "name": "gNormal",
+            "format": "RGBA16_FLOAT",
+            "sizeMode": "relative",
+            "scale": 1.0,
+            "origin": "CreateNew"
+        },
+        {
+            "texID": 3,
+            "name": "gShadow",
+            "format": "RGBA16_FLOAT",
+            "sizeMode": "relative",
+            "scale": 1.0,
+            "origin": "CreateNew"
+        },
+        {
+            "texID": 4,
+            "name": "gBounce",
+            "format": "RGBA16_FLOAT",
+            "sizeMode": "relative",
+            "scale": 1.0,
+            "origin": "CreateNew"
+        }
+    ],
+    "framebuffers": [
+        {
+            "fboID": 1,
+            "textureIDs": [
+                1,
+                2
+            ]
+        },
+        {
+            "fboID": 2,
+            "textureIDs": [
+                3
+            ]
+        },
+        {
+            "fboID": 3,
+            "textureIDs": [
+                4
+            ]
+        }
+    ]
+}

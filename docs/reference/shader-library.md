@@ -172,6 +172,12 @@ compiled the feature in, by defining its gate before including `pjv_scene.sc`:
 #include <pjv_scene.sc>
 ```
 
+`PJV_SCENE_RAY_QUERY` (a prototype, [plan](../plans/ray-queries.md)), in a shader whose first line is
+`#extension GL_EXT_ray_query : require`, finds the bricks a ray crosses with the GPU's ray-tracing hardware
+(`PJV_RAY_QUERY=1` on a device with ray queries: the engine builds the scene for it) and marches only those. Not with
+`PJV_SCENE_TRANSPARENCY` or `PJV_SCENE_ANIMATION`, which keep the software walk. Bounce rays are 1.35-2x faster with
+it, camera rays 0.8-1.4x.
+
 Off, a feature's code is not in the shader at all: a shader's size costs speed, and a feature it
 never asks for used to be compiled in anyway (the editor's viewport and path tracer carried the
 animated march, 200 kB each). Asking for one that is off is a compile error.

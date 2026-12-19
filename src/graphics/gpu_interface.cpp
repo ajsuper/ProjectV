@@ -12,6 +12,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <span>
 #include <algorithm>
 #include <atomic>
 #include <optional>
@@ -901,6 +903,74 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             return loose;
         }
 
+        // Ray queries (docs/plans/ray-queries.md, a prototype): a bottom level per blob, a box per occupied 4^3 brick,
+        // grouped a geometry per 16^3 cell of its tile table's block grid, in the grid's order (x fastest), each an
+        // occupied block's 64 bricks (x fastest; the empty ones inactive, a NaN minimum) or nothing: so a hit's
+        // geometry index names its block and its primitive index the brick, with no table to look them up in. The
+        // top level: `chunks` (the loose ones and the grids'), each its blob's boxes placed as the chunk is, its
+        // custom index the chunk's header.
+        void syncRayScene(projv::Scene& scene, GPUData& gpuData, std::span<const uint32_t> chunks) {
+            if (!gpuData.rayScene.valid()) gpuData.rayScene = gpu::createRayScene();
+            std::vector<gpu::RayInstance> instances;
+            instances.reserve(chunks.size());
+            for (uint32_t h : chunks) {
+                if (h >= scene.chunks.size()) continue;
+                const Chunk& c = scene.chunks[h];
+                if (!c.alive || c.header.scale <= 0.0f || c.header.resolution == 0 || c.geometryPoolIndex < 0 ||
+                    size_t(c.geometryPoolIndex) >= scene.geometryPool.size())
+                    continue;
+                const size_t pool = size_t(c.geometryPoolIndex);
+                const GeometryBlob& blob = scene.geometryPool[pool];
+                if (gpuData.rayBlobs.size() <= pool) {
+                    gpuData.rayBlobs.resize(pool + 1);
+                    gpuData.rayBlobStamps.resize(pool + 1, 0);
+                }
+                if (!gpuData.rayBlobs[pool].valid() || gpuData.rayBlobStamps[pool] != blob.contentStamp) {
+                    if (gpuData.rayBlobs[pool].valid()) gpu::destroy(gpuData.rayBlobs[pool]);
+                    gpuData.rayBlobs[pool] = {};
+                    const utils::TileTable& tiles = utils::blobTiles(blob);
+                    const utils::TileLayout layout = utils::tileTableLayout(tiles);
+                    const core::ivec3 dims = layout.blockDims;
+                    if (dims.x > 0 && dims.y > 0 && dims.z > 0) {
+                        const float nan = std::numeric_limits<float>::quiet_NaN();
+                        const float edge = float(tiles.resolution);
+                        std::vector<gpu::RayBox> boxes;
+                        std::vector<uint32_t> groups;   // a geometry a block: its 64 bricks, x fastest (none if empty)
+                        for (int z = 0; z < dims.z; z++)
+                            for (int y = 0; y < dims.y; y++)
+                                for (int x = 0; x < dims.x; x++) {
+                                    const core::ivec3 block = layout.blockOrigin + core::ivec3(x, y, z);
+                                    const bool occupied = utils::tileTableBlockOccupied(tiles, layout, block);
+                                    groups.push_back(occupied ? 64u : 0u);
+                                    if (!occupied) continue;
+                                    for (int b = 0; b < 64; b++) {
+                                        const core::ivec3 brick = block * 4 + core::ivec3(b & 3, (b >> 2) & 3, b >> 4);
+                                        boxes.push_back(utils::tileTableBrickOccupied(tiles, layout, brick)
+                                                            ? gpu::RayBox{core::vec3(brick * 4), glm::min(core::vec3(brick * 4 + 4), core::vec3(edge))}
+                                                            : gpu::RayBox{core::vec3(nan), core::vec3(nan)});
+                                    }
+                                }
+                        if (!boxes.empty()) gpuData.rayBlobs[pool] = gpu::createRayBoxes(boxes, groups);
+                        gpuData.rayBlobBuilds++;
+                    }
+                    gpuData.rayBlobStamps[pool] = blob.contentStamp;
+                }
+                if (!gpuData.rayBlobs[pool].valid()) continue;
+                // Voxel units to the world: the chunk's rotation, scaled by scale / resolution, then its position.
+                const glm::mat3 r = glm::mat3_cast(c.header.rotation) * (c.header.scale / float(c.header.resolution));
+                gpu::RayInstance in;
+                for (int row = 0; row < 3; row++) {
+                    for (int col = 0; col < 3; col++) in.transform[row * 4 + col] = r[col][row];
+                    in.transform[row * 4 + 3] = c.header.position[row];
+                }
+                if (h >= (1u << 24)) continue;   // the custom index has 24 bits
+                in.customIndex = h;
+                in.boxes = gpuData.rayBlobs[pool];
+                instances.push_back(in);
+            }
+            gpu::updateRayScene(gpuData.rayScene, instances);
+        }
+
         // (Re)build the three small scene tables (gridInfo counts+descriptors, cellMap, looseList)
         // from current CPU state.
         // Below this many loose chunks the shader's linear loop is cheaper than walking a tree.
@@ -1004,6 +1074,25 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                     if (c < 0 && coarse && g.rendered) c = g.coarseCells[i];
                     if (c >= 0 && !utils::chunkHasGeometry(scene, ChunkHandle(c))) c = -1;
                     cellMapData[base + i] = c < 0 ? 0xFFFFFFFFu : static_cast<uint32_t>(c);
+                }
+            }
+
+            // The ray scene (ray queries, a prototype): the loose chunks and every chunk a grid cell draws, remade
+            // when either changes.
+            if (gpu::caps().rayQuery) {
+                uint64_t cells = signature;
+                for (uint32_t c : cellMapData) { cells ^= c; cells *= 1099511628211ull; }
+                if (!gpuData.rayScene.valid() || cells != gpuData.raySignature) {
+                    std::vector<uint32_t> chunks(looseList.begin(), looseList.begin() + gpuData.looseCount);
+                    for (uint32_t c : cellMapData)
+                        if (c != 0xFFFFFFFFu) chunks.push_back(c);
+                    const auto rayStart = std::chrono::high_resolution_clock::now();
+                    const uint32_t buildsBefore = gpuData.rayBlobBuilds;
+                    syncRayScene(scene, gpuData, chunks);
+                    gpuData.raySignature = cells;
+                    core_perf_every(60, "syncRayScene: {} chunks, {} bottom levels made: {:.3f} ms", chunks.size(),
+                                    gpuData.rayBlobBuilds - buildsBefore,
+                                    std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - rayStart).count());
                 }
             }
 
@@ -2263,6 +2352,8 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         killU(gpuData.headerSampler);
         killU(gpuData.gridInfoSampler); killU(gpuData.cellMapSampler); killU(gpuData.looseListSampler);
         killU(gpuData.paletteDimsUniform);
+        for (gpu::RayBoxes& b : gpuData.rayBlobs) if (b.valid()) gpu::destroy(b);
+        if (gpuData.rayScene.valid()) gpu::destroy(gpuData.rayScene);
         gpuData = GPUData{};
     }
 

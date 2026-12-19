@@ -206,6 +206,7 @@ namespace projv::graphics {
             gpu::setTexture(12, gpuData->gridInfoSampler, gpuData->gridInfoTexture);
             gpu::setTexture(13, gpuData->cellMapSampler, gpuData->cellMapTexture);
             gpu::setTexture(11, gpuData->looseListSampler, gpuData->looseListTexture);
+            if (gpuData->rayScene.valid()) gpu::setRayScene(gpuData->rayScene);   // ray queries (a prototype)
 
             // Nine inputs (stages 0..8) fit below the scene. A pass may take more -- they land on the scene's
             // stages and win -- as long as its shader does not read the scene textures they displace;

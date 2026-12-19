@@ -9,6 +9,7 @@ projv_add_example(renderer_gallery
                         renderers/fast/shaders
                         renderers/restir-pt/shaders
                         renderers/film/shaders
+                        renderers/ray-bench/shaders
     # The example's own shader library: the sun/sky model and the path tracers' light. The engine's
     # pjv_scene.sc is on the include path already.
     SHADER_INCLUDE_DIRS sharedShaders

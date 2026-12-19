@@ -2,9 +2,14 @@
 // device that has them (caps().rayQuery). Bottom levels are boxes (procedural AABBs: the shader decides each
 // candidate's hit), a top level their instances. Both are built on the GPU at the start of the frame that made or
 // updated them, after its uploads, and read by shaders as an accelerationStructureEXT at RAY_SCENE_BINDING.
+//
+// What they cost in memory is kept down three ways: a bottom level's boxes are freed once it is built, builds run
+// in batches under a scratch budget, and every bottom level is compacted when its compacted size comes back (a
+// frame in flight later), the top levels naming it rebuilt then, since its address changes.
 #include "vk_backend.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "core/log.h"
@@ -13,32 +18,55 @@ namespace projv::gpu::vk {
     namespace {
         struct RayBoxesVk {
             bool alive = false;
-            Buffer boxes;      // VkAabbPositionsKHR each, host-written
-            Buffer storage;    // the acceleration structure's memory
+            uint32_t generation = 0;        // counts the ids' reuse: a compaction asked for an earlier one is dropped
+            Buffer boxes;                   // VkAabbPositionsKHR each, host-written; freed once built
+            Buffer storage;                 // the acceleration structure's memory
             VkAccelerationStructureKHR structure = VK_NULL_HANDLE;
             VkDeviceAddress address = 0;
             uint32_t count = 0;
+            std::vector<uint32_t> groups;   // boxes per geometry (one geometry of `count` when not grouped)
             bool built = false;
+            bool compacted = false;
         };
         struct RaySceneVk {
             bool alive = false;
-            std::array<Buffer, FRAMES> instances{};   // a frame in flight's instances, host-written
+            std::vector<RayInstance> list;            // as given; the bottom levels' addresses resolved at the build
+            std::array<Buffer, FRAMES> instances{};   // a frame in flight's instances, written at its build
             uint32_t capacity = 0;                    // instances the structure and buffers were made for
             Buffer storage;
             VkAccelerationStructureKHR structure = VK_NULL_HANDLE;
-            uint32_t count = 0;
-            bool dirty = false;                       // to be built this frame, from instances[frameIndex]
+            bool dirty = false;                       // to be built this frame
             bool built = false;
+        };
+        // A frame in flight's compaction queries: which bottom levels asked, in query order.
+        struct Asked {
+            VkQueryPool pool = VK_NULL_HANDLE;
+            uint32_t capacity = 0;
+            std::vector<std::pair<uint32_t, uint32_t>> levels;   // id, generation
         };
         struct Rays {
             std::vector<RayBoxesVk> boxes;
             std::vector<RaySceneVk> scenes;
             std::vector<uint32_t> freeBoxes, freeScenes;
             Buffer scratch;
+            std::array<Asked, FRAMES> asked;
+            uint64_t builtBytes = 0, compactedBytes = 0;   // before and after, all told (the log's)
         };
         Rays& rays() {
             static Rays r;
             return r;
+        }
+
+        constexpr VkDeviceSize SCRATCH_BUDGET = VkDeviceSize(64) << 20;   // a batch's builds share this much
+
+        bool rebuildAll() {
+            // PROJV_RAY_REBUILD_ALL=1 (a measure, ray-queries.md Q4): every bottom level rebuilt every frame, its
+            // boxes kept for it and never compacted.
+            static const bool on = [] {
+                const char* e = std::getenv("PROJV_RAY_REBUILD_ALL");
+                return e != nullptr && std::strcmp(e, "1") == 0;
+            }();
+            return on;
         }
 
         VkDeviceAddress addressOf(VkBuffer buffer) {
@@ -46,11 +74,15 @@ namespace projv::gpu::vk {
             info.buffer = buffer;
             return vkGetBufferDeviceAddress(state().device, &info);
         }
+        VkDeviceAddress addressOf(VkAccelerationStructureKHR structure) {
+            VkAccelerationStructureDeviceAddressInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+            info.accelerationStructure = structure;
+            return vkGetAccelerationStructureDeviceAddressKHR(state().device, &info);
+        }
 
         constexpr VkBufferUsageFlags BUILD_INPUT = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                                                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 
-        // The geometry of a bottom level over `boxes`, or of a top level over the instances at `instances`.
         VkAccelerationStructureGeometryKHR boxGeometry(VkDeviceAddress boxes) {
             VkAccelerationStructureGeometryKHR g{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
             g.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
@@ -68,18 +100,21 @@ namespace projv::gpu::vk {
             return g;
         }
         VkAccelerationStructureBuildGeometryInfoKHR buildInfo(VkAccelerationStructureTypeKHR type,
-                                                              const VkAccelerationStructureGeometryKHR* geometry) {
+                                                              const VkAccelerationStructureGeometryKHR* geometry, uint32_t count) {
             VkAccelerationStructureBuildGeometryInfoKHR info{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
             info.type = type;
             info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+            if (type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR && !rebuildAll())
+                info.flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
             info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-            info.geometryCount = 1;
+            info.geometryCount = count;
             info.pGeometries = geometry;
             return info;
         }
-        VkAccelerationStructureBuildSizesInfoKHR sizesOf(const VkAccelerationStructureBuildGeometryInfoKHR& info, uint32_t count) {
+        // `counts`: the most primitives of each of the info's geometries.
+        VkAccelerationStructureBuildSizesInfoKHR sizesOf(const VkAccelerationStructureBuildGeometryInfoKHR& info, const uint32_t* counts) {
             VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-            vkGetAccelerationStructureBuildSizesKHR(state().device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &count, &sizes);
+            vkGetAccelerationStructureBuildSizesKHR(state().device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, counts, &sizes);
             return sizes;
         }
         bool makeStructure(VkAccelerationStructureTypeKHR type, VkDeviceSize bytes, Buffer& storage, VkAccelerationStructureKHR& out) {
@@ -89,13 +124,21 @@ namespace projv::gpu::vk {
             info.buffer = storage.buffer;
             info.size = bytes;
             info.type = type;
-            return check(vkCreateAccelerationStructureKHR(state().device, &info, nullptr, &out), "vkCreateAccelerationStructureKHR");
+            if (check(vkCreateAccelerationStructureKHR(state().device, &info, nullptr, &out), "vkCreateAccelerationStructureKHR")) return true;
+            destroyBuffer(storage);
+            return false;
         }
         void dropStructure(Buffer storage, VkAccelerationStructureKHR structure) {
             deferDestroy([storage, structure]() mutable {
                 if (structure != VK_NULL_HANDLE) vkDestroyAccelerationStructureKHR(state().device, structure, nullptr);
                 destroyBuffer(storage);
             });
+        }
+        void dropBuffer(Buffer& buffer) {
+            if (buffer.buffer == VK_NULL_HANDLE) return;
+            Buffer old = buffer;
+            buffer = {};
+            deferDestroy([old]() mutable { destroyBuffer(old); });
         }
         VkDeviceSize alignUp(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 
@@ -114,6 +157,94 @@ namespace projv::gpu::vk {
         constexpr VkPipelineStageFlags2 SHADERS = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         constexpr VkPipelineStageFlags2 BUILD = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+        constexpr VkAccessFlags2 AS_READ = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+        constexpr VkAccessFlags2 AS_WRITE = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+        void buildToBuild(VkCommandBuffer cmd) { memoryBarrier(cmd, BUILD, AS_WRITE, BUILD, AS_READ | AS_WRITE); }
+
+        // A scratch buffer of at least `bytes` (plus its alignment), kept between frames.
+        bool scratchFor(VkDeviceSize bytes) {
+            Rays& r = rays();
+            const VkDeviceSize need = bytes + state().scratchAlignment;
+            if (r.scratch.size >= need) return true;
+            dropBuffer(r.scratch);
+            r.scratch = createBuffer(std::max(need, VkDeviceSize(1) << 20),
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
+            if (r.scratch.buffer != VK_NULL_HANDLE) return true;
+            core::error("vulkan: no memory for the ray queries' build scratch ({} bytes)", bytes);
+            return false;
+        }
+
+        // The compacted sizes this frame slot asked for last time round (its work is done: its fence was waited
+        // for), and each bottom level copied into a structure of that size. True when any was.
+        bool compact(VkCommandBuffer cmd) {
+            State& st = state();
+            Rays& r = rays();
+            Asked& asked = r.asked[st.frameIndex];
+            if (asked.levels.empty()) return false;
+            std::vector<VkDeviceSize> sizes(asked.levels.size(), 0);
+            const VkResult got = vkGetQueryPoolResults(st.device, asked.pool, 0, uint32_t(sizes.size()), sizes.size() * sizeof(VkDeviceSize),
+                                                       sizes.data(), sizeof(VkDeviceSize), VK_QUERY_RESULT_64_BIT);
+            bool any = false;
+            if (got == VK_SUCCESS) {
+                for (size_t i = 0; i < asked.levels.size(); i++) {
+                    const auto [id, generation] = asked.levels[i];
+                    if (id >= r.boxes.size()) continue;
+                    RayBoxesVk& b = r.boxes[id];
+                    if (!b.alive || b.generation != generation || b.compacted || sizes[i] == 0 || sizes[i] >= b.storage.size) continue;
+                    Buffer storage;
+                    VkAccelerationStructureKHR structure = VK_NULL_HANDLE;
+                    if (!makeStructure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sizes[i], storage, structure)) continue;
+                    if (!any) memoryBarrier(cmd, SHADERS | BUILD, AS_READ | AS_WRITE, BUILD, AS_READ | AS_WRITE);
+                    VkCopyAccelerationStructureInfoKHR copy{VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR};
+                    copy.src = b.structure;
+                    copy.dst = structure;
+                    copy.mode = VK_COPY_ACCELERATION_STRUCTURE_MODE_COMPACT_KHR;
+                    vkCmdCopyAccelerationStructureKHR(cmd, &copy);
+                    r.builtBytes += b.storage.size;
+                    r.compactedBytes += sizes[i];
+                    dropStructure(b.storage, b.structure);
+                    b.storage = storage;
+                    b.structure = structure;
+                    b.address = addressOf(structure);
+                    b.compacted = true;
+                    any = true;
+                }
+            }
+            asked.levels.clear();
+            if (any) buildToBuild(cmd);
+            return any;
+        }
+
+        // The compacted sizes of `built`, asked for in this frame slot (read when it comes round again).
+        void askCompactedSizes(VkCommandBuffer cmd, const std::vector<uint32_t>& built) {
+            State& st = state();
+            Rays& r = rays();
+            if (built.empty() || rebuildAll()) return;
+            Asked& asked = r.asked[st.frameIndex];
+            if (asked.capacity < built.size()) {
+                if (asked.pool != VK_NULL_HANDLE) {
+                    VkQueryPool old = asked.pool;
+                    deferDestroy([old] { vkDestroyQueryPool(state().device, old, nullptr); });
+                }
+                asked.capacity = std::max<uint32_t>(uint32_t(built.size()), asked.capacity * 2);
+                VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                info.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
+                info.queryCount = asked.capacity;
+                if (!check(vkCreateQueryPool(st.device, &info, nullptr, &asked.pool), "vkCreateQueryPool (ray compaction)")) {
+                    asked.pool = VK_NULL_HANDLE;
+                    asked.capacity = 0;
+                    return;
+                }
+            }
+            std::vector<VkAccelerationStructureKHR> structures;
+            for (uint32_t id : built) {
+                structures.push_back(r.boxes[id].structure);
+                asked.levels.push_back({id, r.boxes[id].generation});
+            }
+            vkCmdResetQueryPool(cmd, asked.pool, 0, uint32_t(structures.size()));
+            vkCmdWriteAccelerationStructuresPropertiesKHR(cmd, uint32_t(structures.size()), structures.data(),
+                                                          VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR, asked.pool, 0);
+        }
     }
 
     VkAccelerationStructureKHR rayScene(RayScene handle) {
@@ -126,75 +257,136 @@ namespace projv::gpu::vk {
         State& st = state();
         if (!st.caps.rayQuery) return;
         Rays& r = rays();
-        std::vector<RayBoxesVk*> boxes;
-        for (RayBoxesVk& b : r.boxes)
-            if (b.alive && !b.built) boxes.push_back(&b);
+        const bool compactedAny = compact(cmd);
+        if (compactedAny)   // their addresses moved: every top level is rebuilt with them
+            for (RaySceneVk& s : r.scenes)
+                if (s.alive && s.capacity > 0) s.dirty = true;
+
+        std::vector<uint32_t> boxes;
+        for (uint32_t id = 0; id < r.boxes.size(); id++)
+            if (r.boxes[id].alive && (!r.boxes[id].built || rebuildAll())) boxes.push_back(id);
         std::vector<RaySceneVk*> scenes;
         for (RaySceneVk& s : r.scenes)
-            if (s.alive && s.dirty) scenes.push_back(&s);
+            if (s.alive && s.dirty && s.capacity > 0) scenes.push_back(&s);
         if (boxes.empty() && scenes.empty()) return;
 
-        // One scratch buffer, a slice a build (they run together), grown when it is short.
-        std::vector<VkAccelerationStructureGeometryKHR> geometries(boxes.size() + scenes.size());
-        std::vector<VkAccelerationStructureBuildGeometryInfoKHR> infos;
-        std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges(geometries.size());
-        VkDeviceSize scratchBytes = 0;
-        std::vector<VkDeviceSize> offsets;
-        for (size_t i = 0; i < boxes.size(); i++) {
-            geometries[i] = boxGeometry(addressOf(boxes[i]->boxes.buffer));
-            VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &geometries[i]);
-            info.dstAccelerationStructure = boxes[i]->structure;
-            offsets.push_back(scratchBytes);
-            scratchBytes = alignUp(scratchBytes + sizesOf(info, boxes[i]->count).buildScratchSize, st.scratchAlignment);
-            infos.push_back(info);
-            ranges[i] = {boxes[i]->count, 0, 0, 0};
-        }
-        for (size_t j = 0; j < scenes.size(); j++) {
-            const size_t i = boxes.size() + j;
-            geometries[i] = instanceGeometry(addressOf(scenes[j]->instances[st.frameIndex].buffer));
-            VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometries[i]);
-            info.dstAccelerationStructure = scenes[j]->structure;
-            offsets.push_back(scratchBytes);
-            scratchBytes = alignUp(scratchBytes + sizesOf(info, scenes[j]->capacity).buildScratchSize, st.scratchAlignment);
-            infos.push_back(info);
-            ranges[i] = {scenes[j]->count, 0, 0, 0};
-        }
-        if (r.scratch.size < scratchBytes + st.scratchAlignment) {
-            if (r.scratch.buffer != VK_NULL_HANDLE) {
-                Buffer old = r.scratch;
-                deferDestroy([old]() mutable { destroyBuffer(old); });
-            }
-            r.scratch = createBuffer(std::max<VkDeviceSize>(scratchBytes + st.scratchAlignment, VkDeviceSize(1) << 20),
-                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, false);
-            if (r.scratch.buffer == VK_NULL_HANDLE) {
-                core::error("vulkan: no memory for the ray queries' build scratch ({} bytes)", scratchBytes);
-                return;
-            }
-        }
-        const VkDeviceAddress scratch = alignUp(addressOf(r.scratch.buffer), st.scratchAlignment);
-        for (size_t i = 0; i < infos.size(); i++) infos[i].scratchData.deviceAddress = scratch + offsets[i];
+        if (!compactedAny)   // after everything that read the structures (last frame's shaders) or wrote the scratch
+            memoryBarrier(cmd, SHADERS | BUILD, AS_READ | AS_WRITE, BUILD, AS_READ | AS_WRITE);
 
-        // After everything that read the structures (last frame's shaders) or wrote the scratch (last frame's
-        // builds); the bottom levels before the top levels that name them; the shaders after.
-        memoryBarrier(cmd, SHADERS | BUILD, VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR,
-                      BUILD, VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
-        auto build = [&](size_t first, size_t count) {
-            if (count == 0) return;
+        // Bottom levels, in batches that share the scratch budget (a build bigger than it, alone).
+        std::vector<uint32_t> built;
+        size_t next = 0;
+        while (next < boxes.size()) {
+            std::vector<std::vector<VkAccelerationStructureGeometryKHR>> geometries;
+            std::vector<std::vector<VkAccelerationStructureBuildRangeInfoKHR>> ranges;
+            std::vector<VkAccelerationStructureBuildGeometryInfoKHR> infos;
+            std::vector<VkDeviceSize> offsets;
+            VkDeviceSize scratchBytes = 0;
+            for (; next < boxes.size(); next++) {
+                RayBoxesVk& b = r.boxes[boxes[next]];
+                std::vector<VkAccelerationStructureGeometryKHR> g(b.groups.size(), boxGeometry(addressOf(b.boxes.buffer)));
+                VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, g.data(),
+                                                                            uint32_t(g.size()));
+                const VkDeviceSize need = alignUp(sizesOf(info, b.groups.data()).buildScratchSize, st.scratchAlignment);
+                if (!infos.empty() && scratchBytes + need > SCRATCH_BUDGET) break;
+                std::vector<VkAccelerationStructureBuildRangeInfoKHR> range;
+                uint32_t first = 0;
+                for (uint32_t n : b.groups) {
+                    range.push_back({n, first * uint32_t(sizeof(VkAabbPositionsKHR)), 0, 0});
+                    first += n;
+                }
+                info.dstAccelerationStructure = b.structure;
+                offsets.push_back(scratchBytes);
+                scratchBytes += need;
+                geometries.push_back(std::move(g));
+                ranges.push_back(std::move(range));
+                infos.push_back(info);
+                built.push_back(boxes[next]);
+            }
+            if (!scratchFor(scratchBytes)) return;
+            const VkDeviceAddress scratch = alignUp(addressOf(r.scratch.buffer), st.scratchAlignment);
             std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> rangePointers;
-            for (size_t i = first; i < first + count; i++) rangePointers.push_back(&ranges[i]);
-            vkCmdBuildAccelerationStructuresKHR(cmd, uint32_t(count), infos.data() + first, rangePointers.data());
-        };
-        build(0, boxes.size());
-        if (!boxes.empty() && !scenes.empty())
-            memoryBarrier(cmd, BUILD, VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, BUILD,
-                          VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
-        build(boxes.size(), scenes.size());
-        memoryBarrier(cmd, BUILD, VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, SHADERS,
-                      VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
-        for (RayBoxesVk* b : boxes) b->built = true;
+            for (size_t i = 0; i < infos.size(); i++) {
+                infos[i].pGeometries = geometries[i].data();   // moved into the vector: point at where it is now
+                infos[i].scratchData.deviceAddress = scratch + offsets[i];
+                rangePointers.push_back(ranges[i].data());
+            }
+            if (!infos.empty()) vkCmdBuildAccelerationStructuresKHR(cmd, uint32_t(infos.size()), infos.data(), rangePointers.data());
+            buildToBuild(cmd);   // the next batch reuses the scratch; the top levels read these
+        }
+        askCompactedSizes(cmd, built);
+
+        // Top levels: each frame slot's instance array written now, with the bottom levels' addresses as they are.
+        if (!scenes.empty()) {
+            std::vector<VkAccelerationStructureGeometryKHR> geometries(scenes.size());
+            std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges(scenes.size());
+            std::vector<VkAccelerationStructureBuildGeometryInfoKHR> infos;
+            std::vector<VkDeviceSize> offsets;
+            VkDeviceSize scratchBytes = 0;
+            for (size_t j = 0; j < scenes.size(); j++) {
+                RaySceneVk& s = *scenes[j];
+                uint8_t* out = s.instances[st.frameIndex].mapped;
+                uint32_t written = 0;
+                for (const RayInstance& in : s.list) {
+                    if (in.boxes.id >= r.boxes.size() || !r.boxes[in.boxes.id].alive || written >= s.capacity) continue;
+                    VkAccelerationStructureInstanceKHR v{};
+                    std::memcpy(&v.transform, in.transform, sizeof(v.transform));
+                    v.instanceCustomIndex = in.customIndex & 0xFFFFFFu;
+                    v.mask = 0xFF;
+                    v.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+                    v.accelerationStructureReference = r.boxes[in.boxes.id].address;
+                    std::memcpy(out + written * sizeof(v), &v, sizeof(v));
+                    written++;
+                }
+                geometries[j] = instanceGeometry(addressOf(s.instances[st.frameIndex].buffer));
+                VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometries[j], 1);
+                info.dstAccelerationStructure = s.structure;
+                offsets.push_back(scratchBytes);
+                scratchBytes = alignUp(scratchBytes + sizesOf(info, &s.capacity).buildScratchSize, st.scratchAlignment);
+                infos.push_back(info);
+                ranges[j] = {written, 0, 0, 0};
+            }
+            if (!scratchFor(scratchBytes)) return;
+            const VkDeviceAddress scratch = alignUp(addressOf(r.scratch.buffer), st.scratchAlignment);
+            std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> rangePointers;
+            for (size_t i = 0; i < infos.size(); i++) {
+                infos[i].scratchData.deviceAddress = scratch + offsets[i];
+                rangePointers.push_back(&ranges[i]);
+            }
+            vkCmdBuildAccelerationStructuresKHR(cmd, uint32_t(infos.size()), infos.data(), rangePointers.data());
+        }
+        memoryBarrier(cmd, BUILD, AS_WRITE, SHADERS, AS_READ);
+
+        // Built: their boxes are not needed again.
+        for (uint32_t id : built) {
+            RayBoxesVk& b = r.boxes[id];
+            b.built = true;
+            if (!rebuildAll()) dropBuffer(b.boxes);
+        }
         for (RaySceneVk* s : scenes) {
             s->dirty = false;
             s->built = true;
+        }
+
+        // What the structures hold: the first time, when they have doubled, and as compaction finishes.
+        static VkDeviceSize told = 0;
+        VkDeviceSize structures = 0;
+        size_t levels = 0, boxCount = 0, compactedLevels = 0;
+        for (const RayBoxesVk& b : r.boxes)
+            if (b.alive) {
+                levels++;
+                boxCount += b.count;
+                structures += b.storage.size;
+                compactedLevels += b.compacted ? 1 : 0;
+            }
+        for (const RaySceneVk& sc : r.scenes)
+            if (sc.alive) structures += sc.storage.size + sc.instances[0].size * st.framesInFlight;
+        if (structures > 2 * told || (compactedAny && compactedLevels == levels)) {
+            told = structures;
+            core::info("vulkan: ray queries: {} bottom levels ({} compacted), {} boxes: {:.1f} MB of structures, {:.1f} MB of scratch"
+                       " (compacted levels: {:.1f} MB from {:.1f} MB)",
+                       levels, compactedLevels, boxCount, double(structures) / 1048576.0, double(r.scratch.size) / 1048576.0,
+                       double(r.compactedBytes) / 1048576.0, double(r.builtBytes) / 1048576.0);
         }
     }
 
@@ -213,6 +405,8 @@ namespace projv::gpu::vk {
                 destroyBuffer(s.storage);
                 for (Buffer& b : s.instances) destroyBuffer(b);
             }
+        for (Asked& a : r.asked)
+            if (a.pool != VK_NULL_HANDLE) vkDestroyQueryPool(st.device, a.pool, nullptr);
         destroyBuffer(r.scratch);
         r = Rays{};
     }
@@ -221,12 +415,20 @@ namespace projv::gpu::vk {
 namespace projv::gpu {
     using namespace vk;
 
-    RayBoxes createRayBoxes(std::span<const RayBox> boxes) {
+    RayBoxes createRayBoxes(std::span<const RayBox> boxes, std::span<const uint32_t> groups) {
         State& st = state();
         if (!st.caps.rayQuery || boxes.empty()) return {};
         Rays& r = rays();
         RayBoxesVk b;
         b.count = uint32_t(boxes.size());
+        uint64_t grouped = 0;
+        for (uint32_t n : groups) grouped += n;
+        if (!groups.empty() && grouped != boxes.size()) {
+            core::error("vulkan: ray boxes in groups of {} boxes all told, given {}", grouped, boxes.size());
+            return {};
+        }
+        b.groups.assign(groups.begin(), groups.end());
+        if (b.groups.empty()) b.groups.push_back(b.count);
         b.boxes = createBuffer(sizeof(VkAabbPositionsKHR) * boxes.size(), BUILD_INPUT, true);
         if (b.boxes.buffer == VK_NULL_HANDLE) return {};
         for (size_t i = 0; i < boxes.size(); i++) {
@@ -234,17 +436,15 @@ namespace projv::gpu {
                                        boxes[i].maximum.x, boxes[i].maximum.y, boxes[i].maximum.z};
             std::memcpy(b.boxes.mapped + i * sizeof(a), &a, sizeof(a));
         }
-        VkAccelerationStructureGeometryKHR geometry = boxGeometry(addressOf(b.boxes.buffer));
-        const VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, &geometry);
-        if (!makeStructure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sizesOf(info, b.count).accelerationStructureSize, b.storage,
-                           b.structure)) {
+        const std::vector<VkAccelerationStructureGeometryKHR> geometry(b.groups.size(), boxGeometry(addressOf(b.boxes.buffer)));
+        const VkAccelerationStructureBuildGeometryInfoKHR info =
+            buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, geometry.data(), uint32_t(geometry.size()));
+        if (!makeStructure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, sizesOf(info, b.groups.data()).accelerationStructureSize,
+                           b.storage, b.structure)) {
             destroyBuffer(b.boxes);
-            destroyBuffer(b.storage);
             return {};
         }
-        VkAccelerationStructureDeviceAddressInfoKHR address{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
-        address.accelerationStructure = b.structure;
-        b.address = vkGetAccelerationStructureDeviceAddressKHR(st.device, &address);
+        b.address = addressOf(b.structure);
         b.alive = true;
         uint32_t id;
         if (!r.freeBoxes.empty()) {
@@ -254,7 +454,8 @@ namespace projv::gpu {
             id = uint32_t(r.boxes.size());
             r.boxes.emplace_back();
         }
-        r.boxes[id] = b;
+        b.generation = r.boxes[id].generation + 1;
+        r.boxes[id] = std::move(b);
         return {id};
     }
 
@@ -275,7 +476,6 @@ namespace projv::gpu {
     }
 
     void updateRayScene(RayScene handle, std::span<const RayInstance> instances) {
-        State& st = state();
         Rays& r = rays();
         if (handle.id >= r.scenes.size() || !r.scenes[handle.id].alive) return;
         RaySceneVk& s = r.scenes[handle.id];
@@ -284,39 +484,22 @@ namespace projv::gpu {
         if (count > s.capacity || s.structure == VK_NULL_HANDLE) {
             const uint32_t capacity = std::max<uint32_t>({count + count / 2, 16u, s.capacity});
             dropStructure(s.storage, s.structure);
-            for (Buffer& b : s.instances) {
-                Buffer old = b;
-                deferDestroy([old]() mutable { destroyBuffer(old); });
-                b = {};
-            }
+            for (Buffer& b : s.instances) dropBuffer(b);
             s.storage = {};
             s.structure = VK_NULL_HANDLE;
             s.built = false;
+            s.capacity = 0;
             for (Buffer& b : s.instances) b = createBuffer(sizeof(VkAccelerationStructureInstanceKHR) * capacity, BUILD_INPUT, true);
             VkAccelerationStructureGeometryKHR geometry = instanceGeometry(addressOf(s.instances[0].buffer));
-            const VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry);
-            if (!makeStructure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, sizesOf(info, capacity).accelerationStructureSize,
+            const VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, &geometry, 1);
+            if (!makeStructure(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, sizesOf(info, &capacity).accelerationStructureSize,
                                s.storage, s.structure)) {
                 core::error("vulkan: no memory for a ray scene of {} instances", capacity);
-                s.capacity = 0;
                 return;
             }
             s.capacity = capacity;
         }
-        uint8_t* out = s.instances[st.frameIndex].mapped;
-        uint32_t written = 0;
-        for (const RayInstance& in : instances) {
-            if (in.boxes.id >= r.boxes.size() || !r.boxes[in.boxes.id].alive) continue;
-            VkAccelerationStructureInstanceKHR v{};
-            std::memcpy(&v.transform, in.transform, sizeof(v.transform));
-            v.instanceCustomIndex = in.customIndex & 0xFFFFFFu;
-            v.mask = 0xFF;
-            v.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-            v.accelerationStructureReference = r.boxes[in.boxes.id].address;
-            std::memcpy(out + written * sizeof(v), &v, sizeof(v));
-            written++;
-        }
-        s.count = written;
+        s.list.assign(instances.begin(), instances.end());
         s.dirty = true;
     }
 
@@ -325,26 +508,27 @@ namespace projv::gpu {
     void destroy(RayBoxes handle) {
         Rays& r = rays();
         if (handle.id >= r.boxes.size() || !r.boxes[handle.id].alive) return;
-        RayBoxesVk b = r.boxes[handle.id];
-        r.boxes[handle.id] = RayBoxesVk{};
+        RayBoxesVk& b = r.boxes[handle.id];
         dropStructure(b.storage, b.structure);
+        dropBuffer(b.boxes);
+        const uint32_t generation = b.generation;
+        b = RayBoxesVk{};
+        b.generation = generation;
+        // A top level naming it must not be read again as it is: each is rebuilt without it at the next frame.
+        for (RaySceneVk& s : r.scenes)
+            if (s.alive && s.capacity > 0) s.dirty = true;
         const uint32_t id = handle.id;
-        deferDestroy([b, id]() mutable {
-            destroyBuffer(b.boxes);
-            rays().freeBoxes.push_back(id);
-        });
+        deferDestroy([id] { rays().freeBoxes.push_back(id); });
     }
 
     void destroy(RayScene handle) {
         Rays& r = rays();
         if (handle.id >= r.scenes.size() || !r.scenes[handle.id].alive) return;
-        RaySceneVk s = r.scenes[handle.id];
-        r.scenes[handle.id] = RaySceneVk{};
+        RaySceneVk& s = r.scenes[handle.id];
         dropStructure(s.storage, s.structure);
+        for (Buffer& b : s.instances) dropBuffer(b);
+        s = RaySceneVk{};
         const uint32_t id = handle.id;
-        deferDestroy([s, id]() mutable {
-            for (Buffer& b : s.instances) destroyBuffer(b);
-            rays().freeScenes.push_back(id);
-        });
+        deferDestroy([id] { rays().freeScenes.push_back(id); });
     }
 }

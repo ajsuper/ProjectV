@@ -1,0 +1,3 @@
+// shadow rays, marched in software (ray_bench.sc).
+#define RAY_BENCH_KIND 1
+#include "ray_bench.sc"

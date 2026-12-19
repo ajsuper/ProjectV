@@ -182,7 +182,9 @@ namespace projv::gpu {
         uint32_t customIndex = 0;   // what the shader reads back (24 bits)
         RayBoxes boxes;
     };
-    RayBoxes createRayBoxes(std::span<const RayBox> boxes);
+    // `groups`, when given: the boxes are that many geometries, of those counts in order (0 allowed), which a shader
+    // tells apart by rayQueryGetIntersectionGeometryIndexEXT (the primitive index counting from 0 in each).
+    RayBoxes createRayBoxes(std::span<const RayBox> boxes, std::span<const uint32_t> groups = {});
     RayScene createRayScene();
     // Its instances from this frame on (rebuilt at the frame's start).
     void updateRayScene(RayScene scene, std::span<const RayInstance> instances);

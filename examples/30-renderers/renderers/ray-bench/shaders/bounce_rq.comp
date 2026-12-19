@@ -1,0 +1,5 @@
+// bounce rays, the loose blocks found by ray queries (ray_bench.sc).
+#extension GL_EXT_ray_query : require
+#define PJV_SCENE_RAY_QUERY 1
+#define RAY_BENCH_KIND 2
+#include "ray_bench.sc"

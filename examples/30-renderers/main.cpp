@@ -439,6 +439,22 @@ static std::vector<RendererModule> buildRendererRegistry() {
         uploadFilmFastUniforms
     });
 
+    // The ray-query bench (docs/plans/ray-queries.md, R5): camera, shadow and bounce rays a pass each, timed
+    // apart by --bench; ray-bench-rq is the same with the loose chunks' blocks found by the GPU's ray-tracing
+    // hardware (PJV_RAY_QUERY=1, where the device has it). Not a renderer to look at: a prototype's measure.
+    registry.push_back({
+        "ray-bench",
+        "Ray-query bench: camera, shadow and bounce rays a pass each, marched in software.",
+        "./renderers/ray-bench/",
+        uploadCommonUniforms
+    });
+    registry.push_back({
+        "ray-bench-rq",
+        "Ray-query bench: the same rays, the blocks found by ray queries (PJV_RAY_QUERY=1).",
+        "./renderers/ray-bench-rq/",
+        uploadCommonUniforms
+    });
+
     return registry;
 }
 
@@ -1690,12 +1706,13 @@ void render(projv::Application& app) {
 
     // --bench: each pass's GPU time, frames 120..360, by the shader each view ran.
     if (g_measure.bench) {
-        static double passMs[64] = {}, frameMs = 0.0;
+        static double passMs[64] = {}, frameMs = 0.0, uploadMs = 0.0;
         static int samples = 0;
         if (app.frameCount == 1) projv::gpu::setProfiling(true);
         const projv::gpu::FrameStats& stats = projv::gpu::frameStats();
         if (app.frameCount > 120 && app.frameCount <= 360 && stats.gpuTimed) {
             frameMs += stats.gpuMs;
+            uploadMs += stats.uploadGpuMs;
             for (const projv::gpu::PassTime& pass : stats.passes)
                 if (pass.view < 64) passMs[pass.view] += pass.gpuMs;
             samples++;
@@ -1704,6 +1721,7 @@ void render(projv::Application& app) {
             const projv::RendererSpecification& spec = renderInstance.getRendererSpecification(uint32_t(gallery.active + 1));
             std::string line = fmt::format("BENCH {} {}x{}: frame {:.2f} ms |", selectedRenderer.id, int(ctx.windowResolution.x),
                                            int(ctx.windowResolution.y), samples ? frameMs / samples : 0.0);
+            line += fmt::format(" uploads {:.2f} |", samples ? uploadMs / samples : 0.0);
             const auto& passes = spec.dependencyGraph.renderPasses;
             for (size_t v = 0; v < passes.size() && v < 64; v++) {
                 std::string name = std::to_string(passes[v].shaderID);

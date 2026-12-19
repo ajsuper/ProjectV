@@ -1,0 +1,46 @@
+{
+    "renderer": [
+        {
+            "kind": "compute",
+            "shaderID": 1,
+            "frameBufferInputIDs": [],
+            "resourceTexturesIDs": [],
+            "frameBufferOutputID": 1,
+            "multiPass": 0
+        },
+        {
+            "kind": "compute",
+            "shaderID": 2,
+            "frameBufferInputIDs": [],
+            "resourceTexturesIDs": [
+                1,
+                2
+            ],
+            "frameBufferOutputID": 2,
+            "multiPass": 0
+        },
+        {
+            "kind": "compute",
+            "shaderID": 3,
+            "frameBufferInputIDs": [],
+            "resourceTexturesIDs": [
+                1,
+                2
+            ],
+            "frameBufferOutputID": 3,
+            "multiPass": 0
+        },
+        {
+            "shaderID": 4,
+            "frameBufferInputIDs": [],
+            "resourceTexturesIDs": [
+                1,
+                2,
+                3,
+                4
+            ],
+            "frameBufferOutputID": -1,
+            "multiPass": 0
+        }
+    ]
+}

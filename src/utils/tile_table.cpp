@@ -1035,6 +1035,28 @@ namespace projv::utils {
         return any;
     }
 
+    bool tileTableBlockOccupied(const TileTable& t, const TileLayout& L, const core::ivec3& block) {
+        if (t.texels.empty() || block.x < 0 || block.y < 0 || block.z < 0) return false;
+        const int64_t rl = L.regionIndex(block / 4);
+        if (rl < 0) return false;
+        const uint32_t* region = &t.texels[(L.regionMasks + size_t(rl)) * 4];
+        return maskBit(region[0], region[1], childZOrder(block % 4));
+    }
+
+    bool tileTableBrickOccupied(const TileTable& t, const TileLayout& L, const core::ivec3& brick) {
+        if (t.texels.empty() || brick.x < 0 || brick.y < 0 || brick.z < 0) return false;
+        const int64_t rl = L.regionIndex(brick / 16);
+        if (rl < 0) return false;
+        const uint32_t* region = &t.texels[(L.regionMasks + size_t(rl)) * 4];
+        const uint32_t zBlock = childZOrder((brick / 4) % 4);
+        if (!maskBit(region[0], region[1], zBlock)) return false;
+        if (maskBit(region[2], region[3], zBlock)) return true;   // a solid block: every brick
+        const int64_t bl = L.blockIndex(brick / 4);
+        if (bl < 0) return false;
+        const uint32_t* block = &t.texels[(L.blockMasks + size_t(bl)) * 4];
+        return maskBit(block[0], block[1], childZOrder(brick % 4));
+    }
+
     bool tileTableVoxel(const TileTable& t, const core::ivec3& v, uint8_t* slot) {
         const uint32_t resolution = t.resolution;
         if (t.texels.empty() || v.x < 0 || v.y < 0 || v.z < 0 ||

@@ -42,6 +42,15 @@ USAMPLER2D(gridInfo, 12);
 USAMPLER2D(cellMap, 13);
 USAMPLER2D(looseList, 11);
 
+// Ray queries (docs/plans/ray-queries.md, a prototype): a shader that defines PJV_SCENE_RAY_QUERY, and starts with
+// `#extension GL_EXT_ray_query : require`, finds the chunks' bricks -- loose and in grids -- with the GPU's
+// ray-tracing hardware (the engine's ray scene: a box per occupied 4^3 brick) and marches only the bricks it is
+// handed. Transparency keeps the software walk; so does animation, which this walk does not resolve.
+#if defined(PJV_SCENE_RAY_QUERY) && !defined(PJV_SCENE_TRANSPARENCY) && !defined(PJV_SCENE_ANIMATION)
+#define PJV_SCENE_RAY_QUERY_WALK 1
+PJV_RAY_SCENE(pjvRayScene);
+#endif
+
 // ---- PjvRayQuery: everything the caller wants out of a traversal, in one place -------------------
 //
 // NOTE ON DEFAULTS: the initializers below are NOT dependable, and this is the single most important
@@ -3253,7 +3262,7 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
     PjvVoxelMaterial winnerMaterial = pjvEmptyVoxelMaterial();
     bool winnerMaterialValid = false;
 
-#ifdef PJV_SCENE_GRIDS_FIRST
+#if defined(PJV_SCENE_GRIDS_FIRST) && !defined(PJV_SCENE_RAY_QUERY_WALK)
     // The grids first, so the loose walk below is cut off at the ground (see pjvSceneMarchGrids).
     pjvSceneMarchGrids(ray, rayQuery, tMin, gridCount, soloKind, soloIndex, soloLimit, closestDistance, sceneIntersect,
                        winnerMaterial, winnerMaterialValid, peel);
@@ -3265,6 +3274,79 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
     // the next list index -- the next in a leaf's range, or, when a range runs out, the next leaf the
     // traversal finds -- rather than duplicating the march into a second loop. (A second inlined
     // march call site was measured to cost every renderer about 2x, even where it never ran.)
+#ifdef PJV_SCENE_RAY_QUERY_WALK
+    // The hardware finds the occupied bricks the ray crosses, in no particular order; each is marched alone, in
+    // the chunk's voxels (the hardware's object-space ray), and a hit there is handed back, which ends the search
+    // beyond it. Only the winner is taken back to the world, once, after the walk.
+    rayQueryEXT walk;
+    // An occlusion ray needs any hit, not the nearest: the walk ends at the first.
+    uint rayFlags = (rayQuery.flags & PJV_Q_OCCLUSION_ONLY) != 0u ? gl_RayFlagsTerminateOnFirstHitEXT : gl_RayFlagsNoneEXT;
+    rayQueryInitializeEXT(walk, pjvRayScene, rayFlags, 0xFF, ray.origin, 0.0, ray.direction,
+                          min(closestDistance, rayQuery.looseMaxDistance));
+    PjvSceneIntersectData best;
+    best.foundBox.size = -1.0;
+    PjvRay bestRay;
+    uint bestHeader = 0u;
+    float bestToLocal = 1.0;
+    while (rayQueryProceedEXT(walk)) {
+        // The chunk's header; the block's place in its tile table's block grid (x fastest), and the brick in it.
+        uint headerIndex = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(walk, false));
+        int cell = rayQueryGetIntersectionGeometryIndexEXT(walk, false);
+        int brick = rayQueryGetIntersectionPrimitiveIndexEXT(walk, false);
+        PjvChunkHeader h = pjvHeader(int(headerIndex));
+        PjvTiles tiles = pjvTilesAt(h.geometryStartIndex);
+        ivec3 dims = max(tiles.blockDims, ivec3(1));
+        ivec3 block = tiles.blockOrigin + ivec3(cell % dims.x, (cell / dims.x) % dims.y, cell / (dims.x * dims.y));
+        PjvBoxAABB box;
+        box.position = vec3(block * 16 + ivec3(brick & 3, (brick >> 2) & 3, brick >> 4) * 4);
+        box.size = 4.0;
+        // Voxels per world unit; the object-space direction is the world's times it, so it is divided out (the
+        // march takes a unit direction, and its distances in voxels).
+        float toLocal = float(h.resolution) / h.scale;
+        PjvRay local;
+        local.origin = rayQueryGetIntersectionObjectRayOriginEXT(walk, false);
+        local.direction = rayQueryGetIntersectionObjectRayDirectionEXT(walk, false) / toLocal;
+        float epsilon = 1e-6;   // sign-preserving, as pjvCastRayThroughTree64's
+        if (abs(local.direction.x) < epsilon) local.direction.x = local.direction.x < 0.0 ? -epsilon : epsilon;
+        if (abs(local.direction.y) < epsilon) local.direction.y = local.direction.y < 0.0 ? -epsilon : epsilon;
+        if (abs(local.direction.z) < epsilon) local.direction.z = local.direction.z < 0.0 ? -epsilon : epsilon;
+        PjvSceneIntersectData found = pjvMarchRayThroughTree64_DDA(local, rayQuery, tMin * toLocal, box, h.geometryStartIndex,
+                                                                   h.leafStartIndex, h.resolution, h.traversalLOD,
+                                                                   h.materialIDStartIndex, h.paletteOffset, -1.0, 1.0 / toLocal,
+                                                                   false, peel);
+        #ifdef PJV_MARCH_STATS
+        pjvStatMarch(found.steps);
+        #endif
+        float t = found.rayT / toLocal;
+        if (found.foundBox.size > 0.0 && found.rayT >= 0.0 && t < closestDistance) {
+            best = found;
+            bestRay = local;
+            bestHeader = headerIndex;
+            bestToLocal = toLocal;
+            closestDistance = t;
+            winnerMaterial = peel.hitMaterial;
+            winnerMaterialValid = peel.hitMaterialValid;
+            rayQueryGenerateIntersectionEXT(walk, t);
+        }
+    }
+    if (best.foundBox.size > 0.0) {
+        // pjvCastRayThroughTree64's ending, for the winner alone.
+        PjvChunkHeader h = pjvHeader(int(bestHeader));
+        if (dot(best.normal, best.normal) < 0.5) best.normal = pjvBoxEntryNormal(bestRay, best.foundBox.position, best.foundBox.size);
+        if (best.rayT < best.foundBox.size * 1e-3) best.rayT = best.foundBox.size * 1e-3;
+        mat3 R = pjvRotationFromQuat(h.rotation);
+        float toWorld = 1.0 / bestToLocal;
+        best.paletteOffset = h.paletteOffset;
+        best.materialStart = h.materialIDStartIndex;
+        best.foundBox.position = R * (best.foundBox.position * toWorld) + vec3(h.positionX, h.positionY, h.positionZ);
+        best.foundBox.size *= toWorld;
+        best.normal = R * best.normal;
+        best.rayT *= toWorld;
+        best.exitT *= toWorld;
+        best.headerIndex = bestHeader;
+        sceneIntersect = best;
+    }
+#else
     int bvhNodes = int(pjvSceneLooseBVHNodeCount());
     vec3 inverseDirection = vec3(1.0) / ray.direction;
     int bvhStack[PJV_LOOSE_BVH_STACK];
@@ -3334,8 +3416,9 @@ PjvSceneIntersectData pjvRaySceneIntersectFrom(PjvRay ray, PjvRayQuery rayQuery,
             winnerMaterialValid = peel.hitMaterialValid;
         }
     }
+#endif   // PJV_SCENE_RAY_QUERY_WALK
 
-#ifndef PJV_SCENE_GRIDS_FIRST
+#if !defined(PJV_SCENE_GRIDS_FIRST) && !defined(PJV_SCENE_RAY_QUERY_WALK)
     // Grid volumes: top-level uniform-grid DDA, pruned by the closest loose hit so far.
     pjvSceneMarchGrids(ray, rayQuery, tMin, gridCount, soloKind, soloIndex, soloLimit, closestDistance, sceneIntersect,
                        winnerMaterial, winnerMaterialValid, peel);

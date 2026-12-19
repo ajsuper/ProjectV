@@ -1,6 +1,7 @@
 # Ray queries (a prototype)
 
-Status: **in progress** (Q1 built 2026-12-19). One of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)), as an
+Status: **done** 2026-12-19: **kept behind its switch** (`PROJV_RAY_QUERY=1`). Bounce rays 1.35x and 1.99x faster at the
+reference views, camera rays 0.81x and 1.38x; 130-180 MB of structures. No renderer uses it yet: see [what is next](#what-is-next). One of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)), as an
 experiment: does the GPU's ray-tracing hardware make our rays cheaper? Kept only if it does.
 
 ## Why
@@ -60,6 +61,92 @@ tests the fallback.
   skips (77). An instance's id (`rayQueryGetIntersectionInstanceIdEXT`) is its place in the list given, so
   anything a shader must look up per instance goes in the custom index.
 
+## Q2, Q3 as built (2026-12-19)
+
+* **What the hardware is given: bricks.** A bottom level per blob, a box per occupied 4^3 brick. To leave the shader
+  no table to look a box up in, the boxes are grouped a geometry per 16^3 cell of the blob's tile table block grid
+  (x fastest): an occupied block's 64 bricks (x fastest, the empty ones inactive: a NaN minimum, which Vulkan skips),
+  an empty block's none. A candidate's geometry index is its block, its primitive index its brick. Block boxes
+  (R2's other half, the primitive index the block) were measured first and lost everywhere (below); removed.
+* **What is in the top level: every chunk** (`syncRayScene`, `gpu_interface.cpp`): the loose ones and every chunk a
+  grid cell draws (the cell map's), each its blob's bottom level placed as its header places it (voxel units to the
+  world: rotation times scale / resolution, then the position), its custom index the header. Remade when the loose
+  list's signature or the cell map changes; a bottom level when its blob's content stamp does. Open question 1's
+  answer: grids are in it. Loose chunks alone left the grids' march in software and gained nothing (the mall is
+  381 loose chunks and 9,587 in grids).
+* **Memory** (`vk_rays.cpp`): a bottom level's boxes are freed once it is built; builds run in batches sharing a
+  64 MB scratch; every bottom level is compacted when its compacted size comes back (that frame slot's next
+  turn), and the top levels are rebuilt then, as its address moved. Top levels keep their instance list on the
+  CPU and resolve the addresses as they are built.
+* **The shader** (`pjv_scene.sc`, `PJV_SCENE_RAY_QUERY`): the loose walk and the grid march are replaced by one
+  `rayQueryEXT` loop. Each candidate brick is marched by the existing DDA (`pjvMarchRayThroughTree64_DDA`, still
+  one call site), clipped to the brick, from the hardware's object-space ray (already in the chunk's voxels; only
+  divided back to a unit direction). A hit is handed back (`rayQueryGenerateIntersectionEXT`), which prunes the
+  search beyond it; occlusion rays stop at the first (`gl_RayFlagsTerminateOnFirstHitEXT`). The winner alone is
+  taken back to the world, after the walk. Transparency and animation keep the software walk.
+* **The bench** (R5): the gallery's `ray-bench` and `ray-bench-rq` folders, compute passes casting camera, shadow
+  (to the sun) and bounce (cosine-weighted) rays, one kind a pass. Both draw the same image: largest pixel
+  difference 67/255 at 0.0002% of the pixels, the rest equal. The gallery's `--bench` line gained the frame's
+  upload time (builds included).
+
+## Q4: the verdict (2026-12-19)
+
+RTX 3070, 2560x1440, ms of GPU (two runs each, within 0.1 ms):
+
+| View | Rays | Software | Ray queries, bricks | |
+|---|---|---|---|---|
+| Evertides Mall (`--look`, GALLERY_SUN=-12) | camera | 2.99 | 3.68 | 0.81x |
+| | shadow | 3.32 | 3.43 | 0.97x |
+| | bounce | 13.10 | 9.70 | **1.35x** |
+| Quilez Security (its framing) | camera | 2.80 | 2.03 | **1.38x** |
+| | shadow | 2.85 | 1.96 | **1.45x** |
+| | bounce | 17.28 | 8.68 | **1.99x** |
+
+How it got there, at the mall (camera / shadow / bounce):
+
+| Step | ms |
+|---|---|
+| Loose chunks only, block boxes | 2.95 / 2.70 / 12.96 |
+| Every chunk, block boxes | 4.75 / 4.26 / 15.37 |
+| ... boxes only, nothing marched (what the hardware's walk costs) | 1.48 / 1.25 / 1.33 |
+| ... the march from the object-space ray (no per-candidate transform) | 4.78 / 4.32 / 15.71 |
+| ... occlusion rays end at the first hit | 4.77 / 3.52 / 15.71 |
+| Bricks | 3.85 / 3.36 / 9.87 |
+| Bricks, compacted | 3.68 / 3.43 / 9.70 |
+
+The hardware's walk is cheap; what costs is marching what it hands back. A 16^3 block is mostly empty space the
+march crosses for nothing (and candidates come in no order, so some behind the nearest hit are marched too); a
+4^3 brick is a few steps. Camera rays at the mall still lose: they end near, where the software walk is already
+quick, and the mall's dense interior hands the walk many bricks.
+
+**Rebuild cost** (R6): `PROJV_RAY_REBUILD_ALL=1` rebuilds every bottom level every frame: 45 ms for the mall's 9,696
+(4.7 us a blob on the GPU), 30 ms for Quilez's 6,201. Making a blob's boxes on the CPU: Voxel Mayhem's self-test
+(3,008 pieces broken off) spent 0.02-0.12 ms a flush in `syncRayScene`, its new bottom levels included; it passes
+with ray queries on and the validation layer clean. A break's rebuild is noise.
+
+**Memory**: mall 181 MB of structures (454 MB before compaction) and 64 MB of scratch, against its 0.5 GB voxel pool;
+Quilez 129 MB (328 before). Mayhem's maps: 5-10 MB. The boxes are freed once built (276 MB at the mall).
+
+**R6 is met** (bounce rays 1.35x and 1.99x at both reference views, rebuild included), so it stays, behind its
+switch. Nothing changes without `PROJV_RAY_QUERY=1`: the device, the shaders and every image are as before.
+
+## What is next
+
+Not done here; each is the user's call.
+
+1. **A renderer using it.** The bench is not a renderer. The ray kind that wins, bounces, is what film's sky and
+   ground bounce, restir-pt's paths and the GI passes cast. Each would compile a `PJV_SCENE_RAY_QUERY` variant of
+   its tracing passes, chosen at load where `caps().rayQuery`. Transparency (film's water, restir's glass) keeps
+   the software walk, so a pass mixing them needs the two paths in two passes.
+2. **Invisible, by the occupancy rule.** It is already built by the engine with nothing for a program to manage.
+   What it is not yet: on without being asked, and sized to spare memory. The rule set for an occupancy volume
+   would fit it as it fits that: built where the device has ray queries and the VRAM budget has 130-180 MB to
+   spare, the software walk otherwise.
+3. **Loose ends, if it is kept**: bottom levels of blobs that are freed are kept until their pool slot is reused;
+   `voxelMemoryStats` does not count the structures; a grid at world scale (open question 1) is untried, and the
+   top level is remade whenever the cell map changes (streaming); LOD (open question 2) is ignored, so a far ray
+   marches full-detail bricks; the 64 MB scratch is kept between builds.
+
 ## Estimate
 
 Two to four days: Q1 a day (new to this engine: acceleration structures, their scratch memory and
@@ -69,5 +156,8 @@ build barriers), Q2 a day (keeping them current under edits and streaming is mos
 
 1. Grids: an instance per chunk is millions for a world-scale grid. Proposed: the prototype measures loose-chunk
    scenes (the gallery's maps, Voxel Mayhem), and a grid stays on the software path unless the result is good.
+   *Answered for the gallery's maps:* they are mostly grids, and with them left in software nothing was gained, so
+   their chunks are instances too (10k at the mall). A world-scale grid is untried.
 2. LOD: the software path coarsens far rays (`pjvQueryLinearLOD`). The prototype's boxes are full detail; a far
    ray marching full-detail blocks may lose what the hardware won. Measured, not guessed.
+   *Not measured:* the bench asks for no LOD. The march still coarsens inside a brick it is handed.
