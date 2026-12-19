@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 to V4 done 2026-12-18; V5 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 to V5 done 2026-12-18; V6 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -286,6 +286,18 @@ since V1. So what V4 does is the pool:
 | V4.5 | **No transfer queue, and workers do not write into staging, for now** | The uploads cost 0.3 ms a frame (2 ms at most): a transfer queue would hide that much, for queue ownership transfers on every bank. Writing in place saves the one copy into staging that is left (bgfx had two). Both stay D8's, for when a measurement asks for them |
 | V4.6 | **`ctest --preset gpu` checks the pool**: `projv_gpu_check --pool` adds six chunks after the first build, each a page of its own (pages squeezed by `PROJV_POOL_TEST_PAGE_TEXELS`), deletes them, flushes past the release, and compares the frame; on sparse banks the pages must have been given memory and given back, elsewhere grown by copy (`gpu_pool`, `gpu_pool_copied`) | "The pool shrinks when the camera leaves", made exact and fast; the camera path is the ultra-res demo's |
 
+### V5 in detail (decided 2026-12-18, as V5 starts)
+
+V1 to V4 already draw every renderer on Vulkan, and readbacks and screenshots there never wait (V1.6). What V5
+adds, and what it checks:
+
+| | Decision | Why |
+|---|---|---|
+| V5.1 | **`gpu::readback(texture) -> Pending<Image>`** (D9) replaces `readTexture`: the texels, size and format of layer 0, handed back inside a later `frame()`; `ready()`, `failed()`, `get()`. A texture gone before its frame is recorded fails it, and so does a device shut down first. bgfx implements it too, over `bgfx::readTexture`'s frame number | Nothing holds a buffer and a frame number across frames any more, and no caller can spin on `frame()` (the one that did, `verifyTextureWithReadback`, had no callers and is gone) |
+| V5.2 | **Screenshots are written off the main thread** on Vulkan, up to four files at a time; `shutdownDevice` waits for them | A 2560x1440 TGA is 14 MB: the frame that handed it back stalled on the disk, and a recording (Mayhem's) did every frame |
+| V5.3 | **The default backend stays bgfx until V6**: on Vulkan the user layer draws nothing and XR is refused until then | Every program must look the same on the default |
+| V5.4 | Matched by the same capture script, the film at frame 1500 (its exposure adapts in real seconds, so a faster build differs at 300), and frame generation at a real and a generated frame | The renderers are data: V5 is the check that all of them, and every program, run |
+
 ## Testing
 
 | What | How |
@@ -307,7 +319,7 @@ since V1. So what V4 does is the pool:
 | Shader semantics differ subtly after the port (a sampler chosen by a ternary misreads; GLSL default initializers on a `RayQuery` do not survive) | The script changes declarations only, never expressions; imgdiff per renderer |
 | Frame pacing gets worse without bgfx's render thread | Measure in V1; with two frames in flight the GPU is never starved |
 | V0 breaks programs outside the repo | Programs outside the repo move at V0 too; the change is to types, not behaviour |
-| A long port while features land | Each milestone is on `main` and the bgfx backend stays the default until V5 is done, so feature work keeps going on bgfx and is checked on both |
+| A long port while features land | Each milestone is on `main` and the bgfx backend stays the default until V6 is done (until then the user layer draws nothing on Vulkan, and XR is refused), so feature work keeps going on bgfx and is checked on both |
 
 ## Work in flight and this plan
 
@@ -465,3 +477,24 @@ render targets (V3.3). `RenderInstance::initializeHeadless` starts either backen
   lifecycle, world loading, ultra-res, logo and falling-sand checks, and the physics, sandbox, Mayhem and island
   self-tests pass on Vulkan with validation clean.
 
+**V5 (2026-12-18).** `gpu::readback` and `Pending<Image>` (V5.1) in both backends, used by the scene editor's Save
+Image and bench capture, Santa Fe's g-buffer dump and the GPU check; screenshots written off the main thread
+(V5.2).
+
+- **Every renderer** (`tools/render_refs/capture.sh`, Vulkan against bgfx in the same session): basic, fast,
+  restir-pt, pt-reference, advanced and the scene editor's viewport pass `projv_imgdiff` (largest 1/255), film at
+  frame 1500 too (mean 0.004%), and film with frame generation at a real and at a generated frame (largest 2/255).
+  Mountains is at its run-to-run noise (0.29%); night, voxel and Santa Fe run on the clock, as at every milestone;
+  the UI pass waits for V6. Validation reported nothing in any of them.
+- **Every self-test** passes on Vulkan with validation on and clean: lifecycle and world loading (windowed and
+  `--headless-check`), physics' eleven demos, sandbox, Mayhem, island, falling sand, logo, terraformer, ultra-res,
+  and the scene editor's suites (74 pass; `place with nothing open` fails on both backends, as
+  [component-attachments](component-attachments.md) records), its new-scene suite and Save Image. `VR_SELFTEST`
+  is V6's. `ctest -L net` in `build-vk` (the multiplayer, party and playground processes) passes.
+- **Speed**, 2560x1440, validation off, two rounds each: film on the Evertides Mall bench 16.65 ms on bgfx,
+  14.46 ms on Vulkan (the G-buffer 4.35 -> 2.70); the island (`ISLAND_BENCH=1 --seed 42`, the same world and pose
+  on both) 20.1-22.0 ms on bgfx, 16.7-16.9 ms on Vulkan (the G-buffer 7.2-8.9 -> 4.8). The island bench reads a
+  build folder's own `settings.json` and saved world, so two folders compare only with the same ones.
+- The GPU check reads through `readback` on the RTX 3070, the Intel iGPU and lavapipe; the Mesa results are V3's
+  (pt-reference's clouds, #48).
+- Not checked here: the RTX 4070 SUPER on Windows (the plan's Testing row), which needs that machine.

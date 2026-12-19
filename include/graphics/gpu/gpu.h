@@ -8,6 +8,7 @@
 // overlays: graphics/render_instance.h, ui/ui.h).
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -58,7 +59,7 @@ namespace projv::gpu {
     enum TextureFlags : uint32_t {
         TextureNone      = 0,
         RenderTarget     = 1u << 0,   // drawn into (a Target's attachment)
-        ReadBack         = 1u << 1,   // read back to the CPU (readTexture)
+        ReadBack         = 1u << 1,   // read back to the CPU (readback)
         CopyDst          = 1u << 2,   // copied into (copyTexture)
         SamplePoint      = 1u << 3,   // nearest, not linear
         SampleClampU     = 1u << 4,
@@ -93,9 +94,37 @@ namespace projv::gpu {
     void copyTexture(ViewId view, Texture dst, uint16_t dstLayer, int dstX, int dstY, Texture src,
                      uint16_t srcLayer = 0, int srcX = 0, int srcY = 0, int width = 0, int height = 0,
                      uint16_t layers = 1);
-    // Starts reading `texture` (made with ReadBack) into `dst`, which must outlive it; returns the frame
-    // number (frame()) after which `dst` holds it.
-    uint32_t readTexture(Texture texture, void* dst);
+    // ---- Reading back (D9) --------------------------------------------------------------------------
+    struct Image {
+        int width = 0, height = 0;
+        Format format = Format::RGBA8;
+        std::vector<uint8_t> texels;   // row 0 first, rows tightly packed
+    };
+    // What the GPU hands back some frames after it was asked for, without anything waiting for it. A
+    // value: copies share the one result. It changes only inside frame(), so it is read on the thread
+    // that calls frame().
+    template <typename T>
+    class Pending {
+    public:
+        enum class Status : uint8_t { Waiting, Ready, Failed };
+        struct Shared {
+            Status status = Status::Waiting;
+            T value{};
+        };
+        Pending() = default;
+        explicit Pending(std::shared_ptr<Shared> shared) : shared_(std::move(shared)) {}
+        bool valid() const { return shared_ != nullptr; }   // asked for, and not reset
+        bool ready() const { return shared_ != nullptr && shared_->status == Status::Ready; }
+        bool failed() const { return shared_ != nullptr && shared_->status == Status::Failed; }
+        // The value once ready(); null before, and if it failed.
+        const T* get() const { return ready() ? &shared_->value : nullptr; }
+        void reset() { shared_.reset(); }
+    private:
+        std::shared_ptr<Shared> shared_;
+    };
+    // Reads layer 0 of `texture` (made with ReadBack) as it is once this frame's views have run. Ready a
+    // frame or two later; it fails if the texture is gone before the frame is recorded.
+    Pending<Image> readback(Texture texture);
     void setName(Texture texture, std::string_view name);
 
     // ---- Targets ------------------------------------------------------------------------------------
@@ -163,13 +192,14 @@ namespace projv::gpu {
         uint32_t maxTextureLayers = 0;
         bool originBottomLeft = false;   // a render target's row 0 is its bottom (texture UVs flip)
         bool textureCopy = false;        // copyTexture works
-        bool textureReadBack = false;    // readTexture works
+        bool textureReadBack = false;    // readback works
         bool sparseTextures = false;     // Sparse textures work (2D arrays, a layer at a time)
         uint64_t sparseAddressBytes = 0; // what the device's Sparse textures may span in all, memory or not
     };
     const Caps& caps();
 
-    // The window's next frame, saved as `path` + ".tga" once drawn.
+    // The window's next frame, saved as `path` + ".tga" once drawn (on Vulkan, written off the main
+    // thread; shutdownDevice() waits for the writes).
     void requestScreenshot(std::string_view path);
 
     struct PassTime {

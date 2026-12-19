@@ -71,7 +71,7 @@ namespace projv::graphics {
             // ConstructedTextures::textureFlags below, so a resize rebuilds the target the same way.
             //
             // Opt-in (Texture::readBack): lets this texture be copied into and read back to the CPU
-            // with gpu::readTexture. Off by default so every other texture is unaffected.
+            // with gpu::readback. Off by default so every other texture is unaffected.
             uint32_t textureFlags = gpu::RenderTarget | gpu::SampleClamp
                                   | (texture.readBack ? (gpu::ReadBack | gpu::CopyDst) : 0u);
             const gpu::TextureDesc desc{.width = textureWidth, .height = textureHeight, .format = texture.format, .flags = textureFlags};

@@ -307,9 +307,17 @@ int main(int argc, char** argv) {
                                                   .flags = projv::gpu::ReadBack | projv::gpu::CopyDst});
             projv::gpu::copyTexture(READ_VIEW, readback, 0, 0, 0, colour);
             projv::gpu::touch(READ_VIEW);
+            // D9: the readback is handed back a frame or two later, and nothing waits for it before then.
+            const projv::gpu::Pending<projv::gpu::Image> read = projv::gpu::readback(readback);
+            int framesToRead = 0;
+            while (!read.ready() && !read.failed() && framesToRead < 8) {
+                projv::gpu::frame();
+                framesToRead++;
+            }
             std::vector<uint8_t> pixels(size_t(SIZE.x) * SIZE.y * 4, 0);
-            const uint32_t ready = projv::gpu::readTexture(readback, pixels.data());
-            for (uint32_t now = projv::gpu::frame(); now < ready + 2; now = projv::gpu::frame()) {}
+            bool readOk = read.ready() && read.get()->texels.size() == pixels.size();
+            if (readOk) pixels = read.get()->texels;
+            else std::printf("FAIL readback: %s after %d frames\n", read.failed() ? "failed" : "not ready", framesToRead);
             projv::gpu::destroy(readback);
             projv::gpu::destroy(target);
 
@@ -328,7 +336,7 @@ int main(int argc, char** argv) {
                 if (!poolOk) std::printf("FAIL pool: not as expected\n");
             }
 
-            result = poolOk ? 0 : 1;
+            result = poolOk && readOk ? 0 : 1;
             if (!out.empty() && !writeTga(out, pixels, SIZE)) projv::core::error("gpu_check: cannot write {}", out);
             if (!write.empty()) {
                 if (writeTga(write, pixels, SIZE)) projv::core::info("gpu_check: wrote {} ({})", write, projv::gpu::caps().rendererName);
@@ -346,7 +354,7 @@ int main(int argc, char** argv) {
                     std::printf("%s %s: mean %.4f%%, over 2/255 %.4f%% of pixels, largest %d/255 (%s)\n", r.pass ? "pass" : "FAIL",
                                 name.c_str(), r.meanAbsolute * 100.0, r.overFraction * 100.0, r.largest,
                                 projv::gpu::caps().rendererName.c_str());
-                    result = r.pass && poolOk ? 0 : 1;
+                    result = r.pass && poolOk && readOk ? 0 : 1;
                 }
                 if (ref != nullptr) stbi_image_free(ref);
             }

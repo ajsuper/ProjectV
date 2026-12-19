@@ -1607,12 +1607,12 @@ struct EditorState {
 
     // --- Saving the render ---
     //
-    // A readback is not a thing that happens when you ask for it. bgfx::readTexture queues the copy
-    // and hands back the frame number at which the pixels will exist on this side of the bus, so the
-    // request and the write are two events with frames in between -- and holding the buffer across
-    // them is what these fields are for. Spinning on bgfx::frame() until it caught up would be
-    // shorter and would also drive the frame loop from inside the interface, which is the one thing
-    // this editor's render loop is careful never to let anything do.
+    // A readback is not a thing that happens when you ask for it. gpu::readback queues the copy and
+    // hands back a Pending that holds the pixels a frame or two later, so the request and the write
+    // are two events with frames in between -- and holding the Pending across them is what these
+    // fields are for. Spinning on gpu::frame() until it was ready would be shorter and would also
+    // drive the frame loop from inside the interface, which is the one thing this editor's render
+    // loop is careful never to let anything do.
     bool renderSaveRequested = false;        // Set by the button, consumed by the render loop.
     // The staging texture the image is blitted into before it is read.
     //
@@ -1624,10 +1624,7 @@ struct EditorState {
     projv::gpu::Texture renderSaveTexture = {};
     int renderSaveTextureWidth = 0;
     int renderSaveTextureHeight = 0;
-    uint32_t renderSaveReadyFrame = 0;       // 0 = nothing in flight.
-    std::vector<uint8_t> renderSavePixels;   // Held until the frame lands; RGBA8, tightly packed.
-    int renderSaveWidth = 0;
-    int renderSaveHeight = 0;
+    projv::gpu::Pending<projv::gpu::Image> renderSavePixels;   // Not valid() = nothing in flight; RGBA8.
     std::string renderSavePath;
 
     // --- Render mode: atmosphere ---
@@ -16588,13 +16585,13 @@ static void drawRenderModeInterface(projv::Scene& scene, EditorState& editor,
         }
         // The image, out to a file. Enabled only while there is one: a save taken before the first
         // frame has been traced would write a black rectangle and report success.
-        ImGui::BeginDisabled(!editor.sceneLoaded || editor.renderSaveReadyFrame != 0);
+        ImGui::BeginDisabled(!editor.sceneLoaded || editor.renderSavePixels.valid());
         if (ImGui::MenuItem("Save Image")) {
             editor.renderSaveRequested = true;
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            if (editor.renderSaveReadyFrame != 0) {
+            if (editor.renderSavePixels.valid()) {
                 ImGui::SetTooltip("A save is already in flight -- the pixels arrive a frame or two\n"
                                   "after they are asked for.");
             } else {
@@ -24650,9 +24647,8 @@ struct EditorBench {
     int fixedWidth = 0;
     int fixedHeight = 0;
     int captureState = 0;           // 0 idle, 1 blit this frame, 2 waiting for the readback.
-    uint32_t captureReadyFrame = 0;
     projv::gpu::Texture captureTexture = {};
-    std::vector<uint8_t> capturePixels;
+    projv::gpu::Pending<projv::gpu::Image> capturePixels;
     int captureWidth = 0;
     int captureHeight = 0;
 };
@@ -25436,7 +25432,7 @@ void render(projv::Application& app) {
     //
     // The request is made *after* the passes have been submitted, so the texture being read is the one
     // this frame just produced rather than the previous frame's. The write happens some frames later,
-    // when bgfx says the copy has landed -- see EditorState::renderSaveReadyFrame.
+    // when the copy has landed -- see EditorState::renderSavePixels.
     if (editor.renderSaveRequested) {
         editor.renderSaveRequested = false;
         projv::gpu::Texture image = getViewportTexture(renderer);
@@ -25481,17 +25477,12 @@ void render(projv::Application& app) {
             if (path.empty()) {
                 editor.statusMessage = "Could not find a free file name in renders/.";
             } else {
-                editor.renderSaveWidth = editor.renderViewWidth;
-                editor.renderSaveHeight = editor.renderViewHeight;
-                editor.renderSavePixels.assign(size_t(editor.renderSaveWidth) *
-                                               size_t(editor.renderSaveHeight) * 4, 0);
                 editor.renderSavePath = path;
                 // On a view above every pass this frame submits, so the copy runs after the image
                 // has been drawn rather than before it -- views execute in ascending id order, and
                 // the interface itself is at EDITOR_IMGUI_VIEW_ID.
                 projv::gpu::copyTexture(EDITOR_IMGUI_VIEW_ID + 1, editor.renderSaveTexture, 0, 0, 0, image);
-                editor.renderSaveReadyFrame =
-                    projv::gpu::readTexture(editor.renderSaveTexture, editor.renderSavePixels.data());
+                editor.renderSavePixels = projv::gpu::readback(editor.renderSaveTexture);
                 editor.statusMessage = "Saving " + path + "...";
             }
         }
@@ -25504,10 +25495,9 @@ void render(projv::Application& app) {
         bench.captureTexture = projv::gpu::createTexture(
             {.width = bench.captureWidth, .height = bench.captureHeight, .format = projv::gpu::Format::RGBA8,
              .flags = projv::gpu::CopyDst | projv::gpu::ReadBack | projv::gpu::SamplePoint | projv::gpu::SampleClamp | projv::gpu::SampleClampW});
-        bench.capturePixels.assign(size_t(bench.captureWidth) * size_t(bench.captureHeight) * 4, 0);
         projv::gpu::copyTexture(EDITOR_IMGUI_VIEW_ID + 2, bench.captureTexture, 0, 0, 0, getViewportTexture(renderers.viewport),
                          0, 0, 0, bench.captureWidth, bench.captureHeight);
-        bench.captureReadyFrame = projv::gpu::readTexture(bench.captureTexture, bench.capturePixels.data());
+        bench.capturePixels = projv::gpu::readback(bench.captureTexture);
         bench.captureState = 2;
     }
 
@@ -25519,14 +25509,20 @@ void render(projv::Application& app) {
         if (frame == shot.frame + 10) app.closeRequested = true;
     }
 
-    uint32_t completedFrame = projv::gpu::frame();
+    projv::gpu::frame();
 
-    if (bench.captureState == 2 && completedFrame >= bench.captureReadyFrame) {
+    if (bench.captureState == 2 && bench.capturePixels.failed()) {
+        projv::core::error("BENCH   the capture's readback failed");
+        projv::gpu::destroy(bench.captureTexture);
+        bench.captureTexture = {};
+        bench.capturePixels.reset();
+        app.closeRequested = true;
+    } else if (bench.captureState == 2 && bench.capturePixels.ready()) {
         bx::FileWriter writer;
         bx::Error error;
         if (bx::open(&writer, bench.capturePath.c_str(), false, &error)) {
             bimg::imageWritePng(&writer, uint32_t(bench.captureWidth), uint32_t(bench.captureHeight),
-                                uint32_t(bench.captureWidth) * 4, bench.capturePixels.data(),
+                                uint32_t(bench.captureWidth) * 4, bench.capturePixels.get()->texels.data(),
                                 bimg::TextureFormat::RGBA8, false, &error);
             bx::close(&writer);
             projv::core::info("BENCH   captured {} ({}x{})", bench.capturePath, bench.captureWidth, bench.captureHeight);
@@ -25535,6 +25531,7 @@ void render(projv::Application& app) {
         }
         projv::gpu::destroy(bench.captureTexture);
         bench.captureTexture = {};
+        bench.capturePixels.reset();
         app.closeRequested = true;
     } else if (bench.frames > 0 && bench.captureState == 0 && editor.sceneLoaded &&
                bench.measured < bench.frames &&
@@ -25543,9 +25540,13 @@ void render(projv::Application& app) {
         else bench.captureState = 1;
     }
 
-    if (editor.renderSaveReadyFrame != 0 && completedFrame >= editor.renderSaveReadyFrame) {
-        uint32_t width = uint32_t(editor.renderSaveWidth);
-        uint32_t height = uint32_t(editor.renderSaveHeight);
+    if (editor.renderSavePixels.failed()) {
+        editor.statusMessage = "Could not read the render back from the GPU.";
+        projv::core::error("Save Image: the readback failed");
+        editor.renderSavePixels.reset();
+    } else if (const projv::gpu::Image* saved = editor.renderSavePixels.get()) {
+        uint32_t width = uint32_t(saved->width);
+        uint32_t height = uint32_t(saved->height);
         bx::FileWriter writer;
         bx::Error error;
         if (bx::open(&writer, editor.renderSavePath.c_str(), false, &error)) {
@@ -25553,7 +25554,7 @@ void render(projv::Application& app) {
             // the pass writes into an offscreen target top-down, the same orientation ImGui draws it
             // in -- and the image on screen is the thing being saved.
             int32_t written = bimg::imageWritePng(&writer, width, height, width * 4,
-                                                  editor.renderSavePixels.data(),
+                                                  saved->texels.data(),
                                                   bimg::TextureFormat::RGBA8, false, &error);
             bx::close(&writer);
             if (written > 0 && error.isOk()) {
@@ -25568,9 +25569,7 @@ void render(projv::Application& app) {
             editor.statusMessage = "Could not open " + editor.renderSavePath + " for writing.";
             projv::core::error("Save Image: could not open {}", editor.renderSavePath);
         }
-        editor.renderSaveReadyFrame = 0;
-        editor.renderSavePixels.clear();
-        editor.renderSavePixels.shrink_to_fit();
+        editor.renderSavePixels.reset();
     }
 }
 

@@ -3,7 +3,8 @@
 `projv_gpu_check` ([`gpu_check.cpp`](gpu_check.cpp)) draws one renderer with no window, on a scene it builds
 (a floor, a hollow sphere, a pillar, a block) from a fixed camera, and compares the frame with
 [`refs/`](refs/)`<renderer>.tga` within `projv_imgdiff`'s tolerance. It draws twelve frames: three at 320x180,
-then nine at 256x144, so each renderer's relative targets are made and then resized.
+then nine at 256x144, so each renderer's relative targets are made and then resized. The frame comes back
+through `gpu::readback`, which must be ready within a few frames without anything waiting for it.
 Plan: [`docs/plans/vulkan-backend.md`](../../docs/plans/vulkan-backend.md) (D13, V3.4).
 
 | Renderer | Runs in | From |

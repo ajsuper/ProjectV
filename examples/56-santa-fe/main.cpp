@@ -673,7 +673,7 @@ struct State {
     // SANTA_FE_DUMP_GBUFFER=<file>: with the capture, the trace's gPos and gFace read back once (S27b0)
     std::string dumpPath;
     projv::gpu::Texture dumpTex[2];
-    std::vector<float> dumpData[2];
+    projv::gpu::Pending<projv::gpu::Image> dumpData[2];
     int dumpW = 0, dumpH = 0;
     // The reference renderer (santa-fe-reference): its switches and knobs, what they were last frame (a
     // change starts the accumulation over), and how many frames are accumulated.
@@ -2411,7 +2411,7 @@ void stream(projv::Application& app) {
 
 // SANTA_FE_DUMP_GBUFFER (S27b0): the trace's gPos (texture 5: w the hit distance) and gFace (7: a voxel
 // face's centre and edge) copied to read-back textures and read once, written as a raw file: "w h" then w*h
-// RGBA32F of each. A one-off -- readTexture waits for the GPU (bgfx-vk), so never per frame.
+// RGBA32F of each. A one-off: written once both readbacks are ready, ten frames later at the most.
 void dumpGBufferStart(State& st) {
     auto& tx = st.renderer->resources.textures;
     const projv::core::ivec2 res = tx.textureResolutions.at(5);
@@ -2421,16 +2421,17 @@ void dumpGBufferStart(State& st) {
     for (int i = 0; i < 2; i++) {
         st.dumpTex[i] = projv::gpu::createTexture({.width = res.x, .height = res.y, .format = projv::gpu::Format::RGBA32F,
                                             .flags = projv::gpu::CopyDst | projv::gpu::ReadBack});
-        st.dumpData[i].assign(size_t(res.x) * res.y * 4, 0.0f);
         projv::gpu::copyTexture(kBlitView, st.dumpTex[i], 0, 0, 0, tx.textureHandles.at(ids[i]));
-        projv::gpu::readTexture(st.dumpTex[i], st.dumpData[i].data());
+        st.dumpData[i] = projv::gpu::readback(st.dumpTex[i]);
     }
 }
 
 void dumpGBufferWrite(State& st) {
-    if (FILE* f = std::fopen(st.dumpPath.c_str(), "wb")) {
+    if (!st.dumpData[0].ready() || !st.dumpData[1].ready()) {
+        projv::core::error("[SANTA FE] the g-buffer's readback did not arrive");
+    } else if (FILE* f = std::fopen(st.dumpPath.c_str(), "wb")) {
         std::fprintf(f, "%d %d\n", st.dumpW, st.dumpH);
-        for (int i = 0; i < 2; i++) std::fwrite(st.dumpData[i].data(), sizeof(float), st.dumpData[i].size(), f);
+        for (int i = 0; i < 2; i++) std::fwrite(st.dumpData[i].get()->texels.data(), 1, st.dumpData[i].get()->texels.size(), f);
         std::fclose(f);
         projv::core::info("[SANTA FE] g-buffer {}x{} -> {}", st.dumpW, st.dumpH, st.dumpPath);
     }

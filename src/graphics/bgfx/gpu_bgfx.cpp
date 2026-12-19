@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <unordered_map>
 
 #include "core/log.h"
 
@@ -64,6 +65,12 @@ namespace projv::gpu {
             FrameStats stats;
             uint32_t frameNumber = 0;
             uint32_t statsFrame = ~0u;
+            std::unordered_map<uint32_t, TextureDesc> readable;   // ReadBack textures, for readback's size
+            struct Reading {
+                std::shared_ptr<Pending<Image>::Shared> out;
+                uint32_t frame = 0;   // frame() at or after which bgfx has written it
+            };
+            std::vector<Reading> readings;
         };
         State& state() {
             static State s;
@@ -120,8 +127,11 @@ namespace projv::gpu {
     // ---- Textures -----------------------------------------------------------------------------------
     Texture createTexture(const TextureDesc& desc, std::span<const uint8_t> initial) {
         const bgfx::Memory* mem = initial.empty() ? nullptr : bgfx::copy(initial.data(), uint32_t(initial.size()));
-        return fromBgfx(bgfx::createTexture2D(uint16_t(desc.width), uint16_t(desc.height), desc.mips, desc.layers,
-                                              toBgfx(desc.format), textureFlags(desc.flags), mem));
+        const Texture texture = fromBgfx(bgfx::createTexture2D(uint16_t(desc.width), uint16_t(desc.height), desc.mips, desc.layers,
+                                                               toBgfx(desc.format), textureFlags(desc.flags), mem));
+        if (texture.valid() && (desc.flags & ReadBack) != 0) state().readable[texture.id] = desc;
+        else state().readable.erase(texture.id);   // an id a destroyed target's texture had
+        return texture;
     }
 
     bool commitLayers(Texture, uint16_t, uint16_t, bool) { return false; }   // no Sparse textures on bgfx
@@ -140,7 +150,23 @@ namespace projv::gpu {
                    height > 0 ? uint16_t(height) : UINT16_MAX, layers);
     }
 
-    uint32_t readTexture(Texture texture, void* dst) { return bgfx::readTexture(toBgfx(texture), dst); }
+    Pending<Image> readback(Texture texture) {
+        State& st = state();
+        auto out = std::make_shared<Pending<Image>::Shared>();
+        auto it = st.readable.find(texture.id);
+        if (!texture.valid() || it == st.readable.end()) {
+            out->status = Pending<Image>::Status::Failed;
+            return Pending<Image>(out);
+        }
+        const TextureDesc& desc = it->second;
+        out->value.width = desc.width;
+        out->value.height = desc.height;
+        out->value.format = desc.format;
+        out->value.texels.resize(size_t(desc.width) * desc.height * bytesPerTexel(desc.format));
+        // bgfx writes the texels on its render thread at the frame it names; the buffer outlives that.
+        st.readings.push_back({out, bgfx::readTexture(toBgfx(texture), out->value.texels.data())});
+        return Pending<Image>(out);
+    }
 
     void setName(Texture texture, std::string_view name) {
         if (texture.valid()) bgfx::setName(toBgfx(texture), name.data(), int32_t(name.size()));
@@ -217,7 +243,11 @@ namespace projv::gpu {
     }
 
     // ---- Destruction --------------------------------------------------------------------------------
-    void destroy(Texture h) { if (h.valid()) bgfx::destroy(bgfxb::toBgfx(h)); }
+    void destroy(Texture h) {
+        if (!h.valid()) return;
+        state().readable.erase(h.id);
+        bgfx::destroy(bgfxb::toBgfx(h));
+    }
     void destroy(Target h)  { if (h.valid()) bgfx::destroy(bgfxb::toBgfx(h)); }
     void destroy(Shader h)  { if (h.valid()) bgfx::destroy(bgfxb::toBgfx(h)); }
     void destroy(Program h) { if (h.valid()) bgfx::destroy(bgfxb::toBgfx(h)); }
@@ -384,6 +414,7 @@ namespace projv::gpu {
         st.quadVertices = BGFX_INVALID_HANDLE;
         st.quadIndices = BGFX_INVALID_HANDLE;
         bgfx::shutdown();
+        for (State::Reading& r : st.readings) r.out->status = Pending<Image>::Status::Failed;
         st = State{};
     }
 
@@ -396,6 +427,11 @@ namespace projv::gpu {
     uint32_t frame() {
         State& st = state();
         st.frameNumber = bgfx::frame();
+        std::erase_if(st.readings, [&](const State::Reading& r) {
+            if (st.frameNumber < r.frame) return false;
+            r.out->status = Pending<Image>::Status::Ready;
+            return true;
+        });
         return st.frameNumber;
     }
 }

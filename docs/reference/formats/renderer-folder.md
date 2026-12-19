@@ -66,7 +66,7 @@ Engine uniforms (`passTargetRes`, `passInputRes`, `pjvMotionSets`, `pjvAnimTime`
 | `scale` | relative | > 0, default 1.0. 0.5 is half on each axis. |
 | `resX`, `resY` | fixed | Pixel size |
 | `origin` | yes | `"CreateNew"`: a render target, created by the engine. `"CPUBuffer"`: filled from the CPU with `graphics::setTextureToData`. |
-| `readBack` | no | `true` creates it blit-able and readable back to the CPU (`bgfx::readTexture`) |
+| `readBack` | no | `true` creates it blit-able and readable back to the CPU (`gpu::readback`) |
 
 ### `framebuffers`
 

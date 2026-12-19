@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <unordered_map>
 
 #include "core/log.h"
@@ -303,12 +304,33 @@ namespace projv::gpu::vk {
         // Frame `f` is done on the GPU: hand back what it read, its times, and free what it held.
         void finish(Frame& f) {
             State& st = state();
-            for (const Readback& r : f.readbacks)
-                if (r.mapped != nullptr) std::memcpy(r.dst, r.mapped, r.bytes);
+            for (const Readback& r : f.readbacks) {
+                // Not recorded (the texture went first, or the device ended before the frame): failed.
+                if (f.submitted && r.mapped != nullptr) {
+                    std::memcpy(r.out->value.texels.data(), r.mapped, r.bytes);
+                    r.out->status = Pending<Image>::Status::Ready;
+                } else {
+                    r.out->status = Pending<Image>::Status::Failed;
+                }
+            }
             f.readbacks.clear();
-            for (const Screenshot& s : f.screenshots)
-                writeTga(s.path, s.mapped, s.width, s.height, st.swapchainFormat == VK_FORMAT_R8G8B8A8_UNORM);
+            // A screenshot is a file of up to tens of MB: written on a thread of its own, so the frame that
+            // hands it back does not stall on the disk. A few at a time, so a recording cannot outrun it.
+            for (const Screenshot& s : f.screenshots) {
+                if (!f.submitted) continue;
+                while (st.screenshotWrites.size() >= 4) {
+                    st.screenshotWrites.front().wait();
+                    st.screenshotWrites.erase(st.screenshotWrites.begin());
+                }
+                std::vector<uint8_t> pixels(s.mapped, s.mapped + size_t(s.width) * s.height * 4);
+                st.screenshotWrites.push_back(std::async(std::launch::async,
+                    [path = s.path, pixels = std::move(pixels), width = s.width, height = s.height,
+                     rgba = st.swapchainFormat == VK_FORMAT_R8G8B8A8_UNORM] { writeTga(path, pixels.data(), width, height, rgba); }));
+            }
             f.screenshots.clear();
+            std::erase_if(st.screenshotWrites, [](std::future<void>& w) {
+                return w.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+            });
 
             if (!f.timedViews.empty()) {
                 // Only the queries written: one reset and never written reads as not ready, failing the whole read.
@@ -731,7 +753,7 @@ namespace projv::gpu {
         barriers.flush(cmd);
         for (Readback& r : f.readbacks) {
             TextureVk* t = texture(r.texture);
-            if (t == nullptr) continue;
+            if (t == nullptr || VkDeviceSize(t->width) * t->height * bytesPerTexel(t->format) != r.bytes) continue;   // gone, or remade
             const VkDeviceSize at = reserve(f.readback, f.readbackUsed, r.bytes, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
             r.mapped = f.readback.mapped + at;
             VkBufferImageCopy region{};

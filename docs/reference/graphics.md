@@ -31,7 +31,8 @@ its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vu
 |---|---|
 | `gpu::Texture`, `Target`, `Shader`, `Program`, `Uniform` | Handles: values, invalid when default-made (`{}`); `.valid()`, `gpu::isValid(h)` |
 | `gpu::Format`, `bytesPerTexel`, `formatName` | Texture formats |
-| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `readTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
+| `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
+| `readback(texture)` → `Pending<Image>` | Layer 0 of a `ReadBack` texture as it is after this frame's views, handed back a frame or two later; nothing waits for it. `ready()`, `failed()`, `get()` (the `Image`: size, format, texels row 0 first), on the thread that calls `frame()` |
 | `commitLayers(texture, first, count, resident)` | Give a `Sparse` array's layers memory, or take it back (a frame later); false when the GPU has none. Where `caps().sparseTextures` (Vulkan; never bgfx) |
 | `createTarget(textures)`, `targetTexture` | Colour attachments drawn into together; an invalid target is the window |
 | `createShader(bytes)`, `createProgram`, `shaderUniforms` | Compiled shaders (`projv_compile_shaders`) |
@@ -40,7 +41,7 @@ its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vu
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
 | `caps()` | Renderer name, shader profile (`spirv`, `metal`), the compiled shaders' file extension (`.bin`, `.spv`), limits, what works |
 | `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling; `uploadGpuMs`, the texture uploads before them), memory, counts (`barriers`, `uploadBytes`: Vulkan) |
-| `requestScreenshot(path)` | The window's next frame as `path.tga` |
+| `requestScreenshot(path)` | The window's next frame as `path.tga` (Vulkan: written off the main thread; `shutdownDevice` waits for it) |
 | `initDevice`, `shutdownDevice`, `resetBackBuffer`, `frame()` | The device: `RenderInstance` calls these |
 
 ## `graphics/render_instance.h`

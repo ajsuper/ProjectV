@@ -8,6 +8,8 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <future>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -176,7 +178,7 @@ namespace projv::gpu::vk {
     };
     struct Readback {
         Texture texture;
-        void* dst = nullptr;
+        std::shared_ptr<Pending<Image>::Shared> out;   // its texels sized when asked for
         const uint8_t* mapped = nullptr;   // set at frame(): where in the readback buffer it lands
         VkDeviceSize offset = 0;
         VkDeviceSize bytes = 0;
@@ -283,6 +285,7 @@ namespace projv::gpu::vk {
         float timestampPeriod = 1.0f;
         FrameStats stats;
         std::vector<std::string> screenshotRequests;
+        std::vector<std::future<void>> screenshotWrites;   // files being written off the main thread
         std::vector<std::function<void(Texture)>> textureDestroyed;   // the ImGui renderer's caches
 
         double lastFrameStart = 0.0;

@@ -80,7 +80,7 @@ differ, the README is what the code does.
 | Plan | Status | What |
 |---|---|---|
 | [shader-library.md](shader-library.md) | built (S0–S5) | Shared shader mechanisms (camera, sampling, filters, reflection models, atmospherics), the scene query split by subject with compile-time feature gates, and the basic renderer, in the engine |
-| [vulkan-backend.md](vulkan-backend.md) | in progress (V0 to V4 done 2026-12-18; V5 next) | Replacing bgfx with Vulkan 1.3: what bgfx costs, what there is to port, a thin layer of our own behind a seam, derived barriers, a staging ring, a sparse voxel pool, a headless GPU test preset; V0-V7 a port matched by imgdiff, V8 what it opens |
+| [vulkan-backend.md](vulkan-backend.md) | in progress (V0 to V5 done 2026-12-18; V6 next) | Replacing bgfx with Vulkan 1.3: what bgfx costs, what there is to port, a thin layer of our own behind a seam, derived barriers, a staging ring, a sparse voxel pool, a headless GPU test preset; V0-V7 a port matched by imgdiff, V8 what it opens |
 | [render-target-sizing.md](render-target-sizing.md) | built | Render targets sized by rule (`sizeMode`), per-pass sizes |
 | [loose-chunk-bvh.md](loose-chunk-bvh.md) | partly built (H1, H3, H5) | A BVH over loose chunks for rendering, picking and physics |
 | [block-table-traversal.md](block-table-traversal.md) | done | Walking the tree64 without descending it (the dense block table) |

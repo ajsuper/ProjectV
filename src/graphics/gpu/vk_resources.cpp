@@ -477,18 +477,25 @@ namespace projv::gpu {
         state().views[view].copies.push_back({dst, src, dstLayer, srcLayer, layers, dstX, dstY, srcX, srcY, width, height});
     }
 
-    uint32_t readTexture(Texture handle, void* dst) {
+    Pending<Image> readback(Texture handle) {
         State& st = state();
+        auto out = std::make_shared<Pending<Image>::Shared>();
         TextureVk* t = texture(handle);
-        if (t == nullptr || dst == nullptr) return st.frameNumber;
+        if (t == nullptr) {
+            out->status = Pending<Image>::Status::Failed;
+            return Pending<Image>(out);
+        }
+        out->value.width = t->width;
+        out->value.height = t->height;
+        out->value.format = t->format;
+        out->value.texels.resize(size_t(t->width) * t->height * bytesPerTexel(t->format));
         Readback r;
         r.texture = handle;
-        r.dst = dst;
-        r.bytes = VkDeviceSize(t->width) * t->height * bytesPerTexel(t->format);
+        r.out = out;
+        r.bytes = out->value.texels.size();
+        // Copied after this frame's views, handed back once its fence has passed (D9).
         st.frames[st.frameIndex].readbacks.push_back(r);
-        // Copied in this frame's commands, read back once its fence has passed: when frame() returns
-        // two more than now (V1.6).
-        return st.frameNumber + 2;
+        return Pending<Image>(out);
     }
 
     void setName(Texture handle, std::string_view name) {

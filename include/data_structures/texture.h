@@ -36,7 +36,7 @@ namespace projv{
         TextureOrigin origin;
         bool pingPongFlag = false; // Allows cyclic dependencies to be possible.
         // Opt-in: creates this texture with gpu::ReadBack | gpu::CopyDst so it can be copied into and
-        // read back to the CPU with gpu::readTexture. Default false so every
+        // read back to the CPU with gpu::readback. Default false so every
         // existing resources.json (which never declares "readBack") is unaffected.
         bool readBack = false;
     };

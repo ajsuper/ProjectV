@@ -473,6 +473,8 @@ namespace projv::gpu {
         if (st.device != VK_NULL_HANDLE) {
             destroyResources();
             destroyFrameResources();
+            for (std::future<void>& w : st.screenshotWrites) w.wait();   // the last frames' screenshots
+            st.screenshotWrites.clear();
             destroySwapchainViews();
             if (st.swapchain != VK_NULL_HANDLE) vkDestroySwapchainKHR(st.device, st.swapchain, nullptr);
             if (st.allocator != nullptr) vmaDestroyAllocator(st.allocator);
