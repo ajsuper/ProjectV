@@ -1,0 +1,27 @@
+// =============================================================================
+// trace.comp -- compaction's second pass (docs/plans/compute-passes.md, C2): dispatched indirectly, one
+// invocation per pixel classify.comp listed, in full groups of 64.
+// =============================================================================
+
+#include <pjv_compat.glsl>
+#include <basic_shade.sc>
+
+PJV_OUTPUT(0, rgba8, s_colour);
+
+readonly PJV_BUFFER(0) Args {
+    uint groups[3];
+    uint count;
+} args;
+
+readonly PJV_BUFFER(1) Pixels {
+    uint pixels[];
+} list;
+
+void main() {
+    uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (i >= args.count) return;
+    uint packed = list.pixels[i];
+    ivec2 pixel = ivec2(int(packed & 0xffffu), int(packed >> 16));
+    vec2 uv = (vec2(pixel) + 0.5) * passTargetRes.zw;
+    imageStore(s_colour, pixel, basicShade(pixel, uv));
+}

@@ -35,6 +35,7 @@ namespace projv::gpu {
     using Shader  = Handle<struct ShaderTag>;
     using Program = Handle<struct ProgramTag>;
     using Uniform = Handle<struct UniformTag>;   // a uniform or a sampler, by the name a shader declares it with
+    using StorageBuffer = Handle<struct StorageBufferTag>;   // memory a compute shader reads and writes (PJV_BUFFER)
 
     template <typename Tag> constexpr bool isValid(Handle<Tag> h) { return h.valid(); }
 
@@ -160,6 +161,14 @@ namespace projv::gpu {
     // Sets it for every draw after this one until set again (`count` elements of its type).
     void setUniform(Uniform uniform, const void* value, uint16_t count = 1);
 
+    // ---- Storage buffers (docs/plans/compute-passes.md, C2) ---------------------------------------------
+    // `bytes` of GPU memory, zeroed, that compute shaders read and write, and an indirect dispatch reads its
+    // group counts from. Invalid when there is no memory for it.
+    StorageBuffer createStorageBuffer(size_t bytes, std::string_view name = {});
+    size_t storageBufferSize(StorageBuffer buffer);
+    // Writes `data` at `offset` at the start of this frame, before its views (a counter reset each frame).
+    void updateStorageBuffer(StorageBuffer buffer, size_t offset, std::span<const uint8_t> data);
+
     // ---- Destruction --------------------------------------------------------------------------------
     // Freed once the GPU is done with them. Invalid handles are ignored.
     void destroy(Texture texture);
@@ -167,6 +176,7 @@ namespace projv::gpu {
     void destroy(Shader shader);
     void destroy(Program program);
     void destroy(Uniform uniform);
+    void destroy(StorageBuffer buffer);
 
     // ---- Passes -------------------------------------------------------------------------------------
     // Where `view` draws: `target` (invalid: the window) over (0, 0, size). Clears nothing.
@@ -196,6 +206,10 @@ namespace projv::gpu {
     // Runs `program` (createComputeProgram) in groupsX x groupsY x groupsZ workgroups, in `view`, before the view's draws,
     // with the textures, images and uniforms set since the last draw or dispatch.
     void dispatch(ViewId view, Program program, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1);
+    // Binds `buffer` as storage buffer `slot` (0..7, the shader's PJV_BUFFER slot) for the next dispatch.
+    void setStorageBuffer(uint8_t slot, StorageBuffer buffer);
+    // As dispatch, its group counts the three uints at `offset` in `args`, written by an earlier dispatch.
+    void dispatchIndirect(ViewId view, Program program, StorageBuffer args, size_t offset = 0);
 
     // ---- The frame ----------------------------------------------------------------------------------
     struct Caps {

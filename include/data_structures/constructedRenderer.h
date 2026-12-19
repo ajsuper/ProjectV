@@ -12,6 +12,7 @@
 #include "core/math.h"
 #include "data_structures/texture.h"
 #include "data_structures/framebuffer.h"
+#include "data_structures/resources.h"
 #include "data_structures/camera_view.h"
 #include "graphics/gpu/gpu.h"
 
@@ -60,6 +61,13 @@ namespace projv {
         // The camera (CameraView) and the one this renderer last drew from, engine-owned like the
         // rest, in graphics::cameraUniformValues' order (CAMERA_UNIFORM_COUNT, camera_view.h).
         gpu::Uniform pjvCamera[CAMERA_UNIFORM_COUNT];
+        // resources.json's "buffers", by bufferID: what each is, and the buffer (a per-pixel one is made, and
+        // remade larger, when the passes using it first draw at a size it is too small for).
+        struct Buffer {
+            StorageBufferDesc desc;
+            gpu::StorageBuffer handle;
+        };
+        std::unordered_map<uint32_t, Buffer> buffers;
     };
 
     // vec4 slots in the pjvMotionSets array: two per set, MAX_MOTION_SETS sets. Named here rather
@@ -106,6 +114,8 @@ namespace projv {
         bool enabled = true;
         // A compute pass (render.json "kind": "compute"): dispatched over its target's textures, not drawn.
         bool compute = false;
+        std::vector<uint32_t> bufferIDs;   // its storage buffers, by bufferID (RenderPass::bufferIDs)
+        int dispatchIndirect = -1;
         // What the profiler calls it (gpu::setViewName, each frame it is drawn): its shader file's
         // name, numbered when a renderer runs one shader in more than one pass. "pass <i>" for a
         // shader with no file.

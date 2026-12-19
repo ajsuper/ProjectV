@@ -1,6 +1,6 @@
 # Compute passes
 
-Status: **in progress** (C0 measured, C1 built 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
+Status: **in progress** (C0 measured, C1 and C2 built 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
 what the port was for, measured against the fragment path and kept where it wins.
 
 ## Why
@@ -80,6 +80,16 @@ What each candidate is:
 | Backend | A compute pipeline made with the program; dispatches recorded after a view's copies and callbacks and before its draws, each one after a barrier batch of its own (`SAMPLED_COMPUTE`, `STORAGE`: `GENERAL`, written); push descriptors as for draws |
 | Loader | `"kind"` read in `loadRenderPasses`; the textures of a compute pass's framebuffer get `Texture::storage`, so `constructTextures` makes them `Storage`; a compute pass with output -1 is an error and draws nothing (open question 1: no) |
 | Test | `tests/gpu/renderers/basic-compute`: `basic.frag` as a compute pass, then a fragment pass copying it to the window. `gpu_basic_compute` matches `refs/basic.tga` (largest difference 1/255) on the RTX 3070 and on llvmpipe, validation clean |
+
+## C2 as built (2026-12-19)
+
+| Piece | What |
+|---|---|
+| `gpu::` | `StorageBuffer` (not `Buffer`, D8: the backend's own `vk::Buffer` would clash with it), `createStorageBuffer(bytes, name)` (zeroed), `updateStorageBuffer` (written at the frame's start, after its texture uploads), `storageBufferSize`, `setStorageBuffer(slot, buffer)`, `dispatchIndirect(view, program, args, offset)`, `destroy` |
+| Backend | Buffers at binding 26 + *i*; a block whose members are all `readonly` is read only. Buffer barriers derived as images' are (`BUFFER_READ`, `BUFFER_WRITE`, `BUFFER_INDIRECT`, `BUFFER_COPY_DST`), in the same batch |
+| Loader | `"buffers"` in resources.json (`bufferID`, `name`, `elements` a count or `"pixels"`, `stride`, `clear`), a compute pass's `"bufferIDs"` and `"dispatchIndirect"`; a fragment pass naming either, or an undeclared buffer, is refused. D5's `"clear": true` became a list of uints, since an indirect dispatch's count needs `(0, 1, 1)`, not zeros |
+| Per frame | `performRenderPasses` sizes each `"pixels"` buffer to the largest output of the passes using it (made again when that grows), then writes each buffer's `clear` |
+| Test | `tests/gpu/renderers/compaction`: `classify.comp` draws three pixels in five and lists the rest, adding a group every 64th; `trace.comp`, dispatched indirectly, draws the list. `gpu_compaction` matches `refs/basic.tga` on the RTX 3070 and llvmpipe, synchronisation validation clean. Both test renderers share `renderers/shared/basic_shade.sc` |
 
 `multiPass` (open question 2) works on a compute pass as on a fragment one: nothing in the loop tells them apart
 but the last call.

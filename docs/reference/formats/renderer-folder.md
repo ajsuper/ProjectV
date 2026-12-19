@@ -7,7 +7,7 @@ order, and the shaders do the work. Loaded by `graphics::loadRendererSpecificati
 
 ```text
 myRenderer/
-├── resources.json      uniforms, shaders, textures, framebuffers
+├── resources.json      uniforms, shaders, textures, framebuffers, buffers
 ├── render.json         the passes, in order
 └── shaders/
     ├── main.frag  →  main.spv      compiled by projv_compile_shaders()
@@ -74,6 +74,25 @@ Engine uniforms (`passTargetRes`, `passInputRes`, `pjvMotionSets`, `pjvAnimTime`
 | `fboID` | Referenced by passes. `-1` is reserved for the window. |
 | `textureIDs` | The attachments, **in order**: output 0, 1, 2, ... All must share one size rule. |
 
+### `buffers`
+
+Optional. Storage buffers, which compute passes read and write ([below](#buffers-and-indirect-dispatch)).
+
+```json
+"buffers": [
+  { "bufferID": 1, "name": "args",   "elements": 4, "stride": 4, "clear": [0, 1, 1, 0] },
+  { "bufferID": 2, "name": "pixels", "elements": "pixels", "stride": 4 }
+]
+```
+
+| Key | Required | Values |
+|---|---|---|
+| `bufferID` | yes | Referenced by passes' `bufferIDs` and `dispatchIndirect` |
+| `name` | no | For the logs |
+| `elements` | yes | A count, or `"pixels"`: one per pixel of the largest output of the passes using it (made again when that grows) |
+| `stride` | no | Bytes an element, a multiple of 4; default 4 |
+| `clear` | no | uints written at its start at the start of every frame: a counter's zero, an indirect dispatch's `(0, 1, 1)`. A buffer starts zeroed |
+
 ## render.json
 
 ```json
@@ -93,8 +112,10 @@ Engine uniforms (`passTargetRes`, `passInputRes`, `pjvMotionSets`, `pjvAnimTime`
 | `frameBufferOutputID` | Where it writes; `-1` is the window |
 | `multiPass` | Run this pass this many extra times. Each copy gets a `multiPassPassNumber<i>` uniform (`i` = its index in the expanded pass list) holding its repeat number. |
 | `kind` | Optional. `"fragment"` (the default): the shader is drawn over the output. `"compute"`: it is dispatched in 8×8 groups over the output, which it writes with `imageStore` ([below](#a-compute-pass)); not the window |
+| `bufferIDs` | Optional, compute only. Its storage buffers, bound to `PJV_BUFFER` slots 0, 1, ... in order |
+| `dispatchIndirect` | Optional, compute only. A `bufferID`: the pass runs as many groups as that buffer's first three uints say, written by an earlier pass, instead of covering its output |
 
-Every key but `kind` is required. Passes run in array order, every frame. A pass draws at the size of its
+Every key but `kind`, `bufferIDs` and `dispatchIndirect` is required. Passes run in array order, every frame. A pass draws at the size of its
 output.
 
 ### Ping-pong (feedback)
@@ -174,6 +195,34 @@ a tile wastes less of the GPU than the same fragment pass does. A whole-screen p
 for every pixel draws at about the same speed either way. The GPU check's
 [`basic-compute`](../../../tests/gpu/renderers/basic-compute/) is the basic renderer as one.
 
+### Buffers and indirect dispatch
+
+A compute pass that lists `bufferIDs` reads and writes them as `PJV_BUFFER(slot)` blocks; one declared
+`readonly` is only read, which lets passes that only read it run without waiting on each other. Passes using
+one buffer run in order, each seeing what the last wrote. With `dispatchIndirect`, the pass's group count
+comes from a buffer, so a pass can work on a list another made: **compaction**. One pass appends the pixels
+that need a ray, and adds a group to the count every 64th; the next runs one invocation an entry, in full
+groups. Its pixel is then the list's, not `pjvComputePixel`'s.
+
+```glsl
+// the first pass: its "bufferIDs": [1, 2]
+PJV_BUFFER(0) Args   { uint groups[3]; uint count; } args;   // "clear": [0, 1, 1, 0]
+PJV_BUFFER(1) Pixels { uint pixels[]; } list;
+
+    uint i = atomicAdd(args.count, 1u);
+    if (i % 64u == 0u) atomicAdd(args.groups[0], 1u);
+    list.pixels[i] = uint(pixel.x) | (uint(pixel.y) << 16);
+
+// the second: "bufferIDs": [1, 2], "dispatchIndirect": 1
+readonly PJV_BUFFER(0) Args   { uint groups[3]; uint count; } args;
+readonly PJV_BUFFER(1) Pixels { uint pixels[]; } list;
+
+    uint i = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    if (i >= args.count) return;
+```
+
+The whole of it: [`tests/gpu/renderers/compaction`](../../../tests/gpu/renderers/compaction/).
+
 
 ## What the loader refuses
 
@@ -189,6 +238,8 @@ for every pixel draws at about the same speed either way. The GPU check's
 | A framebuffer lists a `textureID` no texture declares | Which one |
 | A framebuffer's attachments have different size rules | The two textures; all must share `sizeMode` and `scale` or `resX`/`resY` |
 | A shader file can't be opened | `failed to open file!` |
+| A buffer with `elements` neither a count nor `"pixels"`, a `stride` not a multiple of 4, or a `clear` longer than it | The buffer |
+| A pass names a buffer `buffers` does not declare, or a fragment pass names one | Which one |
 
 A `shaderID` or `texID` ≤ 0 is logged as an error but not refused.
 

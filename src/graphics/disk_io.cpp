@@ -247,6 +247,34 @@ namespace projv::graphics {
         return frameBuffers;
     }
 
+    std::vector<StorageBufferDesc> loadStorageBuffers(nlohmann::json& resourceData) {
+        std::vector<StorageBufferDesc> buffers;
+        if (!resourceData.contains("buffers")) return buffers;
+        for (const auto& buffer : resourceData["buffers"]) {
+            StorageBufferDesc desc;
+            desc.bufferID = buffer.at("bufferID");
+            desc.name = buffer.value("name", "buffer " + std::to_string(desc.bufferID));
+            const auto& elements = buffer.at("elements");
+            if (elements.is_string()) {
+                if (elements.get<std::string>() != "pixels")
+                    throw std::runtime_error("buffer \"" + desc.name + "\": \"elements\" is a count or \"pixels\"");
+                desc.perPixel = true;
+            } else {
+                desc.elements = elements;
+            }
+            desc.stride = buffer.value("stride", 4u);
+            if (buffer.contains("clear"))
+                for (const auto& word : buffer["clear"]) desc.clear.push_back(word);
+            if (desc.stride == 0 || desc.stride % 4 != 0 || (!desc.perPixel && desc.elements == 0))
+                throw std::runtime_error("buffer \"" + desc.name + "\": \"stride\" is a whole number of uints, and "
+                                         "\"elements\" more than zero");
+            if (!desc.perPixel && desc.clear.size() * 4 > size_t(desc.elements) * desc.stride)
+                throw std::runtime_error("buffer \"" + desc.name + "\": \"clear\" is longer than the buffer");
+            buffers.push_back(std::move(desc));
+        }
+        return buffers;
+    }
+
     std::vector<RenderPass> loadRenderPasses(nlohmann::json& dependencyGraphData) {
         std::vector<RenderPass> renderPasses;
         uint32_t renderPassID;
@@ -276,6 +304,13 @@ namespace projv::graphics {
                 core::error("render.json: a pass's \"kind\" is \"{}\"; it is \"fragment\" (the default) or \"compute\"", kind);
             }
             renderPassDescription.compute = kind == "compute";
+            if (renderPass.contains("bufferIDs"))
+                for (const auto& bufferID : renderPass["bufferIDs"]) renderPassDescription.bufferIDs.push_back(bufferID);
+            renderPassDescription.dispatchIndirect = renderPass.value("dispatchIndirect", -1);
+            if (!renderPassDescription.compute && (!renderPassDescription.bufferIDs.empty() || renderPassDescription.dispatchIndirect >= 0)) {
+                throw std::runtime_error("render.json: a fragment pass lists \"bufferIDs\" or \"dispatchIndirect\"; only a "
+                                         "compute pass (\"kind\": \"compute\") takes buffers");
+            }
             if (renderPassDescription.compute && renderPassDescription.frameBufferOutputID < 0) {
                 core::error("render.json: a compute pass cannot write the window (frameBufferOutputID -1); it is run as a "
                             "fragment pass would be, and draws nothing");
@@ -305,7 +340,17 @@ namespace projv::graphics {
         renderer.resources.shaders = loadShaders(resourceData, rendererPath);
         renderer.resources.textures = loadTextures(resourceData);
         renderer.resources.FrameBuffers = loadFrameBuffers(resourceData);
+        renderer.resources.buffers = loadStorageBuffers(resourceData);
         renderer.dependencyGraph.renderPasses = loadRenderPasses(dependencyGraphData);
+        for (const RenderPass& pass : renderer.dependencyGraph.renderPasses) {
+            std::vector<uint32_t> named = pass.bufferIDs;
+            if (pass.dispatchIndirect >= 0) named.push_back(uint32_t(pass.dispatchIndirect));
+            for (uint32_t id : named)
+                if (std::none_of(renderer.resources.buffers.begin(), renderer.resources.buffers.end(),
+                                 [id](const StorageBufferDesc& b) { return b.bufferID == id; }))
+                    throw std::runtime_error("render.json: a pass names buffer " + std::to_string(id) +
+                                             ", which resources.json's \"buffers\" does not declare");
+        }
         renderer.resources.FrameBuffers = setPingPongFrameBuffers(renderer.resources.FrameBuffers, renderer.dependencyGraph.renderPasses);
         renderer.resources.textures = setPingPongTextures(renderer.resources.textures, renderer.dependencyGraph.renderPasses, renderer.resources.FrameBuffers); // Ping pong textures depend on other resources to be specified.
 

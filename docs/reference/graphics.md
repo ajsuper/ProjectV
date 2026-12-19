@@ -26,7 +26,7 @@ its name (`Intel`, `llvmpipe`), else the first discrete one; `PROJV_VK_SPARSE=0`
 
 | Name | What |
 |---|---|
-| `gpu::Texture`, `Target`, `Shader`, `Program`, `Uniform` | Handles: values, invalid when default-made (`{}`); `.valid()`, `gpu::isValid(h)` |
+| `gpu::Texture`, `Target`, `Shader`, `Program`, `Uniform`, `StorageBuffer` | Handles: values, invalid when default-made (`{}`); `.valid()`, `gpu::isValid(h)` |
 | `gpu::Format`, `bytesPerTexel`, `formatName` | Texture formats |
 | `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`, `Storage`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
 | `readback(texture)` → `Pending<Image>` | Layer 0 of a `ReadBack` texture as it is after this frame's views, handed back a frame or two later; nothing waits for it. `ready()`, `failed()`, `get()` (the `Image`: size, format, texels row 0 first), on the thread that calls `frame()` |
@@ -37,6 +37,7 @@ its name (`Intel`, `llvmpipe`), else the first discrete one; `PROJV_VK_SPARSE=0`
 | `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
 | `setImage(slot, texture)`, `dispatch(view, program, x, y, z)`, `formatStorable(format)` | A compute program's storage images (`Storage` textures), then its workgroups, run in the view before its draws, ordered after what came before |
+| `StorageBuffer`, `createStorageBuffer(bytes)`, `updateStorageBuffer(buffer, offset, data)`, `storageBufferSize`, `setStorageBuffer(slot, buffer)`, `dispatchIndirect(view, program, args, offset)` | Memory compute programs read and write (zeroed when made; written at the frame's start), and a dispatch whose group counts a buffer holds |
 | `caps()` | Renderer name, shader profile (`spirv`), limits, what works |
 | `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling; `uploadGpuMs`, the texture uploads before them), memory, counts (`draws`, `computes`, `barriers`, `uploadBytes`) |
 | `requestScreenshot(path)` | The window's next frame as `path.tga` (Vulkan: written off the main thread; `shutdownDevice` waits for it) |

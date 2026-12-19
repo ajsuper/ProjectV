@@ -3,11 +3,11 @@
 // runs it for each renderer it knows; `--write` makes the reference instead (the references were made
 // on bgfx while it lasted, and the Vulkan backend still matches them).
 //
-//   projv_gpu_check <basic|basic-compute|fast|pt-reference|voxel> [--compare ref.tga] [--write ref.tga] [--out got.tga]
+//   projv_gpu_check <basic|basic-compute|compaction|fast|pt-reference|voxel> [--compare ref.tga] [--write ref.tga] [--out got.tga]
 //
 // Run from the folder the renderer is staged in (its resources.json names its shaders relative to it):
 // the renderer gallery's build folder for fast and pt-reference, Voxel Mayhem's for voxel, tests/gpu for
-// basic-compute (basic as a compute pass, drawn with basic's uniforms and matched against its reference); basic
+// basic-compute and compaction (basic as compute passes, drawn with basic's uniforms and matched against its reference); basic
 // is the library's own. It draws FRAMES frames: the first ones at RESIZE_FROM, the rest at SIZE, so the renderer's
 // relative targets are made, then resized (the camera counts as moved on the frame after, as a resize
 // in a program restarts the histories). Exit 0: matches (or written); 1: differs; 2: could not draw.
@@ -203,7 +203,7 @@ namespace {
     }
 
     int usage() {
-        std::fprintf(stderr, "usage: projv_gpu_check <basic|basic-compute|fast|pt-reference|voxel> [--pool] [--compare ref.tga] [--write ref.tga] [--out got.tga]\n");
+        std::fprintf(stderr, "usage: projv_gpu_check <basic|basic-compute|compaction|fast|pt-reference|voxel> [--pool] [--compare ref.tga] [--write ref.tga] [--out got.tga]\n");
         return 2;
     }
 }
@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
         else if (flag == "--out") out = argv[i + 1];
         else return usage();
     }
-    if (name != "basic" && name != "basic-compute" && name != "fast" && name != "pt-reference" && name != "voxel") return usage();
+    if (name != "basic" && name != "basic-compute" && name != "compaction" && name != "fast" && name != "pt-reference" && name != "voxel") return usage();
     if (pool) setenv("PROJV_POOL_TEST_PAGE_TEXELS", std::to_string(POOL_PAGE_TEXELS).c_str(), 1);
     const int frames = pool ? POOL_FRAMES : FRAMES;
 
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
                     lastMoved = frame;
                 }
                 projv::graphics::flushSceneUpdates(scene, gpuData);
-                if (name == "basic" || name == "basic-compute") {
+                if (name == "basic" || name == "basic-compute" || name == "compaction") {
                     projv::CameraView camera;
                     camera.position = EYE;
                     camera.forward = glm::normalize(AT - EYE);

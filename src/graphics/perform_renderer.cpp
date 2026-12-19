@@ -39,6 +39,33 @@ namespace projv::graphics {
             constructedRenderer->camera,
             constructedRenderer->hasDrawnCamera ? constructedRenderer->drawnCamera : constructedRenderer->camera);
 
+        // Storage buffers (docs/plans/compute-passes.md, C2): a per-pixel one sized to the largest output of the
+        // passes using it, made again when that grows; then the words each is cleared to, every frame.
+        if (!constructedRenderer->resources.buffers.empty()) {
+            std::unordered_map<uint32_t, size_t> pixels;
+            for (const ConstructedPass& pass : constructedRenderer->dependencyGraph) {
+                if (!pass.enabled || !pass.compute) continue;
+                const core::ivec2 size = resolveTargetSize(constructedRenderer->resources.textures, constructedRenderer->resources.framebuffers,
+                                                           pass.targetFrameBufferID, backBufferSize);
+                std::vector<uint32_t> used = pass.bufferIDs;
+                if (pass.dispatchIndirect >= 0) used.push_back(uint32_t(pass.dispatchIndirect));
+                for (uint32_t id : used) pixels[id] = std::max(pixels[id], size_t(std::max(size.x, 1)) * size_t(std::max(size.y, 1)));
+            }
+            for (auto& [id, buffer] : constructedRenderer->resources.buffers) {
+                if (buffer.desc.perPixel && pixels.count(id) != 0) {
+                    const size_t bytes = std::max(pixels[id] * buffer.desc.stride, buffer.desc.clear.size() * 4);
+                    if (gpu::storageBufferSize(buffer.handle) < bytes) {
+                        gpu::destroy(buffer.handle);
+                        buffer.handle = gpu::createStorageBuffer(bytes, buffer.desc.name);
+                    }
+                }
+                if (!buffer.desc.clear.empty() && buffer.handle.valid()) {
+                    gpu::updateStorageBuffer(buffer.handle, 0,
+                                             std::span(reinterpret_cast<const uint8_t*>(buffer.desc.clear.data()), buffer.desc.clear.size() * 4));
+                }
+            }
+        }
+
         for (size_t i = 0; i < constructedRenderer->dependencyGraph.size(); i++) {
             ConstructedPass &renderPass = constructedRenderer->dependencyGraph[i];
             if (!renderPass.enabled) continue;
@@ -285,8 +312,19 @@ namespace projv::graphics {
                 const auto mapping = constructedRenderer->resources.framebuffers.frameBufferTextureMapping.find(renderPass.targetFrameBufferID);
                 const size_t outputs = mapping != constructedRenderer->resources.framebuffers.frameBufferTextureMapping.end() ? mapping->second.size() : 0;
                 for (size_t slot = 0; slot < outputs; slot++) gpu::setImage(uint8_t(slot), gpu::targetTexture(target, uint8_t(slot)));
-                gpu::dispatch(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, uint32_t(targetSize.x + 7) / 8,
-                              uint32_t(targetSize.y + 7) / 8);
+                auto& buffers = constructedRenderer->resources.buffers;
+                for (size_t slot = 0; slot < renderPass.bufferIDs.size(); slot++) {
+                    auto buffer = buffers.find(renderPass.bufferIDs[slot]);
+                    if (buffer != buffers.end()) gpu::setStorageBuffer(uint8_t(slot), buffer->second.handle);
+                }
+                if (renderPass.dispatchIndirect >= 0) {
+                    auto args = buffers.find(uint32_t(renderPass.dispatchIndirect));
+                    if (args != buffers.end())
+                        gpu::dispatchIndirect(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, args->second.handle);
+                } else {
+                    gpu::dispatch(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, uint32_t(targetSize.x + 7) / 8,
+                                  uint32_t(targetSize.y + 7) / 8);
+                }
             } else {
                 gpu::drawFullscreen(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram);
             }

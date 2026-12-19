@@ -47,6 +47,17 @@ namespace projv::gpu::vk {
                                       VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, false};
         constexpr Use STORAGE{VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                               VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, true};
+        // A storage buffer's (C2), as an image's without the layout.
+        struct BufferUse {
+            VkPipelineStageFlags2 stages;
+            VkAccessFlags2 access;
+            bool write;
+        };
+        constexpr BufferUse BUFFER_READ{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, false};
+        constexpr BufferUse BUFFER_WRITE{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, true};
+        constexpr BufferUse BUFFER_INDIRECT{VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, false};
+        constexpr BufferUse BUFFER_COPY_DST{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
         constexpr Use COPY_SRC{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, false};
         constexpr Use COPY_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
         constexpr Use CLEAR_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
@@ -95,20 +106,55 @@ namespace projv::gpu::vk {
                 }
                 t.layout = use.layout;
             }
+            // The same for a storage buffer: after its last write, and a write after its reads since.
+            void need(StorageBufferVk& b, const BufferUse& use) {
+                VkPipelineStageFlags2 src = 0;
+                VkAccessFlags2 srcAccess = 0;
+                if (use.write) {
+                    src = b.writeStages | b.readStages;
+                    srcAccess = b.writeAccess;
+                } else if (b.writeStages != 0 && (b.readStages & use.stages) != use.stages) {
+                    src = b.writeStages;
+                    srcAccess = b.writeAccess;
+                }
+                if (src != 0) {
+                    VkBufferMemoryBarrier2 m{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+                    m.srcStageMask = src;
+                    m.srcAccessMask = srcAccess;
+                    m.dstStageMask = use.stages;
+                    m.dstAccessMask = use.access;
+                    m.srcQueueFamilyIndex = m.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    m.buffer = b.memory.buffer;
+                    m.offset = 0;
+                    m.size = VK_WHOLE_SIZE;
+                    buffers_.push_back(m);
+                }
+                if (use.write) {
+                    b.writeStages = use.stages;
+                    b.writeAccess = use.access;
+                    b.readStages = 0;
+                } else {
+                    b.readStages |= use.stages;
+                }
+            }
             // Issues what was gathered, if anything.
             void flush(VkCommandBuffer cmd) {
-                if (list_.empty()) return;
+                if (list_.empty() && buffers_.empty()) return;
                 VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
                 dep.imageMemoryBarrierCount = uint32_t(list_.size());
                 dep.pImageMemoryBarriers = list_.data();
+                dep.bufferMemoryBarrierCount = uint32_t(buffers_.size());
+                dep.pBufferMemoryBarriers = buffers_.data();
                 vkCmdPipelineBarrier2(cmd, &dep);
-                issued_ += uint32_t(list_.size());
+                issued_ += uint32_t(list_.size() + buffers_.size());
                 list_.clear();
+                buffers_.clear();
             }
             uint32_t issued() const { return issued_; }
 
         private:
             std::vector<VkImageMemoryBarrier2> list_;
+            std::vector<VkBufferMemoryBarrier2> buffers_;
             uint32_t issued_ = 0;
         };
 
@@ -533,10 +579,26 @@ namespace projv::gpu {
                 w.pImageInfo = &images.back();
                 writes.push_back(w);
             }
+            std::vector<VkDescriptorBufferInfo> buffers;
+            buffers.reserve(BUFFERS);
+            for (const ShaderUniform& u : cs.buffers) {
+                const StorageBufferVk* b = storageBuffer(d.buffers[u.regIndex - BUFFER_BINDING]);
+                if (b == nullptr) return;
+                buffers.push_back({b->memory.buffer, 0, VK_WHOLE_SIZE});
+                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                w.dstBinding = u.regIndex;
+                w.descriptorCount = 1;
+                w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w.pBufferInfo = &buffers.back();
+                writes.push_back(w);
+            }
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.computePipeline);
             if (!writes.empty())
                 vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, uint32_t(writes.size()), writes.data());
-            vkCmdDispatch(cmd, d.groups[0], d.groups[1], d.groups[2]);
+            if (const StorageBufferVk* args = storageBuffer(d.indirect))
+                vkCmdDispatchIndirect(cmd, args->memory.buffer, d.indirectOffset);
+            else
+                vkCmdDispatch(cmd, d.groups[0], d.groups[1], d.groups[2]);
         }
     }
 
@@ -544,20 +606,41 @@ namespace projv::gpu {
         if (slot < IMAGES) state().pendingImages[slot] = texture;
     }
 
-    void dispatch(ViewId view, Program program, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
+    void setStorageBuffer(uint8_t slot, StorageBuffer buffer) {
+        if (slot < BUFFERS) state().pendingBuffers[slot] = buffer;
+    }
+
+    namespace {
+        // A dispatch, direct (`args` invalid) or indirect, with what was bound since the last one.
+        void enqueueDispatch(ViewId view, Program program, const uint32_t groups[3], StorageBuffer args, VkDeviceSize argsOffset) {
         State& st = state();
         const std::array<Binding, STAGES> stages = st.pending;
         const std::array<Texture, IMAGES> images = st.pendingImages;
+        const std::array<StorageBuffer, BUFFERS> buffers = st.pendingBuffers;
         st.pending = {};
         st.pendingImages = {};
+        st.pendingBuffers = {};
         if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
         const ProgramVk& p = st.programs[program.id];
         if (!p.compute) {
             core::error("vulkan: dispatch with a program that is not a compute program");
             return;
         }
-        if (groupsX == 0 || groupsY == 0 || groupsZ == 0) return;
+        const StorageBufferVk* indirect = storageBuffer(args);
+        if (args.valid() && (indirect == nullptr || argsOffset % 4 != 0 || argsOffset + 12 > indirect->memory.size)) {
+            core::error("vulkan: an indirect dispatch whose group counts are not in its buffer: not run");
+            return;
+        }
+        if (!args.valid() && (groups[0] == 0 || groups[1] == 0 || groups[2] == 0)) return;
         const ShaderVk& cs = st.shaders[p.fragment.id];
+        for (const ShaderUniform& u : cs.buffers)
+            if (storageBuffer(buffers[u.regIndex - BUFFER_BINDING]) == nullptr) {
+                static int told = 0;
+                if (told++ < 8)
+                    core::error("vulkan: {} uses buffer {} ({}), and no storage buffer is bound there: not run", cs.name,
+                                u.regIndex - BUFFER_BINDING, u.name);
+                return;
+            }
         for (const ShaderUniform& u : cs.images) {
             const TextureVk* t = texture(images[u.regIndex - IMAGE_BINDING]);
             if (t == nullptr || !(t->flags & Storage)) {
@@ -574,9 +657,12 @@ namespace projv::gpu {
         d.program = program;
         d.stages = stages;
         d.images = images;
-        d.groups[0] = groupsX;
-        d.groups[1] = groupsY;
-        d.groups[2] = groupsZ;
+        d.buffers = buffers;
+        d.groups[0] = groups[0];
+        d.groups[1] = groups[1];
+        d.groups[2] = groups[2];
+        d.indirect = args;
+        d.indirectOffset = argsOffset;
         if (cs.blockSize > 0) {
             const VkDeviceSize align = std::max<VkDeviceSize>(st.properties.limits.minUniformBufferOffsetAlignment, 16);
             const VkDeviceSize at = reserve(f.uniforms, f.uniformsUsed, cs.blockSize, align, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -585,6 +671,18 @@ namespace projv::gpu {
             d.blocks = f.uniforms.buffer;
         }
         v.dispatches.push_back(d);
+        }
+    }
+
+    void dispatch(ViewId view, Program program, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
+        const uint32_t groups[3] = {groupsX, groupsY, groupsZ};
+        enqueueDispatch(view, program, groups, {}, 0);
+    }
+
+    void dispatchIndirect(ViewId view, Program program, StorageBuffer args, size_t offset) {
+        const uint32_t groups[3] = {0, 0, 0};
+        if (!args.valid()) return;
+        enqueueDispatch(view, program, groups, args, VkDeviceSize(offset));
     }
 
     void setTexture(uint8_t stage, Uniform, Texture texture, uint32_t flags) {
@@ -596,6 +694,7 @@ namespace projv::gpu {
         const std::array<Binding, STAGES> stages = st.pending;
         st.pending = {};   // bgfx's rule: bindings last one draw, uniform values until set again
         st.pendingImages = {};
+        st.pendingBuffers = {};
         if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
         View& v = st.views[view];
         const ProgramVk& p = st.programs[program.id];
@@ -705,6 +804,16 @@ namespace projv::gpu {
             if (const TextureVk* t = texture(u.texture)) uploadBytes += uint64_t(u.width) * u.height * bytesPerTexel(t->format);
         st.stats.counts.uploadBytes = int64_t(uploadBytes);
         st.uploads.clear();
+        // Storage buffers' writes (C2), each after what last used the buffer.
+        for (const State::BufferWrite& w : st.bufferWrites) {
+            StorageBufferVk* b = storageBuffer(w.buffer);
+            if (b == nullptr) continue;
+            barriers.need(*b, BUFFER_COPY_DST);
+            barriers.flush(cmd);
+            const VkBufferCopy region{w.from, w.to, w.bytes};
+            vkCmdCopyBuffer(cmd, w.staging, b->memory.buffer, 1, &region);
+        }
+        st.bufferWrites.clear();
         if (timed) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, f.timestamps, UPLOADS_END);
 
         uint32_t draws = 0, copies = 0, computes = 0, query = 0;
@@ -778,7 +887,13 @@ namespace projv::gpu {
                 bool ok = true;
                 for (const ShaderUniform& u : cs.images)
                     if (texture(d.images[u.regIndex - IMAGE_BINDING]) == nullptr) ok = false;
+                for (const ShaderUniform& u : cs.buffers)
+                    if (storageBuffer(d.buffers[u.regIndex - BUFFER_BINDING]) == nullptr) ok = false;
+                if (d.indirect.valid() && storageBuffer(d.indirect) == nullptr) ok = false;
                 if (!ok) continue;
+                for (const ShaderUniform& u : cs.buffers)
+                    barriers.need(*storageBuffer(d.buffers[u.regIndex - BUFFER_BINDING]), u.readOnly ? BUFFER_READ : BUFFER_WRITE);
+                if (d.indirect.valid()) barriers.need(*storageBuffer(d.indirect), BUFFER_INDIRECT);
                 forEachSampler(p, [&](uint32_t stage, const ShaderUniform& u) {
                     barriers.need(st.textures[sampledTexture(d, stage, u).id], SAMPLED_COMPUTE);
                 });

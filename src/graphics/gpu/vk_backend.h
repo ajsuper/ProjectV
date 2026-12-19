@@ -29,6 +29,9 @@ namespace projv::gpu::vk {
     // image i at IMAGE_BINDING + i (pjv_compat.glsl's PJV_OUTPUT).
     constexpr uint32_t IMAGES = 8;
     constexpr uint32_t IMAGE_BINDING = TEXTURE_BINDING + STAGES;
+    // Storage buffer i at BUFFER_BINDING + i (pjv_compat.glsl's PJV_BUFFER; C2).
+    constexpr uint32_t BUFFERS = 8;
+    constexpr uint32_t BUFFER_BINDING = IMAGE_BINDING + IMAGES;
     // The fullscreen quad's buffer: four vertices (position, UV), six indices, then zeros.
     constexpr uint32_t QUAD_INDICES = 80, QUAD_ZEROS = 96;
 
@@ -68,6 +71,15 @@ namespace projv::gpu::vk {
         uint32_t memoryTypeBits = 0;
     };
 
+    // A storage buffer (C2), and what last touched it, for the barriers (as a texture's, without a layout).
+    struct StorageBufferVk {
+        bool alive = false;
+        Buffer memory;
+        std::string name;
+        VkPipelineStageFlags2 writeStages = 0, readStages = 0;
+        VkAccessFlags2 writeAccess = 0;
+    };
+
     struct TargetVk {
         bool alive = false;
         std::vector<Texture> colour;
@@ -83,6 +95,7 @@ namespace projv::gpu::vk {
         uint8_t texComponent = 0;  // a sampler's: 0 float, 1 int, 2 uint
         uint8_t texDimension = 0;  // a sampler's: 0x02 2D, 0x03 2D array
         int predefined = -1;       // which of bgfx's predefined uniforms, or -1
+        bool readOnly = false;     // a storage buffer's: declared readonly
     };
 
     struct ShaderVk {
@@ -95,6 +108,7 @@ namespace projv::gpu::vk {
         std::vector<ShaderUniform> uniforms;   // values and predefined ones; samplers below
         std::vector<ShaderUniform> samplers;
         std::vector<ShaderUniform> images;   // a compute shader's storage images; regIndex the binding
+        std::vector<ShaderUniform> buffers;  // ... and its storage buffers
         struct Attribute {
             uint32_t location = 0;
             int quad = -1;   // what the fullscreen quad gives it: 0 the position, 1 the UV, -1 zeros
@@ -153,7 +167,10 @@ namespace projv::gpu::vk {
         VkDeviceSize vertexBlock = 0, fragmentBlock = 0;
         // A dispatch's (compute programs only): its storage images, and the groups it runs.
         std::array<Texture, IMAGES> images{};
+        std::array<StorageBuffer, BUFFERS> buffers{};
         uint32_t groups[3] = {0, 0, 0};
+        StorageBuffer indirect;            // valid: the group counts are read from it, at indirectOffset
+        VkDeviceSize indirectOffset = 0;
     };
     struct Copy {
         Texture dst, src;
@@ -275,6 +292,15 @@ namespace projv::gpu::vk {
         std::array<View, VIEWS> views;
         std::array<Binding, STAGES> pending{};   // setTexture since the last draw
         std::array<Texture, IMAGES> pendingImages{};   // setImage since the last dispatch
+        std::array<StorageBuffer, BUFFERS> pendingBuffers{};   // setStorageBuffer since the last dispatch
+        std::vector<StorageBufferVk> storageBuffers;
+        std::vector<uint32_t> freeStorageBuffers;
+        struct BufferWrite {
+            StorageBuffer buffer;
+            VkBuffer staging = VK_NULL_HANDLE;
+            VkDeviceSize from = 0, to = 0, bytes = 0;
+        };
+        std::vector<BufferWrite> bufferWrites;   // this frame's, after its texture uploads
         std::vector<Upload> uploads;             // this frame's, before its passes
         // Sparse memory (V4): binds and unbinds, made before the frame's commands run; and layers to take
         // memory from once no frame in flight may read them (requested in an earlier frame than this one).
@@ -325,6 +351,7 @@ namespace projv::gpu::vk {
 
     // Resources (vk_resources.cpp).
     TextureVk* texture(Texture handle);
+    StorageBufferVk* storageBuffer(StorageBuffer handle);
     VkImageView opaqueView(Texture handle);
     VkSampler sampler(uint32_t sampleFlags);
     void destroyNow(TextureVk& texture);

@@ -1,0 +1,33 @@
+// =============================================================================
+// classify.comp -- compaction's first pass (docs/plans/compute-passes.md, C2). Every pixel: the ones in an
+// irregular pattern (two in five) are appended to a list for trace.comp; the rest are drawn here. Each 64th
+// append adds a group to the indirect dispatch's count, so trace.comp runs in as many full groups as the
+// list needs.
+// =============================================================================
+
+#include <pjv_compat.glsl>
+#include <basic_shade.sc>
+
+PJV_OUTPUT(0, rgba8, s_colour);
+
+PJV_BUFFER(0) Args {
+    uint groups[3];   // trace.comp's: cleared to (0, 1, 1) each frame (resources.json "clear")
+    uint count;       // the pixels in the list
+} args;
+
+PJV_BUFFER(1) Pixels {
+    uint pixels[];    // x | y << 16
+} list;
+
+void main() {
+    ivec2 pixel;
+    vec2 uv;
+    if (!pjvComputePixel(pixel, uv)) return;
+    if ((pixel.x * 7 + pixel.y * 13) % 5 < 2) {
+        uint i = atomicAdd(args.count, 1u);
+        if (i % 64u == 0u) atomicAdd(args.groups[0], 1u);
+        list.pixels[i] = uint(pixel.x) | (uint(pixel.y) << 16);
+        return;
+    }
+    imageStore(s_colour, pixel, basicShade(pixel, uv));
+}

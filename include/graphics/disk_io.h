@@ -59,6 +59,8 @@ namespace projv::graphics {
      * @return Returns an std::vector<projv::FrameBuffer> containing all of the frame buffers described in the json resource description.
      */
     std::vector<FrameBuffer> loadFrameBuffers(nlohmann::json& resourceData);
+    // resources.json's optional "buffers" (docs/plans/compute-passes.md, C2); throws on a malformed one.
+    std::vector<StorageBufferDesc> loadStorageBuffers(nlohmann::json& resourceData);
 
     /**
      * Throws if any framebuffer attaches textures whose sizing rules disagree, or lists a textureID

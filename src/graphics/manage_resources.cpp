@@ -210,6 +210,8 @@ namespace projv::graphics {
             // Before the program is made: it takes over the shader's handle.
             checkSceneStages(dependencyGraph, renderPass.shaderID, constructedResources.shaderHandles.at(renderPass.shaderID));
             dependencyGraph.compute = renderPass.compute && renderPass.frameBufferOutputID >= 0;
+            dependencyGraph.bufferIDs = renderPass.bufferIDs;
+            dependencyGraph.dispatchIndirect = renderPass.dispatchIndirect;
             dependencyGraph.shaderProgram = dependencyGraph.compute
                 ? gpu::createComputeProgram(constructedResources.shaderHandles.at(renderPass.shaderID), true)
                 : createShaderProgram(constructedResources.defaultVertexShader, constructedResources.shaderHandles.at(renderPass.shaderID));
@@ -273,6 +275,12 @@ namespace projv::graphics {
         constructedRenderer.resources.uniformHandles = constructUniforms(resources.uniforms);
         core::info("Constructed uniform handles!");
         constructedRenderer.resources.shaderHandles = constructShaders(resources.shaders);
+        // Storage buffers: a fixed one now; a per-pixel one when its passes first draw (performRenderPasses).
+        for (const StorageBufferDesc& desc : resources.buffers) {
+            RendererResources::Buffer& buffer = constructedRenderer.resources.buffers[desc.bufferID];
+            buffer.desc = desc;
+            if (!desc.perPixel) buffer.handle = gpu::createStorageBuffer(size_t(desc.elements) * desc.stride, desc.name);
+        }
         core::info("Constructed shaders!");
         constructedRenderer.dependencyGraph = constructRenderPasses(constructedRenderer.resources, resources.FrameBuffers, renderPasses);
         nameRenderPasses(constructedRenderer.dependencyGraph, resources.shaders, renderPasses);

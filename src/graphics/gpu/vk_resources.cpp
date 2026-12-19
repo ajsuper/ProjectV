@@ -81,6 +81,7 @@ namespace projv::gpu::vk {
     VkFormat toVk(Format format) { return size_t(format) < std::size(FORMATS) ? FORMATS[size_t(format)].vk : VK_FORMAT_UNDEFINED; }
 
     TextureVk* texture(Texture handle) { return lookup(state().textures, handle.id); }
+    StorageBufferVk* storageBuffer(StorageBuffer handle) { return lookup(state().storageBuffers, handle.id); }
 
     VkImageView opaqueView(Texture handle) {
         TextureVk* t = texture(handle);
@@ -314,6 +315,8 @@ namespace projv::gpu::vk {
             if (s.alive) vkDestroyShaderModule(st.device, s.module, nullptr);
         for (TextureVk& t : st.textures)
             if (t.alive) destroyNow(t);
+        for (StorageBufferVk& b : st.storageBuffers)
+            if (b.alive) destroyBuffer(b.memory);
         for (VkSampler& s : st.samplers)
             if (s != VK_NULL_HANDLE) vkDestroySampler(st.device, s, nullptr);
         destroyBuffer(st.quad);
@@ -634,6 +637,21 @@ namespace projv::gpu {
                 u.name = b->name != nullptr ? b->name : "";
                 u.regIndex = uint16_t(b->binding);
                 s.images.push_back(u);
+            } else if (s.compute && b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER &&
+                       b->binding >= BUFFER_BINDING && b->binding < BUFFER_BINDING + BUFFERS && b->count <= 1) {
+                ShaderUniform u;
+                u.name = b->name != nullptr ? b->name : "";
+                u.regIndex = uint16_t(b->binding);
+                // Read-only when every member is (glslang decorates a readonly block's members).
+                bool readOnly = (b->decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE) != 0 ||
+                                (b->block.decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE) != 0;
+                if (!readOnly && b->block.member_count > 0) {
+                    readOnly = true;
+                    for (uint32_t m = 0; m < b->block.member_count; m++)
+                        if (!(b->block.members[m].decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE)) readOnly = false;
+                }
+                u.readOnly = readOnly;
+                s.buffers.push_back(u);
             } else {
                 core::error("vulkan: {} declares {} at set {} binding {}, outside the backend's binding model", label,
                             b->name != nullptr ? b->name : "a resource", b->set, b->binding);
@@ -733,6 +751,8 @@ namespace projv::gpu {
             bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, stage, nullptr});
         for (const ShaderUniform& u : cs->images)
             bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, stage, nullptr});
+        for (const ShaderUniform& u : cs->buffers)
+            bindings.push_back({u.regIndex, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, stage, nullptr});
         ProgramVk p;
         VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         setInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -764,6 +784,49 @@ namespace projv::gpu {
         const uint32_t id = allocate(st.programs, st.freePrograms);
         st.programs[id] = std::move(p);
         return {id};
+    }
+
+    StorageBuffer createStorageBuffer(size_t bytes, std::string_view name) {
+        State& st = state();
+        if (bytes == 0) return {};
+        const VkDeviceSize size = (VkDeviceSize(bytes) + 3) / 4 * 4;
+        Buffer memory = createBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                               VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                     false);
+        if (memory.buffer == VK_NULL_HANDLE) {
+            core::error("vulkan: no memory for a {} byte storage buffer", bytes);
+            return {};
+        }
+        const uint32_t id = allocate(st.storageBuffers, st.freeStorageBuffers);
+        StorageBufferVk& b = st.storageBuffers[id];
+        b = StorageBufferVk{};
+        b.alive = true;
+        b.memory = memory;
+        b.name = name;
+        // Zeroed before anything reads it: a write of zeros at the frame's start.
+        const std::vector<uint8_t> zeros(size_t(size), 0);
+        updateStorageBuffer({id}, 0, zeros);
+        return {id};
+    }
+
+    size_t storageBufferSize(StorageBuffer handle) {
+        const StorageBufferVk* b = lookup(state().storageBuffers, handle.id);
+        return b != nullptr && b->alive ? size_t(b->memory.size) : 0;
+    }
+
+    void updateStorageBuffer(StorageBuffer handle, size_t offset, std::span<const uint8_t> data) {
+        State& st = state();
+        const StorageBufferVk* b = lookup(st.storageBuffers, handle.id);
+        if (b == nullptr || !b->alive || data.empty()) return;
+        if (offset % 4 != 0 || data.size() % 4 != 0 || offset + data.size() > b->memory.size) {
+            core::error("vulkan: a write of {} bytes at {} to storage buffer {} ({} bytes; offsets and sizes are whole uints)",
+                        data.size(), offset, b->name, b->memory.size);
+            return;
+        }
+        Frame& f = st.frames[st.frameIndex];
+        const VkDeviceSize at = reserve(f.staging, f.stagingUsed, data.size(), 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(f.staging.mapped + at, data.data(), data.size());
+        st.bufferWrites.push_back({handle, f.staging.buffer, at, VkDeviceSize(offset), VkDeviceSize(data.size())});
     }
 
     bool formatStorable(Format format) {
@@ -903,6 +966,20 @@ namespace projv::gpu {
         deferDestroy([doomed = std::move(doomed), id]() mutable {
             destroyProgramNow(doomed);
             state().freePrograms.push_back(id);
+        });
+    }
+
+    void destroy(StorageBuffer handle) {
+        State& st = state();
+        StorageBufferVk* b = lookup(st.storageBuffers, handle.id);
+        if (b == nullptr || !b->alive) return;
+        Buffer memory = b->memory;
+        *b = StorageBufferVk{};
+        const uint32_t id = handle.id;
+        std::erase_if(st.bufferWrites, [id](const State::BufferWrite& w) { return w.buffer.id == id; });
+        deferDestroy([memory, id]() mutable {
+            destroyBuffer(memory);
+            state().freeStorageBuffers.push_back(id);
         });
     }
 

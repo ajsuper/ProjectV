@@ -1,0 +1,25 @@
+{
+    "uniforms": [
+        {"name": "pjvBasicSun", "type": "vec4"},
+        {"name": "pjvBasicSunColour", "type": "vec4"},
+        {"name": "pjvBasicAmbientAbove", "type": "vec4"},
+        {"name": "pjvBasicAmbientBelow", "type": "vec4"},
+        {"name": "pjvBasicSkyAbove", "type": "vec4"},
+        {"name": "pjvBasicSkyBelow", "type": "vec4"}
+    ],
+    "shaders": [
+        {"shaderID": 1, "path": "./renderers/compaction/shaders/classify.spv"},
+        {"shaderID": 2, "path": "./renderers/compaction/shaders/trace.spv"},
+        {"shaderID": 3, "path": "./renderers/basic-compute/shaders/present.spv"}
+    ],
+    "textures": [
+        {"texID": 1, "name": "s_colour", "format": "RGBA8", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"}
+    ],
+    "framebuffers": [
+        {"fboID": 1, "textureIDs": [1]}
+    ],
+    "buffers": [
+        {"bufferID": 1, "name": "args", "elements": 4, "stride": 4, "clear": [0, 1, 1, 0]},
+        {"bufferID": 2, "name": "pixels", "elements": "pixels", "stride": 4}
+    ]
+}
