@@ -1,6 +1,6 @@
 # Compute passes
 
-Status: **proposed** 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
+Status: **in progress** (C0 measured 2026-12-19). Proposed 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
 what the port was for, measured against the fragment path and kept where it wins.
 
 ## Why
@@ -43,6 +43,31 @@ reflections from glossy ones, sky pixels that trace nothing). Little on full-scr
 | **C4** | **Groupshared memory** for one filter pass (film's bloom or restir-pt's denoise), if C0 shows them worth it | Same rule as C3 |
 
 Each milestone is its own commit, with `ctest --preset dev` and `gpu` green.
+
+## C0: what was measured (2026-12-19)
+
+RTX 3070, 2560x1440, the gallery's `--bench` (frames 120..360), `build-v7` (Vulkan, after V7). Mall: Evertides Mall
+`--look -481.5,73.5,458.5,-491.5,68.5,418.5`, `GALLERY_SUN=-12`. Quilez: Quilez Security's default framing.
+
+| Renderer, view | Frame | The passes over 1 ms |
+|---|---|---|
+| film, mall | 14.70 | gbuffer 2.56, reconstruct 2.00, gi_spatial 1.52, gi_candidate 1.04, shadow_soft 1.02 |
+| film, Quilez | 23.31 | **gbuffer 11.19**, reconstruct 1.86, shadow_soft 1.74, normal_blur 1.15 |
+| restir-pt, mall | 18.16 | sample 4.15, **reflect 2.60**, spatial 2.44, gbuffer 2.68, reconstruct 2.00 |
+| restir-pt, Quilez | 22.88 | sample 7.15, **reflect 3.56**, spatial 2.92, gbuffer 2.29, reconstruct 1.84 |
+| fast, mall | 6.25 | gbuffer_shade 2.74, reconstruct 1.95 |
+
+(The old bgfx build, same Quilez view: film 27.88 ms, its gbuffer 14.93. The Vulkan port did not make it slower.)
+
+What each candidate is:
+
+| Pass | Kind of cost | Fits |
+|---|---|---|
+| restir-pt `reflect` | One or two rays, only for glossy, mirror and water texels; the rest wait for them | **Compaction: C3's first target.** Film splits the same job into a screen pass and `reflect_trace` (0.14-0.74 ms) |
+| film `gbuffer` on Quilez | A loop whose length is per pixel: water pixels trace on through the water (`FILM_WATER_STEPS`), leaves cast `FILM_FOLIAGE_RAYS` sun rays | Compaction: the camera ray for all, the water and foliage rays compacted. Its state is wide; second target |
+| `gi_spatial`, restir-pt `spatial` | One visibility ray, only where a neighbour's sample won | Compaction |
+| restir-pt `sample` | Paths at a sixteenth of the pixels, every texel of its own pass traces | Little: already a pass of its own at its resolution |
+| `reconstruct` (every renderer, ~2 ms), `normal_blur`, `shadow_soft`, sky filters | Bound by texture reads of a neighbourhood | Groupshared memory (C4) |
 
 ## Estimate
 
