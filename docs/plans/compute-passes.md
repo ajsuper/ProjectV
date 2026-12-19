@@ -1,0 +1,57 @@
+# Compute passes
+
+Status: **proposed** 2026-12-19. The first of the Vulkan plan's V8 items ([vulkan-backend.md](vulkan-backend.md)):
+what the port was for, measured against the fragment path and kept where it wins.
+
+## Why
+
+Every pass is a fullscreen fragment shader today. A GPU runs pixels in groups (32 on NVIDIA), and a group
+lasts as long as its slowest pixel. A pass where only some pixels trace pays for all of them. In film,
+1/4 of the pixels tracing cost 2.8 ms, 1/16 cost 1.5 ms, and none 0.14 ms (2560x1440). The fix then was a
+quarter-resolution pass of its own (`gi_candidate`); that works only when the tracing pixels fall in a
+fixed pattern.
+
+A compute pass can **compact** its rays: one pass appends the pixels that need a ray to a list, the next
+traces the list in full groups, and its cost follows the number of rays. Compute also offers groupshared
+memory (blurs, denoisers, bloom read their neighbours once per group, not once per pixel) and, later,
+async compute (V8).
+
+Expected, and to be measured: 2-4x on passes whose rays depend on the pixel (shadows from some surfaces,
+reflections from glossy ones, sky pixels that trace nothing). Little on full-screen primary rays.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | **A pass in `render.json` may be compute**: `"kind": "compute"` (default `"fragment"`, so every renderer folder keeps working). Its shader is a `*.comp` beside the others, compiled by `projv_compile_shaders` with `--type c` | Renderers are data; a compute pass is one more kind of pass, not a new system |
+| D2 | **It reads as a fragment pass does**: the same sampler slots (inputs 0-8, the scene 9-15), the engine's uniforms, `pjv_compat.glsl`. **It writes its output framebuffer's textures as storage images**, image *i* at binding `PJV_OUTPUT_BINDING + i`, declared with a macro (`PJV_OUTPUT(0, rgba16f, colour)`) and written with `imageStore` | Shader-library code (`pjvRaySceneIntersect`, the camera) runs unchanged in both kinds; only the write differs |
+| D3 | **The engine decides the group size and the dispatch**: 8x8 groups covering the output, `gl_GlobalInvocationID.xy` the pixel; the shader checks it is inside `passTargetRes` | One rule, and the output's size already lives in the pass |
+| D4 | **A texture a compute pass writes is created with storage use**, found from `render.json` at load. A format with no storage support on the device (`R1`, `RGB8`) is refused when the renderer loads, with the texture named | Known at load; failing at draw time would be silent |
+| D5 | **Buffers, for compaction**: `resources.json` may declare `"buffers"` (`bufferID`, `name`, `elements`: a count or `"pixels"` x a scale, `stride` in bytes). A pass lists `"bufferIDs"`; they bind as storage buffers in order. A pass may set `"dispatchIndirect": bufferID`: its group counts are that buffer's first three words, written by an earlier pass. `"clear": true` zeroes a buffer at the frame's start | Mechanism, not policy: a renderer writes its own append (an `atomicAdd` on a counter) and its own trace; the engine only binds, clears, orders and dispatches |
+| D6 | **Barriers stay derived** (V3's rule): the backend sees what each dispatch reads (samplers, buffers) and writes (storage images, buffers) and orders it, as it does for draws | Nobody writes a barrier by hand |
+| D7 | **Kept where it wins.** A pass moves to compute only with a measured gain at the film budget's reference view, and the same image within the shader library's tolerance (`projv_imgdiff`) | The fragment path is not broken; the point is speed |
+| D8 | **`gpu::` gains** `createComputeProgram(Shader)`, `Buffer`, `createBuffer`, `setImage(stage, texture)`, `setBuffer(stage, buffer)`, `dispatch(view, program, groups)`, `dispatchIndirect(view, program, buffer)`. A view's dispatches run before its draws | The seam keeps everything Vulkan behind it, as D2 of the Vulkan plan asks |
+
+## Milestones
+
+| | What | Done when |
+|---|---|---|
+| **C0** | **Measure first.** Per-pass GPU ms for film, restir-pt and the voxel renderer at 2560x1440 (Evertides Mall `--look -481.5,73.5,458.5,-491.5,68.5,418.5`, Quilez Security, Cave), and which passes trace for some pixels only. Recorded here | A table of candidates, ranked by ms that compaction or groupshared memory could save |
+| **C1** | **Compute passes.** `projv_glslc --type c`; `gpu::` dispatches; storage images; barriers; `"kind": "compute"`; the docs (renderer folder, write a renderer, the shader library). A compute version of the basic renderer's pass in `tests/gpu/` | `gpu_basic_compute` matches `basic.tga`; validation clean |
+| **C2** | **Buffers and indirect dispatch.** D5, and an example of compaction in `tests/gpu/`: one pass appends the pixels of one half of the screen, the next traces them | The GPU test matches its reference; a buffer cleared, appended, dispatched from |
+| **C3** | **The first renderer pass, measured.** The top candidate from C0 (likely a shadow or bounce trace in film or restir-pt), moved to compaction | Kept with its ms, or reverted with the numbers recorded here |
+| **C4** | **Groupshared memory** for one filter pass (film's bloom or restir-pt's denoise), if C0 shows them worth it | Same rule as C3 |
+
+Each milestone is its own commit, with `ctest --preset dev` and `gpu` green.
+
+## Estimate
+
+C1 is about one Vulkan milestone of work (half a day to a day); C2 half a day; C3 and C4 half a day
+each, most of it measuring.
+
+## Open questions
+
+1. Does `"kind": "compute"` read the window (`frameBufferOutputID: -1`)? The swapchain image needs storage use,
+   which not every surface format offers. Proposed: no; a compute pass writes a framebuffer, and a fragment
+   pass copies it out.
+2. `multiPass` on a compute pass: the same meaning (the pass runs again, its number in a uniform)? Proposed: yes.
