@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // resolve.frag  --  Pass 3. Quarter-res probe gather -> full-res indirect irradiance.
@@ -36,7 +37,7 @@ $input v_texcoord0
 // and it costs a channel that is already there.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(gPos,    0);
 SAMPLER2D(gNormal, 1);
@@ -77,7 +78,7 @@ void main() {
 
     // Sky / background carries no indirect; display shows gDirect (the sky colour) for these pixels.
     if (gp.a < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -164,7 +165,7 @@ void main() {
     }
 
     if (exactCount > 0.0) {
-        gl_FragData[0] = vec4((exactSum / exactCount) * GI_STRENGTH, 1.0);
+        pjv_FragData[0] = vec4((exactSum / exactCount) * GI_STRENGTH, 1.0);
         return;
     }
 
@@ -195,5 +196,5 @@ void main() {
                   : hemiW  > 1e-4 ? hemi  / hemiW
                   : nearW  > 1e-4 ? near  / nearW
                   : vec3(0.0);   // genuinely nothing within reach: an isolated sliver against sky
-    gl_FragData[0] = vec4(indirect * GI_STRENGTH, 0.0);
+    pjv_FragData[0] = vec4(indirect * GI_STRENGTH, 0.0);
 }

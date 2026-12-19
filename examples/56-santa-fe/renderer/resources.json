@@ -224,135 +224,135 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./renderer/shaders/depth_pre.bin"
+            "path": "./renderer/shaders/depth_pre.spv"
         },
         {
             "shaderID": 2,
-            "path": "./renderer/shaders/trace.bin"
+            "path": "./renderer/shaders/trace.spv"
         },
         {
             "shaderID": 3,
-            "path": "./renderer/shaders/resolve.bin"
+            "path": "./renderer/shaders/resolve.spv"
         },
         {
             "shaderID": 4,
-            "path": "./renderer/shaders/display.bin"
+            "path": "./renderer/shaders/display.spv"
         },
         {
             "shaderID": 5,
-            "path": "./renderer/shaders/reconstruct.bin"
+            "path": "./renderer/shaders/reconstruct.spv"
         },
         {
             "shaderID": 6,
-            "path": "./renderer/shaders/shadow_soft.bin"
+            "path": "./renderer/shaders/shadow_soft.spv"
         },
         {
             "shaderID": 7,
-            "path": "./renderer/shaders/clouds.bin"
+            "path": "./renderer/shaders/clouds.spv"
         },
         {
             "shaderID": 8,
-            "path": "./renderer/shaders/glow.bin"
+            "path": "./renderer/shaders/glow.spv"
         },
         {
             "shaderID": 9,
-            "path": "./renderer/shaders/cloud_shadow.bin"
+            "path": "./renderer/shaders/cloud_shadow.spv"
         },
         {
             "shaderID": 10,
-            "path": "./renderer/shaders/ao_trace.bin"
+            "path": "./renderer/shaders/ao_trace.spv"
         },
         {
             "shaderID": 11,
-            "path": "./renderer/shaders/reflect.bin"
+            "path": "./renderer/shaders/reflect.spv"
         },
         {
             "shaderID": 12,
-            "path": "./renderer/shaders/shadow_prep.bin"
+            "path": "./renderer/shaders/shadow_prep.spv"
         },
         {
             "shaderID": 13,
-            "path": "./renderer/shaders/shadow_atrous1.bin"
+            "path": "./renderer/shaders/shadow_atrous1.spv"
         },
         {
             "shaderID": 14,
-            "path": "./renderer/shaders/shadow_atrous2.bin"
+            "path": "./renderer/shaders/shadow_atrous2.spv"
         },
         {
             "shaderID": 15,
-            "path": "./renderer/shaders/shadow_atrous4.bin"
+            "path": "./renderer/shaders/shadow_atrous4.spv"
         },
         {
             "shaderID": 16,
-            "path": "./renderer/shaders/shadow_atrous8.bin"
+            "path": "./renderer/shaders/shadow_atrous8.spv"
         },
         {
             "shaderID": 17,
-            "path": "./renderer/shaders/ao_atrous1.bin"
+            "path": "./renderer/shaders/ao_atrous1.spv"
         },
         {
             "shaderID": 18,
-            "path": "./renderer/shaders/ao_atrous2.bin"
+            "path": "./renderer/shaders/ao_atrous2.spv"
         },
         {
             "shaderID": 19,
-            "path": "./renderer/shaders/ao_atrous4.bin"
+            "path": "./renderer/shaders/ao_atrous4.spv"
         },
         {
             "shaderID": 20,
-            "path": "./renderer/shaders/sky_ambient.bin"
+            "path": "./renderer/shaders/sky_ambient.spv"
         },
         {
             "shaderID": 21,
-            "path": "./renderer/shaders/sky_dirs.bin"
+            "path": "./renderer/shaders/sky_dirs.spv"
         },
         {
             "shaderID": 22,
-            "path": "./renderer/shaders/bloom_down1.bin"
+            "path": "./renderer/shaders/bloom_down1.spv"
         },
         {
             "shaderID": 23,
-            "path": "./renderer/shaders/bloom_down2.bin"
+            "path": "./renderer/shaders/bloom_down2.spv"
         },
         {
             "shaderID": 24,
-            "path": "./renderer/shaders/bloom_down3.bin"
+            "path": "./renderer/shaders/bloom_down3.spv"
         },
         {
             "shaderID": 25,
-            "path": "./renderer/shaders/bloom_down4.bin"
+            "path": "./renderer/shaders/bloom_down4.spv"
         },
         {
             "shaderID": 26,
-            "path": "./renderer/shaders/bloom_down5.bin"
+            "path": "./renderer/shaders/bloom_down5.spv"
         },
         {
             "shaderID": 27,
-            "path": "./renderer/shaders/bloom_up4.bin"
+            "path": "./renderer/shaders/bloom_up4.spv"
         },
         {
             "shaderID": 28,
-            "path": "./renderer/shaders/bloom_up3.bin"
+            "path": "./renderer/shaders/bloom_up3.spv"
         },
         {
             "shaderID": 29,
-            "path": "./renderer/shaders/bloom_up2.bin"
+            "path": "./renderer/shaders/bloom_up2.spv"
         },
         {
             "shaderID": 30,
-            "path": "./renderer/shaders/bloom_up1.bin"
+            "path": "./renderer/shaders/bloom_up1.spv"
         },
         {
             "shaderID": 31,
-            "path": "./renderer/shaders/cloud_temporal.bin"
+            "path": "./renderer/shaders/cloud_temporal.spv"
         },
         {
             "shaderID": 32,
-            "path": "./renderer/shaders/trace_lean.bin"
+            "path": "./renderer/shaders/trace_lean.spv"
         },
         {
             "shaderID": 33,
-            "path": "./renderer/shaders/atmosphere.bin"
+            "path": "./renderer/shaders/atmosphere.spv"
         }
     ],
     "textures": [

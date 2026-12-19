@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // reflect.frag -- what the glossy bits reflect (santa-fe-reference S21), at the trace pass's resolution, before
@@ -24,7 +25,7 @@ $input v_texcoord0
 // Output: rgb the reflected light, weighted (added to the lit frame).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 #define SF_SKY_TEX_SLOT 12   // sky_ambient.frag (S23): after the clouds (10, 11)
@@ -87,7 +88,7 @@ void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec4 g = texelFetch(gGloss, at, 0);
     vec4 p0 = texelFetch(gPos, at, 0);
-    if (g.w <= 0.0 || p0.w < 0.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    if (g.w <= 0.0 || p0.w < 0.0) { pjv_FragColor = vec4(0.0, 0.0, 0.0, 0.0); return; }
 
     float alpha = max(length(g.xyz) - 1.0, 0.0);   // the trace's roughness (0: a glint's mirror)
     vec3 R = normalize(g.xyz + vec3(0.0, 1e-6, 0.0));
@@ -102,7 +103,7 @@ void main() {
     if (alpha > 0.02) {
         vec3 sky = sfSheenSky(origin, R, nf, alpha, camP, camF, tanHalf);
         if (any(isnan(sky)) || any(isinf(sky))) sky = vec3(0.0, 0.0, 0.0);
-        gl_FragColor = vec4(max(sky, vec3(0.0, 0.0, 0.0)) * g.w, 1.0);
+        pjv_FragColor = vec4(max(sky, vec3(0.0, 0.0, 0.0)) * g.w, 1.0);
         return;
     }
 
@@ -140,5 +141,5 @@ void main() {
         stride *= SF_SSR_GROWTH;
     }
     if (any(isnan(light)) || any(isinf(light))) light = vec3(0.0, 0.0, 0.0);
-    gl_FragColor = vec4(max(light, vec3(0.0, 0.0, 0.0)) * g.w, 1.0);
+    pjv_FragColor = vec4(max(light, vec3(0.0, 0.0, 0.0)) * g.w, 1.0);
 }

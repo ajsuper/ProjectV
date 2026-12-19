@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // resolve.frag -- fast's pass 5, window resolution: temporal accumulation (TAA).
@@ -20,7 +21,7 @@ $input v_texcoord0
 // output). Output: rgb the colour, a its history length in frames.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>   // passTargetRes
 
 SAMPLER2D(reconstructed, 0);
@@ -35,7 +36,7 @@ void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 current = texelFetch(reconstructed, at, 0).rgb;
     if (fastTemporal.y > 0.5 || fastTemporal.x <= 1.0) {   // the first frame, or no TAA: no history
-        gl_FragColor = vec4(current, 1.0);
+        pjv_FragColor = vec4(current, 1.0);
         return;
     }
     vec2 res = passTargetRes.xy;
@@ -97,5 +98,5 @@ void main() {
 
     float newLength = min(historyLength + 1.0, moved ? min(fastTemporal.x, 16.0) : fastTemporal.x);
     vec3 colour = historyLength > 0.0 ? mix(historyColour, current, 1.0 / newLength) : current;
-    gl_FragColor = vec4(colour, newLength);
+    pjv_FragColor = vec4(colour, newLength);
 }

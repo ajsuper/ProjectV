@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[4];
 
 // probe_update.frag -- the probe grid's atlas, a texel a probe a channel (probe_volume.sc; docs/plans/
 // probe-lighting.md D3, D4, D5). Reads last frame's atlas (this pass's own framebuffer: ping-pong) and writes it
@@ -20,7 +21,7 @@ $input v_texcoord0
 //
 // Inputs: 0 volR, 1 volG, 2 volB, 3 volState (last frame's). Outputs: the same, this frame's.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include <pjv_random.sc>
 #include "film_trace.sc"
@@ -56,10 +57,10 @@ void main() {
     ivec2 t = ivec2(gl_FragCoord.xy);
     ivec3 c;
     if (filmProbeUpdate.x < 0.5 || !filmProbeAt(t, c)) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[3] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[3] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     bool restart = filmJitter.w > 0.5;   // the first frame: the atlas holds nothing yet
@@ -93,10 +94,10 @@ void main() {
     uint phase = pjvHashSeed(uvec3(uint(tile.x), uint(tile.y), 77u)) % 4096u;
     uint frame = uint(mod(frameCount.x, 16777216.0));
     if (((frame + phase) % uint(period)) != 0u) {
-        gl_FragData[0] = oldR;
-        gl_FragData[1] = oldG;
-        gl_FragData[2] = oldB;
-        gl_FragData[3] = state;
+        pjv_FragData[0] = oldR;
+        pjv_FragData[1] = oldG;
+        pjv_FragData[2] = oldB;
+        pjv_FragData[3] = state;
         return;
     }
 
@@ -165,8 +166,8 @@ void main() {
     }
     float w = 4.0 * FILM_PI / float(rays);
     float alpha = max(1.0 / (state.x + 1.0), filmProbeUpdate.z);
-    gl_FragData[0] = mix(oldR, sumR * w, alpha);
-    gl_FragData[1] = mix(oldG, sumG * w, alpha);
-    gl_FragData[2] = mix(oldB, sumB * w, alpha);
-    gl_FragData[3] = vec4(min(state.x + 1.0, 255.0), rock / float(rays), 0.0, 1.0);
+    pjv_FragData[0] = mix(oldR, sumR * w, alpha);
+    pjv_FragData[1] = mix(oldG, sumG * w, alpha);
+    pjv_FragData[2] = mix(oldB, sumB * w, alpha);
+    pjv_FragData[3] = vec4(min(state.x + 1.0, 255.0), rock / float(rays), 0.0, 1.0);
 }

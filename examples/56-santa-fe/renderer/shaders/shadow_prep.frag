@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // shadow_prep.frag -- the sun's shadow at the window's resolution, step 1 (santa-fe-reference S22c).
@@ -14,7 +15,7 @@ $input v_texcoord0
 // face 4, normal + depth 5). Output: r the visibility, g the penumbra (pixels), b the depth.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -31,7 +32,7 @@ void main() {
     ivec2 size = ivec2(passTargetRes.xy);
     float vis = clamp(texelFetch(rReflVis, at, 0).a, 0.0, 1.0);
     float depth = texelFetch(rND, at, 0).w;
-    if (depth < 0.0 || sfShadow.x <= 0.0) { gl_FragColor = vec4(vis, 0.0, depth, 0.0); return; }
+    if (depth < 0.0 || sfShadow.x <= 0.0) { pjv_FragColor = vec4(vis, 0.0, depth, 0.0); return; }
     float pixelWorld = max(depth, 1e-3) * 2.0 * pjvViewTanHalfFov() / passTargetRes.y;
     float maxR = sfShadow.y;
     float blockSum = 0.0, blockN = 0.0;
@@ -43,5 +44,5 @@ void main() {
         if (texelFetch(rReflVis, q, 0).a < 0.5 && b > 0.0) { blockSum += b; blockN += 1.0; }
     }
     float radius = blockN > 0.5 ? clamp((blockSum / blockN) * sfShadow.x / pixelWorld, 0.0, maxR) : 0.0;
-    gl_FragColor = vec4(vis, radius, depth, 0.0);
+    pjv_FragColor = vec4(vis, radius, depth, 0.0);
 }

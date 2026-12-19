@@ -46,7 +46,7 @@ void main() {
     vec3 centre = bloomTap(uv, td);
     vec3 sum = inner * 0.5 + corners * 0.125 + edges * 0.25 + centre * 0.125;
     float total = ta * 0.5 + tb * 0.125 + tc * 0.25 + td * 0.125;
-    gl_FragColor = vec4(sum / max(total, 1e-6), 1.0);
+    pjv_FragColor = vec4(sum / max(total, 1e-6), 1.0);
 }
 #endif
 
@@ -59,6 +59,6 @@ void main() {
            texture2D(BLOOM_SMALL, uv + vec2(0.0, t.y)).rgb + texture2D(BLOOM_SMALL, uv - vec2(0.0, t.y)).rgb) * 2.0;
     up += texture2D(BLOOM_SMALL, uv + t).rgb + texture2D(BLOOM_SMALL, uv - t).rgb +
           texture2D(BLOOM_SMALL, uv + vec2(t.x, -t.y)).rgb + texture2D(BLOOM_SMALL, uv + vec2(-t.x, t.y)).rgb;
-    gl_FragColor = vec4(texture2D(BLOOM_LEVEL, uv).rgb + up / 16.0, 1.0);
+    pjv_FragColor = vec4(texture2D(BLOOM_LEVEL, uv).rgb + up / 16.0, 1.0);
 }
 #endif

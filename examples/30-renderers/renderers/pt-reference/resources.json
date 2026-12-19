@@ -5,9 +5,9 @@
         {"name": "ptSettings", "type": "vec4"}
     ],
     "shaders": [
-        {"shaderID": 1, "path": "./renderers/pt-reference/shaders/trace.bin"},
-        {"shaderID": 2, "path": "./renderers/pt-reference/shaders/accumulate.bin"},
-        {"shaderID": 3, "path": "./renderers/pt-reference/shaders/display.bin"}
+        {"shaderID": 1, "path": "./renderers/pt-reference/shaders/trace.spv"},
+        {"shaderID": 2, "path": "./renderers/pt-reference/shaders/accumulate.spv"},
+        {"shaderID": 3, "path": "./renderers/pt-reference/shaders/display.spv"}
     ],
     "textures": [
         {"texID": 1, "name": "radiance", "format": "RGBA32_FLOAT", "sizeMode": "relative", "scale": 1.0, "origin": "CreateNew"},

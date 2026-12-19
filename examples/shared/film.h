@@ -258,7 +258,7 @@ namespace film {
     constexpr float    STEREO_SETTLED_FRAMES = 4.0f; // a history this long is trusted fully
 
     // Adds the stereo pass to film's specification (as loadRendererSpecification read it from renderers/film).
-    // False (logged) when the specification is not film's, or stereo.bin is not beside the binary.
+    // False (logged) when the specification is not film's, or stereo.spv is not beside the binary.
     inline bool addStereoPass(projv::RendererSpecification& spec) {
         auto& passes = spec.dependencyGraph.renderPasses;
         auto resolve = std::find_if(passes.begin(), passes.end(), [](const projv::RenderPass& p) { return p.shaderID == RESOLVE_SHADER; });
@@ -268,7 +268,7 @@ namespace film {
         }
         projv::Shader shader;
         shader.shaderID = STEREO_SHADER;
-        shader.filePath = "./renderers/film/shaders/stereo.bin";
+        shader.filePath = "./renderers/film/shaders/stereo.spv";
         shader.shaderFileContents = projv::graphics::readFile(shader.filePath);
         if (shader.shaderFileContents.empty()) {
             projv::core::error("film: {} is missing", shader.filePath);
@@ -375,7 +375,7 @@ namespace film {
         }
         projv::Shader shader;
         shader.shaderID = LEAN_COMPOSITE_SHADER;
-        shader.filePath = "./renderers/film/shaders/composite_lean.bin";
+        shader.filePath = "./renderers/film/shaders/composite_lean.spv";
         shader.shaderFileContents = projv::graphics::readFile(shader.filePath);
         if (shader.shaderFileContents.empty()) {
             projv::core::error("film: {} is missing", shader.filePath);
@@ -386,7 +386,7 @@ namespace film {
         // The probes, filtered over their neighbours on the same surface (probe_filter.frag), at their own size.
         projv::Shader filter;
         filter.shaderID = PROBE_FILTER_SHADER;
-        filter.filePath = "./renderers/film/shaders/probe_filter.bin";
+        filter.filePath = "./renderers/film/shaders/probe_filter.spv";
         filter.shaderFileContents = projv::graphics::readFile(filter.filePath);
         if (filter.shaderFileContents.empty()) {
             projv::core::error("film: {} is missing", filter.filePath);

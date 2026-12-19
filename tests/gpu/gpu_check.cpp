@@ -1,7 +1,7 @@
 // projv_gpu_check: draws one renderer, headless, on a fixed scene from a fixed camera, and compares the
 // frame with a committed reference (docs/plans/vulkan-backend.md, D13 and V3.4). `ctest --preset gpu`
-// runs it for each renderer it knows; `--write` makes the reference instead, from whichever backend
-// the build has (the references are the bgfx backend's while it lasts).
+// runs it for each renderer it knows; `--write` makes the reference instead (the references were made
+// on bgfx while it lasted, and the Vulkan backend still matches them).
 //
 //   projv_gpu_check <basic|fast|pt-reference|voxel> [--compare ref.tga] [--write ref.tga] [--out got.tga]
 //

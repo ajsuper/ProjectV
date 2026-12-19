@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // cloud_shadow.frag -- the clouds' shadow, as a map once a frame (santa-fe-reference S14).
@@ -14,7 +15,7 @@ $input v_texcoord0
 // Output: r the transmittance.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 #include <pjv_color.sc>
@@ -44,7 +45,7 @@ void main() {
     if (sfCloudMapPrev.w < 0.5 && (at.x & 3) + 4 * (at.y & 3) != phase) {
         vec2 prevUV = (uvw - sfCloudMapPrev.xy) / sfCloudMap.z;
         if (all(greaterThan(prevUV, vec2(0.0, 0.0))) && all(lessThan(prevUV, vec2(1.0, 1.0)))) {
-            gl_FragColor = vec4(texelFetch(cloudShadowPrev, ivec2(prevUV * 256.0), 0).r, 0.0, 0.0, 1.0);
+            pjv_FragColor = vec4(texelFetch(cloudShadowPrev, ivec2(prevUV * 256.0), 0).r, 0.0, 0.0, 1.0);
             return;
         }
     }
@@ -76,5 +77,5 @@ void main() {
             }
         }
     }
-    gl_FragColor = vec4(exp(-tau), 0.0, 0.0, 1.0);
+    pjv_FragColor = vec4(exp(-tau), 0.0, 0.0, 1.0);
 }

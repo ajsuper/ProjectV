@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // sky_ambient.frag -- the sky's light on a surface, by its facing, and the overcast: sky_dirs.frag's rows
@@ -14,19 +15,19 @@ $input v_texcoord0
 // every pass has it without a texture slot. Input: sky_dirs 0. Output: rgb (texel 6: r).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 
 SAMPLER2D(skyDirs, 0);
 
 void main() {
     int row = int(gl_FragCoord.x);
-    if (row > 6) { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    if (row > 6) { pjv_FragColor = vec4(0.0, 0.0, 0.0, 0.0); return; }
     int n = textureSize(skyDirs, 0).x;
     vec3 sum = vec3(0.0, 0.0, 0.0);
     for (int i = 0; i < 64; i++) {
         if (i >= n) break;
         sum += texelFetch(skyDirs, ivec2(i, row), 0).rgb;
     }
-    gl_FragColor = vec4(sum / float(max(n, 1)), 1.0);
+    pjv_FragColor = vec4(sum / float(max(n, 1)), 1.0);
 }

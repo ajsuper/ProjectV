@@ -61,6 +61,6 @@ At the end, after Shutdown, `~Application` takes the modules out last-installed 
 
 Run the same transitions many times and compare each checkpoint with the first:
 `app.modules()`, `app.systemNames(stage)`, entity and body counts, and with a GPU
-`bgfx::getStats()->numTextures`. A body that lands bit for bit where it did the first time
+`gpu::frameStats().counts.textures`. A body that lands bit for bit where it did the first time
 shows the reset is complete -- give it a NetId, so its body is made in the same order whatever
 the history. `19-lifecycle`'s `LIFECYCLE_SELFTEST=1` is this.

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // volumetric.frag  --  God rays with REAL shadow rays, one per sample, in world space.
@@ -43,7 +44,7 @@ $input v_texcoord0
 // Output (FBO 14): 0 the inscattered radiance, unblurred and noisy, for volblur.frag.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 
 SAMPLER2D(gPos, 0);
@@ -148,7 +149,7 @@ void main() {
     if (volParams.x < 0.5 || fogParams.x <= 0.0 || volParams.w <= 0.0) {
         // -1.0, not 1.0: the term is off, and a depth of -1 reads as "sky/no surface" to the
         // depth-aware magnify in display.frag rather than as a real surface at 1 unit.
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
         return;
     }
 
@@ -158,7 +159,7 @@ void main() {
     vec3  dir  = normalize(gp.xyz - pjvViewPosition());
     float dist = min(gp.a < 0.0 ? FOG_SKY_DISTANCE : gp.a, VOL_MAX_DISTANCE);
     if (dist <= 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, gp.a);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, gp.a);
         return;
     }
 
@@ -225,5 +226,5 @@ void main() {
     // entirely -- a fog-coloured hole that pulses as the geometry moves against the fixed half-res
     // grid. Recording the depth here is what lets the magnify reject a tap that belongs to a
     // different surface; the channel was carrying an unread 1.0.
-    gl_FragData[0] = vec4(SUN_COLOR * (inscatter * phase * volParams.w * volParams.y), gp.a);
+    pjv_FragData[0] = vec4(SUN_COLOR * (inscatter * phase * volParams.w * volParams.y), gp.a);
 }

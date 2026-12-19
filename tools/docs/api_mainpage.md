@@ -20,7 +20,7 @@ Generated from the comments in `include/`. Concepts, guides and file formats are
 | projv::Scene | data_structures/scene.h | Everything loaded: components, chunks, grids, geometry |
 | projv::utils::loadComposeFromDisk | utils/compose_io.h | A compose folder to a Scene |
 | projv::utils::updateScene | utils/editing.h | Apply queued voxel edits |
-| projv::graphics::RenderInstance | graphics/render_instance.h | The window and bgfx |
+| projv::graphics::RenderInstance | graphics/render_instance.h | The window and the GPU device |
 | projv::graphics::createTexturesForScene | graphics/gpu_interface.h | Upload a Scene |
 | projv::runtime::installSceneBridge | runtime/scene_bridge.h | Link entities to components |
 | projv::runtime::installPhysics | runtime/physics.h | Rigid bodies from voxels |

@@ -36,15 +36,15 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./renderRenderer/renderShaders/path_trace.bin"
+            "path": "./renderRenderer/renderShaders/path_trace.spv"
         },
         {
             "shaderID": 2,
-            "path": "./renderRenderer/renderShaders/taa.bin"
+            "path": "./renderRenderer/renderShaders/taa.spv"
         },
         {
             "shaderID": 3,
-            "path": "./renderRenderer/renderShaders/display.bin"
+            "path": "./renderRenderer/renderShaders/display.spv"
         }
     ],
     "textures": [

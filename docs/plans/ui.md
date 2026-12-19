@@ -17,7 +17,7 @@ Goal: two kinds of interface, drawn by the engine rather than by each program.
 ## Why: where it stands (2026-10-27)
 
 - **The engine draws no text.** ImGui exists only inside the scene editor, with its own bgfx backend
-  (`imgui_impl_bgfx.h`, since promoted to [src/ui/dev/imgui_bgfx.cpp](../../src/ui/dev/imgui_bgfx.cpp))
+  (`imgui_impl_bgfx.h`, since promoted to `src/ui/dev/imgui_bgfx.cpp`, and in V7 of the Vulkan plan replaced by ImGui's own Vulkan renderer, [src/ui/dev/imgui_vulkan.cpp](../../src/ui/dev/imgui_vulkan.cpp))
   and shaders staged in its renderer folder. No other program can use it without copying both.
 - **Player-facing UI is a fragment shader.** The party and playground demos draw their HUDs in
   `hudShaders/hud.frag` (266 and 279 lines): a 3x5 dot font, 24 characters a line packed six bits a

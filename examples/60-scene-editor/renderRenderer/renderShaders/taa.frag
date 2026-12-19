@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // taa.frag  --  Pass 2 of the scene editor's Render mode.
@@ -52,7 +53,7 @@ $input v_texcoord0
 // Output:  FBO 2.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 
 SAMPLER2D(traceColor,    0);
@@ -110,7 +111,7 @@ void main() {
 
     // Nothing to average against, and nothing safe to read. Before either path.
     if (frameCount.w != 0.0) {
-        gl_FragColor = vec4(current, 1.0);
+        pjv_FragColor = vec4(current, 1.0);
         return;
     }
 
@@ -121,7 +122,7 @@ void main() {
     // --- Still camera: the running mean -------------------------------------
     if (frameCount.y == 0.0 && samples >= 1.0) {
         vec3 history = texture2D(taaColor, v_texcoord0).rgb;
-        gl_FragColor = vec4((history * samples + current) / (samples + 1.0), 1.0);
+        pjv_FragColor = vec4((history * samples + current) / (samples + 1.0), 1.0);
         return;
     }
 
@@ -133,7 +134,7 @@ void main() {
                        projectIntoPreviousFrame(surface.xyz, previousUV);
     if (!haveHistory) {
         // Background, or nowhere to read from. The sky is noise-free anyway.
-        gl_FragColor = vec4(current, 1.0);
+        pjv_FragColor = vec4(current, 1.0);
         return;
     }
 
@@ -158,5 +159,5 @@ void main() {
     vec3 history = texture2D(taaColor, previousUV).rgb;
     history = clamp(history, moment1 - sigma * CLAMP_SIGMA, moment1 + sigma * CLAMP_SIGMA);
 
-    gl_FragColor = vec4(mix(history, current, MOVING_BLEND), 1.0);
+    pjv_FragColor = vec4(mix(history, current, MOVING_BLEND), 1.0);
 }

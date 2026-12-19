@@ -476,7 +476,6 @@ namespace projv::gpu {
         st.timestampPeriod = st.properties.limits.timestampPeriod;
         st.caps.rendererName = std::string("Vulkan (") + st.properties.deviceName + ")";
         st.caps.shaderProfile = "spirv";
-        st.caps.shaderExtension = ".spv";   // projv_glslc's, beside the bgfx build's .bin (V2.3)
         st.caps.maxTextureSize = st.properties.limits.maxImageDimension2D;
         st.caps.maxTextureLayers = st.properties.limits.maxImageArrayLayers;
         st.caps.originBottomLeft = false;

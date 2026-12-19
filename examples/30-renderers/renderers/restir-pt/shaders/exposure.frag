@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // exposure.frag -- a fixed 1x1 target: the auto-exposure, carried from frame to frame.
 //
@@ -18,7 +19,7 @@ $input v_texcoord0
 // average (log2), w 1 once it holds a value.
 // Inputs: 0 meter, 1 exposure (last frame, this pass's own output), 2.. the G-buffer (gPos 2).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(meter, 0);
 SAMPLER2D(exposure, 1);
@@ -69,5 +70,5 @@ void main() {
         ev = mix(was, target, 1.0 - exp(-rate * dt));
         focus = mix(log2(max(last.y, 0.1)), focusLog, 1.0 - exp(-FOCUS_RATE * dt));
     }
-    gl_FragColor = vec4(exp2(ev), exp2(focus), average, 1.0);
+    pjv_FragColor = vec4(exp2(ev), exp2(focus), average, 1.0);
 }

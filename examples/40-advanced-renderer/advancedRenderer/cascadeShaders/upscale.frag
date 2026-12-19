@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // upscale.frag  --  Reconstructs the render-resolution frame to OUTPUT resolution.
@@ -24,7 +25,7 @@ $input v_texcoord0
 // the tone map, after taa has had its say.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_filter.sc>     // pjvTexelTent
 
@@ -310,7 +311,7 @@ void main() {
     // what taa's face gate reads -- moot while taa is bypassed too, and correct the moment it is not.
     if (debugParams.x > 0.5) {
         vec2 rawUV = (floor(v_texcoord0 * passInputRes[0].xy) + 0.5) * passInputRes[0].zw;
-        gl_FragData[0] = vec4(texture2D(composedHDR, rawUV).rgb, 1.0);
+        pjv_FragData[0] = vec4(texture2D(composedHDR, rawUV).rgb, 1.0);
         return;
     }
 
@@ -700,7 +701,7 @@ void main() {
                  : t < 0.75 ? mix(vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 1.0), (t - 0.50)  * 4.0)
                             : mix(vec3(0.0, 1.0, 1.0), vec3(0.0, 0.2, 1.0), (t - 0.75)  * 4.0);
         }
-        gl_FragData[0] = vec4(view, 1.0);
+        pjv_FragData[0] = vec4(view, 1.0);
         return;
     }
 
@@ -709,9 +710,9 @@ void main() {
         vec3 view = magnification < 1.001
                   ? vec3(0.0, 0.0, 1.0)
                   : mix(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), reconstructed);
-        gl_FragData[0] = vec4(view, 1.0);
+        pjv_FragData[0] = vec4(view, 1.0);
         return;
     }
 
-    gl_FragData[0] = vec4(hdr, purity);
+    pjv_FragData[0] = vec4(hdr, purity);
 }

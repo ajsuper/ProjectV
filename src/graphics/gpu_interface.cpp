@@ -1545,13 +1545,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
         // full-detail 1024^3 block took 300 ms and more, on the thread that draws.
         constexpr uint64_t ASYNC_PREP_BYTES = 2ull << 20;
         constexpr size_t   ASYNC_PREP_THREADS = 4;   // at most this many at once
-        // The most a flush stages for the voxel pool (see uploadDirtyBlobs): three quarters of bgfx's per-frame
-        // staging buffer (BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE, PROJV_BGFX_STAGING_MB in CMake: 128 MB
-        // when bgfx is built here, bgfx's 32 otherwise); the headers, the scene tables and film share the rest.
-#ifndef PROJV_BGFX_STAGING_MB
-#define PROJV_BGFX_STAGING_MB 32
-#endif
-        constexpr uint64_t FLUSH_STAGING_BYTES = (uint64_t(PROJV_BGFX_STAGING_MB) << 20) / 4 * 3;
+        // The most a flush stages for the voxel pool (see uploadDirtyBlobs): 96 MB, so a big scene arrives over a few
+        // frames rather than in one that stalls. The backend's upload buffer grows to what a frame asks of it; the
+        // size is bgfx's old limit (three quarters of its 128 MB staging buffer), kept.
+        constexpr uint64_t FLUSH_STAGING_BYTES = 96ull << 20;
 
         // The bank each of a blob's four ranges lives in: geometry, materials, envelope, envelope motion.
         constexpr uint32_t kRangeBank[4] = {GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS, GPU_POOL_GEOMETRY, GPU_POOL_MATERIALS};

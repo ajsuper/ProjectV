@@ -40,55 +40,55 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./advancedRenderer/cascadeShaders/gbuffer.bin"
+            "path": "./advancedRenderer/cascadeShaders/gbuffer.spv"
         },
         {
             "shaderID": 2,
-            "path": "./advancedRenderer/cascadeShaders/probe.bin"
+            "path": "./advancedRenderer/cascadeShaders/probe.spv"
         },
         {
             "shaderID": 3,
-            "path": "./advancedRenderer/cascadeShaders/probefilter.bin"
+            "path": "./advancedRenderer/cascadeShaders/probefilter.spv"
         },
         {
             "shaderID": 6,
-            "path": "./advancedRenderer/cascadeShaders/resolve.bin"
+            "path": "./advancedRenderer/cascadeShaders/resolve.spv"
         },
         {
             "shaderID": 7,
-            "path": "./advancedRenderer/cascadeShaders/accumulate.bin"
+            "path": "./advancedRenderer/cascadeShaders/accumulate.spv"
         },
         {
             "shaderID": 8,
-            "path": "./advancedRenderer/cascadeShaders/compose.bin"
+            "path": "./advancedRenderer/cascadeShaders/compose.spv"
         },
         {
             "shaderID": 10,
-            "path": "./advancedRenderer/cascadeShaders/display.bin"
+            "path": "./advancedRenderer/cascadeShaders/display.spv"
         },
         {
             "shaderID": 11,
-            "path": "./advancedRenderer/cascadeShaders/upscale.bin"
+            "path": "./advancedRenderer/cascadeShaders/upscale.spv"
         },
         {
             "shaderID": 12,
-            "path": "./advancedRenderer/cascadeShaders/godrays.bin"
+            "path": "./advancedRenderer/cascadeShaders/godrays.spv"
         },
         {
             "shaderID": 13,
-            "path": "./advancedRenderer/cascadeShaders/bloomdown.bin"
+            "path": "./advancedRenderer/cascadeShaders/bloomdown.spv"
         },
         {
             "shaderID": 14,
-            "path": "./advancedRenderer/cascadeShaders/bloomblur.bin"
+            "path": "./advancedRenderer/cascadeShaders/bloomblur.spv"
         },
         {
             "shaderID": 15,
-            "path": "./advancedRenderer/cascadeShaders/volumetric.bin"
+            "path": "./advancedRenderer/cascadeShaders/volumetric.spv"
         },
         {
             "shaderID": 16,
-            "path": "./advancedRenderer/cascadeShaders/volblur.bin"
+            "path": "./advancedRenderer/cascadeShaders/volblur.spv"
         }
     ],
     "textures": [

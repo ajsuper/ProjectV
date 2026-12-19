@@ -11,7 +11,7 @@
 // (its normal + depth 6). Output: the same as the input.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -30,7 +30,7 @@ void main() {
     vec4 c = texelFetch(shadowIn, at, 0);
     float h = float(SF_ATROUS_STEP);
     float gate = clamp((c.g - h) / h, 0.0, 1.0);   // the taps reach 2h; past the penumbra, none
-    if (sfUpscale2.y < 0.5 || c.b < 0.0 || gate <= 0.0) { gl_FragColor = c; return; }
+    if (sfUpscale2.y < 0.5 || c.b < 0.0 || gate <= 0.0) { pjv_FragColor = c; return; }
     ivec2 size = ivec2(passTargetRes.xy);
     vec4 nd = texelFetch(rND, at, 0);
     vec3 p0 = sfAtrousPosition(at, nd.w);
@@ -53,5 +53,5 @@ void main() {
             sum += s.r * w;
             wsum += w;
         }
-    gl_FragColor = vec4(sum / max(wsum, 1e-6), c.g, c.b, 0.0);
+    pjv_FragColor = vec4(sum / max(wsum, 1e-6), c.g, c.b, 0.0);
 }

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // reflect_trace.frag -- pass 5d', render resolution: what reflect.frag's screen march could not show, and the
 // reflection finished (plan D12).
@@ -23,7 +24,7 @@ $input v_texcoord0
 // Inputs: 0 reflectScreen, 1 reflectDir (reflect.frag), 2 gPos, 3 gNormal, 4 gAlbedo, 5 gDirect, 6 skyFinal,
 // 7 probeSH, 8 probePos.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include "film_trace.sc"
 
@@ -47,8 +48,8 @@ void main() {
     vec4 screen = texelFetch(reflectScreen, p, 0);
     vec4 dir = texelFetch(reflectDir, p, 0);
     if (screen.a < 0.0) {   // not a reflecting texel
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(1.0e4, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(1.0e4, 0.0, 0.0, 0.0);
         return;
     }
     vec4 surface = texelFetch(gPos, p, 0);
@@ -95,6 +96,6 @@ void main() {
     }
     PjvBsdf bsdf = pjvBsdf(texelFetch(gAlbedo, p, 0).rgb, material.x, material.y);
     float replaces = mirror ? 1.0 : smoothstep(FILM_SSR_FROM, FILM_SSR_FROM + 0.15, material.x);
-    gl_FragData[0] = vec4(pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * light, replaces);
-    gl_FragData[1] = vec4(reach, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = vec4(pjvSpecularAlbedo(bsdf, max(dot(N, V), 0.0)) * light, replaces);
+    pjv_FragData[1] = vec4(reach, 0.0, 0.0, 0.0);
 }

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // =============================================================================
 // ssao.frag -- pass 2, at render resolution. Ambient occlusion at two scales, and one bounce of colour,
@@ -29,7 +30,7 @@ $input v_texcoord0
 // (1 open); 1 giRaw rgb = the bounce's incoming radiance (shade multiplies by the albedo).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvBayer4
 #include <grr_common.sc>
@@ -99,8 +100,8 @@ float gather(vec3 P, vec3 N, vec2 centre, float radius, float radiusPixels, floa
 void main() {
     vec4 pos = texture2D(gPos, v_texcoord0);
     if (pos.w < 0.0 || renderParams.y < 0.5) {
-        gl_FragData[0] = vec4(1.0, 1.0, 1.0, 1.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragData[0] = vec4(1.0, 1.0, 1.0, 1.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     vec4 nv = texture2D(gNormal, v_texcoord0);
@@ -126,6 +127,6 @@ void main() {
     float wide = gather(pos.xyz, N, centre, widePixels * pixelWorld, widePixels, bias, WIDE_SAMPLES,
                         fract(turn + 0.5), fract(jitter + 0.5), withBounce, bounce);
     bounce /= float(CONTACT_SAMPLES + WIDE_SAMPLES);
-    gl_FragData[0] = vec4(clamp(1.0 - contact * CONTACT_STRENGTH, 0.0, 1.0), clamp(1.0 - wide * WIDE_STRENGTH, 0.0, 1.0), 0.0, 1.0);
-    gl_FragData[1] = vec4(bounce * 2.0, 1.0);   // x2: a cosine-weighted mean over the hemisphere is half the light
+    pjv_FragData[0] = vec4(clamp(1.0 - contact * CONTACT_STRENGTH, 0.0, 1.0), clamp(1.0 - wide * WIDE_STRENGTH, 0.0, 1.0), 0.0, 1.0);
+    pjv_FragData[1] = vec4(bounce * 2.0, 1.0);   // x2: a cosine-weighted mean over the hemisphere is half the light
 }

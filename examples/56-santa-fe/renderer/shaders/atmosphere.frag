@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // atmosphere.frag -- the atmosphere's tables (santa-fe-reference S29b; santa_fe_atmosphere.sc says what each
@@ -11,7 +12,7 @@ $input v_texcoord0
 // Input: this pass's own last output (0). Output: the atlas.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -130,5 +131,5 @@ void main() {
         outC = vec4(L, dot(T, vec3(0.3333, 0.3333, 0.3334)));
     }
     if (any(isnan(outC)) || any(isinf(outC))) outC = vec4(0.0, 0.0, 0.0, 1.0);
-    gl_FragColor = outC;
+    pjv_FragColor = outC;
 }

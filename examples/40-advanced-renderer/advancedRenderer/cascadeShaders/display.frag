@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // display.frag  --  Final pass of the world-space radiance-cascade renderer.
@@ -43,7 +44,7 @@ $input v_texcoord0
 // Input (FBO 9): 0 upscaledColor (anti-aliased HDR).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_color.sc>
 
 // taaColor is now at OUTPUT resolution and is read 1:1 -- the magnify that used to live in this pass
@@ -287,7 +288,7 @@ void main() {
     // paint over it with an age ramp.
     if (renderParams.x > 1.5 && renderParams.x < 2.5) {
         float t = clamp(abs(texture2D(upscaledColor, v_texcoord0).a) / 64.0, 0.0, 1.0);
-        gl_FragColor = vec4(clamp(t * 4.0, 0.0, 1.0),
+        pjv_FragColor = vec4(clamp(t * 4.0, 0.0, 1.0),
                             clamp(t * 2.0, 0.0, 1.0),
                             clamp((t - 0.5) * 2.0, 0.0, 1.0), 1.0);
         return;
@@ -300,7 +301,7 @@ void main() {
     // and in fact useful: the view is constant per pixel over time, so any part of it that shimmers is
     // the reconstruction changing its mind frame to frame.
     if (renderParams.x > 3.5) {
-        gl_FragColor = vec4(texture2D(upscaledColor, v_texcoord0).rgb, 1.0);
+        pjv_FragColor = vec4(texture2D(upscaledColor, v_texcoord0).rgb, 1.0);
         return;
     }
 
@@ -347,7 +348,7 @@ void main() {
         // Shown on its own so the question is settled by looking rather than by argument: if the holes
         // are visible in this term by itself, they are made here.
         if (int(animDebug.y + 0.5) == 5) {
-            gl_FragColor = vec4(shafts * 4.0, 1.0);
+            pjv_FragColor = vec4(shafts * 4.0, 1.0);
             return;
         }
         hdr += shafts;
@@ -358,5 +359,5 @@ void main() {
         hdr += mix(wide, tight, BLOOM_CORE) * BLOOM_STRENGTH;
     }
 
-    gl_FragColor = vec4(pjvDisplay(gradeToDisplay(hdr, v_texcoord0), 1.0, gl_FragCoord.xy), 1.0);
+    pjv_FragColor = vec4(pjvDisplay(gradeToDisplay(hdr, v_texcoord0), 1.0, gl_FragCoord.xy), 1.0);
 }

@@ -1,5 +1,7 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
+#define pjv_FragColor pjv_FragData[0]
 
 // reflect_spatial.frag -- render resolution, after reflect.frag: the glossy reflection's one ray a texel,
 // shared with the neighbours whose rays the lobe could have sent. (Stochastic screen-space reflections'
@@ -20,7 +22,7 @@ $input v_texcoord0
 // Inputs: 0 reflection, 1 reflectHit (reflect.frag); 2 gPos, 3 gNormal, 4 gDirect (resources).
 // Output: reflectSpatial -- as reflection (rgb the light times the specular albedo, a how much it replaces).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "restir_common.sc"
 
 SAMPLER2D(reflection, 0);
@@ -39,7 +41,7 @@ void main() {
     vec2 material = restirUnpackMaterial(packed);
     vec4 surface = texelFetch(gPos, p, 0);
     if (centre.a <= 0.0 || surface.w < 0.0 || restirIsWater(packed) || material.x >= RESTIR_MIRROR_GLOSSINESS) {
-        gl_FragColor = centre;
+        pjv_FragColor = centre;
         return;
     }
     vec3 x = surface.xyz;
@@ -73,5 +75,5 @@ void main() {
             total += w;
         }
     }
-    gl_FragColor = vec4(sum / total, centre.a);
+    pjv_FragColor = vec4(sum / total, centre.a);
 }

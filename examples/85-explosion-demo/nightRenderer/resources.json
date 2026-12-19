@@ -68,47 +68,47 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./nightRenderer/shaders/gbuffer.bin"
+            "path": "./nightRenderer/shaders/gbuffer.spv"
         },
         {
             "shaderID": 2,
-            "path": "./nightRenderer/shaders/ssao.bin"
+            "path": "./nightRenderer/shaders/ssao.spv"
         },
         {
             "shaderID": 3,
-            "path": "./nightRenderer/shaders/shade.bin"
+            "path": "./nightRenderer/shaders/shade.spv"
         },
         {
             "shaderID": 4,
-            "path": "./nightRenderer/shaders/reconstruct.bin"
+            "path": "./nightRenderer/shaders/reconstruct.spv"
         },
         {
             "shaderID": 5,
-            "path": "./nightRenderer/shaders/taa.bin"
+            "path": "./nightRenderer/shaders/taa.spv"
         },
         {
             "shaderID": 6,
-            "path": "./nightRenderer/shaders/display.bin"
+            "path": "./nightRenderer/shaders/display.spv"
         },
         {
             "shaderID": 8,
-            "path": "./nightRenderer/shaders/raygi.bin"
+            "path": "./nightRenderer/shaders/raygi.spv"
         },
         {
             "shaderID": 9,
-            "path": "./nightRenderer/shaders/giaccum.bin"
+            "path": "./nightRenderer/shaders/giaccum.spv"
         },
         {
             "shaderID": 10,
-            "path": "./nightRenderer/shaders/giblur1.bin"
+            "path": "./nightRenderer/shaders/giblur1.spv"
         },
         {
             "shaderID": 11,
-            "path": "./nightRenderer/shaders/giblur2.bin"
+            "path": "./nightRenderer/shaders/giblur2.spv"
         },
         {
             "shaderID": 12,
-            "path": "./nightRenderer/shaders/smoke.bin"
+            "path": "./nightRenderer/shaders/smoke.spv"
         }
     ],
     "textures": [

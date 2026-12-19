@@ -25,7 +25,7 @@ renderers and presets for programs that want them, is planned in
 ```text
 include/                      namespace            sees
 ├── core/              ───▶   projv, projv::core   EnTT, glm, spdlog            (no voxels, no GPU)
-├── data_structures/   ───▶   projv                core, bgfx types              (plain data)
+├── data_structures/   ───▶   projv                core, gpu:: handles           (plain data)
 ├── utils/             ───▶   projv::utils         core, data_structures         (the voxel layer)
 ├── net/               ───▶   projv::net           core                          (transport, wire format)
 ├── graphics/          ───▶   projv::graphics      everything below runtime      (window, GPU)
@@ -38,7 +38,8 @@ include/                      namespace            sees
 | **data_structures** | The plain types the rest operate on: `Scene`, `Chunk`, `GeometryBlob`, `GPUData`, renderer specifications. | [`data_structures/scene.h`](../../include/data_structures/scene.h) |
 | **utils** | Everything voxel: compose I/O, the component tree, tile tables, editing, materials, picking, animation, collision geometry, loading part of a scene. | [`utils/compose_io.h`](../../include/utils/compose_io.h) |
 | **net** | Moving bytes between machines: ENet and an in-process loopback behind one `Transport`, and the bit-level wire format. No EnTT, no runtime. | [`net/transport.h`](../../include/net/transport.h) |
-| **graphics** | Window, input, bgfx, renderer descriptions, uploading the scene, drawing. | [`graphics/render_instance.h`](../../include/graphics/render_instance.h) |
+| **graphics** | Window, input, the GPU (`gpu::`, on Vulkan), renderer descriptions,
+ uploading the scene, drawing. | [`graphics/render_instance.h`](../../include/graphics/render_instance.h) |
 | **runtime** | Entities linked to voxel components, authored entities, prefabs, network ids, world loading, replication (server and clients), physics. | [`runtime/scene_bridge.h`](../../include/runtime/scene_bridge.h) |
 
 Per-header detail: [Reference](../reference/README.md).

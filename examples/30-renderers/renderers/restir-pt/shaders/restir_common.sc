@@ -304,11 +304,11 @@ float restirPackWeights(Reservoir r) {
 // A macro, not a function: bgfx's HLSL-family translation only lets main() write the outputs. Outputs
 // 0-4; the spatial pass writes its light after them.
 #define restirWrite(RESTIR_R) \
-    gl_FragData[0] = vec4((RESTIR_R).x, (RESTIR_R).q); \
-    gl_FragData[1] = vec4((RESTIR_R).L, restirPackDir((RESTIR_R).n)); \
-    gl_FragData[2] = vec4((RESTIR_R).Le, restirPackDir((RESTIR_R).wk)); \
-    gl_FragData[3] = vec4(restirPackPath(RESTIR_R), restirPackWeights(RESTIR_R), (RESTIR_R).W, restirPackColour((RESTIR_R).albedo)); \
-    gl_FragData[4] = vec4((RESTIR_R).x1, (RESTIR_R).formed ? restirPackDir((RESTIR_R).n1) : -1.0)
+    pjv_FragData[0] = vec4((RESTIR_R).x, (RESTIR_R).q); \
+    pjv_FragData[1] = vec4((RESTIR_R).L, restirPackDir((RESTIR_R).n)); \
+    pjv_FragData[2] = vec4((RESTIR_R).Le, restirPackDir((RESTIR_R).wk)); \
+    pjv_FragData[3] = vec4(restirPackPath(RESTIR_R), restirPackWeights(RESTIR_R), (RESTIR_R).W, restirPackColour((RESTIR_R).albedo)); \
+    pjv_FragData[4] = vec4((RESTIR_R).x1, (RESTIR_R).formed ? restirPackDir((RESTIR_R).n1) : -1.0)
 
 // Is (x, n) the same surface as (x0, n0) seen at distance t0, as far as a GI pixel can tell? Off its
 // plane by more than a sliver is another surface -- but the sliver grows with the GI pixel's width at

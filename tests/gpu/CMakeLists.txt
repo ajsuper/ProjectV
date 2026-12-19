@@ -1,8 +1,8 @@
 # The GPU check (docs/plans/vulkan-backend.md, D13, V3.4): each renderer drawn headless on a fixed scene and
-# compared with a reference in refs/. `ctest --preset gpu` (the Vulkan build) and `--preset gpu-bgfx` run it;
-# it is left out of the other presets, which need no GPU. A reference is made with
+# compared with a reference in refs/. `ctest --preset gpu` runs it; it is left out of the other presets, which
+# need no GPU. A reference is made with
 #   cd <the folder the test runs in> && <build>/bin/projv_gpu_check <renderer> --write tests/gpu/refs/<renderer>.tga
-# from the bgfx build while there is one (README.md beside this file).
+# (README.md beside this file).
 add_executable(projv_gpu_check gpu_check.cpp)
 target_link_libraries(projv_gpu_check PRIVATE ProjectV::projectV)
 target_include_directories(projv_gpu_check PRIVATE "${PROJV_STB_DIR}" "${PROJECT_SOURCE_DIR}/tools/imgdiff"
@@ -37,7 +37,7 @@ foreach(entry IN LISTS gpuCheckDirs)
 endforeach()
 
 # The voxel pool filling and emptying (V4): sparse banks where the device has them, and growth by copy, which
-# PROJV_VK_SPARSE=0 forces on Vulkan (bgfx has only that). Drawn with basic, against its reference.
+# PROJV_VK_SPARSE=0 forces. Drawn with basic, against its reference.
 add_test(NAME gpu_pool
          COMMAND projv_gpu_check basic --pool --compare "${CMAKE_CURRENT_SOURCE_DIR}/refs/basic.tga"
          WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

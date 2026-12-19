@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // composite_lean.frag -- headsets only: film::makeLean puts it in place of composite.frag (docs/plans/xr.md, L1).
 // Render resolution, as composite. The light before the sun without ReSTIR GI's chain or the screen-space
@@ -24,7 +25,7 @@ $input v_texcoord0
 // 7 floodClose, 8 floodLamps.
 // Outputs: litDirect, litIndirect (as composite).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include "film_common.sc"
 
@@ -119,8 +120,8 @@ void main() {
     vec4 surface = texelFetch(gPos, q, 0);
     vec4 direct = texelFetch(gDirect, q, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(direct.rgb, 1.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragData[0] = vec4(direct.rgb, 1.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -150,6 +151,6 @@ void main() {
     vec3 indirect = bsdf.diffuseAlbedo * (sky + flooded) + specular;
     if (filmView(FILM_VIEW_SKY)) indirect = sky + flooded;   // in lean mode: all the light but the sun
 
-    gl_FragData[0] = vec4(direct.rgb, 1.0);
-    gl_FragData[1] = vec4(indirect, 1.0);
+    pjv_FragData[0] = vec4(direct.rgb, 1.0);
+    pjv_FragData[1] = vec4(indirect, 1.0);
 }

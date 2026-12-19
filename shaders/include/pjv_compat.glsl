@@ -1,14 +1,13 @@
-// pjv_compat.glsl -- bgfx's shader dialect on GLSL 4.50 for Vulkan (docs/plans/vulkan-backend.md, D4, V2).
+// pjv_compat.glsl -- the shaders' dialect: GLSL 4.50 for Vulkan, with the spellings they kept from bgfx
+// (docs/plans/vulkan-backend.md, D4, V2, V7).
 //
-// What `#include <bgfx_shader.sh>` reaches when projv_glslc compiles a shader: the macros the shaders
-// use, as bgfx's own GLSL branch defines them, with the binding numbers the Vulkan backend reads (V2.4):
-// one set; stage s's combined image sampler at binding 2 + s; the uniform blocks at 0 (vertex) and 1
-// (fragment), which glslang's relaxed rules make of the loose `uniform` declarations. projv_glslc
-// declares the stage's inputs and outputs and the bgfx uniforms a shader uses, before this file.
+// What every shader includes: the macros the shaders use (SAMPLER2D, mul, texture2D, ...), with the binding
+// numbers the Vulkan backend reads (V2.4): one set; stage s's combined image sampler at binding 2 + s; the
+// uniform blocks at 0 (vertex) and 1 (fragment), which glslang's relaxed rules make of the loose `uniform`
+// declarations. A shader declares its own inputs and outputs, with locations, and the predefined uniforms
+// it reads (u_viewProj, u_model, ...), before including this file (docs/reference/shader-library.md).
 //
-// BGFX_SHADER_LANGUAGE_GLSL is set, so a library file's `#if BGFX_SHADER_LANGUAGE_GLSL` branch is the one
-// compiled here too; PJV_COMPAT_GLSL tells this compiler apart from bgfx's OpenGL one where they differ
-// (a sampler's binding).
+// BGFX_SHADER_LANGUAGE_GLSL stays set, for a renderer's shader written for bgfx that tests it.
 #ifndef PJV_COMPAT_GLSL
 #define PJV_COMPAT_GLSL 1
 

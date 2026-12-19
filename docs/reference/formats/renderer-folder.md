@@ -10,9 +10,8 @@ myRenderer/
 ├── resources.json      uniforms, shaders, textures, framebuffers
 ├── render.json         the passes, in order
 └── shaders/
-    ├── varying.def.sc
-    ├── main.frag  →  main.bin      compiled by projv_compile_shaders()
-    └── post.frag  →  post.bin
+    ├── main.frag  →  main.spv      compiled by projv_compile_shaders()
+    └── post.frag  →  post.spv
 ```
 
 ## resources.json
@@ -24,8 +23,8 @@ myRenderer/
     { "name": "viewProj",  "type": "mat4x4" }
   ],
   "shaders": [
-    { "shaderID": 1, "path": "./myRenderer/shaders/main.bin" },
-    { "shaderID": 2, "path": "./myRenderer/shaders/post.bin" }
+    { "shaderID": 1, "path": "./myRenderer/shaders/main.spv" },
+    { "shaderID": 2, "path": "./myRenderer/shaders/post.spv" }
   ],
   "textures": [
     { "texID": 1, "name": "blueNoise", "format": "RGBA8",        "sizeMode": "fixed", "resX": 256, "resY": 256, "origin": "CPUBuffer" },
@@ -53,7 +52,7 @@ Engine uniforms (`passTargetRes`, `passInputRes`, `pjvMotionSets`, `pjvAnimTime`
 | Key | Values |
 |---|---|
 | `shaderID` | > 0, referenced by passes |
-| `path` | The compiled `.bin`, **relative to the working directory**, not to this folder |
+| `path` | The compiled `.spv`, **relative to the working directory**, not to this folder; read as given |
 
 ### `textures`
 
@@ -132,13 +131,18 @@ once).
 
 | Output | Write with |
 |---|---|
-| A framebuffer | `gl_FragData[i]`, where `i` is the texture's **position in that framebuffer's `textureIDs`**, not its `texID` |
-| `-1` (the window) | `gl_FragColor` |
+| A framebuffer | `pjv_FragData[i]` (declared `layout(location = 0) out vec4 pjv_FragData[N];`), where `i` is the texture's **position in that framebuffer's `textureIDs`**, not its `texID` |
+| `-1` (the window), or one texture | `pjv_FragColor` (declared `layout(location = 0) out vec4 pjv_FragColor;`) |
 
 ```glsl
-gl_FragData[0] = vec4(litColor, 1.0);   // texture 2, "color"
-gl_FragData[1] = vec4(normal, 0.0);     // texture 3, "normal"
+layout(location = 0) out vec4 pjv_FragData[2];   // before #include <pjv_compat.glsl>
+...
+pjv_FragData[0] = vec4(litColor, 1.0);   // texture 2, "color"
+pjv_FragData[1] = vec4(normal, 0.0);     // texture 3, "normal"
 ```
+
+Declaring them: [shader library](../shader-library.md#the-dialect).
+
 
 ## What the loader refuses
 

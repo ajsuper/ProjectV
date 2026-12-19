@@ -2999,11 +2999,11 @@ static void setupViewportPrograms(const projv::RendererSpecification& specificat
     };
     if (programs.albedoPass >= 0) {
         programs.albedoFull = renderer.dependencyGraph[programs.albedoPass].shaderProgram;
-        programs.albedoLean = loadLean("./editorRenderer/editorShaders/albedo_lean.bin");
+        programs.albedoLean = loadLean("./editorRenderer/editorShaders/albedo_lean.spv");
     }
     if (programs.shadePass >= 0) {
         programs.shadeFull = renderer.dependencyGraph[programs.shadePass].shaderProgram;
-        programs.shadeLean = loadLean("./editorRenderer/editorShaders/shade_lean.bin");
+        programs.shadeLean = loadLean("./editorRenderer/editorShaders/shade_lean.spv");
     }
 }
 

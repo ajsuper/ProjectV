@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // raygi.frag -- the large-scale indirect light: one real voxel ray per pixel, at a quarter of the render
@@ -18,7 +19,7 @@ $input v_texcoord0
 // Inputs: FBO 1 (G-buffer). Output (FBO 7): rgb the radiance along the ray (sky: 0, never read).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include <pjv_sampling.sc>   // pjvSampleCosineHemisphere
 #include <pjv_scene.sc>
@@ -54,7 +55,7 @@ void main() {
     vec2 pixel = floor(v_texcoord0 * passTargetRes.xy);
     vec2 uv = (pixel + 0.25) * passTargetRes.zw;
     vec4 pos = texture2D(gPos, uv);
-    if (pos.w < 0.0 || giParams.y < 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    if (pos.w < 0.0 || giParams.y < 0.5) { pjv_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
     vec4 nv = texture2D(gNormal, uv);
     vec3 N = normalize(nv.xyz);
 
@@ -93,5 +94,5 @@ void main() {
             radiance += albedo * grrSunColor() * (max(dot(hitNormal, sun), 0.0) / GRR_PI);
         }
     }
-    gl_FragColor = vec4(radiance, 1.0);
+    pjv_FragColor = vec4(radiance, 1.0);
 }

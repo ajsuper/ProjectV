@@ -79,10 +79,10 @@ Voxels have unique properties that make them ideal for advanced rendering while 
 |---|---|---|
 | **Linux** | Supported, verified | Fedora 42, NVIDIA RTX 3070, GCC: every example and demo, the unit, net and soak tests. The main development platform |
 | **Windows** | Supported, verified | Windows 11, NVIDIA RTX 4070 SUPER (driver 32.0.16.1088), MSVC 14.44, GLFW from vcpkg: every example and demo draws; the unit, net and soak tests, Voxel Mayhem's self-test and the scene editor's self-tests pass. CI builds and tests every push to `main` with MSVC |
-| **macOS** | Builds for Metal; not verified recently | -- |
+| **macOS** | Not a target: the Vulkan backend would need MoltenVK, untried | -- |
 | **VR** | Supported through OpenXR, on Vulkan; verified on Linux | Meta Quest 3 through [WiVRn](https://github.com/WiVRn/WiVRn) on Fedora 42 and an RTX 3070: the [VR sculptor](/examples/73-vr/README.md). Any OpenXR runtime with `XR_KHR_vulkan_enable2` (Monado, SteamVR) should work; Windows has a `windows-xr` preset, not yet tried with a headset |
 
-Linux and Windows draw with Vulkan, macOS with Metal. Physics is deterministic across them: the same
+Linux and Windows draw with Vulkan, through ProjectV's own backend. Physics is deterministic across them: the same
 session replays bit for bit on GCC and MSVC (`tests/unit/data/physics_golden.rec`). VR is the
 optional `xr` module (`cmake --preset xr`): each eye drawn by ProjectV's renderers, the left eye
 mirrored in the window.
@@ -91,7 +91,7 @@ mirrored in the window.
 
 ---
 
-Linux, Windows and macOS. Linux and Windows draw with Vulkan, macOS with Metal. On Linux the default
+Linux and Windows, both drawing with Vulkan. On Linux the default
 GLFW backend is Wayland; configure with `-DPROJV_USE_X11=ON` for X11. On Windows, build with MSVC and
 GLFW from vcpkg (`cmake --preset windows-examples`): see
 [docs/getting-started/build.md](/docs/getting-started/build.md#windows).
@@ -105,11 +105,11 @@ cd ProjectV
 git submodule update --init --recursive
 
 cmake --preset dev
-cmake --build --preset dev
+cmake --build --preset dev -j$(nproc)
 ```
 
-The first build compiles bgfx, bx, bimg and shaderc from source, so it takes a while. Subsequent
-builds do not.
+The first build compiles glslang and SPIRV-Tools (for the shader compiler, `projv_glslc`) from
+source, so it takes a while. Subsequent builds do not.
 
 Examples land in `build/examples/<name>/` with their renderer folders and scenes staged beside the
 binary. Run them from there — ProjectV resolves relative paths against the working directory:
@@ -142,7 +142,7 @@ For everything else — platform notes, the shader rule, troubleshooting — see
 **On installing.** `cmake --install build --prefix <dir>` produces a config package a consumer
 finds with `find_package(ProjectV CONFIG REQUIRED)`. A submodule build installs the vendored
 dependencies alongside ProjectV so the prefix is self-contained — give it a prefix of its own
-rather than one that already carries bgfx or glm from elsewhere. A `vcpkg` build resolves every
+rather than one that already carries glm or spdlog from elsewhere. A `vcpkg` build resolves every
 dependency through `find_package` and installs only ProjectV.
 
 ### Uninstallation
@@ -169,7 +169,9 @@ make clean
 
 Vendored as submodules and built automatically — nothing to install:
 
-- [bgfx / bx / bimg](https://github.com/bkaradzic/bgfx) — GPU abstraction (Vulkan on Linux and Windows, Metal on macOS), built through [bgfx.cmake](https://github.com/bkaradzic/bgfx.cmake), which also builds the `shaderc` used to compile shaders
+- [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers), [volk](https://github.com/zeux/volk), [VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator), [SPIRV-Reflect](https://github.com/KhronosGroup/SPIRV-Reflect) — ProjectV's Vulkan backend (the loader is found at run time)
+- [glslang](https://github.com/KhronosGroup/glslang), [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools), [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) — `projv_glslc`, which compiles the shaders to SPIR-V
+- [stb](https://github.com/nothings/stb) — `stb_image` and `stb_image_write`: loading and saving images
 - [glm](https://github.com/g-truc/glm) — maths
 - [spdlog](https://github.com/gabime/spdlog) — logging
 - [nlohmann/json](https://github.com/nlohmann/json) — renderer and scene descriptions
@@ -180,7 +182,7 @@ From the system:
 
 - A C++20 compiler, CMake ≥ 3.20, git
 - **GLFW** — the one hard system dependency (`glfw-devel` on Fedora), plus `wayland-devel` on Linux
-- Up-to-date graphics drivers with a Vulkan (Linux, Windows) or Metal (macOS) capable GPU
+- Up-to-date graphics drivers with a Vulkan-capable GPU (Linux, Windows)
 - For VR: an OpenXR runtime (WiVRn, Monado or SteamVR) and a headset
 
 Two examples carry submodules of their own and are skipped, with a message, when they are not
@@ -197,7 +199,7 @@ hand-ordered link lists are gone.
 |---|---|---|
 | **Core** | `#include "core/application.h"` | `projv::Application`: the stages, the game loop, `Time` and `Events`. The world is an [EnTT](https://github.com/skypjack/entt) registry. Also maths, logging, `executableDirectory()`. See [docs/reference/core.md](/docs/reference/core.md) |
 | **Utils** | `#include "utils/voxel_math.h"` | Voxel data: scene composition and I/O, materials, editing, picking, animation, scene queries. See [docs/reference/utils.md](/docs/reference/utils.md) |
-| **Graphics** | `#include "graphics/render_instance.h"` | Window and bgfx setup, renderer specifications, GPU upload, the render loop. See [docs/reference/graphics.md](/docs/reference/graphics.md) |
+| **Graphics** | `#include "graphics/render_instance.h"` | Window and GPU setup, renderer specifications, GPU upload, the render loop. See [docs/reference/graphics.md](/docs/reference/graphics.md) |
 | **Data structures** | `#include "data_structures/scene.h"` | The plain types the three above operate on — `Scene`, `Chunk`, `GPUData`, `RendererSpecification` |
 | **XR** (optional, `PROJV_XR`) | `#include "xr/xr.h"` | VR through OpenXR on Vulkan: the headset's pose, hands and controllers, each eye drawn by a renderer and handed to the runtime. See [docs/reference/xr.md](/docs/reference/xr.md) |
 | **Runtime** | `#include "runtime/scene_bridge.h"`, `runtime/entities.h` | Entities linked to voxel components (`Transform`, `VoxelComponent`), and authored entities: ECS components saved as themselves in an `entities.json` beside each `compose.json`, and prefabs. The one layer that sees both EnTT and the Scene |
@@ -217,8 +219,9 @@ find_package(ProjectV CONFIG REQUIRED)
 add_executable(my_game src/main.cpp)
 target_link_libraries(my_game PRIVATE ProjectV::projectV)
 
-# Compiles this renderer's .sc/.frag shaders with bgfx's shaderc, against ProjectV's own
-# shader library so pjv_utils_DDA.sc resolves.
+# Compiles this renderer's .sc/.frag shaders to .spv with projv_glslc (installed with ProjectV),
+# against ProjectV's own shader library so <pjv_scene.sc> resolves.
+
 projv_compile_shaders(TARGET my_game SHADER_DIRS myRenderer/shaders)
 ```
 

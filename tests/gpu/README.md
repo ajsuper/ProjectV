@@ -19,14 +19,13 @@ deleted. The frame must still match, and on sparse banks the pages must have bee
 given back; elsewhere the banks must have grown by copy.
 
 ```bash
-ctest --preset gpu          # the Vulkan build (build-vk/)
-ctest --preset gpu-bgfx     # the bgfx build (build/)
+ctest --preset gpu
 ```
 
-Both need a GPU (or Mesa's lavapipe, `PROJV_VK_DEVICE=llvmpipe`) and no display. The other presets leave the
+It needs a GPU (or Mesa's lavapipe, `PROJV_VK_DEVICE=llvmpipe`) and no display. The other presets leave the
 label `gpu` out.
 
-**The references are the bgfx backend's**, made on an NVIDIA GPU, while the bgfx backend lasts. A change that
+**The references were the bgfx backend's**, made on an NVIDIA GPU before bgfx was removed (V7). A change that
 is meant to change a renderer's image makes them again, from the folder in the table:
 
 ```bash

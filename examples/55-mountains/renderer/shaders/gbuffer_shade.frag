@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[7];
 
 // =============================================================================
 // gbuffer_shade.frag  --  Pass 1 of the mountains renderer (forked from the gallery's fast), at half
@@ -24,7 +25,7 @@ $input v_texcoord0
 //              fast does not track moving chunks (docs/plans/fast-renderer.md, D4)
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 #define PJV_SCENE_GRIDS_FIRST   // props: many small loose chunks over grid terrain (pjv_scene.sc)
 #include <pjv_scene.sc>
@@ -192,14 +193,14 @@ void main() {
     vec2 nowUV = pjvPerspectiveUV(position, res, pjvViewPosition(), pjvViewDirection(), pjvViewTanHalfFov(), nowInFront);
     vec2 thenUV = pjvPrevViewUV(then, res, thenInFront);
 
-    gl_FragData[0] = vec4(position, distance);
+    pjv_FragData[0] = vec4(position, distance);
     // The normal shading reads (normal_smooth passes gNormal.w > 0 through as is): the voxel's own,
     // turned toward the far field's near the voxels' edge.
     if (blendAmount > 0.0) normal = normalize(mix(normal, blendNormal, blendAmount));
-    gl_FragData[1] = vec4(normal, blendAmount);
-    gl_FragData[2] = vec4(albedo, 0.0);
-    gl_FragData[3] = vec4(direct, hit ? 1.0 : 0.0);
-    gl_FragData[4] = face;
-    gl_FragData[5] = rotation;
-    gl_FragData[6] = vec4(thenInFront && nowInFront ? thenUV - nowUV : vec2(0.0, 0.0), 0.0, 0.0);
+    pjv_FragData[1] = vec4(normal, blendAmount);
+    pjv_FragData[2] = vec4(albedo, 0.0);
+    pjv_FragData[3] = vec4(direct, hit ? 1.0 : 0.0);
+    pjv_FragData[4] = face;
+    pjv_FragData[5] = rotation;
+    pjv_FragData[6] = vec4(thenInFront && nowInFront ? thenUV - nowUV : vec2(0.0, 0.0), 0.0, 0.0);
 }

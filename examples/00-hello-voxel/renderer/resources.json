@@ -1,7 +1,7 @@
 {
     "uniforms": [],
     "shaders": [
-        {"shaderID": 1, "path": "./renderer/shaders/basic.bin"}
+        {"shaderID": 1, "path": "./renderer/shaders/basic.spv"}
     ],
     "textures": [],
     "framebuffers": []

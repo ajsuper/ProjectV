@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // meter.frag -- a fixed 64x64 target: the image's brightness, for the auto-exposure. Each texel
 // is the mean log2 luminance of a 4x4 grid of samples across its block of the window, so the whole frame
@@ -7,7 +8,7 @@ $input v_texcoord0
 // a large dim room the way a mean of the luminance itself would let it.
 // Input: 0 resolved (the accumulated image, linear, before any exposure).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_color.sc>
 
 SAMPLER2D(resolved, 0);
@@ -25,5 +26,5 @@ void main() {
             vec3 c = texelFetch(resolved, clamp(ivec2(at), ivec2(0, 0), window - ivec2(1, 1)), 0).rgb;
             sum += log2(max(pjvLuminance(c), 1.0e-4));
         }
-    gl_FragColor = vec4(sum / float(METER_TAPS * METER_TAPS), 0.0, 0.0, 1.0);
+    pjv_FragColor = vec4(sum / float(METER_TAPS * METER_TAPS), 0.0, 0.0, 1.0);
 }

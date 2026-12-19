@@ -6,7 +6,6 @@ include(CMakeFindDependencyMacro)
 # on its include path whether it names them or not. Declaring them here is what lets a
 # consumer write nothing but find_package(ProjectV CONFIG REQUIRED) and link
 # ProjectV::projectV.
-find_dependency(bgfx CONFIG)
 find_dependency(glm CONFIG)
 find_dependency(spdlog CONFIG)
 find_dependency(nlohmann_json CONFIG)

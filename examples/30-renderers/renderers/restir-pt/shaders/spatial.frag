@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[7];
 
 // spatial.frag -- pass 4, GI resolution: ReSTIR PT spatial reuse, then the resolve.
 //
@@ -26,7 +27,7 @@ $input v_texcoord0
 // restirPath.z of them at most. No reservoir is held whole across the traversal: each is read again from
 // its texture when its shift settles, and the winner's at the end.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_path.sc"
 
@@ -55,8 +56,8 @@ void main() {
     if (s.t < 0.0) {
         Reservoir none = restirLoad(p);
         restirWrite(none);
-        gl_FragData[5] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[6] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[5] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[6] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 wo1 = normalize(pjvViewPosition() - s.x);
@@ -260,6 +261,6 @@ void main() {
     diffuse = vec3(diffuse.r > 0.0 ? diffuse.r : 0.0, diffuse.g > 0.0 ? diffuse.g : 0.0, diffuse.b > 0.0 ? diffuse.b : 0.0);
     specular = vec3(specular.r > 0.0 ? specular.r : 0.0, specular.g > 0.0 ? specular.g : 0.0, specular.b > 0.0 ? specular.b : 0.0);
     restirWrite(r);
-    gl_FragData[5] = vec4(diffuse, 1.0);
-    gl_FragData[6] = vec4(specular, 1.0);
+    pjv_FragData[5] = vec4(diffuse, 1.0);
+    pjv_FragData[6] = vec4(specular, 1.0);
 }

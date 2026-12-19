@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // gi_accumulate.frag -- pass 5, GI resolution: temporal accumulation of the indirect light (SVGF's first
 // half), the diffuse and the specular apart.
@@ -31,7 +32,7 @@ $input v_texcoord0
 // history length), accMom (diffuse m2, specular m2, diffuse variance, specular variance), accSurf (x1,
 // dir(n1); -1 none) -- this frame's surfaces, for next frame's reprojection.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_common.sc"
 
@@ -60,11 +61,11 @@ void main() {
     vec3 diffuse = texelFetch(giDiff, p, 0).rgb;
     vec3 specular = texelFetch(giSpec, p, 0).rgb;
     RestirSurface s = restirSurface(texelFetch(surf0, p, 0), texelFetch(surf1, p, 0));
-    gl_FragData[3] = vec4(s.x, s.t >= 0.0 ? restirPackDir(s.n) : -1.0);
+    pjv_FragData[3] = vec4(s.x, s.t >= 0.0 ? restirPackDir(s.n) : -1.0);
     if (s.t < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -197,7 +198,7 @@ void main() {
         m /= 9.0;
         variance = max(variance, vec2(max(m.y - m.x * m.x, 0.0), max(m.w - m.z * m.z, 0.0)) * (4.0 / diffuseLength));
     }
-    gl_FragData[0] = vec4(diffuseHistory, diffuseLength);
-    gl_FragData[1] = vec4(specularHistory, diffuseLength);
-    gl_FragData[2] = vec4(moments, variance);
+    pjv_FragData[0] = vec4(diffuseHistory, diffuseLength);
+    pjv_FragData[1] = vec4(specularHistory, diffuseLength);
+    pjv_FragData[2] = vec4(moments, variance);
 }

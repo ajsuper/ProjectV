@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // display.frag  --  the accumulated radiance to the screen: exposure, the mountains' grade (55's), a soft
@@ -8,7 +9,7 @@ $input v_texcoord0
 // Input: 0 accumulated.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_color.sc>
 #include <pjv_camera.sc>
 
@@ -92,7 +93,7 @@ void main() {
     vec3 hdr = texture2D(accumulated, uv).rgb;
     // A meter (SANTA_FE_RAW, sfDisplay2.y): the scene's linear light times the exposure, sRGB-encoded, nothing else
     // -- no bloom, grade, vignette or tone curve -- to measure what the renderer makes before the look.
-    if (sfDisplay2.y > 0.5) { gl_FragColor = vec4(clamp(pjvLinearToSrgb(max(hdr * mtnSun.w, vec3(0.0, 0.0, 0.0))), 0.0, 1.0), 1.0); return; }
+    if (sfDisplay2.y > 0.5) { pjv_FragColor = vec4(clamp(pjvLinearToSrgb(max(hdr * mtnSun.w, vec3(0.0, 0.0, 0.0))), 0.0, 1.0), 1.0); return; }
     // The bloom (S24, restir-pt's): its five levels averaged, mixed in -- a share of the light moved, not added, so
     // every bright thing glows in proportion and nothing gets a halo of its own. Then the light shafts.
     hdr = mix(hdr, texture2D(bloomUp1, uv).rgb * 0.2, sfDisplay.x);
@@ -111,5 +112,5 @@ void main() {
     }
     vec2 v = uv - 0.5;
     hdr *= 1.0 - sfDisplay.y * dot(v, v) * 1.6;
-    gl_FragColor = vec4(clamp(pjvDither(pjvLinearToSrgb(sfTonemap(hdr)), gl_FragCoord.xy), 0.0, 1.0), 1.0);
+    pjv_FragColor = vec4(clamp(pjvDither(pjvLinearToSrgb(sfTonemap(hdr)), gl_FragCoord.xy), 0.0, 1.0), 1.0);
 }

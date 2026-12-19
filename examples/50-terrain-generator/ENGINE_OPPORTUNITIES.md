@@ -222,7 +222,7 @@ resolutions; (2) flushing when nothing is dirty costs an upload pass.
   `requestChunkLOD` (when LOD changes but blob doesn't), and P6
   transform operations.
 - `flushSceneUpdates` — iterates dirty blobs, uploads only changed texels
-  via `bgfx::updateTexture2D`, rewrites only dirty/new header rows, and
+  via `gpu::updateTexture`, rewrites only dirty/new header rows, and
   falls back to a full repack when allocators overflow.
 
 **What the engine should provide:**

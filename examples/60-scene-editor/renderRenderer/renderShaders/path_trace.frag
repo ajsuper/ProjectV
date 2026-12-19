@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[3];
 
 // =============================================================================
 // path_trace.frag  --  Pass 1 of the scene editor's Render mode.
@@ -36,16 +37,16 @@ $input v_texcoord0
 // counted twice on the bounces where the walk finds it by accident.
 //
 // Outputs (FBO 1):
-//   gl_FragData[0] traceColor    rgb = this frame's radiance estimate, a = hit mask
-//   gl_FragData[1] traceNormal   rgb = primary hit normal, a = voxel edge length
-//   gl_FragData[2] tracePosition rgb = primary hit position (world), a = hit mask
+//   pjv_FragData[0] traceColor    rgb = this frame's radiance estimate, a = hit mask
+//   pjv_FragData[1] traceNormal   rgb = primary hit normal, a = voxel edge length
+//   pjv_FragData[2] tracePosition rgb = primary hit position (world), a = hit mask
 //
 // The two geometry targets exist for taa.frag's reprojection, which needs to know
 // where this pixel's surface was in the previous frame's image. They describe the
 // primary hit only; nothing downstream reads the path beyond it.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_math.sc>       // pjvBasisAround
 // pjvRandomUnit: white noise rather than the blue-noise LUT the PathTracer example loads: blue noise
 // buys perceptual quality at a handful of samples, and this mode is built around converging over
@@ -419,9 +420,9 @@ void main() {
             else if (peeled.stopReason == 3u) dbg = vec3(0.0, 1.0, 0.0);
             else if (peeled.stopReason == 4u) dbg = vec3(1.0, 1.0, 0.0);
             else if (peeled.stopReason == 5u) dbg = vec3(1.0, 0.0, 1.0);
-            gl_FragData[0] = vec4(dbg, 1.0);
-            gl_FragData[1] = vec4(normalize(hit.normal + vec3(1e-6)), hit.foundBox.size);
-            gl_FragData[2] = vec4(ray.origin + ray.direction * max(hit.rayT, 0.0), 1.0);
+            pjv_FragData[0] = vec4(dbg, 1.0);
+            pjv_FragData[1] = vec4(normalize(hit.normal + vec3(1e-6)), hit.foundBox.size);
+            pjv_FragData[2] = vec4(ray.origin + ray.direction * max(hit.rayT, 0.0), 1.0);
             return;
         }
 #endif
@@ -681,7 +682,7 @@ void main() {
         radiance *= renderParams.w / peakChannel;
     }
 
-    gl_FragData[0] = vec4(radiance, primaryHit);
-    gl_FragData[1] = vec4(primaryNormal, primaryVoxelSize);
-    gl_FragData[2] = vec4(primaryPosition, primaryHit);
+    pjv_FragData[0] = vec4(radiance, primaryHit);
+    pjv_FragData[1] = vec4(primaryNormal, primaryVoxelSize);
+    pjv_FragData[2] = vec4(primaryPosition, primaryHit);
 }

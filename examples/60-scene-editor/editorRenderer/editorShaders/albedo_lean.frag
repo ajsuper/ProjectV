@@ -11,8 +11,8 @@
 // Measured on a Radeon 860M, 2052x1308 viewport, camera moving every frame (EDITOR_BENCH):
 // Bistro from inside, this pass went from 22.5 ms to 13.8 ms, with the output unchanged.
 //
-// No $input lines here: shaderc reads them out of the included file as well, and declaring them in
-// both is a redefinition.
+// No inputs or outputs declared here: the included file declares them, and declaring them in both
+// is a redefinition.
 // =============================================================================
 #define EDITOR_ALBEDO_LEAN 1
 #include "albedo.frag"

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // bloomdown.frag  --  Bright-pass, quarter-resolution downsample, and the TIGHT half of the bloom.
@@ -33,7 +34,7 @@ $input v_texcoord0
 // Output (FBO 12): 0 rgb the tight bloom, a the scene depth, for bloomblur and for display.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(upscaledColor, 0);
 SAMPLER2D(gPos,     1);
@@ -91,7 +92,7 @@ vec3 brightPass(vec3 c) {
 
 void main() {
     if (renderParams.x > 0.5) {          // a debug view: nothing to bloom
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, BLOOM_FAR_DEPTH);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, BLOOM_FAR_DEPTH);
         return;
     }
 
@@ -114,6 +115,6 @@ void main() {
     // the occlusion test below compares against it.
     float depth = texture2D(gPos, v_texcoord0).a;
 
-    gl_FragData[0] = vec4(sum / max(weight, 1e-5),
+    pjv_FragData[0] = vec4(sum / max(weight, 1e-5),
                           depth < 0.0 ? BLOOM_FAR_DEPTH : depth);
 }

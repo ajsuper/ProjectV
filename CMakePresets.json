@@ -5,7 +5,7 @@
         {
             "name": "dev",
             "displayName": "Developer build (submodules, examples on)",
-            "description": "Builds bgfx and the header-only dependencies from external/. Install and export are disabled in this configuration because the dependencies are vendored rather than found as packages.",
+            "description": "Builds the dependencies from external/ (glslang and SPIRV-Tools for the shader compiler among them) and draws through the Vulkan backend. Install and export are disabled in this configuration because the dependencies are vendored rather than found as packages.",
             "binaryDir": "${sourceDir}/build",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
@@ -31,21 +31,10 @@
             "name": "xr",
             "inherits": "dev",
             "displayName": "VR (OpenXR)",
-            "description": "The dev build on the Vulkan backend with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run, or PROJV_XR_SIMULATE=1.",
+            "description": "The dev build with the OpenXR module (xr/) and the VR example. Needs an OpenXR runtime (WiVRn, Monado, SteamVR) to run, or PROJV_XR_SIMULATE=1.",
             "binaryDir": "${sourceDir}/build-xr",
             "cacheVariables": {
-                "PROJV_XR": "ON",
-                "PROJV_RENDER_BACKEND": "vulkan"
-            }
-        },
-        {
-            "name": "vulkan",
-            "inherits": "dev",
-            "displayName": "Vulkan backend",
-            "description": "The dev build drawing through the Vulkan backend (docs/plans/vulkan-backend.md) instead of bgfx. bgfx's shaderc still compiles the shaders until V2.",
-            "binaryDir": "${sourceDir}/build-vk",
-            "cacheVariables": {
-                "PROJV_RENDER_BACKEND": "vulkan"
+                "PROJV_XR": "ON"
             }
         },
         {
@@ -77,23 +66,15 @@
             "name": "windows-examples",
             "inherits": "windows",
             "displayName": "Windows with the examples",
-            "description": "The windows preset with the examples built (and their shaders compiled by shaderc for the windows platform). Needs the examples' submodules: git submodule update --init --recursive.",
+            "description": "The windows preset with the examples built (and their shaders compiled by projv_glslc). Needs the examples' submodules: git submodule update --init --recursive.",
             "binaryDir": "${sourceDir}/build-windows-examples",
             "cacheVariables": { "PROJV_BUILD_EXAMPLES": "ON" }
         },
         {
-            "name": "windows-vulkan",
-            "inherits": "windows-examples",
-            "displayName": "Windows on the Vulkan backend",
-            "description": "The windows-examples preset on the Vulkan backend (PROJV_RENDER_BACKEND=vulkan), shaders compiled by projv_glslc. Plan: docs/plans/vulkan-backend.md.",
-            "binaryDir": "${sourceDir}/build-windows-vulkan",
-            "cacheVariables": { "PROJV_RENDER_BACKEND": "vulkan" }
-        },
-        {
             "name": "windows-xr",
-            "inherits": "windows-vulkan",
+            "inherits": "windows-examples",
             "displayName": "Windows with the xr module",
-            "description": "The windows-vulkan preset with PROJV_XR (73-vr among the examples). OpenXR draws through the Vulkan backend.",
+            "description": "The windows-examples preset with PROJV_XR (73-vr among the examples).",
             "binaryDir": "${sourceDir}/build-windows-xr",
             "cacheVariables": { "PROJV_XR": "ON" }
         },
@@ -113,11 +94,9 @@
         { "name": "dev",     "configurePreset": "dev" },
         { "name": "release", "configurePreset": "release" },
         { "name": "xr",      "configurePreset": "xr" },
-        { "name": "vulkan",  "configurePreset": "vulkan" },
         { "name": "clang",   "configurePreset": "clang" },
         { "name": "windows", "configurePreset": "windows" },
         { "name": "windows-examples", "configurePreset": "windows-examples" },
-        { "name": "windows-vulkan", "configurePreset": "windows-vulkan" },
         { "name": "windows-xr", "configurePreset": "windows-xr" },
         { "name": "vcpkg",   "configurePreset": "vcpkg" }
     ],
@@ -126,21 +105,15 @@
           "filter": { "exclude": { "label": "soak|net|gpu" } } },
         { "name": "xr", "configurePreset": "xr", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net|gpu" } } },
-        { "name": "vulkan", "configurePreset": "vulkan", "output": { "outputOnFailure": true },
-          "filter": { "exclude": { "label": "soak|net|gpu" } } },
         { "name": "clang", "configurePreset": "clang", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net|gpu" } } },
         { "name": "windows", "configurePreset": "windows", "output": { "outputOnFailure": true },
-          "filter": { "exclude": { "label": "soak|net|gpu" } } },
-        { "name": "windows-vulkan", "configurePreset": "windows-vulkan", "output": { "outputOnFailure": true },
           "filter": { "exclude": { "label": "soak|net|gpu" } } },
         { "name": "windows-net", "configurePreset": "windows", "output": { "outputOnFailure": true },
           "filter": { "include": { "label": "net" } } },
         { "name": "windows-soak", "configurePreset": "windows", "output": { "outputOnFailure": true, "verbosity": "verbose" },
           "filter": { "include": { "label": "soak" } } },
-        { "name": "gpu", "configurePreset": "vulkan", "output": { "outputOnFailure": true },
-          "filter": { "include": { "label": "gpu" } } },
-        { "name": "gpu-bgfx", "configurePreset": "dev", "output": { "outputOnFailure": true },
+        { "name": "gpu", "configurePreset": "dev", "output": { "outputOnFailure": true },
           "filter": { "include": { "label": "gpu" } } },
         { "name": "net", "configurePreset": "dev", "output": { "outputOnFailure": true },
           "filter": { "include": { "label": "net" } } },

@@ -17,7 +17,7 @@ namespace projv::graphics {
     /**
      * The compiled bytes of an engine shader for a shader profile, ready for gpu::createShader.
      * @param name The shader's file base name ("vs_quad").
-     * @param profile The profile it was compiled for ("spirv", "metal": gpu::caps().shaderProfile).
+     * @param profile The profile it was compiled for ("spirv": gpu::caps().shaderProfile).
      * @return The binary, or an empty span when the library has no such shader for that profile.
      */
     std::span<const uint8_t> engineShader(std::string_view name, std::string_view profile);

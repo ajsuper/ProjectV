@@ -1,5 +1,7 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
+#define pjv_FragColor pjv_FragData[0]
 
 // resolve.frag -- pass 14, window resolution: temporal accumulation of the reconstructed image. The
 // G-buffer traces each render texel through the centre of a different one of the window pixels it covers
@@ -27,7 +29,7 @@ $input v_texcoord0
 // Output: rgb the colour, a its history length in frames (negative: something moved under it this frame,
 // the camera still).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "restir_common.sc"
 
 SAMPLER2D(reconstructed, 0);
@@ -40,7 +42,7 @@ void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 current = texelFetch(reconstructed, at, 0).rgb;
     if (restirJitter.w > 0.5) {   // the first frame: no history yet
-        gl_FragColor = vec4(current, 1.0);
+        pjv_FragColor = vec4(current, 1.0);
         return;
     }
     vec2 res = passTargetRes.xy;
@@ -122,5 +124,5 @@ void main() {
     vec3 colour = historyLength > 0.0 ? mix(historyColour, current, 1.0 / newLength) : current;
     // Marked only under a still camera: a moving one moves every pixel, and its stopping uncovers nothing.
     bool objectMoved = frameCount.y < 0.5 && length(motion * res) > 0.01;
-    gl_FragColor = vec4(colour, objectMoved ? -newLength : newLength);
+    pjv_FragColor = vec4(colour, objectMoved ? -newLength : newLength);
 }

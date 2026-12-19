@@ -8,6 +8,7 @@
 //
 // Writes FBO 8: the five targets of albedo.frag's G-buffer (the same textures FBO 1 holds) and the mask.
 // =============================================================================
+layout(location = 0) out vec4 pjv_FragData[6];
 #include "reconstruct_common.sc"
 
 void main() {
@@ -25,10 +26,10 @@ void main() {
         needsTrace = 0.0;
     }
 
-    gl_FragData[0] = result.color;
-    gl_FragData[1] = result.normal;
-    gl_FragData[2] = result.position;
-    gl_FragData[3] = result.glow;
-    gl_FragData[4] = vec4(result.distance, 0.0, 0.0, 0.0);
-    gl_FragData[5] = vec4(needsTrace, 0.0, 0.0, 1.0);
+    pjv_FragData[0] = result.color;
+    pjv_FragData[1] = result.normal;
+    pjv_FragData[2] = result.position;
+    pjv_FragData[3] = result.glow;
+    pjv_FragData[4] = vec4(result.distance, 0.0, 0.0, 0.0);
+    pjv_FragData[5] = vec4(needsTrace, 0.0, 0.0, 1.0);
 }

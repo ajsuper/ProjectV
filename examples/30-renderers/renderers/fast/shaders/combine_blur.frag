@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // combine_blur.frag  --  Pass 4 of the fast renderer.
@@ -25,7 +26,7 @@ $input v_texcoord0
 // Output: rgb = direct + albedo * skyLight, the lit frame at render resolution.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>   // passTargetRes
 
 SAMPLER2D(gDirect,  0);
@@ -66,7 +67,7 @@ void main() {
 
     // Sky / background: no AO, pass the sky colour straight through.
     if (hitMask < 0.5) {
-        gl_FragData[0] = vec4(direct4.rgb, 0.0);
+        pjv_FragData[0] = vec4(direct4.rgb, 0.0);
         return;
     }
 
@@ -115,5 +116,5 @@ void main() {
     // Diffuse response = albedo * mean(Li). Direct sun is added untouched.
     vec3 finalColor = direct4.rgb + albedo * skyLight;
 
-    gl_FragData[0] = vec4(finalColor, 1.0);
+    pjv_FragData[0] = vec4(finalColor, 1.0);
 }

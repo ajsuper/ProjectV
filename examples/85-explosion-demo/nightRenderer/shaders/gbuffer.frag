@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[6];
 
 // =============================================================================
 // gbuffer.frag -- pass 1, at RENDER resolution (0.4 of the window on each axis by default).
@@ -34,7 +35,7 @@ $input v_texcoord0
 //   5 gRot     the chunk's rotation quaternion -- the voxel's own axes, for the reconstruction
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvHalton
 // GRR_STATS -- a measurement build, never the shipped one. 1 writes the PRIMARY ray's march counters
 // into gAlbedo (r tree-loop iterations, g chunks marched, b grid cells visited, a = 1 if it hit), 2 the
@@ -275,25 +276,25 @@ void main() {
         vec3 voxelCentre = a.xyz + pjvRotationFromQuat(q) * ((emberVoxel + 0.5) * sub - a.w);
         float checker = mod(emberVoxel.x + emberVoxel.y + emberVoxel.z, 2.0) < 0.5 ? 0.84 : 1.0;
         vec3 colour = look.rgb * checker * (0.9 + 0.2 * lumpHash(emberVoxel + 3.0, seed));
-        gl_FragData[0] = vec4(surface, emberT);
-        gl_FragData[1] = vec4(emberNormal, sub);
-        gl_FragData[2] = vec4(colour, look.a);
-        gl_FragData[3] = vec4(visibility, dot(emberNormal, sun), flashVisibility, 0.0);
-        gl_FragData[4] = vec4(voxelCentre + emberNormal * (sub * 0.5), sub);
-        gl_FragData[5] = q;
+        pjv_FragData[0] = vec4(surface, emberT);
+        pjv_FragData[1] = vec4(emberNormal, sub);
+        pjv_FragData[2] = vec4(colour, look.a);
+        pjv_FragData[3] = vec4(visibility, dot(emberNormal, sun), flashVisibility, 0.0);
+        pjv_FragData[4] = vec4(voxelCentre + emberNormal * (sub * 0.5), sub);
+        pjv_FragData[5] = q;
         return;
     }
 
     if (isMiss(hit)) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[2] = vec4(grrSkyWithSun(primaryDirection), 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[2] = vec4(grrSkyWithSun(primaryDirection), 0.0);
 #if GRR_STATS
-        gl_FragData[2] = statsOut;
+        pjv_FragData[2] = statsOut;
 #endif
-        gl_FragData[3] = vec4(1.0, 0.0, 0.0, 0.0);
-        gl_FragData[4] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[5] = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragData[3] = vec4(1.0, 0.0, 0.0, 0.0);
+        pjv_FragData[4] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[5] = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
@@ -315,13 +316,13 @@ void main() {
     vec3 centre = hit.foundBox.position + pjvRotationFromQuat(rotation) * vec3(voxelSize * 0.5);
     vec3 faceCentre = centre + normal * (voxelSize * 0.5);
 
-    gl_FragData[0] = vec4(P, hit.rayT);
-    gl_FragData[1] = vec4(normal, voxelSize);
-    gl_FragData[2] = vec4(albedo, emission);
+    pjv_FragData[0] = vec4(P, hit.rayT);
+    pjv_FragData[1] = vec4(normal, voxelSize);
+    pjv_FragData[2] = vec4(albedo, emission);
 #if GRR_STATS
-    gl_FragData[2] = statsOut;
+    pjv_FragData[2] = statsOut;
 #endif
-    gl_FragData[3] = vec4(visibility, dot(normal, sun), flashVisibility, 0.0);
-    gl_FragData[4] = vec4(faceCentre, voxelSize);
-    gl_FragData[5] = rotation;
+    pjv_FragData[3] = vec4(visibility, dot(normal, sun), flashVisibility, 0.0);
+    pjv_FragData[4] = vec4(faceCentre, voxelSize);
+    pjv_FragData[5] = rotation;
 }

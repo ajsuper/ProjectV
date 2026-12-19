@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // reflect.frag -- render resolution, before the composite: what glossy surfaces, mirrors and water reflect.
 // The paths see every surface with its glossiness capped at RESTIR_GI_MAX_GLOSSINESS (they can only
@@ -40,7 +41,7 @@ $input v_texcoord0
 // Inputs (resources): 0 gPos, 1 gNormal, 2 gAlbedo, 3 gDirect, 4 gSoftNormal, 5 resolved (last frame),
 // 6 gFace (w: a voxel's edge, the "same point" tolerance).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_trace.sc"
 
@@ -104,8 +105,8 @@ void main() {
     vec2 material = restirUnpackMaterial(packed);
     bool water = restirIsWater(packed);
     if (surface.w < 0.0 || (material.x <= RESTIR_GI_MAX_GLOSSINESS && !water)) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -131,8 +132,8 @@ void main() {
     if (restirPreset.x > 0.5) {
         float cover;
         light = restirScreenReflection(origin, face, R, pathClouds(R, pathSky(R), cover));
-        gl_FragData[0] = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
-        gl_FragData[1] = vec4(1.0e4, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
+        pjv_FragData[1] = vec4(1.0e4, 0.0, 0.0, 0.0);
         return;
     }
     RestirHit hit = restirTrace(origin, R, RESTIR_KIND_BOUNCE_SHARP, 1e30);
@@ -177,6 +178,6 @@ void main() {
             }
         }
     }
-    gl_FragData[0] = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
-    gl_FragData[1] = vec4(rayLength, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = vec4(pjvSpecularAlbedo(mirror, max(dot(N, V), 0.0)) * light, replaces);
+    pjv_FragData[1] = vec4(rayLength, 0.0, 0.0, 0.0);
 }

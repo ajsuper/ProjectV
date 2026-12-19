@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // ao_trace.frag -- the traced AO at half the trace's resolution (santa-fe-reference S18).
@@ -13,7 +14,7 @@ $input v_texcoord0
 // Inputs: the trace pass (gPos 1, gNormal 2). Output: r the AO (1 open), g the depth it is for.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 #define PJV_SCENE_GRIDS_FIRST
 #include <pjv_scene.sc>
@@ -51,7 +52,7 @@ void main() {
     vec3 nf = texelFetch(gNormal, g, 0).xyz;
     uint flagsY = uint(sfFlags.y + 0.5);
     if ((flagsY & 128u) == 0u || p.w < 0.0 || p.w > sfAO.w || dot(nf, nf) < 0.5) {
-        gl_FragColor = vec4(1.0, p.w, 0.0, 1.0);
+        pjv_FragColor = vec4(1.0, p.w, 0.0, 1.0);
         return;
     }
 
@@ -86,5 +87,5 @@ void main() {
     }
     // Faded out over the last fifth of the range, not cut.
     ao = mix(ao / float(SF_AO_RAYS), 1.0, smoothstep(0.8 * sfAO.w, sfAO.w, p.w));
-    gl_FragColor = vec4(ao, p.w, 0.0, 1.0);
+    pjv_FragColor = vec4(ao, p.w, 0.0, 1.0);
 }

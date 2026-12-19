@@ -1,12 +1,12 @@
-cmake_minimum_required(VERSION 3.20) # bgfx.cmake requires 3.20.
+cmake_minimum_required(VERSION 3.20)
 # $<LINK_ONLY:...> in a target's own link libraries: how the engine links Jolt without taking on
 # its compile flags (see projv_physics). CMake 3.24+; older versions fall back to passing Jolt's
 # flags to the whole engine, which builds and runs the same but needs the same CPU features.
 if(POLICY CMP0131)
     cmake_policy(SET CMP0131 NEW)
 endif()
-# C as well as C++: several dependencies and one example bring C sources -- bgfx's 3rdparty,
-# Assimp's bundled zlib, and Lua, which the SceneEditor's brush system embeds.
+# C as well as C++: several dependencies and one example bring C sources -- SPIRV-Reflect, Assimp's
+# bundled zlib, and Lua, which the SceneEditor's brush system embeds.
 project(ProjectV VERSION 0.1.0 LANGUAGES C CXX)
 
 # Links `dep` to `target` for linking only: none of its compile flags, defines or include paths reach
@@ -93,16 +93,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 option(PROJV_BUILD_EXAMPLES "Build the bundled examples" OFF)
 option(PROJV_INSTALL        "Generate the install and export rules" ON)
-option(PROJV_XR             "Build the OpenXR module (xr/): VR through a headset runtime, Vulkan only" OFF)
-# What draws (docs/plans/vulkan-backend.md, D11): bgfx, the reference, or the Vulkan backend being built.
-set(PROJV_RENDER_BACKEND "bgfx" CACHE STRING "The GPU backend: bgfx or vulkan")
-set_property(CACHE PROJV_RENDER_BACKEND PROPERTY STRINGS bgfx vulkan)
-if(NOT PROJV_RENDER_BACKEND MATCHES "^(bgfx|vulkan)$")
-    message(FATAL_ERROR "PROJV_RENDER_BACKEND must be bgfx or vulkan, not ${PROJV_RENDER_BACKEND}")
-endif()
-if(PROJV_XR AND NOT PROJV_RENDER_BACKEND STREQUAL "vulkan")
-    message(FATAL_ERROR "PROJV_XR draws through the Vulkan backend: configure with PROJV_RENDER_BACKEND=vulkan (the xr preset does)")
-endif()
+option(PROJV_XR             "Build the OpenXR module (xr/): VR through a headset runtime" OFF)
 option(PROJV_VK_VALIDATION_DEFAULT "The Vulkan backend's validation is on unless PROJV_VK_VALIDATION=0 (D12)" ON)
 
 # --- Logging categories (all ON by default) -----------------------------------------
@@ -158,105 +149,6 @@ else()
     endif()
 endif()
 
-# bgfx. The config package is what vcpkg's `bgfx` port installs; the submodule fallback is
-# bgfx.cmake, which is what that port is *built from*, so both give the same targets and the
-# same bgfx_compile_shaders. This replaced an ExternalProject that shelled out to bgfx's GENie
-# makefile and then declared IMPORTED targets whose location was hardcoded to a macOS path on
-# every platform -- so the imported bgfx target had never been correct on Linux.
-find_package(bgfx CONFIG QUIET)
-if(bgfx_FOUND)
-    message(STATUS "bgfx: found installed config package")
-    set(PROJV_BGFX_STAGING_MB 32)   # a bgfx built elsewhere keeps its default staging buffer
-else()
-    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx.cmake/CMakeLists.txt")
-        message(FATAL_ERROR
-            "bgfx was not found and external/bgfx.cmake is missing.\n"
-            "Either install bgfx (vcpkg: `vcpkg install bgfx[tools]`) or check out the "
-            "submodules: git submodule update --init --recursive")
-    endif()
-    message(STATUS "bgfx: building from external/bgfx.cmake")
-    set(PROJV_VENDORED_DEPS ON)
-    # Point bgfx.cmake at the bgfx/bx/bimg submodules this repo already pins, rather than at
-    # its own nested copies, so the engine keeps building against the revisions it was
-    # developed against.
-    set(BGFX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/bgfx" CACHE STRING "" FORCE)
-    set(BX_DIR   "${CMAKE_CURRENT_SOURCE_DIR}/external/bx"   CACHE STRING "" FORCE)
-    set(BIMG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/bimg" CACHE STRING "" FORCE)
-    set(BGFX_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE) # ~30 sample apps we never run.
-    set(BGFX_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
-    # shaderc only. The texture and geometry viewers link bgfx's example-common, which drags in
-    # the sample framework this build has no use for and adds minutes to a cold build.
-    set(BGFX_BUILD_TOOLS          ON  CACHE BOOL "" FORCE)
-    set(BGFX_BUILD_TOOLS_SHADER   ON  CACHE BOOL "" FORCE)
-    set(BGFX_BUILD_TOOLS_BIN2C    OFF CACHE BOOL "" FORCE)
-    set(BGFX_BUILD_TOOLS_GEOMETRY OFF CACHE BOOL "" FORCE)
-    set(BGFX_BUILD_TOOLS_TEXTURE  OFF CACHE BOOL "" FORCE)
-    set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
-    set(BGFX_INSTALL        ${PROJV_INSTALL} CACHE BOOL "" FORCE)
-    # A patch to the bgfx submodule, applied here when it is not already, as Jolt's patch is (a bgfx
-    # found elsewhere lacks it):
-    # - bgfx-frame-timer-opt-in.patch: Vulkan's whole-frame GPU timer runs only while the profiler is
-    #   on (BGFX_DEBUG_PROFILER), as the per-view timers already do. The NVIDIA driver segfaults in
-    #   that timer now and then (docs/plans/known-latent-issues.md #25), and nothing reads GPU times
-    #   without turning the profiler on.
-    # (The xr module's bgfx-vulkan-hooks.patch is gone with V6: OpenXR draws through the Vulkan backend. A
-    # submodule that still has it applied is harmless: unset, its hooks change nothing.)
-    # Each is applied from an LF copy (projv_lf_patch), so a checkout with CRLF line endings still applies.
-    projv_lf_patch("${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/bgfx-frame-timer-opt-in.patch" PROJV_BGFX_TIMER_PATCH)
-    set(PROJV_BGFX_PATCHES "${PROJV_BGFX_TIMER_PATCH}")
-    find_package(Git QUIET)
-    if(GIT_FOUND)
-        foreach(PROJV_BGFX_PATCH IN LISTS PROJV_BGFX_PATCHES)
-            get_filename_component(PROJV_BGFX_PATCH_NAME "${PROJV_BGFX_PATCH}" NAME)
-            execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${PROJV_BGFX_PATCH}"
-                            WORKING_DIRECTORY "${BGFX_DIR}"
-                            RESULT_VARIABLE PROJV_BGFX_PATCHED OUTPUT_QUIET ERROR_QUIET)
-            if(NOT PROJV_BGFX_PATCHED EQUAL 0)
-                execute_process(COMMAND "${GIT_EXECUTABLE}" apply --check "${PROJV_BGFX_PATCH}"
-                                WORKING_DIRECTORY "${BGFX_DIR}"
-                                RESULT_VARIABLE PROJV_BGFX_PATCH_CLEAN OUTPUT_QUIET ERROR_QUIET)
-                if(NOT PROJV_BGFX_PATCH_CLEAN EQUAL 0 AND PROJV_BGFX_PATCH_NAME STREQUAL "bgfx-frame-timer-opt-in.patch")
-                    # An earlier version of the timer patch may be in place: src/renderer_vk.cpp goes back
-                    # to the pinned commit before this one is applied -- and with it the old Vulkan hooks'
-                    # part of that file, so their other files go back too.
-                    message(STATUS "Replacing an earlier bgfx-frame-timer-opt-in.patch in external/bgfx")
-                    execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- src/renderer_vk.cpp src/bgfx.cpp include/bgfx/platform.h
-                                    WORKING_DIRECTORY "${BGFX_DIR}" OUTPUT_QUIET ERROR_QUIET)
-                endif()
-                execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${PROJV_BGFX_PATCH}"
-                                WORKING_DIRECTORY "${BGFX_DIR}"
-                                RESULT_VARIABLE PROJV_BGFX_PATCH_FAILED)
-                if(PROJV_BGFX_PATCH_FAILED)
-                    message(FATAL_ERROR "Could not apply ${PROJV_BGFX_PATCH} to external/bgfx: is the "
-                                        "submodule at the pinned commit (`git submodule update external/bgfx`)?")
-                endif()
-                message(STATUS "Applied cmake/patches/${PROJV_BGFX_PATCH_NAME} to external/bgfx")
-            endif()
-        endforeach()
-    else()
-        message(WARNING "git was not found to patch external/bgfx: Vulkan times every frame on the GPU")
-    endif()
-    add_subdirectory(external/bgfx.cmake)
-    # Vulkan stages a frame's buffer and texture updates in one scratch buffer per frame in flight;
-    # past it every update allocates Vulkan memory of its own, which stalled big uploads for seconds
-    # (docs/plans/known-latent-issues.md #45). bgfx's default is 32 MB; the engine's flush stages at
-    # most three quarters of this. Three of them are allocated (in VRAM, where resizable BAR exposes it).
-    set(PROJV_BGFX_STAGING_MB 128 CACHE STRING "bgfx's Vulkan scratch staging buffer, MB per frame in flight")
-    math(EXPR PROJV_BGFX_STAGING_BYTES "${PROJV_BGFX_STAGING_MB} * 1048576")
-    target_compile_definitions(bgfx PRIVATE BGFX_CONFIG_PER_FRAME_SCRATCH_STAGING_BUFFER_SIZE=${PROJV_BGFX_STAGING_BYTES})
-endif()
-
-# bgfx.cmake names its libraries `bgfx`, `bx` and `bimg` with no namespace; the installed
-# config package names them `bgfx::bgfx` and so on. Normalise to the namespaced spelling so
-# the rest of this file does not care which one is in play.
-foreach(lib bgfx bx bimg)
-    if(NOT TARGET bgfx::${lib} AND TARGET ${lib})
-        add_library(bgfx::${lib} ALIAS ${lib})
-    endif()
-endforeach()
-if(NOT TARGET bgfx::bgfx)
-    message(FATAL_ERROR "bgfx was resolved but no usable bgfx target was produced.")
-endif()
 
 # glm / spdlog / nlohmann_json / glfw3: same find-then-fallback shape.
 # Each vendored dependency installs its own config package into the same prefix, so the
@@ -334,7 +226,7 @@ if(NOT TARGET Jolt::Jolt)
     set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
     set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
     set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    # Jolt's default on MSVC is the static C runtime (/MT); everything else here (bgfx, GLFW's DLL, the
+    # Jolt's default on MSVC is the static C runtime (/MT); everything else here (GLFW's DLL, the
     # engine) uses the DLL runtime (/MD), and mixing them does not link. No effect off MSVC.
     set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
     set(ENABLE_INSTALL ${PROJV_INSTALL} CACHE BOOL "" FORCE)
@@ -546,7 +438,6 @@ target_compile_features(projectV PUBLIC cxx_std_20)
 # set than the library silently gets different behaviour -- which is the situation the
 # example Makefiles were in, each defining its own -DPROJV_ENABLE_* by hand.
 target_compile_definitions(projectV PUBLIC ${PROJV_LOG_DEFS})
-target_compile_definitions(projectV PRIVATE PROJV_BGFX_STAGING_MB=${PROJV_BGFX_STAGING_MB})
 if(WIN32)
     # windows.h defines min, max, near and far as macros unless told not to, and drags in half of Win32.
     target_compile_definitions(projectV PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -578,72 +469,84 @@ endif()
 
 # PUBLIC: these appear in the public headers. GLFW in render_instance.h and graphics/gpu/gpu.h, glm
 # through core/math.h, spdlog through core/log.h, and nlohmann_json through graphics/disk_io.h.
-# bgfx is PRIVATE: only the GPU backend includes it (src/graphics/bgfx/; the `layering` test
-# enforces it), so a program sees gpu:: and never bgfx's headers.
-if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
-    target_sources(projectV PRIVATE src/graphics/bgfx/gpu_bgfx.cpp)
-    target_compile_definitions(projectV PRIVATE PROJV_GPU_BGFX)
-    target_link_libraries(projectV PRIVATE
-        bgfx::bgfx
-        bgfx::bx
-        bgfx::bimg
-    )
+# Vulkan is PRIVATE: only the GPU backend includes it (src/graphics/gpu/, and the layers that draw for
+# themselves; the `layering` test enforces it), so a program sees gpu:: and never Vulkan's headers.
+# The Vulkan backend (docs/plans/vulkan-backend.md, D3): Vulkan-Headers, volk (the loader, loaded at
+# run time) and VMA, pinned submodules. Compiled apart so their headers reach src/graphics/gpu/ and
+# the ImGui renderer, and nothing else (the `layering` test enforces it).
+foreach(dep Vulkan-Headers volk VulkanMemoryAllocator SPIRV-Reflect)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/${dep}/README.md")
+        message(FATAL_ERROR "The Vulkan backend needs external/${dep}: run `git submodule update --init external/${dep}`")
+    endif()
+endforeach()
+set(PROJV_VULKAN_INCLUDES
+    "${CMAKE_CURRENT_SOURCE_DIR}/external/Vulkan-Headers/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/external/volk"
+    "${CMAKE_CURRENT_SOURCE_DIR}/external/VulkanMemoryAllocator/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/external/SPIRV-Reflect")
+set(PROJV_VULKAN_DEFS VK_NO_PROTOTYPES)
+if(WIN32)
+    list(APPEND PROJV_VULKAN_DEFS VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+add_library(projv_gpu_vulkan OBJECT
+    src/graphics/gpu/vk_device.cpp
+    src/graphics/gpu/vk_frame.cpp
+    src/graphics/gpu/vk_memory.cpp
+    src/graphics/gpu/vk_resources.cpp
+    external/SPIRV-Reflect/spirv_reflect.c   # a shader's interface, read when it is loaded (V2.5)
+)
+target_include_directories(projv_gpu_vulkan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJV_VULKAN_INCLUDES})
+target_compile_definitions(projv_gpu_vulkan PRIVATE ${PROJV_VULKAN_DEFS} ${PROJV_LOG_DEFS}
+    $<$<BOOL:${PROJV_VK_VALIDATION_DEFAULT}>:PROJV_VK_VALIDATION_DEFAULT>)
+target_compile_features(projv_gpu_vulkan PRIVATE cxx_std_20)
+target_compile_options(projv_gpu_vulkan PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wno-missing-field-initializers>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4>
+    ${PROJV_OPTIMISED_BUILD_FLAGS}
+)
+# VMA is not our code: its warnings are not ours to fix.
+set_source_files_properties(src/graphics/gpu/vk_memory.cpp external/SPIRV-Reflect/spirv_reflect.c PROPERTIES
+    COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+
+# projv_glslc (docs/plans/vulkan-backend.md, D4): the shaders compiled to SPIR-V with glslang's GLSL front
+# end, at build time. glslang, SPIRV-Tools (its validator) and SPIRV-Headers are pinned submodules
+# (V7.1), built here without their tools and tests; vcpkg's packages where the vcpkg preset finds them.
+find_package(glslang CONFIG QUIET)
+if(glslang_FOUND)
+    set(PROJV_GLSLANG_TARGETS glslang::glslang glslang::SPIRV glslang::glslang-default-resource-limits)
 else()
-    # The Vulkan backend (docs/plans/vulkan-backend.md, D3): Vulkan-Headers, volk (the loader, loaded at
-    # run time) and VMA, pinned submodules. Compiled apart so their headers reach src/graphics/gpu/ and
-    # the ImGui renderer, and nothing else (the `layering` test enforces it).
-    foreach(dep Vulkan-Headers volk VulkanMemoryAllocator SPIRV-Reflect)
-        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/${dep}/README.md")
-            message(FATAL_ERROR "The Vulkan backend needs external/${dep}: run `git submodule update --init external/${dep}`")
+    foreach(dep glslang SPIRV-Tools SPIRV-Headers)
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/${dep}/CMakeLists.txt")
+            message(FATAL_ERROR "The shader compiler needs external/${dep}: run `git submodule update --init external/${dep}`")
         endif()
     endforeach()
-    set(PROJV_VULKAN_INCLUDES
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/Vulkan-Headers/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/volk"
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/VulkanMemoryAllocator/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/external/SPIRV-Reflect")
-    set(PROJV_VULKAN_DEFS VK_NO_PROTOTYPES)
-    if(WIN32)
-        list(APPEND PROJV_VULKAN_DEFS VK_USE_PLATFORM_WIN32_KHR NOMINMAX WIN32_LEAN_AND_MEAN)
-    endif()
-    add_library(projv_gpu_vulkan OBJECT
-        src/graphics/gpu/vk_device.cpp
-        src/graphics/gpu/vk_frame.cpp
-        src/graphics/gpu/vk_memory.cpp
-        src/graphics/gpu/vk_resources.cpp
-        external/SPIRV-Reflect/spirv_reflect.c   # a shader's interface, read when it is loaded (V2.5)
-    )
-    target_include_directories(projv_gpu_vulkan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJV_VULKAN_INCLUDES})
-    target_compile_definitions(projv_gpu_vulkan PRIVATE ${PROJV_VULKAN_DEFS} ${PROJV_LOG_DEFS}
-        $<$<BOOL:${PROJV_VK_VALIDATION_DEFAULT}>:PROJV_VK_VALIDATION_DEFAULT>)
-    target_compile_features(projv_gpu_vulkan PRIVATE cxx_std_20)
-    target_compile_options(projv_gpu_vulkan PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wno-missing-field-initializers>
-        $<$<CXX_COMPILER_ID:MSVC>:/W4>
-        ${PROJV_OPTIMISED_BUILD_FLAGS}
-    )
-    # VMA is not our code: its warnings are not ours to fix.
-    set_source_files_properties(src/graphics/gpu/vk_memory.cpp external/SPIRV-Reflect/spirv_reflect.c PROPERTIES
-        COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
-
-    # projv_glslc (docs/plans/vulkan-backend.md, V2.1): the shaders, still in bgfx's dialect, ported in
-    # memory and compiled to SPIR-V with glslang's GLSL front end. glslang and spirv-opt are bgfx.cmake's
-    # until V7 (V2.2). projv_compile_shaders() and the engine's embedded shaders use it when it exists.
-    if(TARGET glslang AND TARGET spirv-opt)
-        add_executable(projv_glslc tools/glslc/projv_glslc.cpp external/SPIRV-Reflect/spirv_reflect.c)
-        target_include_directories(projv_glslc PRIVATE external/SPIRV-Reflect)
-        target_compile_features(projv_glslc PRIVATE cxx_std_20)
-        target_link_libraries(projv_glslc PRIVATE glslang spirv-opt)
-        set_target_properties(projv_glslc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    else()
-        message(FATAL_ERROR "The Vulkan backend compiles its shaders with glslang from bgfx.cmake's build "
-                            "(external/bgfx.cmake), which this configuration does not have")
-    endif()
-    target_link_libraries(projv_gpu_vulkan PRIVATE ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET})
-    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_gpu_vulkan>)
-    target_compile_definitions(projectV PRIVATE PROJV_GPU_VULKAN)
-    target_link_libraries(projectV PRIVATE ${CMAKE_DL_LIBS})
+    set(SPIRV-Headers_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/SPIRV-Headers")
+    set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
+    set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
+    set(SPIRV_WERROR OFF CACHE BOOL "" FORCE)
+    set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
+    set(SPIRV_HEADERS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+    set(SPIRV_HEADERS_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
+    add_subdirectory(external/SPIRV-Headers EXCLUDE_FROM_ALL)
+    add_subdirectory(external/SPIRV-Tools EXCLUDE_FROM_ALL)
+    set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+    set(ENABLE_PCH OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    add_subdirectory(external/glslang EXCLUDE_FROM_ALL)
+    set(PROJV_GLSLANG_TARGETS glslang SPIRV glslang-default-resource-limits)
 endif()
+add_executable(projv_glslc tools/glslc/projv_glslc.cpp external/SPIRV-Reflect/spirv_reflect.c)
+target_include_directories(projv_glslc PRIVATE external/SPIRV-Reflect)
+target_compile_features(projv_glslc PRIVATE cxx_std_20)
+target_link_libraries(projv_glslc PRIVATE ${PROJV_GLSLANG_TARGETS})
+set_target_properties(projv_glslc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+target_link_libraries(projv_gpu_vulkan PRIVATE ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET})
+target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_gpu_vulkan>)
+target_compile_definitions(projectV PRIVATE PROJV_GPU_VULKAN)
+target_link_libraries(projectV PRIVATE ${CMAKE_DL_LIBS})
 target_link_libraries(projectV PUBLIC
     ${PROJV_GLM_TARGET}
     ${PROJV_SPDLOG_TARGET}
@@ -676,7 +579,7 @@ target_compile_options(projv_physics PRIVATE
     ${PROJV_OPTIMISED_BUILD_FLAGS}
 )
 target_link_libraries(projv_physics PRIVATE
-    Jolt::Jolt bgfx::bgfx bgfx::bx ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
+    Jolt::Jolt ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
 target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_physics>)
 # The runtime code that decides what the simulation is given (a strike's shards, the island pass, commands) follows
 # the same rule: no fused multiply-add, so a compiler that fuses by default (GCC and Clang on ARM, or with -mfma)
@@ -766,17 +669,12 @@ if(PROJV_BUILD_UI)
     )
     target_link_libraries(projv_ui PRIVATE
         ${PROJV_GLFW_TARGET} ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET} nlohmann_json::nlohmann_json EnTT::EnTT)
-    if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
-        target_sources(projv_ui PRIVATE src/ui/dev/imgui_bgfx.cpp)
-        target_link_libraries(projv_ui PRIVATE bgfx::bgfx bgfx::bx)
-    else()
-        # ImGui's own Vulkan backend, through volk (V1.7).
-        target_sources(projv_ui PRIVATE src/ui/dev/imgui_vulkan.cpp "${PROJV_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp")
-        set_source_files_properties("${PROJV_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp" PROPERTIES
-            COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
-        target_include_directories(projv_ui PRIVATE ${PROJV_VULKAN_INCLUDES})
-        target_compile_definitions(projv_ui PRIVATE ${PROJV_VULKAN_DEFS} IMGUI_IMPL_VULKAN_USE_VOLK)
-    endif()
+    # ImGui's own Vulkan backend, through volk (V1.7).
+    target_sources(projv_ui PRIVATE src/ui/dev/imgui_vulkan.cpp "${PROJV_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp")
+    set_source_files_properties("${PROJV_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp" PROPERTIES
+        COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>")
+    target_include_directories(projv_ui PRIVATE ${PROJV_VULKAN_INCLUDES})
+    target_compile_definitions(projv_ui PRIVATE ${PROJV_VULKAN_DEFS} IMGUI_IMPL_VULKAN_USE_VOLK)
     target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_ui>)
     target_compile_definitions(projectV PUBLIC PROJV_UI)
 
@@ -788,17 +686,11 @@ if(PROJV_BUILD_UI)
     )
     # The user layer draws through the backend's own render interface (V6: render_vulkan.cpp records its
     # commands with the backend's Vulkan state, as the ImGui renderer does).
-    if(PROJV_RENDER_BACKEND STREQUAL "bgfx")
-        target_sources(projv_ui_user PRIVATE src/ui/user/render_bgfx.cpp)
-        target_compile_definitions(projv_ui_user PRIVATE PROJV_GPU_BGFX)
-        target_link_libraries(projv_ui_user PRIVATE bgfx::bgfx bgfx::bx)
-    else()
-        target_sources(projv_ui_user PRIVATE src/ui/user/render_vulkan.cpp)
-        set_source_files_properties(src/ui/user/render_vulkan.cpp PROPERTIES
-            COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-missing-field-initializers>")
-        target_include_directories(projv_ui_user PRIVATE ${PROJV_VULKAN_INCLUDES})
-        target_compile_definitions(projv_ui_user PRIVATE ${PROJV_VULKAN_DEFS})
-    endif()
+    target_sources(projv_ui_user PRIVATE src/ui/user/render_vulkan.cpp)
+    set_source_files_properties(src/ui/user/render_vulkan.cpp PROPERTIES
+        COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-missing-field-initializers>")
+    target_include_directories(projv_ui_user PRIVATE ${PROJV_VULKAN_INCLUDES})
+    target_compile_definitions(projv_ui_user PRIVATE ${PROJV_VULKAN_DEFS})
     target_include_directories(projv_ui_user PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${PROJV_STB_DIR})
     target_compile_features(projv_ui_user PRIVATE cxx_std_20)
     target_compile_definitions(projv_ui_user PRIVATE ${PROJV_LOG_DEFS})
@@ -881,7 +773,7 @@ include(ProjectVDocs)
 
 # An install whose dependencies came from external/ is self-contained: each vendored project
 # installs its own config package into the same prefix, and ProjectVConfig finds them there.
-# That works, but it means the prefix carries ProjectV's copies of bgfx, glm, spdlog and
+# That works, but it means the prefix carries ProjectV's copies of glm, spdlog and
 # nlohmann_json -- so install it somewhere of its own rather than over a prefix that already
 # has those from another source. A vcpkg build has no such problem: every dependency comes
 # from find_package and nothing extra is installed.
@@ -905,11 +797,13 @@ if(PROJV_INSTALL)
         FILES_MATCHING PATTERN "*.h"
     )
     # The shader library (shaders/include/): every renderer includes it, so it ships, and
-    # projv_compile_shaders finds it at <prefix>/include/projv/shaders.
+    # projv_compile_shaders finds it at <prefix>/include/projv/shaders. projv_glslc, which compiles
+    # against it, ships too, as ProjectV::projv_glslc.
     install(DIRECTORY shaders/include/
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/projv/shaders
-        FILES_MATCHING PATTERN "*.sc"
+        FILES_MATCHING PATTERN "*.sc" PATTERN "*.glsl"
     )
+    install(TARGETS projv_glslc EXPORT ProjectVTargets RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
     # ImGui's headers, for ui/dev.h and a program's own ImGui code.
     if(PROJV_BUILD_UI)

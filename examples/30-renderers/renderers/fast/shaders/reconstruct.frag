@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // reconstruct.frag -- fast's pass 4: restir-pt's reconstruct.frag, copied unchanged (each gallery renderer
@@ -56,7 +57,7 @@ $input v_texcoord0
 // Output (FBO 4): the frame at output resolution, for resolve.frag to accumulate.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_filter.sc>     // pjvTexelTent
 
@@ -152,7 +153,7 @@ void main() {
     vec2 srcRes = passInputRes[0].xy;
     vec2 srcTexel = passInputRes[0].zw;
     if (renderParams.z > 0.5) {
-        gl_FragColor = vec4(texture2D(composedHDR, (floor(v_texcoord0 * srcRes) + 0.5) * srcTexel).rgb, 1.0);
+        pjv_FragColor = vec4(texture2D(composedHDR, (floor(v_texcoord0 * srcRes) + 0.5) * srcTexel).rgb, 1.0);
         return;
     }
 
@@ -263,5 +264,5 @@ void main() {
     if (renderParams.w > 0.5 && renderParams.w < 1.5)
         colour = a1 == 0.0 && skyWeight > 0.0 ? vec3(0.05, 0.05, 0.3)
                                              : mix(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), 1.0 - wRest);
-    gl_FragColor = vec4(colour, 1.0);
+    pjv_FragColor = vec4(colour, 1.0);
 }

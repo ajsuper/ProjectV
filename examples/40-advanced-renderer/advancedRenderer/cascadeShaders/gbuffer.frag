@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[6];
 
 // =============================================================================
 // gbuffer.frag  --  Pass 1 of the radiance-cascade renderer.
@@ -46,7 +47,7 @@ $input v_texcoord0
 // that is stable and one that changes when you look at it. See PjvSceneIntersectData::voxelCoord.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvHashSeed, pjvHalton, pjvInterleavedGradientNoise
 // The traversal features this G-buffer asks for (pjv_scene.sc's gates).
 #define PJV_SCENE_TRANSPARENCY
@@ -483,19 +484,19 @@ void main() {
         } else if (animDebugMode() == 2 && stopReason == PJV_STOP_TMIN_STALL) {
             sky = vec3(0.0, 0.15, 1.0);         // blue -- the resume floor failed to advance
         }
-        gl_FragData[0] = vec4(hitRay.origin + hitRay.direction * 1e5, -1.0); // a<0 => sky
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);                     // no surface, no voxel size
-        gl_FragData[2] = vec4(0.0);
+        pjv_FragData[0] = vec4(hitRay.origin + hitRay.direction * 1e5, -1.0); // a<0 => sky
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);                     // no surface, no voxel size
+        pjv_FragData[2] = vec4(0.0);
         // The background filtered by whatever transparency stands between it and the camera, plus
         // what that transparency emitted. This is what makes a pane of glass against the sky read as
         // glass rather than as nothing at all, and it is why a glowing pane in front of NOTHING still
         // glows. Both terms are identities on an opaque scene.
-        gl_FragData[3] = vec4(sky * layerTransmittance + layerEmission, 0.0);
-        gl_FragData[4] = vec4(0.0);
+        pjv_FragData[3] = vec4(sky * layerTransmittance + layerEmission, 0.0);
+        pjv_FragData[4] = vec4(0.0);
         // A key no real face can hold, so nothing ever matches against the background. NOT zero:
         // zero is voxel (0,0,0) face 0, which is a real face in every scene with a chunk at the
         // origin, and the sky would then share its converged lighting.
-        gl_FragData[5] = vec4(FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE);
+        pjv_FragData[5] = vec4(FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE);
         return;
     }
     n = normalize(n);
@@ -646,10 +647,10 @@ void main() {
     float voxelSize = hit.foundBox.size;
     vec3  faceCentre = hit.foundBox.position + voxelSize * 0.5 + n * (voxelSize * 0.5);
 
-    gl_FragData[0] = vec4(P, camDist);
+    pjv_FragData[0] = vec4(P, camDist);
     // The voxel's edge length travels with the normal: it is what gives every world-space offset
     // downstream a scene-independent unit, the same way the scene editor's G-buffer carries it.
-    gl_FragData[1] = vec4(n, voxelSize);
+    pjv_FragData[1] = vec4(n, voxelSize);
     // a = DOES THIS SURFACE FAIL TO STAY STILL. Stated outright rather than inferred downstream,
     // because inferring it is not possible: taa tried to spot a displaced voxel by watching its face
     // centre move, and a face centre also moves when the sub-pixel jitter simply samples the
@@ -671,11 +672,11 @@ void main() {
     //   0.0 = stationary   0.5 = displaced (sway)   1.0 = advected (fire)
     float motionClass = pjvMaterialIsAdvected(material) ? 1.0
                       : (pjvMaterialIsAnimated(material) ? 0.5 : 0.0);
-    gl_FragData[2] = vec4(albedo, motionClass);
+    pjv_FragData[2] = vec4(albedo, motionClass);
     // rgb = EMISSION ONLY (an emitter's glow, which must not be shadowed or blurred), a = the sun's
     // binary visibility, which compose blurs and multiplies back against per-pixel shading. The alpha
     // channel here previously carried a constant 1.0 that nothing read.
-    gl_FragData[3] = vec4(direct, sunVisibility);
-    gl_FragData[4] = vec4(faceCentre, voxelSize);
-    gl_FragData[5] = pjvFaceKey(hit.voxelCoord, hit.headerIndex, n);
+    pjv_FragData[3] = vec4(direct, sunVisibility);
+    pjv_FragData[4] = vec4(faceCentre, voxelSize);
+    pjv_FragData[5] = pjvFaceKey(hit.voxelCoord, hit.headerIndex, n);
 }

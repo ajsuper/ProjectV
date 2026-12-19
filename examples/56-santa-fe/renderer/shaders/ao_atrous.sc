@@ -11,7 +11,7 @@
 // Output: the same as the input.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 
 SAMPLER2D(aoIn, 0);
@@ -29,7 +29,7 @@ vec3 sfAoNormal(ivec2 q) {
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec4 c = texelFetch(aoIn, at, 0);
-    if (sfUpscale2.z < 0.5 || c.g < 0.0) { gl_FragColor = c; return; }
+    if (sfUpscale2.z < 0.5 || c.g < 0.0) { pjv_FragColor = c; return; }
     ivec2 size = ivec2(passTargetRes.xy);
     vec3 n0 = sfAoNormal(at);
     float sum = 0.0, wsum = 0.0;
@@ -49,5 +49,5 @@ void main() {
             sum += s.r * w;
             wsum += w;
         }
-    gl_FragColor = vec4(sum / max(wsum, 1e-6), c.g, 0.0, 1.0);
+    pjv_FragColor = vec4(sum / max(wsum, 1e-6), c.g, 0.0, 1.0);
 }

@@ -1,10 +1,9 @@
 # The shader library is checked (docs/plans/shader-library.md, D7). Run as a script by ctest:
 #
-#   cmake -DSHADERC=... -DBGFX_SHADER_INCLUDE=... -DLIBRARY=shaders/include -DVARYING=... -DWORK=... -P check_shader_library.cmake
+#   cmake -DGLSLC=projv_glslc -DLIBRARY=shaders/include -DWORK=... -P check_shader_library.cmake
 #
 # 1. Every file in the library compiles on its own -- it includes what it needs -- and all of them
-#    together, for each profile the tree builds or may: SPIR-V, GLSL 440 and Metal. (HLSL needs the
-#    Windows compiler, so it is not checked here.)
+#    together, to SPIR-V.
 # 2. A scan: no `uniform` or sampler outside pjv_engine.sc, and every symbol a file defines at file
 #    scope -- function, struct, #define -- starts with pjv / PJV (or is the file's include guard).
 #
@@ -18,47 +17,29 @@ cmake_minimum_required(VERSION 3.20)
 set(sceneTextureFiles pjv_scene.sc pjv_material.sc pjv_voxel_pool.sc)
 set(sceneTextures voxelBank0 voxelBank1 materialPalette headerData gridInfo cellMap looseList
                   paletteDims)
-set(profiles "spirv:linux" "440:linux" "metal:osx")
 
 file(GLOB libraryFiles "${LIBRARY}/*.sc")
 file(MAKE_DIRECTORY "${WORK}")
 set(failures "")
 
-# compile_test(name includes [defines]): a fragment shader defining `defines`, then including `includes`.
+# compile_test(name includes [defines]): a fragment shader defining `defines`, then including `includes`,
+# compiled by projv_glslc: GLSL 4.50 through pjv_compat.glsl.
 function(compile_test name includes)
-    set(source "$input v_texcoord0\n")
+    set(source "layout(location = 4) in vec2 v_texcoord0;\nlayout(location = 0) out vec4 pjv_FragColor;\n")
     foreach(define IN LISTS ARGN)
         string(APPEND source "#define ${define}\n")
     endforeach()
-    string(APPEND source "#include <bgfx_shader.sh>\n")
+    string(APPEND source "#include <pjv_compat.glsl>\n")
     foreach(include IN LISTS includes)
         string(APPEND source "#include <${include}>\n")
     endforeach()
-    string(APPEND source "void main() { gl_FragColor = vec4(v_texcoord0, 0.0, 1.0); }\n")
+    string(APPEND source "void main() { pjv_FragColor = vec4(v_texcoord0, 0.0, 1.0); }\n")
     file(WRITE "${WORK}/${name}.frag" "${source}")
-    foreach(entry IN LISTS profiles)
-        string(REPLACE ":" ";" pair "${entry}")
-        list(GET pair 0 profile)
-        list(GET pair 1 platform)
-        execute_process(
-            COMMAND "${SHADERC}" -f "${WORK}/${name}.frag" -o "${WORK}/${name}.${profile}.bin"
-                    --type f --platform ${platform} --profile ${profile} --varyingdef "${VARYING}"
-                    -i "${BGFX_SHADER_INCLUDE}" -i "${LIBRARY}"
-            RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
-        if(NOT result EQUAL 0)
-            set(failures "${failures}\n${name} (${profile}) does not compile:\n${output}" PARENT_SCOPE)
-        endif()
-    endforeach()
-    # The Vulkan backend's compiler too, when the build has it: GLSL 4.50 through pjv_compat.glsl
-    # (docs/plans/vulkan-backend.md, V2).
-    if(GLSLC)
-        execute_process(
-            COMMAND "${GLSLC}" -f "${WORK}/${name}.frag" -o "${WORK}/${name}.spv" --type f
-                    --varyingdef "${VARYING}" -i "${LIBRARY}"
-            RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
-        if(NOT result EQUAL 0)
-            set(failures "${failures}\n${name} (projv_glslc) does not compile:\n${output}" PARENT_SCOPE)
-        endif()
+    execute_process(
+        COMMAND "${GLSLC}" -f "${WORK}/${name}.frag" -o "${WORK}/${name}.spv" --type f -i "${LIBRARY}"
+        RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output)
+    if(NOT result EQUAL 0)
+        set(failures "${failures}\n${name} does not compile:\n${output}" PARENT_SCOPE)
     endif()
 endfunction()
 

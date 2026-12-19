@@ -340,12 +340,7 @@ bool pjvChunkHasEnvelope(PjvChunkHeader h) { return h.envelopeNodeCount > 0u; }
 // invocation, since a fragment shader's globals are. Without the define they are not declared and
 // the hooks are not compiled.
 #ifdef PJV_MARCH_STATS
-// `static` where the shader language makes a bare global a uniform (HLSL, and SPIR-V built from it).
-#if BGFX_SHADER_LANGUAGE_GLSL
-#define PJV_STAT_STORAGE
-#else
-#define PJV_STAT_STORAGE static
-#endif
+#define PJV_STAT_STORAGE   // once `static`, for HLSL, where a bare global is a uniform
 PJV_STAT_STORAGE uint pjvStatMarches = 0u;
 PJV_STAT_STORAGE uint pjvStatSteps = 0u;
 PJV_STAT_STORAGE uint pjvStatVisits = 0u;

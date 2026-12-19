@@ -1,7 +1,7 @@
 # Rendering
 
-A renderer is **data**: a folder of JSON and fragment shaders. The engine turns it into bgfx
-objects and runs its passes each frame. Every pass is a full-screen quad, and the scene reaches the
+A renderer is **data**: a folder of JSON and fragment shaders. The engine turns it into GPU
+objects (`gpu::`) and runs its passes each frame. Every pass is a full-screen quad, and the scene reaches the
 shaders as textures they ray-march. Headers: [`graphics/`](../reference/graphics.md). Format:
 [renderer folder](../reference/formats/renderer-folder.md).
 
@@ -10,9 +10,9 @@ shaders as textures they ray-march. Headers: [`graphics/`](../reference/graphics
 ```text
 renderer/                        loadRendererSpecification          constructRendererSpecification
 ├── render.json   (passes)  ──▶  RendererSpecification       ──▶  ConstructedRenderer
-├── resources.json (uniforms,       { Resources,                    { bgfx textures, framebuffers,
+├── resources.json (uniforms,       { Resources,                    { GPU textures, targets,
 │    shaders, textures, fbos)         DependencyGraph }               programs, uniforms, passes }
-└── shaders/*.frag → *.bin                                                     │
+└── shaders/*.frag → *.spv                                                     │
                                                                                 │ renderConstructedRenderer
 Scene ──createTexturesForScene──▶ GPUData (scene textures) ─────────────────────┤  each frame
                                                                                 ▼
@@ -43,7 +43,7 @@ graphics::renderConstructedRenderer(renderInstance, renderer, &gpuData);
 3. Resets the back buffer if the window changed size, and `resizeRenderTargets` to the window.
 4. `performRenderPasses`: for each pass in `render.json` order, binds the scene and the pass's
    inputs, sets the per-pass uniforms, and draws the quad into the pass's framebuffer.
-5. `bgfx::frame()`.
+5. `endFrame`: the overlays, then `gpu::frame()`.
 
 A program rendering into an ImGui panel rather than the window calls `resizeRenderTargets` and
 `performRenderPasses` itself with the panel's size. [`examples/60-scene-editor`](../../examples/60-scene-editor/) does.
@@ -62,7 +62,7 @@ A program rendering into an ImGui panel rather than the window calls `resizeRend
 | **Feedback** | A pass reading its own output framebuffer gets a **ping-pong** pair automatically |
 | **Repeats** | `"multiPass": N` runs the pass N more times. Each copy gets its own `multiPassPassNumber<i>` uniform (`i` = its index in the pass list) holding its repeat number. |
 | **Skipping** | `ConstructedPass::enabled = false`: nothing submitted, the target keeps its contents |
-| **Profiling** | A pass is a bgfx view, named after its shader file (`ConstructedPass::name`), with the size it last drew at (`drawnSize`): the dev layer's Frame panel times each one |
+| **Profiling** | A pass is a view (`gpu::ViewId`), named after its shader file (`ConstructedPass::name`), with the size it last drew at (`drawnSize`): the dev layer's Frame panel times each one |
 
 ## Texture stages
 
@@ -96,19 +96,26 @@ previous frame, and read in a shader through `pjv_camera.sc`.
 ## Inside a shader
 
 ```glsl
-#include <bgfx_shader.sh>
+layout(location = 4) in vec2 v_texcoord0;      // from the fullscreen quad
+layout(location = 0) out vec4 pjv_FragColor;   // the pass's output
+
+#include <pjv_compat.glsl>
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>            // the engine camera
 
 void main() {
-    Ray ray;
+    PjvRay ray;
     ray.origin    = pjvViewRayOrigin(v_texcoord0, passTargetRes.xy);
     ray.direction = pjvViewRayDirection(v_texcoord0, passTargetRes.xy);
 
     PjvSceneIntersectData hit = pjvRaySceneIntersect(ray, pjvPrimaryQuery(100u)).hit;
-    gl_FragColor = vec4(pjvFetchVoxelColor(hit.foundBox, hit.headerIndex), 1.0);
+    pjv_FragColor = vec4(pjvFetchVoxelColorFromHit(hit), 1.0);
 }
 ```
+
+Shaders are GLSL 4.50 compiled to SPIR-V by `projv_glslc`; what a shader declares and how:
+[Shader library → The dialect](../reference/shader-library.md#the-dialect).
+
 
 Entry points, query options and materials: [Shader library](../reference/shader-library.md).
 

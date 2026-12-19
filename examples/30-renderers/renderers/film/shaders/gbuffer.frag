@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[7];
 
 // gbuffer.frag -- pass 1, render resolution: the camera ray and one sun shadow ray, through one
 // filmTrace call site. The shadow ray goes straight at the sun's centre, not to a random point of its
@@ -29,7 +30,7 @@ $input v_texcoord0
 //
 // Input: prevPoses (resource, slot 0): every chunk's pose last frame (film_trace.sc).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 SAMPLER2D(prevPoses, 0);
 #define FILM_MOTION
@@ -218,15 +219,15 @@ void main() {
         travelled += step;
         kind = FILM_KIND_SHADOW_THROUGH;   // on past foliage: as bricks
     }
-    gl_FragData[0] = position;
-    gl_FragData[1] = vec4(normal, blocker);
-    gl_FragData[2] = vec4(albedo, visible);
-    gl_FragData[3] = vec4(direct, material);
-    gl_FragData[4] = face;
-    gl_FragData[5] = rotation;
+    pjv_FragData[0] = position;
+    pjv_FragData[1] = vec4(normal, blocker);
+    pjv_FragData[2] = vec4(albedo, visible);
+    pjv_FragData[3] = vec4(direct, material);
+    pjv_FragData[4] = face;
+    pjv_FragData[5] = rotation;
     bool nowInFront;
     bool thenInFront;
     vec2 now = pjvViewUV(position.xyz, passTargetRes.xy, nowInFront);
     vec2 then = pjvPrevViewUV(previous, passTargetRes.xy, thenInFront);
-    gl_FragData[6] = vec4(thenInFront ? then - now : vec2(0.0, 0.0), withCamera, 0.0);
+    pjv_FragData[6] = vec4(thenInFront ? then - now : vec2(0.0, 0.0), withCamera, 0.0);
 }

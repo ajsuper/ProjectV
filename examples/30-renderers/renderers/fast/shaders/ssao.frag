@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // ssao.frag  --  Pass 2 of the fast renderer. Screen-space ambient occlusion.
@@ -33,7 +34,7 @@ $input v_texcoord0
 // contributes the sky colour along its own direction, and occlusion is what removes it.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_sun_sky.sc>
 
@@ -44,7 +45,7 @@ SAMPLER2D(blueNoise, 2);
 uniform vec4 frameCount;
 uniform vec4 fastSettings;   // x the AO radius, y its intensity, z its power (the gallery's panel); w combine_blur's
 // sunDir is declared by pjv_sun_sky.sc, which skyColor() needs; declaring it again here is a
-// redefinition shaderc rejects.
+// redefinition the compiler rejects.
 
 
 // Hemisphere samples per pixel. Cheaper than the ray-traced version's rays by a wide margin -- these
@@ -115,7 +116,7 @@ void main() {
     // Sky. Nothing to occlude, and writing 1.0 keeps combine_blur's filter from pulling darkness
     // in from the background across a silhouette.
     if (camDist < 0.0) {
-        gl_FragData[0] = vec4(1.0, 1.0, 1.0, 1.0);
+        pjv_FragData[0] = vec4(1.0, 1.0, 1.0, 1.0);
         return;
     }
 
@@ -189,5 +190,5 @@ void main() {
     ao = pow(ao, fastSettings.z);
     ao = mix(1.0, ao, fastSettings.y);
 
-    gl_FragData[0] = vec4(skyLight * ao, 1.0);
+    pjv_FragData[0] = vec4(skyLight * ao, 1.0);
 }

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // gi_temporal.frag  --  Pass 3 of the scene editor's viewport renderer.
@@ -54,7 +55,7 @@ $input v_texcoord0
 // Output (FBO 6): giLight -- rgb = integrated light, a = the depth key (see below).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 
 SAMPLER2D(previewColor,    0);
@@ -136,7 +137,7 @@ void main() {
     // No geometry, or the preview is off: gi.frag wrote black and there is nothing to integrate.
     // A zero key marks "no surface here", which is what the validation below tests for.
     if (previewSettings.x < 0.5 || surface.w < 0.5) {
-        gl_FragColor = vec4(current, 0.0);
+        pjv_FragColor = vec4(current, 0.0);
         return;
     }
 
@@ -146,13 +147,13 @@ void main() {
     // reallocated, when the history buffer holds whatever the driver left in it. An uninitialised
     // RGBA16F can be NaN, and one NaN entering a running mean never leaves it.
     if (frameCount.w != 0.0) {
-        gl_FragColor = vec4(current, currentKey);
+        pjv_FragColor = vec4(current, currentKey);
         return;
     }
 
     vec2 previousUV;
     if (!projectIntoPreviousFrame(surface.xyz, previousUV)) {
-        gl_FragColor = vec4(current, currentKey);   // Off screen last frame: newly visible.
+        pjv_FragColor = vec4(current, currentKey);   // Off screen last frame: newly visible.
         return;
     }
 
@@ -167,7 +168,7 @@ void main() {
     bool sameSurface = abs(history.a - expectedKey) <= DEPTH_TOLERANCE * max(abs(expectedKey), 1e-4);
 
     if (!wroteASurface || !sameSurface) {
-        gl_FragColor = vec4(current, currentKey);
+        pjv_FragColor = vec4(current, currentKey);
         return;
     }
 
@@ -176,9 +177,9 @@ void main() {
     // spread by the a-trous levels and then held by the mean.
     vec3 previous = history.rgb;
     if (!(previous.r >= 0.0) || !(previous.g >= 0.0) || !(previous.b >= 0.0)) {
-        gl_FragColor = vec4(current, currentKey);
+        pjv_FragColor = vec4(current, currentKey);
         return;
     }
 
-    gl_FragColor = vec4(mix(previous, current, HISTORY_ALPHA), currentKey);
+    pjv_FragColor = vec4(mix(previous, current, HISTORY_ALPHA), currentKey);
 }

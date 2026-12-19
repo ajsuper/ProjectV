@@ -14,7 +14,7 @@ Two layers over the frame, drawn by the engine rather than by each program
  PreUpdate   platform: GLFW -> Input
              ui: dev toggle (F1)
              ui: route input   dev layer -> user layer -> what is left is the game's
- Render      the renderer's passes -> endFrame: user layer (view 254), dev layer (view 255) -> bgfx::frame
+ Render      the renderer's passes -> endFrame: user layer (view 254), dev layer (view 255) -> gpu::frame
 ```
 
 - **Routing.** Each frame `Input` is offered to the dev layer first (when shown), then the user
@@ -26,8 +26,9 @@ Two layers over the frame, drawn by the engine rather than by each program
   the game's, and the panels see no mouse until it is released (Esc, in the examples). Hiding the
   layer captures it again if showing released it.
 - **Drawing.** The layers draw after the renderer's passes and before the frame is submitted, through
-  `RenderInstance::addOverlay`, in bgfx views above any renderer's. A program that submits its own
-  frame ends it with `graphics::endFrame` instead of `bgfx::frame` so they still draw.
+  `RenderInstance::addOverlay`, in views above any renderer's. A program that submits its own
+  frame ends it with `graphics::endFrame` instead of `gpu::frame` so they still draw.
+
 
 ## Values in, actions out
 

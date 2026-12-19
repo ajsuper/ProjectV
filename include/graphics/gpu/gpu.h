@@ -1,7 +1,8 @@
 #pragma once
 // The GPU as the framework and its programs see it (docs/plans/vulkan-backend.md, D2): typed handles,
-// the framework's own formats, and the calls the engine makes. A backend implements it -- bgfx today
-// (src/graphics/bgfx/), Vulkan next -- and only the backend includes its API. Nothing here names one.
+// the framework's own formats, and the calls the engine makes. The backend implements it -- Vulkan
+// (src/graphics/gpu/), which replaced bgfx (docs/plans/vulkan-backend.md) -- and only the backend includes its
+// API. Nothing here names one.
 //
 // A frame is passes in order. A pass is a ViewId: its place in the frame, the target it writes, and what
 // is drawn into it. Views run in ascending order (the renderer's passes from 0, the frame copy, then the
@@ -186,8 +187,7 @@ namespace projv::gpu {
     // ---- The frame ----------------------------------------------------------------------------------
     struct Caps {
         std::string rendererName;
-        std::string shaderProfile;       // what shaders are compiled to: "spirv", "metal" (engine_shaders.h)
-        std::string shaderExtension;     // a compiled shader file's: ".bin" (bgfx's shaderc), ".spv" (Vulkan)
+        std::string shaderProfile;       // what shaders are compiled to: "spirv" (engine_shaders.h)
         uint32_t maxTextureSize = 0;
         uint32_t maxTextureLayers = 0;
         bool originBottomLeft = false;   // a render target's row 0 is its bottom (texture UVs flip)
@@ -216,7 +216,7 @@ namespace projv::gpu {
         bool gpuTimed = false;
         uint32_t gpuFrame = 0;        // which frame the GPU times are of
         double gpuMs = 0.0;
-        double uploadGpuMs = 0.0;     // the frame's texture uploads, before its passes (Vulkan; 0 on bgfx)
+        double uploadGpuMs = 0.0;     // the frame's texture uploads, before its passes
         std::vector<PassTime> passes; // those drawn, in view order
         core::ivec2 backBuffer{0, 0};
         int64_t gpuMemoryUsed = 0;    // bytes; 0 when the backend cannot tell
@@ -224,8 +224,8 @@ namespace projv::gpu {
         // What the backend holds and did, for the dev layer.
         struct Counts {
             uint32_t draws = 0, computes = 0, copies = 0;
-            uint32_t barriers = 0;                         // image barriers issued (Vulkan; 0 on bgfx)
-            int64_t uploadBytes = 0;                       // texture bytes uploaded this frame (Vulkan; 0 on bgfx)
+            uint32_t barriers = 0;                         // image barriers issued
+            int64_t uploadBytes = 0;                       // texture bytes uploaded this frame
             uint32_t textures = 0, targets = 0, programs = 0, uniforms = 0;
             int64_t textureMemory = 0, targetMemory = 0;   // bytes
             uint32_t gpuLatency = 0;                       // frames the GPU ran behind, at most

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // di_sample.frag -- pass 2c, the lighting grid: the emitters' light, ReSTIR DI's candidates and temporal reuse
 // (Bitterli et al. 2020; plan D13), for this frame's visible point of the texel's block (filmGiTexel). No ray: the
@@ -17,7 +18,7 @@ $input v_texcoord0
 // Inputs: 0 diFinal, 1 diFinalPos (last frame: gi_spatial's), 2 gPos, 3 gNormal, 4 gMotion, 5 emitters.
 // Output: diRes.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_scene.sc>
 #include <pjv_random.sc>      // pjvHashSeed, pjvRandomUnit
 #include "film_common.sc"
@@ -40,7 +41,7 @@ void main() {
     ivec2 p = filmGiTexel(g, renderSize);
     vec4 surface = texelFetch(gPos, p, 0);
     if (surface.w < 0.0 || filmLights.x < 0.5) {
-        gl_FragColor = vec4(-1.0, 0.0, 0.0, 0.0);
+        pjv_FragColor = vec4(-1.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -98,5 +99,5 @@ void main() {
         }
     }
     float W = chosen >= 0.0 && chosenTarget > 0.0 ? wSum / (M * chosenTarget) : 0.0;
-    gl_FragColor = vec4(chosen, W, M, 0.0);
+    pjv_FragColor = vec4(chosen, W, M, 0.0);
 }

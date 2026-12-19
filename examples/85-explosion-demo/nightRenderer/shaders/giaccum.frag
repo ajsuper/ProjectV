@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // =============================================================================
 // giaccum.frag -- raygi's history, at its resolution. Each pixel's surface point is found in last frame's
@@ -12,7 +13,7 @@ $input v_texcoord0
 // slots 7..8). Outputs (FBO 8): 0 rgb the average, a how many frames are in it; 1 xyz the surface point.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <grr_common.sc>
 
@@ -32,8 +33,8 @@ void main() {
     vec4 pos = texture2D(gPos, uv);
     vec2 here = (pixel + 0.5) * passTargetRes.zw;
     if (pos.w < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 current = texture2D(giRay, here).rgb;
@@ -53,6 +54,6 @@ void main() {
         }
     }
     frames = min(frames + 1.0, MAX_FRAMES);
-    gl_FragData[0] = vec4(mix(history, current, 1.0 / frames), frames);
-    gl_FragData[1] = vec4(pos.xyz, 1.0);
+    pjv_FragData[0] = vec4(mix(history, current, 1.0 / frames), frames);
+    pjv_FragData[1] = vec4(pos.xyz, 1.0);
 }

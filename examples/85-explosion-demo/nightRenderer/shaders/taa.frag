@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // taa.frag -- pass 5, at OUTPUT resolution, after the reconstruction.
@@ -25,7 +26,7 @@ $input v_texcoord0
 // slot 7 -- ping-pong, the engine alternates it). Output (FBO 5).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_filter.sc>     // pjvCatmullRomTaps
 #include <grr_common.sc>
@@ -71,7 +72,7 @@ void main() {
     vec2 uv = v_texcoord0;
     vec3 current = texture2D(curColor, uv).rgb;
     if (frameParams.z < 0.5 || renderParams.z > 0.5 || frameParams.x < 1.0) {
-        gl_FragColor = vec4(current, 1.0);
+        pjv_FragColor = vec4(current, 1.0);
         return;
     }
 
@@ -102,7 +103,7 @@ void main() {
     bool moved = frameParams.w > 0.5;
     if (!moved) prevUV = uv;   // exactly: no resampling blur at all while still
     if (!valid && moved) {
-        gl_FragColor = vec4(current, 1.0);
+        pjv_FragColor = vec4(current, 1.0);
         return;
     }
 
@@ -136,5 +137,5 @@ void main() {
     float wc = alpha / (1.0 + cY.x);
     float wh = (1.0 - alpha) / (1.0 + max(hY.x, 0.0));
     vec3 result = fromYCoCg((cY * wc + hY * wh) / (wc + wh));
-    gl_FragColor = vec4(max(result, vec3(0.0, 0.0, 0.0)), 1.0);
+    pjv_FragColor = vec4(max(result, vec3(0.0, 0.0, 0.0)), 1.0);
 }

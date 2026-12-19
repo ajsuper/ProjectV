@@ -36,35 +36,35 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./voxelRenderer/shaders/gbuffer.bin"
+            "path": "./voxelRenderer/shaders/gbuffer.spv"
         },
         {
             "shaderID": 2,
-            "path": "./voxelRenderer/shaders/ao.bin"
+            "path": "./voxelRenderer/shaders/ao.spv"
         },
         {
             "shaderID": 3,
-            "path": "./voxelRenderer/shaders/shade.bin"
+            "path": "./voxelRenderer/shaders/shade.spv"
         },
         {
             "shaderID": 4,
-            "path": "./voxelRenderer/shaders/reconstruct.bin"
+            "path": "./voxelRenderer/shaders/reconstruct.spv"
         },
         {
             "shaderID": 5,
-            "path": "./voxelRenderer/shaders/taa.bin"
+            "path": "./voxelRenderer/shaders/taa.spv"
         },
         {
             "shaderID": 6,
-            "path": "./voxelRenderer/shaders/display.bin"
+            "path": "./voxelRenderer/shaders/display.spv"
         },
         {
             "shaderID": 7,
-            "path": "./voxelRenderer/shaders/probes.bin"
+            "path": "./voxelRenderer/shaders/probes.spv"
         },
         {
             "shaderID": 8,
-            "path": "./voxelRenderer/shaders/pack.bin"
+            "path": "./voxelRenderer/shaders/pack.spv"
         }
     ],
     "textures": [

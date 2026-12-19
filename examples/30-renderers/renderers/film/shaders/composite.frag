@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // composite.frag -- pass 6, render resolution: the light before the sun. The direct light here is the
 // G-buffer's emission (the sky's radiance where the camera saw sky); the sun joins in ao_apply, its shadow
@@ -17,7 +18,7 @@ $input v_texcoord0
 // 7 the emitters' light (di_accumulate, then sky_filter's strides 1, 2 and 4).
 // Outputs: litDirect, litIndirect.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "film_common.sc"
 
@@ -35,8 +36,8 @@ void main() {
     vec4 surface = texelFetch(gPos, q, 0);
     vec4 direct = texelFetch(gDirect, q, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(direct.rgb, 1.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragData[0] = vec4(direct.rgb, 1.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     vec3 N = normalize(texelFetch(gNormal, q, 0).xyz);
@@ -54,6 +55,6 @@ void main() {
         float share = texelFetch(skyAccPos, q, 0).w;
         indirect = vec3(share, share, share);
     }
-    gl_FragData[0] = vec4(direct.rgb, 1.0);
-    gl_FragData[1] = vec4(indirect, 1.0);
+    pjv_FragData[0] = vec4(direct.rgb, 1.0);
+    pjv_FragData[1] = vec4(indirect, 1.0);
 }

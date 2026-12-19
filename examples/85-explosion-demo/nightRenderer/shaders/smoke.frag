@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // smoke.frag -- the mushroom cloud's smoke, at render resolution, after the shade. Two ways of drawing
@@ -20,7 +21,7 @@ $input v_texcoord0
 // display.frag composites it over the frame: hdr * a + rgb.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include <grr_common.sc>
@@ -157,7 +158,7 @@ vec4 drawBlocks(vec3 dir, float tEnter, float tExit) {
 
 void main() {
     if (smokeParams.z < 0.5) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
     vec3 dir = grrCameraRay(v_texcoord0, passTargetRes.xy, pjvViewDirection());
@@ -172,24 +173,24 @@ void main() {
     float tEnter = max(max(tNear.x, tNear.y), max(tNear.z, 0.0));
     float tExit = min(min(min(tFar.x, tFar.y), tFar.z), surfaceT);
     if (tExit <= tEnter) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
     // Debug views (EXPLOSION_SMOKE_DEBUG): 8 the grid's box, 9 the raw density summed along the ray.
     if (smokeParams.z > 7.5 && smokeParams.z < 8.5) {
-        gl_FragColor = vec4(0.4, 0.0, 0.0, 0.5);
+        pjv_FragColor = vec4(0.4, 0.0, 0.0, 0.5);
         return;
     }
     if (smokeParams.z > 8.5) {
         float sum = 0.0;
         for (int i = 0; i < 64; i++) sum += gridAt(pjvViewPosition() + dir * mix(tEnter, tExit, (float(i) + 0.5) / 64.0)).x;
         sum *= (tExit - tEnter) / 64.0;
-        gl_FragColor = vec4(sum * 0.05, sum * 0.01, 0.0, 0.0);
+        pjv_FragColor = vec4(sum * 0.05, sum * 0.01, 0.0, 0.0);
         return;
     }
     if (smokeParams.z < 1.5) {
-        gl_FragColor = drawBlocks(dir, tEnter, tExit);
+        pjv_FragColor = drawBlocks(dir, tEnter, tExit);
         return;
     }
     float steps = clamp(smokeShape.w, 8.0, float(MAX_STEPS));
@@ -250,5 +251,5 @@ void main() {
         }
         t += ds;
     }
-    gl_FragColor = vec4(colour, transmittance);
+    pjv_FragColor = vec4(colour, transmittance);
 }

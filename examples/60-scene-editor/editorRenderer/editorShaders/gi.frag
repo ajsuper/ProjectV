@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // gi.frag  --  Pass 2 of the scene editor's viewport renderer.
@@ -79,7 +80,7 @@ $input v_texcoord0
 //                 term, which shade.frag computes at full resolution instead.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_math.sc>       // pjvBasisAround
 #include <pjv_random.sc>     // pjvRandomUnit, pjvHashSeed
 #include <pjv_sampling.sc>   // pjvSampleCosineHemisphere, pjvSampleUniformCone
@@ -219,7 +220,7 @@ void main() {
     // Black is the identity shade.frag adds nothing to, so it is what both the background and the
     // switched-off case write. Keeps the pass behind this one free of a second toggle test.
     if (previewSettings.x < 0.5 || surface.w < 0.5) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
@@ -238,7 +239,7 @@ void main() {
         geometry = texture2D(previewNormal,   snappedUV);
         surface  = texture2D(previewPosition, snappedUV);
         if (surface.w < 0.5) {
-            gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            pjv_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
             return;
         }
     }
@@ -354,5 +355,5 @@ void main() {
         light *= clampMax / peakChannel;
     }
 
-    gl_FragColor = vec4(light, 1.0);
+    pjv_FragColor = vec4(light, 1.0);
 }

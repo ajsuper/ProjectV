@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // shadow_soft.frag -- render resolution, after the SSAO: the sun's light through the surface's BSDF
 // (pjv_bsdf.sc: the diffuse lobe and the specular highlight), with a soft-edged shadow.
@@ -28,7 +29,7 @@ $input v_texcoord0
 // gDirect 3 -- a the material); 7 gSoftNormal (resource): the blurred normal the light is shaded with
 // (normal_blur.frag) -- the shadow's plane and normal tests keep the G-buffer's.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include "film_common.sc"
@@ -69,7 +70,7 @@ vec2 softDisc(int i, int n, float turn) {
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 surface = texelFetch(gPos, p, 0);
-    if (surface.w < 0.0) { gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0); gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    if (surface.w < 0.0) { pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0); pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0); return; }
     vec4 nb = texelFetch(gNormal, p, 0);
     vec4 ab = texelFetch(gAlbedo, p, 0);
     vec3 P = surface.xyz;
@@ -149,6 +150,6 @@ void main() {
 
     // Out: the light unshadowed and its visibility (shadow_blur averages the visibility); the glow is under the
     // leaf's own (its sun ray left from the voxel's centre: the far side's sun).
-    gl_FragData[0] = vec4(sunLit + glow, vis);
-    gl_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = vec4(sunLit + glow, vis);
+    pjv_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
 }

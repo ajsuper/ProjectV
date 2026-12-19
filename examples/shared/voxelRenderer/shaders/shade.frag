@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // shade.frag -- pass 3, at render resolution. Lights the frame.
@@ -22,7 +23,7 @@ $input v_texcoord0
 // Output (FBO 3): linear HDR.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <grr_common.sc>
 
@@ -67,7 +68,7 @@ void main() {
         // Sky: its colour is in gAlbedo. Fogged at a long distance so the horizon and the far
         // geometry in front of it meet at the same colour.
         vec3 dir = grrCameraRay(v_texcoord0, passTargetRes.xy, pjvViewDirection());
-        gl_FragColor = vec4(grrApplyFog(albedoE.rgb, pjvViewPosition(), dir, 1.0e5), 1.0);
+        pjv_FragColor = vec4(grrApplyFog(albedoE.rgb, pjvViewPosition(), dir, 1.0e5), 1.0);
         return;
     }
     float depth = pos.w;
@@ -113,7 +114,7 @@ void main() {
     vec3 indirect = gi ? giIrradiance(pos.xyz, normal, giWeight) : vec3(0.0, 0.0, 0.0);
     vec3 ambient = mix(grrAmbient(normal), indirect, giWeight) * occlusion;
     if (renderParams.w > 6.5 && renderParams.w < 7.5) {           // debug: the indirect light alone, on white
-        gl_FragColor = vec4(ambient, 1.0);
+        pjv_FragColor = vec4(ambient, 1.0);
         return;
     }
 
@@ -127,22 +128,22 @@ void main() {
 
     if (renderParams.w > 3.5 && renderParams.w < 4.5) {           // debug: screen motion, red x green y, 10 px = 1
         vec2 m = abs(texture2D(gMotion, v_texcoord0).xy * passTargetRes.xy) * 0.1;
-        gl_FragColor = vec4(m, 0.0, 1.0);
+        pjv_FragColor = vec4(m, 0.0, 1.0);
         return;
     }
     if (renderParams.w > 4.5 && renderParams.w < 6.5) {           // debug: raw contact (5) / wide (6) AO, unblurred
         float raw = renderParams.w < 5.5 ? texture2D(aoRaw, centre).r : texture2D(aoRaw, centre).g;
-        gl_FragColor = vec4(raw, raw, raw, 1.0);
+        pjv_FragColor = vec4(raw, raw, raw, 1.0);
         return;
     }
 
     if (renderParams.w > 2.5 && renderParams.w < 3.5) {           // debug: raw sun visibility
-        gl_FragColor = vec4(light.x, light.x, light.x, 1.0);
+        pjv_FragColor = vec4(light.x, light.x, light.x, 1.0);
         return;
     }
     if (renderParams.w > 1.5 && renderParams.w < 2.5) {           // debug: the AO alone
-        gl_FragColor = vec4(vec3(occlusion, occlusion, occlusion), 1.0);
+        pjv_FragColor = vec4(vec3(occlusion, occlusion, occlusion), 1.0);
         return;
     }
-    gl_FragColor = vec4(grrApplyFog(colour, pjvViewPosition(), view, depth), 1.0);
+    pjv_FragColor = vec4(grrApplyFog(colour, pjvViewPosition(), view, depth), 1.0);
 }

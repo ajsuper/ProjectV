@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // glow.frag -- the light shafts, at a quarter of the window each way (santa-fe-reference S16).
@@ -11,7 +12,7 @@ $input v_texcoord0
 // Input: 0 resolved. Output: rgb the glow.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -49,5 +50,5 @@ void main() {
             outC += vec3(1.0, 0.93, 0.8) * (acc / 24.0) * sfRays.x * facing / mtnSun.w;
         }
     }
-    gl_FragColor = vec4(outC, 1.0);
+    pjv_FragColor = vec4(outC, 1.0);
 }

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // display.frag -- the last pass, at output resolution: the smoke composited over the frame, then linear
@@ -14,7 +15,7 @@ $input v_texcoord0
 // band them without it. It is hashed from the pixel only, so a still frame stays still.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_color.sc>
 #include <grr_common.sc>
 
@@ -34,7 +35,7 @@ void main() {
         hdr = hdr * smoke.a + smoke.rgb;
     }
     if (renderParams.w > 0.5) {
-        gl_FragColor = vec4(clamp(hdr, 0.0, 1.0), 1.0);
+        pjv_FragColor = vec4(clamp(hdr, 0.0, 1.0), 1.0);
         return;
     }
     vec2 q = v_texcoord0 - 0.5;
@@ -51,5 +52,5 @@ void main() {
         bool bar = (offset.x < 1.0 && offset.y < 9.0 && offset.y > 3.0) || (offset.y < 1.0 && offset.x < 9.0 && offset.x > 3.0);
         if (bar) col = vec3(1.0, 1.0, 1.0) - col * 0.8;
     }
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    pjv_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

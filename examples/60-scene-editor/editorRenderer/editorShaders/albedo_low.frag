@@ -21,6 +21,7 @@
 // =============================================================================
 #define EDITOR_ALBEDO_LEAN 1
 #define EDITOR_ALBEDO_NO_MAIN 1
+layout(location = 0) out vec4 pjv_FragData[2];
 #include "albedo.frag"
 
 void main() {
@@ -29,8 +30,8 @@ void main() {
     PjvSceneIntersectData hit = pjvRaySceneIntersect(ray, viewportPrimaryQuery()).hit;
 
     if (hit.foundBox.size < 0.0 || hit.rayT <= 0.0 || dot(hit.normal, hit.normal) < 0.5) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -49,6 +50,6 @@ void main() {
     float component = axis == 0 ? localNormal.x : (axis == 1 ? localNormal.y : localNormal.z);
     int face = 2 * axis + (component > 0.0 ? 1 : 0);
 
-    gl_FragData[0] = vec4(pjvFetchVoxelColorFromHit(hit), float((int(hit.headerIndex) + 1) * 8 + face));
-    gl_FragData[1] = vec4(centre, size);
+    pjv_FragData[0] = vec4(pjvFetchVoxelColorFromHit(hit), float((int(hit.headerIndex) + 1) * 8 + face));
+    pjv_FragData[1] = vec4(centre, size);
 }

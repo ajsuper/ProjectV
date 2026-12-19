@@ -401,7 +401,7 @@ policy pieces get.
 **Resolved.** Every piece is linked `OnUnlink::Destroy`, whatever the broken body's link (`BodyBroken`
 says so); the island demo's gathering no longer deletes a body piece's component itself.
 
-## 25. bgfx's Vulkan frame timer crashes now and then on the NVIDIA driver
+## 25. bgfx's Vulkan frame timer crashes now and then on the NVIDIA driver — **gone** (bgfx removed, V7)
 
 `bgfx::vk::TimerQueryVK::begin`, called from `RendererContextVK::submit`, segfaults inside
 `libnvidia-glcore.so.580.119.02` in about one run in five, on any program, after start-up, with no
@@ -419,6 +419,9 @@ query at all. The crash is the driver's and is not fixed: the dev layer (while s
 benchmarks turn the profiler on and can still meet it. Upstream bgfx (to 2026-12) has no switch or
 fix for it; its one timer fix since the pin (`de332e593`, per-view queries inside a render pass)
 does not apply here, as the pinned code already ends the pass before each view's query.
+
+**Gone** 2026-12-19 with bgfx (docs/plans/vulkan-backend.md, V7): the Vulkan backend writes timestamps only
+while profiling (`vk_frame.cpp`), and the patch is deleted.
 
 ## 26. The physics example's walker checks depend on how F's blow happens to break
 
@@ -537,7 +540,7 @@ pool. The ultra-res demo's `safeVoxelBudget` (free less 1.5 GB, over 1.5) stays:
 choice for a budget the program sets. Not covered: a repack (`packPool`, when the budget is spent) resizes banks
 the same create-then-destroy way, bounded by the budget only.
 
-## 33. The ultra-res demo faulted the GPU's copy engine, and later froze the machine
+## 33. The ultra-res demo faulted the GPU's copy engine, and later froze the machine — **gone** (bgfx removed, V7)
 
 Found 2026-12-04, not reproduced. The kernel logged `NVRM: Xid 31 ... name=ultra_res_demo ... MMU Fault: ENGINE CE0
 ... faulted @ 0x0_00000000 ... ACCESS_TYPE_VIRT_WRITE` while the demo streamed with film: the copy engine wrote to
@@ -559,6 +562,10 @@ memory exists with no memory bound, and the blit or uploads into it write throug
 `06ce1de92` (2026-12-02, "VK: Don't recycle failed allocations") touches the same path. `bgfx::isValid` on the
 handle cannot see it. With #32's bound in place that allocation should not fail; if the fault comes back, check
 the log for a grow just before it, and try a bgfx upgrade.
+
+**Gone** 2026-12-19 with bgfx (docs/plans/vulkan-backend.md, V7): the Vulkan backend checks every allocation (VMA)
+and logs one that fails rather than binding nothing (`src/graphics/gpu/vk_resources.cpp`), and the pool grows
+on sparse memory a page at a time where the device has it (V4). Reopen it if the copy engine faults again.
 
 ## 34. The gallery's restir-pt looks much darker and greyer than fast (seen on Windows)
 
@@ -767,3 +774,13 @@ look's owner's call.
 font the demo loads, does not have: RmlUi draws the missing-glyph box for each, on both backends (seen while checking
 the Vulkan UI, [vulkan-backend](vulkan-backend.md) V6). Fix: a font with those symbols loaded as a fallback, or
 images; how they should look is the demo's call.
+
+## 50. The voxel pool still keeps limits bgfx set
+
+Found 2026-12-19, removing bgfx (docs/plans/vulkan-backend.md, V7). `src/graphics/gpu_interface.cpp` sizes and
+refuses things by bgfx's limits, and says so in about fifteen comments: a copied bank stops at the 3 GB a bgfx
+texture could address, a texture over 4 GB is an error ("bgfx stores texture size in a uint32"), copies are banded
+because bgfx's copy size was a uint32, and the flush budget is bgfx's staging buffer's (kept at 96 MB on purpose).
+Nothing is wrong today: the limits are only tighter than the Vulkan backend needs. Fix: for each, check what the
+Vulkan backend allows (maxImageArrayLayers, VMA's allocation limits) and lift or keep it, with a pool test past
+the old limit; reword the comments either way.

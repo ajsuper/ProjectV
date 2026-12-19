@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // ao_apply.frag -- pass 7, render resolution (restir-pt's, copied): the lit frame, for the reconstruction. The SSAO is
 // averaged over the 4x4 texels round this one -- its pattern's period -- counting only those at about
@@ -18,7 +19,7 @@ $input v_texcoord0
 // 5 shaftDepth, 6 gAlbedo (resources).
 // Output: litHDR.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include "film_common.sc"
@@ -147,5 +148,5 @@ void main() {
     else if (filmView(FILM_VIEW_DIRECT)) colour = direct;
     else if (filmView(FILM_VIEW_AO)) colour = vec3(shade, shade, shade);
     else if (filmView(FILM_VIEW_SHAFTS)) colour = shaftLight;
-    gl_FragColor = vec4(colour, 1.0);
+    pjv_FragColor = vec4(colour, 1.0);
 }

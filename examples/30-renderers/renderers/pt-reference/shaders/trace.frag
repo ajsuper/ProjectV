@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // trace.frag -- pass 1, window resolution: one path per pixel per frame, nothing reused, nothing filtered.
 //
@@ -15,7 +16,7 @@ $input v_texcoord0
 //
 // Output: rgb the path's radiance, a 1 where the camera ray hit something.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvPcg, pjvRandomUnit24
 
 #include <pjv_scene.sc>
@@ -141,5 +142,5 @@ void main() {
     radiance.r = radiance.r > 0.0 ? radiance.r : 0.0;
     radiance.g = radiance.g > 0.0 ? radiance.g : 0.0;
     radiance.b = radiance.b > 0.0 ? radiance.b : 0.0;
-    gl_FragColor = vec4(radiance, covered);
+    pjv_FragColor = vec4(radiance, covered);
 }

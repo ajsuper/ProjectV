@@ -67,7 +67,7 @@ the files. Formats: [compose.json](formats/compose-json.md), [.data](formats/dat
 ## `data_structures/constructedRenderer.h`
 
 [`include/data_structures/constructedRenderer.h`](../../include/data_structures/constructedRenderer.h):
-a renderer as bgfx objects.
+a renderer as GPU objects (`gpu::` handles).
 
 | Name | What |
 |---|---|

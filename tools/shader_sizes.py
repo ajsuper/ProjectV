@@ -5,7 +5,7 @@
     tools/shader_sizes.py --save sizes.tsv       also write it as path<TAB>bytes
     tools/shader_sizes.py --against sizes.tsv    with each shader's change since that file
 
-Reads what a build left behind: each renderer's .bin beside its source (projv_compile_shaders writes
+Reads what a build left behind: each renderer's .spv beside its source (projv_compile_shaders writes
 them there) and the engine's embedded shaders (build/generated/engine_shaders/*.h).
 """
 import argparse
@@ -17,8 +17,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 def compiled_shaders(root, build):
     sizes = {}
-    for binary in sorted((root / "examples").rglob("*.bin")):
-        # Only shaders: a .bin with its source beside it (scene data uses .bin too).
+    for binary in sorted((root / "examples").rglob("*.spv")):
+        # Only shaders built from a source beside them.
         sources = [binary.with_suffix(".frag"), binary.with_suffix(".sc")]
         if any(s.exists() for s in sources):
             sizes[str(binary.relative_to(root))] = binary.stat().st_size

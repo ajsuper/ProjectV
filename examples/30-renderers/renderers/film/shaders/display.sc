@@ -17,7 +17,7 @@
 // Inputs: 0 mbColor (after the depth of field and the motion blur), 1 exposure, 2 bloomUp1 (the bloom's
 // five levels), 3 bloomDown1 and 4 bloomDown2 (half and quarter resolution: the halation's two small blurs).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>   // passTargetRes: the window's size
 #include <pjv_color.sc>
 #include <pjv_random.sc>   // pjvHash13: the grain
@@ -197,7 +197,7 @@ vec2 filmGenOffset(vec2 uv, vec2 size) {
 void main() {
     vec2 size = vec2(textureSize(FILM_DISPLAY_IMAGE, 0));
     if (filmDenoise.z > 0.5) {   // a view: the light as it is
-        gl_FragColor = vec4(pjvDisplay(filmImage(v_texcoord0, size), 1.0, gl_FragCoord.xy), 1.0);
+        pjv_FragColor = vec4(pjvDisplay(filmImage(v_texcoord0, size), 1.0, gl_FragCoord.xy), 1.0);
         return;
     }
     // 1 The lens.
@@ -229,5 +229,5 @@ void main() {
     // 7 Grain.
     if (filmLens.y > 0.0)
         shown = filmGrain(shown, gl_FragCoord.xy, filmLens.y, max(filmLens.z * passTargetRes.y / 1080.0, 1.0));
-    gl_FragColor = vec4(shown, 1.0);
+    pjv_FragColor = vec4(shown, 1.0);
 }

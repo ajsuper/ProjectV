@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // gi_history_fix.frag -- pass 5b, GI resolution, between gi_accumulate.frag and the a-trous: a GI pixel with
 // little history -- uncovered by the camera's move, or past an edge it could not reproject across -- has one
@@ -14,7 +15,7 @@ $input v_texcoord0
 // Inputs: 0 accDiff, 1 accSpec (rgb, history length), 2 accMom (z, w the variances), 3 accSurf (unused);
 // 4 surf0, 5 surf1 (resources). Outputs: fixDiff, fixSpec (rgb, variance) -- the a-trous's first level.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include "restir_common.sc"
 
@@ -36,8 +37,8 @@ void main() {
     RestirSurface s = restirSurface(texelFetch(surf0, p, 0), texelFetch(surf1, p, 0));
     float length0 = d.a;
     if (s.t < 0.0 || length0 >= RESTIR_FIX_FRAMES || restirDenoise.x < 0.5) {
-        gl_FragData[0] = vec4(d.rgb, mom.z);
-        gl_FragData[1] = vec4(sp.rgb, mom.w);
+        pjv_FragData[0] = vec4(d.rgb, mom.z);
+        pjv_FragData[1] = vec4(sp.rgb, mom.w);
         return;
     }
     ivec2 size = ivec2(passTargetRes.xy);
@@ -67,6 +68,6 @@ void main() {
             totalS += w;
         }
     }
-    gl_FragData[0] = vec4(sumD / totalD, mom.z);
-    gl_FragData[1] = vec4(sumS / totalS, mom.w);
+    pjv_FragData[0] = vec4(sumD / totalD, mom.z);
+    pjv_FragData[1] = vec4(sumS / totalS, mom.w);
 }

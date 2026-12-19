@@ -1,5 +1,8 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+#if !defined(EDITOR_ALBEDO_NO_MAIN)   // its outputs are its main's: albedo_low and reconstruct declare their own
+layout(location = 0) out vec4 pjv_FragData[5];
+#endif
 
 // =============================================================================
 // albedo.frag  --  Pass 1 of the scene previewer.
@@ -72,15 +75,15 @@ $input v_texcoord0
 // ray sit behind a branch rather than being folded into the march.
 //
 // Outputs (FBO 1):
-//   gl_FragData[0] previewColor    rgb = albedo (or the background), a = hit mask
-//   gl_FragData[1] previewNormal   rgb = face normal, a = voxel edge length (world)
-//   gl_FragData[2] previewPosition rgb = world hit position, a = hit mask
-//   gl_FragData[3] previewGlow     rgb = emission + reflection (advanced preview
+//   pjv_FragData[0] previewColor    rgb = albedo (or the background), a = hit mask
+//   pjv_FragData[1] previewNormal   rgb = face normal, a = voxel edge length (world)
+//   pjv_FragData[2] previewPosition rgb = world hit position, a = hit mask
+//   pjv_FragData[3] previewGlow     rgb = emission + reflection (advanced preview
 //                                  only; zero otherwise), a unused
-//   gl_FragData[4] previewDistance r = distance along the primary ray, 0 on background
+//   pjv_FragData[4] previewDistance r = distance along the primary ray, 0 on background
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 // pjvRandomUnit and pjvHashSeed: Render mode's generator, so the two modes make the same stochastic
 // decisions from the same seed -- which is what keeps a stochastically-alpha'd glass surface from
 // resolving to two different images in the two tabs.
@@ -367,19 +370,19 @@ void main() {
 #if !defined(EDITOR_ALBEDO_LEAN)   // Refraction debug views: only meaningful with the advanced preview.
     if (refractDebug() && sceneHit.foundBox.size > 0.0) {
         if (sceneHit.rayT <= 0.0) {
-            gl_FragData[0] = vec4(1.0, 0.0, 1.0, 1.0);
-            gl_FragData[1] = vec4(0.0, 1.0, 0.0, 1.0);
-            gl_FragData[2] = vec4(hitRay.origin, 1.0);
-            gl_FragData[3] = vec4(4.0, 0.0, 4.0, 0.0);
-            gl_FragData[4] = vec4(0.0, 0.0, 0.0, 0.0);
+            pjv_FragData[0] = vec4(1.0, 0.0, 1.0, 1.0);
+            pjv_FragData[1] = vec4(0.0, 1.0, 0.0, 1.0);
+            pjv_FragData[2] = vec4(hitRay.origin, 1.0);
+            pjv_FragData[3] = vec4(4.0, 0.0, 4.0, 0.0);
+            pjv_FragData[4] = vec4(0.0, 0.0, 0.0, 0.0);
             return;
         }
         if (dot(normal, normal) < 0.5) {
-            gl_FragData[0] = vec4(0.0, 1.0, 1.0, 1.0);
-            gl_FragData[1] = vec4(0.0, 1.0, 0.0, 1.0);
-            gl_FragData[2] = vec4(hitRay.origin + hitRay.direction * sceneHit.rayT, 1.0);
-            gl_FragData[3] = vec4(0.0, 4.0, 4.0, 0.0);
-            gl_FragData[4] = vec4(sceneHit.rayT, 0.0, 0.0, 0.0);
+            pjv_FragData[0] = vec4(0.0, 1.0, 1.0, 1.0);
+            pjv_FragData[1] = vec4(0.0, 1.0, 0.0, 1.0);
+            pjv_FragData[2] = vec4(hitRay.origin + hitRay.direction * sceneHit.rayT, 1.0);
+            pjv_FragData[3] = vec4(0.0, 4.0, 4.0, 0.0);
+            pjv_FragData[4] = vec4(sceneHit.rayT, 0.0, 0.0, 0.0);
             return;
         }
     }
@@ -468,11 +471,11 @@ void main() {
                 : (stopWhy == 3u ? vec3(1.0, 1.0, 0.0)
                 : (stopWhy == 8u ? vec3(1.0, 0.0, 1.0) : vec3(0.15)))));
         }
-        gl_FragData[0] = vec4(dbg, 1.0);
-        gl_FragData[1] = vec4(0.0, 1.0, 0.0, 1.0);
-        gl_FragData[2] = vec4(hitRay.origin + hitRay.direction * max(sceneHit.rayT, 0.0), 1.0);
-        gl_FragData[3] = vec4(dbg * 4.0, 0.0);
-        gl_FragData[4] = vec4(max(sceneHit.rayT, 0.0), 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(dbg, 1.0);
+        pjv_FragData[1] = vec4(0.0, 1.0, 0.0, 1.0);
+        pjv_FragData[2] = vec4(hitRay.origin + hitRay.direction * max(sceneHit.rayT, 0.0), 1.0);
+        pjv_FragData[3] = vec4(dbg * 4.0, 0.0);
+        pjv_FragData[4] = vec4(max(sceneHit.rayT, 0.0), 0.0, 0.0, 0.0);
         return;
     }
 #endif
@@ -483,16 +486,16 @@ void main() {
         // path the transmittance is exactly one and this is the untouched backdrop it always was.
         // The background the ray is looking at AFTER any bend, which is the whole visible effect of
         // refraction against an empty backdrop.
-        gl_FragData[0] = vec4(backgroundColor(hitRay.direction) * transmittance, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(backgroundColor(hitRay.direction) * transmittance, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
         // a = 0 marks "no geometry here". shade.frag tests this rather than the colour
         // target's mask so a background pixel can never be read as a world position at
         // the origin, which an ambient occlusion tap would then treat as an occluder.
-        gl_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
         // A glowing pane in front of nothing still glows, so this is written on the miss path too.
         // Zero under the plain path, which is what keeps shade.frag's background branch a copy.
-        gl_FragData[3] = vec4(glow, 0.0);
-        gl_FragData[4] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[3] = vec4(glow, 0.0);
+        pjv_FragData[4] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -526,16 +529,16 @@ void main() {
         albedo = pjvFetchVoxelColorFromHit(sceneHit);
     }
 
-    gl_FragData[0] = vec4(albedo, 1.0);
+    pjv_FragData[0] = vec4(albedo, 1.0);
     // The voxel's edge length travels with the normal because it is what gives the
     // occlusion radius a scene-independent unit -- see shade.frag's AO_RADIUS_VOXELS.
-    gl_FragData[1] = vec4(normalize(normal), sceneHit.foundBox.size);
-    gl_FragData[2] = vec4(hitPosition, 1.0);
-    gl_FragData[3] = vec4(glow, 0.0);
+    pjv_FragData[1] = vec4(normalize(normal), sceneHit.foundBox.size);
+    pjv_FragData[2] = vec4(hitPosition, 1.0);
+    pjv_FragData[3] = vec4(glow, 0.0);
     // Distance along the primary ray, which with the ray itself is the hit position in 4 bytes rather
     // than 16. What shade_lean.frag's occlusion taps read -- see SAMPLER2D(previewDistance) there.
     // Along hitRay, not ray, when the advanced preview has bent it; only the full shade.frag runs then,
     // and that one reads previewPosition.
-    gl_FragData[4] = vec4(sceneHit.rayT, 0.0, 0.0, 0.0);
+    pjv_FragData[4] = vec4(sceneHit.rayT, 0.0, 0.0, 0.0);
 }
 #endif // !EDITOR_ALBEDO_NO_MAIN

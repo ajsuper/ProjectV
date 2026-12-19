@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // sky_dirs.frag -- the sky's light, direction by direction, once a frame (santa-fe-reference S23a/b).
@@ -17,7 +18,7 @@ $input v_texcoord0
 // transmittance).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 #include <pjv_color.sc>
@@ -55,7 +56,7 @@ void main() {
         float r = sqrt((float(i) + 0.5) / float(SF_SKY_SAMPLES)) * SF_OVERCAST_RADIUS;
         float a = float(i) * 2.39996323;
         vec3 p = vec3(o.x + cos(a) * r, groundH, o.z + sin(a) * r);
-        gl_FragColor = vec4(sfCloudShadow(p, SUN_DIR, 0.5), 0.0, 0.0, 1.0);
+        pjv_FragColor = vec4(sfCloudShadow(p, SUN_DIR, 0.5), 0.0, 0.0, 1.0);
         return;
     }
     vec3 axis = row == 0 ? vec3(1.0, 0.0, 0.0) : row == 1 ? vec3(-1.0, 0.0, 0.0) : row == 2 ? vec3(0.0, 1.0, 0.0)
@@ -86,5 +87,5 @@ void main() {
         L = T * MTN_GROUND_ALBEDO * mtnSunAt(p) * max(SUN_DIR.y, 0.0) * 0.3183 * sfCloudShadow(p, SUN_DIR, 0.5) + Lair * mtnAirLit();
     }
     if (any(isnan(L)) || any(isinf(L))) L = vec3(0.0, 0.0, 0.0);
-    gl_FragColor = vec4(max(L, vec3(0.0, 0.0, 0.0)), 1.0);
+    pjv_FragColor = vec4(max(L, vec3(0.0, 0.0, 0.0)), 1.0);
 }

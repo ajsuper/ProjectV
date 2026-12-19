@@ -9,7 +9,7 @@
 // traversal into this shader, and registers are allocated for the whole shader whether or not a pixel
 // ever calls it. The 16-tap occlusion is texture-bound and needs every wave in flight it can get.
 //
-// No $input lines here: shaderc reads them out of the included file as well.
+// No inputs or outputs declared here: the included file declares them.
 // =============================================================================
 #define EDITOR_SHADE_LEAN 1
 #include "shade.frag"

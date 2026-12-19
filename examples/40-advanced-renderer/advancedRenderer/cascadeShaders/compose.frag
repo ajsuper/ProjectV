@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // compose.frag  --  Pass 8. Puts the frame back together.
@@ -46,7 +47,7 @@ $input v_texcoord0
 // Output (FBO 8): 0 hdr composite, for taa to anti-alias and display to tone map.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 
 SAMPLER2D(accumR,   0);   // FBO7[0]: temporally accumulated indirect irradiance R, a = age
@@ -716,7 +717,7 @@ void main() {
         // straight back out of it and the distance is FOG_SKY_DISTANCE by construction.
         vec3 skyDir = normalize(gp.xyz - pjvViewPosition());
         // Unfogged with a debug mode on, or the marker gbuffer.frag wrote here is erased. See animDebug.
-        gl_FragData[0] = composeDebugMode() != 0
+        pjv_FragData[0] = composeDebugMode() != 0
                        ? vec4(emission, 1.0)
                        : vec4(applyFog(emission, skyDir, FOG_SKY_DISTANCE), 1.0);
         return;
@@ -796,7 +797,7 @@ void main() {
     // would make that harder to see.
     if (animCleanView()) {
         vec3 ambient = mix(vec3(0.10, 0.10, 0.09), vec3(0.34, 0.40, 0.52), N.y * 0.5 + 0.5);
-        gl_FragData[0] = vec4(direct + albedo * ambient * ao, 1.0);
+        pjv_FragData[0] = vec4(direct + albedo * ambient * ao, 1.0);
         return;
     }
 
@@ -824,7 +825,7 @@ void main() {
     // silhouettes are the edge tier failing; black on foliage is the animated gate failing.
     if (renderParams.x > 0.5 && renderParams.x < 1.5) {
         float t = clamp(abs(texture2D(accumR, uv).a) / 128.0, 0.0, 1.0);
-        gl_FragData[0] = vec4(clamp(t * 4.0, 0.0, 1.0),
+        pjv_FragData[0] = vec4(clamp(t * 4.0, 0.0, 1.0),
                               clamp(t * 2.0, 0.0, 1.0),
                               clamp((t - 0.5) * 2.0, 0.0, 1.0), 1.0);
         return;
@@ -837,7 +838,7 @@ void main() {
     // it is the only thing on screen. White = unoccluded, black = fully occluded; a flat surface with
     // nothing near it should be pure white, and grey on one means AO_BIAS is too low.
     if (renderParams.x > 2.5 && renderParams.x < 3.5) {
-        gl_FragData[0] = vec4(ao, ao, ao, 1.0);
+        pjv_FragData[0] = vec4(ao, ao, ao, 1.0);
         return;
     }
 
@@ -869,7 +870,7 @@ void main() {
     // wrong distance breaks the pattern instead of blending into it: a hole that is a distance bug
     // shows up here as a patch that does not belong to the gradient around it.
     if (dbg == 4) {
-        gl_FragData[0] = vec4(fract(gp.a / 64.0), fract(gp.a / 512.0), fract(gp.a / 4096.0), 1.0);
+        pjv_FragData[0] = vec4(fract(gp.a / 64.0), fract(gp.a / 512.0), fract(gp.a / 4096.0), 1.0);
         return;
     }
 
@@ -877,5 +878,5 @@ void main() {
     // screen. See animDebug in pjv_anim_controls.sc.
     if (dbg == 0) hdr = applyFog(hdr, viewDir, gp.a);
 
-    gl_FragData[0] = vec4(hdr, 1.0);
+    pjv_FragData[0] = vec4(hdr, 1.0);
 }

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[4];
 
 // =============================================================================
 // probes.frag -- the GI probes' update, one fragment a probe (grr_gi.sc has the grid). An eighth of the
@@ -23,7 +24,7 @@ $input v_texcoord0
 // side by side into giPacked. History is kept unfiltered: filtered, each frame would blur it again.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <grr_common.sc>
@@ -80,8 +81,8 @@ void main() {
     // probes and waited on them -- the cost of updating every probe.
     int phase = (pixel.x / 8 + pixel.y / 8 + frame) % UPDATE_PHASES;
     if (giParams.x < 0.5 || (known && phase != 0)) {
-        gl_FragData[0] = was0; gl_FragData[1] = was1; gl_FragData[2] = was2;
-        gl_FragData[3] = known ? meta : vec4(vec3(cell), 0.0);
+        pjv_FragData[0] = was0; pjv_FragData[1] = was1; pjv_FragData[2] = was2;
+        pjv_FragData[3] = known ? meta : vec4(vec3(cell), 0.0);
         return;
     }
 
@@ -166,8 +167,8 @@ void main() {
         shB = mix(shB, was2, keep);
         usable = mix(usable, meta.w, keep);
     }
-    gl_FragData[0] = shR;
-    gl_FragData[1] = shG;
-    gl_FragData[2] = shB;
-    gl_FragData[3] = vec4(vec3(cell), max(usable, 0.06));
+    pjv_FragData[0] = shR;
+    pjv_FragData[1] = shG;
+    pjv_FragData[2] = shB;
+    pjv_FragData[3] = vec4(vec3(cell), max(usable, 0.06));
 }

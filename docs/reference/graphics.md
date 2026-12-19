@@ -1,6 +1,6 @@
 # graphics
 
-The window and input (GLFW), bgfx, renderer descriptions, uploading the scene, and drawing.
+The window and input (GLFW), the GPU, renderer descriptions, uploading the scene, and drawing.
 Namespace `projv::graphics`; `Input`, `Key` and `MouseButton` are in `projv`.
 
 | Belongs in graphics? | |
@@ -14,18 +14,15 @@ Formats: [renderer folder](formats/renderer-folder.md).
 ## `graphics/gpu/gpu.h`
 
 [`include/graphics/gpu/gpu.h`](../../include/graphics/gpu/gpu.h): the GPU as the framework and
-programs see it. A backend implements it, chosen at configure time (`PROJV_RENDER_BACKEND`): bgfx
-(`src/graphics/bgfx/`, the default) or Vulkan (`src/graphics/gpu/`, the `vulkan` preset; being built:
-[vulkan-backend](../plans/vulkan-backend.md)). Only the backend names its API.
+programs see it. One backend implements it: ProjectV's own, on Vulkan (`src/graphics/gpu/`;
+[vulkan-backend](../plans/vulkan-backend.md)). Only the backend names Vulkan.
 
-On Vulkan, shaders are compiled by `projv_glslc` (`tools/glslc/`: bgfx's dialect ported in memory through
-`shaders/include/pjv_compat.glsl`, then glslang's GLSL front end) to `<name>.spv` beside the bgfx build's
-`<name>.bin`; `graphics::loadShader` reads the file `caps().shaderExtension` names, and the backend reads each
-shader's interface from its SPIR-V (SPIRV-Reflect). Validation is on unless
+Shaders are GLSL 4.50 with the engine's [`pjv_compat.glsl`](shader-library.md), compiled by `projv_glslc`
+(`tools/glslc/`, on glslang) to `<name>.spv` beside the source; `graphics::loadShader` reads the path it
+is given, and the backend reads each shader's interface from its SPIR-V (SPIRV-Reflect). Validation is on unless
 `PROJV_VK_VALIDATION=0` (`1`, or `sync` for synchronization checks too; the default is
 `PROJV_VK_VALIDATION_DEFAULT`, off in `release`); `PROJV_VK_DEVICE` picks the GPU by index or part of
-its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vulkan: the user layer
-(RmlUi; documents run, nothing shows) and XR (refused at configure time).
+its name (`Intel`, `llvmpipe`), else the first discrete one; `PROJV_VK_SPARSE=0` turns sparse textures off.
 
 | Name | What |
 |---|---|
@@ -33,13 +30,13 @@ its name (`Intel`, `llvmpipe`), else the first discrete one. Not drawn yet on Vu
 | `gpu::Format`, `bytesPerTexel`, `formatName` | Texture formats |
 | `createTexture(TextureDesc, initial)`, `updateTexture`, `copyTexture`, `setName` | Textures; `TextureFlags` say what one is for (`RenderTarget`, `ReadBack`, `CopyDst`, `Sparse`) and how it samples (`SamplePoint`, `SampleClamp`). A destroyed texture lasts until the frame is submitted: what the frame recorded with it still happens |
 | `readback(texture)` → `Pending<Image>` | Layer 0 of a `ReadBack` texture as it is after this frame's views, handed back a frame or two later; nothing waits for it. `ready()`, `failed()`, `get()` (the `Image`: size, format, texels row 0 first), on the thread that calls `frame()` |
-| `commitLayers(texture, first, count, resident)` | Give a `Sparse` array's layers memory, or take it back (a frame later); false when the GPU has none. Where `caps().sparseTextures` (Vulkan; never bgfx) |
+| `commitLayers(texture, first, count, resident)` | Give a `Sparse` array's layers memory, or take it back (a frame later); false when the GPU has none. Where `caps().sparseTextures` |
 | `createTarget(textures)`, `targetTexture` | Colour attachments drawn into together; an invalid target is the window |
 | `createShader(bytes)`, `createProgram`, `shaderUniforms` | Compiled shaders (`projv_compile_shaders`) |
 | `createUniform(name, type, count)`, `setUniform`, `uniformInfo` | Uniforms and samplers by name; a set value holds for every later draw |
 | `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
-| `caps()` | Renderer name, shader profile (`spirv`, `metal`), the compiled shaders' file extension (`.bin`, `.spv`), limits, what works |
+| `caps()` | Renderer name, shader profile (`spirv`), limits, what works |
 | `frameStats()`, `setProfiling(bool)` | CPU and GPU times (per pass while profiling; `uploadGpuMs`, the texture uploads before them), memory, counts (`barriers`, `uploadBytes`: Vulkan) |
 | `requestScreenshot(path)` | The window's next frame as `path.tga` (Vulkan: written off the main thread; `shutdownDevice` waits for it) |
 | `initDevice`, `shutdownDevice`, `resetBackBuffer`, `frame()` | The device: `RenderInstance` calls these |
@@ -75,7 +72,7 @@ the GPU device, and the active renderer.
 | `Input` | `down` / `pressed` / `released` for `Key` and `MouseButton`; `cursor`, `cursorDelta`, `scroll`, `cursorCaptured`; `text` (this frame's typed code points); `wantCaptureKeyboard`/`Mouse` (a UI layer took it: [ui](ui.md)) |
 | `Key`, `MouseButton` | Engine key names, mapped from GLFW once |
 | `installPlatform(app, renderInstance)` | PreUpdate system: poll, fill `Input`, send `CloseRequested` / `WindowResized` |
-| `uninstallPlatform(app)` | Its system, `Input` and callbacks out (the chained ones put back); events polled in the render again. At the application's end (`tearingDown()`), after the modules installed later have released their GPU objects, it stops bgfx and GLFW (`RenderInstance::shutdown`) |
+| `uninstallPlatform(app)` | Its system, `Input` and callbacks out (the chained ones put back); events polled in the render again. At the application's end (`tearingDown()`), after the modules installed later have released their GPU objects, it stops the GPU device and GLFW (`RenderInstance::shutdown`) |
 | `setCursorCaptured(app, renderInstance, bool)` | Mouse-look on/off |
 
 ## `graphics/disk_io.h`
@@ -85,7 +82,7 @@ the GPU device, and the active renderer.
 | Name | What |
 |---|---|
 | `loadRendererSpecification(folder)` | `render.json` + `resources.json` → `RendererSpecification` |
-| `loadShader(path)` | A compiled `.bin` → `bgfx::ShaderHandle` |
+| `loadShader(path)` | A compiled `.spv`, the path as given → `gpu::Shader` |
 | `loadUniformTypes`, `loadShaders`, `loadTextures`, `loadFrameBuffers`, `loadRenderPasses` | The parts, from parsed JSON |
 | `validateFrameBufferAttachmentSizes` | Throws if one framebuffer's attachments disagree on size |
 | `readFile(path)` | |
@@ -114,19 +111,19 @@ graphics::setCamera(*renderer, view);
 
 [`include/graphics/scene_gpu.h`](../../include/graphics/scene_gpu.h): the Scene's GPU data as a
 module. Built from `world.ctx()`'s `Scene`, flushed each frame, replaced when the Scene is, destroyed
-before bgfx goes -- what programs wrote by hand. Plan: [application lifecycle](../plans/application-lifecycle.md) (D5).
+before the GPU device goes -- what programs wrote by hand. Plan: [application lifecycle](../plans/application-lifecycle.md) (D5).
 
 | Name | What |
 |---|---|
-| `installSceneGpu(app, options)` | The module `"scene gpu"`: builds the `GPUData` into `world.ctx()` (a `Scene` too, if there is none), adds the Render system `"scene gpu"` (before `"basic renderer"`: the flush, and a replacement's end) and the Shutdown system `"scene gpu: release"` (before `"shutdown"`). Call once bgfx is up |
+| `installSceneGpu(app, options)` | The module `"scene gpu"`: builds the `GPUData` into `world.ctx()` (a `Scene` too, if there is none), adds the Render system `"scene gpu"` (before `"basic renderer"`: the flush, and a replacement's end) and the Shutdown system `"scene gpu: release"` (before `"shutdown"`). Call once the device is up |
 | `uninstallSceneGpu(app)` | Destroys the `GPUData` (unless Shutdown did) and takes the module out |
-| `replaceSceneGpu(app)` | Two phases: the old data destroyed now and an empty scene's put in its place, the new built `retireFrames` frames later, when bgfx has freed the old. `closeWorld` and `openWorld` call it. False when not installed |
+| `replaceSceneGpu(app)` | Two phases: the old data destroyed now and an empty scene's put in its place, the new built `retireFrames` frames later, when the GPU has freed the old. `closeWorld` and `openWorld` call it. False when not installed |
 | `sceneGpuReplacing(world)` | Whether the stand-in is being drawn |
 | `SceneGpuOptions` | `memory` (`createTexturesForScene`'s `VoxelMemory`), `retireFrames` (3) |
 | `GPUData::generation` | Which build: new for every `createTexturesForScene`. A renderer with a history starts it again when it changes |
 
 ```cpp
-graphics::installSceneGpu(app);              // in Startup, after bgfx
+graphics::installSceneGpu(app);              // in Startup, after the window
 graphics::installBasicRenderer(app, window); // draws it; the module flushes it
 runtime::openWorld(app, "worlds/b");         // the GPU data follows, a few frames later
 ```
@@ -143,7 +140,7 @@ sky; its shader is embedded (`basic`, below). Guide: [Draw a scene](../guides/dr
 | `uninstallBasicRenderer(app)` | Its system and `BasicRenderer` out, and the active renderer cleared when it is still this one; the `CameraView` stays |
 | `BasicRendererOptions` | The look: `sunDirection`, `sunColour`, `ambientAbove`/`Below`, `skyAbove`/`Below` (sRGB). No crosshair: that is UI ([ui](ui.md#uiuserh)) |
 | `BasicRenderer` | The `world.ctx()` resource: `renderer`, `options` (change any time) |
-| `createBasicRenderer()` | → `std::shared_ptr<ConstructedRenderer>`, or nullptr (logged); bgfx must be up |
+| `createBasicRenderer()` | → `std::shared_ptr<ConstructedRenderer>`, or nullptr (logged); the device must be up |
 | `drawBasicRenderer(renderInstance, renderer, gpu, view, options)` | One frame, submitted; uploads nothing |
 | `setBasicRendererUniforms(renderer, options)` | Just the look's uniforms, for a program that drives the renderer itself (a headset's eyes: [xr](xr.md)) |
 
@@ -155,13 +152,13 @@ app.world.ctx().get<CameraView>() = view;   // each frame
 ## `graphics/engine_shaders.h`
 
 [`include/graphics/engine_shaders.h`](../../include/graphics/engine_shaders.h): the engine's own
-shaders ([`shaders/engine/`](../../shaders/engine/basic.frag)), compiled into the library per profile.
+shaders ([`shaders/engine/`](../../shaders/engine/basic.frag)), compiled into the library as SPIR-V.
 Nothing is staged or read from disk.
 
 | Name | What |
 |---|---|
-| `loadEngineShader(name)` | → `bgfx::ShaderHandle` for the running renderer; `BGFX_INVALID_HANDLE` (logged) if absent |
-| `engineShader(name)`, `engineShader(name, rendererType)` | The bytes; empty if absent |
+| `loadEngineShader(name)` | → `gpu::Shader` for the running device; invalid (logged) if absent |
+| `engineShader(name)`, `engineShader(name, profile)` | The bytes; empty if absent |
 
 | Shader | What |
 |---|---|
@@ -172,8 +169,7 @@ Nothing is staged or read from disk.
 auto renderer = graphics::constructRendererSpecification(spec, graphics::loadEngineShader("vs_quad"));
 ```
 
-Profiles: `PROJV_ENGINE_SHADER_PROFILES` (`spirv` off Apple, `metal` on it), what
-`RenderInstance` starts bgfx on.
+One profile, `spirv`: `projv_glslc --header` compiles each into the library.
 
 ## `graphics/manage_resources.h`
 
@@ -198,7 +194,7 @@ renderer for one frame.
 | `renderConstructedRenderer(renderInstance, renderer, &gpuData)` | Poll, upload uniforms, size targets to the window (times the renderer's `renderScale`), run the passes, `endFrame` |
 | `renderTargetSize(window, renderScale)` | What window-relative targets are made at: `window * renderScale`, rounded, at least 1x1 |
 | `setPassEnabled(renderer, name, enabled)` | Skip passes by name (the shader file's stem, `"dof"`) or run them again; returns how many it named |
-| `endFrame(renderInstance, backBufferSize)` | Draw the overlays, copy an unconsumed frame texture to the window, then `bgfx::frame()`: what a program that submits its own passes ends with |
+| `endFrame(renderInstance, backBufferSize)` | Draw the overlays, copy an unconsumed frame texture to the window, then `gpu::frame()`: what a program that submits its own passes ends with |
 | `performRenderPasses(renderToPrimary, renderer, renderInstance, w, h, view, proj, &gpuData)` | The passes alone: for drawing into a panel |
 | `updateUniforms(handles, values)` | Upload uniform values |
 
@@ -210,7 +206,7 @@ mirror, and setting uniforms and textures.
 | Name | What |
 |---|---|
 | `createTexturesForScene(scene)`, `createTexturesForScene(scene, VoxelMemory)` | First upload → `GPUData`. With `VoxelMemory::uploadBytesPerFrame` set it streams: nothing uploaded yet, the flushes bring it in |
-| `flushSceneUpdates(scene, gpu)` | Incremental: dirty blobs (at most `uploadBytesPerFrame` of them and never over three quarters of bgfx's per-frame staging buffer -- 96 MB of 128, `PROJV_BGFX_STAGING_MB`; 24 MB of an installed bgfx's 32 -- which keeps a flush inside it ([known-latent-issues](../plans/known-latent-issues.md) #45), nearest first; a blob whose table is 2 MB or more is sealed and packed on a thread of its own, four at once, and uploaded by a later flush once ready), dirty headers (a row's consecutive slots in one update), small tables. A streaming program flushes every frame while `gpu.pendingBlobs`. A grid cell or single-block component holding both a full-detail and a coarse chunk (`LoaderConfig::holdUntilUploaded`) draws the coarse one until the full detail's voxels are uploaded |
+| `flushSceneUpdates(scene, gpu)` | Incremental: dirty blobs (at most `uploadBytesPerFrame` of them and never over 96 MB, so a big scene arrives over a few frames rather than in one that stalls), nearest first; a blob whose table is 2 MB or more is sealed and packed on a thread of its own, four at once, and uploaded by a later flush once ready), dirty headers (a row's consecutive slots in one update), small tables. A streaming program flushes every frame while `gpu.pendingBlobs`. A grid cell or single-block component holding both a full-detail and a coarse chunk (`LoaderConfig::holdUntilUploaded`) draws the coarse one until the full detail's voxels are uploaded |
 | `setVoxelMemory(gpu, VoxelMemory)` | The pool's budget and upload rate |
 | `setVoxelStreamingFocus(gpu, position)` | Where streamed uploads start |
 | `voxelMemoryStats(gpu)` → `VoxelMemoryStats` | Pages, allocated/free bytes and fragmentation per bank, bytes per level, pending blobs, grows, repacks; on sparse banks (`sparse`), the pages given memory and given back |
@@ -240,14 +236,15 @@ pool may be and how far a bank grows. Pure arithmetic; `gpu_interface.cpp` sizes
 
 | Name | What |
 |---|---|
-| `gpuFreeBytes(gpuMemoryMax, gpuMemoryUsed)` | What the GPU can still give, from `bgfx::Stats` (the max is a budget that includes what is used); -1 unreported |
+| `gpuFreeBytes(gpuMemoryMax, gpuMemoryUsed)` | What the GPU can still give, from `gpu::frameStats()` (the max is a budget that includes what is used); -1 unreported |
 | `defaultPoolBudget(free, poolBytes, fraction, fallback, floor)` | The budget with none set: a share of free plus what the pool holds |
 | `bankGrowth(old, other, budget, maxBank, free, pageBytes, reserve)` → `BankGrowth{pages, limit}` | A full bank's new size, and what bounded it (`GrowLimit`): doubled, a bank's most, the budget, the copy near the budget, the GPU's free memory |
 | `budgetShare(bankBytes, otherBytes, otherPages, otherSized, budgetPages, maxBank)` | With a program budget, the pages a bank's first grow goes to at once (`GrowLimit::Share`): its share by the measured split, or what the other bank left. Growing a step at a time by copy stops at about two thirds of free memory |
 
 ## `graphics/type_mapping.h`
 
-[`include/graphics/type_mapping.h`](../../include/graphics/type_mapping.h): JSON strings to bgfx enums.
+[`include/graphics/type_mapping.h`](../../include/graphics/type_mapping.h): JSON strings to `gpu::` enums.
+
 
 | Name | What |
 |---|---|

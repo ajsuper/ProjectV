@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // =============================================================================
 // resolve.frag -- the Santa Fe renderer's composite, at the window's resolution (santa-fe-reference S22).
@@ -30,7 +31,7 @@ $input v_texcoord0
 // a its length).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -269,6 +270,6 @@ void main() {
     vec3 colour = parts.stable + accumulated;
     if (any(isnan(colour)) || any(isinf(colour))) colour = vec3(0.0, 0.0, 0.0);
     if (any(isnan(accumulated)) || any(isinf(accumulated))) accumulated = vec3(0.0, 0.0, 0.0);
-    gl_FragData[0] = vec4(max(colour, vec3(0.0, 0.0, 0.0)), 1.0);
-    gl_FragData[1] = vec4(accumulated, objectMoved ? -newLength : newLength);
+    pjv_FragData[0] = vec4(max(colour, vec3(0.0, 0.0, 0.0)), 1.0);
+    pjv_FragData[1] = vec4(accumulated, objectMoved ? -newLength : newLength);
 }

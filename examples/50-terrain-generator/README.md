@@ -225,7 +225,8 @@ watching are `generateChunkVoxels` (worker cost), `updateChunkFromBrickMap` (tre
 
 ## Third-party dependencies
 
-- [bgfx](https://github.com/bkaradzic/bgfx) and [GLFW](https://www.glfw.org/) (via ProjectV)
+- [GLFW](https://www.glfw.org/) (via ProjectV)
+
 
 Perlin noise is [siv::PerlinNoise](https://github.com/Reputeless/PerlinNoise), vendored as
 `include/noise.hpp`.

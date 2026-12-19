@@ -11,7 +11,7 @@ default), which defines `PROJV_UI` for consumers. Plan: [ui.md](../plans/ui.md).
 
 ```text
  PreUpdate: platform fills Input ──▶ ui: route input ──▶ dev layer ──▶ user layer ──▶ game (Input::wantCapture*)
- Render:    renderer's passes ──▶ endFrame: user layer (USER_VIEW) ──▶ dev layer (DEV_VIEW) ──▶ bgfx::frame
+ Render:    renderer's passes ──▶ endFrame: user layer (USER_VIEW) ──▶ dev layer (DEV_VIEW) ──▶ gpu::frame
 ```
 
 ## `ui/ui.h`
@@ -29,7 +29,7 @@ default), which defines `PROJV_UI` for consumers. Plan: [ui.md](../plans/ui.md).
 | `Level` | `Dev`, `User`: routing order (the dev layer is offered input first, and drawn on top) |
 | `Layer` | One level's UI: `visible()`, `input(input, taken)` returning a `Capture`, `draw(view, size)` |
 | `Capture` | What a layer took: `keyboard`, `mouse`. The host ORs them into `Input::wantCaptureKeyboard`/`Mouse` and removes them from `Input` (`maskKeyboard`, `maskMouse`) |
-| `USER_VIEWS_FIRST`..`USER_VIEW`, `DEV_VIEW` | bgfx views 64-254 (the user layer, a new one at each framebuffer switch; a filter or backdrop costs about ten) and 255: above any renderer's passes |
+| `USER_VIEWS_FIRST`..`USER_VIEW`, `DEV_VIEW` | Views 64-254 (the user layer, a new one at each framebuffer switch; a filter or backdrop costs about ten) and 255: above any renderer's passes |
 
 ```cpp
 projv::graphics::installPlatform(app, renderInstance);
@@ -51,7 +51,7 @@ is ImGui code. Guide: [Add a dev panel](../guides/dev-panel.md).
 | `editable(app, renderer, uniform, &value, EditRange)` | Lets the Renderer panel edit a program's own variable (`float`, `int`, `bool`, `vec3`, `vec4`), shown on `uniform`'s row while `renderer` is active. `EditRange`: `label`, `min`/`max` (a slider; equal: a drag), `speed`. Unbound uniforms are read-only |
 | `forgetEditables(app, renderer)` | Drops `renderer`'s bindings, before it or the variables go |
 | `opaqueImage(handle, size, uv0, uv1)` | `ImGui::Image` drawn without blending: a target whose alpha is data |
-| `initRenderer(view)`, `shutdownRenderer()`, `renderDrawData(drawData)` | ImGui on bgfx, for the current context: the engine's embedded `vs_imgui`/`imgui` shaders. For a program with an ImGui context of its own (the scene editor) |
+| `initRenderer(view)`, `shutdownRenderer()`, `renderDrawData(drawData)` | ImGui on the engine's GPU, for the current context: the engine's embedded `vs_imgui`/`imgui` shaders. For a program with an ImGui context of its own (the scene editor) |
 | `textureID(handle)` | An engine texture as an `ImTextureID`, for `ImGui::Image` |
 
 ## `ui/dev_layer.h`
@@ -68,7 +68,7 @@ Panels it always has:
 
 | Panel | What |
 |---|---|
-| **Frame** | Every reading a `Meter`: average, min and max over the period (0.25-2 s), a max well over the average in orange; `pause` freezes it. **CPU**: frame time, a stacked graph by stage (and time in no system), each stage's and system's time (`Application::systemSeconds`). **GPU**: GPU frame time, a stacked graph by pass, and the active renderer's passes in order -- name, target size, time, share -- then any other view (the UI's). **bgfx**: backend, draws, render-thread submit and waits, memory |
+| **Frame** | Every reading a `Meter`: average, min and max over the period (0.25-2 s), a max well over the average in orange; `pause` freezes it. **CPU**: frame time, a stacked graph by stage (and time in no system), each stage's and system's time (`Application::systemSeconds`). **GPU**: GPU frame time, a stacked graph by pass, and the active renderer's passes in order -- name, target size, time, share -- then any other view (the UI's). **Backend**: renderer, back buffer, draws, computes, copies, submit and waits, memory |
 | **Log** | The last 4000 lines, by category, filterable |
 | **Physics** | `PhysicsStats`: step time, steps and ms a frame (graphed), bodies, awake, debris; the counters that should stay 0 (dropped contacts, refusals, non-finite recoveries, left the world) in red when not. Only with physics |
 | **Network** | A server: each client's round trip, loss, KiB/s each way (sent, stacked by client), inputs waiting, entities. A client: snapshots a second, corrections, mismatches. Only in a session |
@@ -81,12 +81,11 @@ four above closed. A panel whose subject is absent has no window.
 The graphs keep 240 columns (frames; GPU frames for the GPU), scaled to the 97th percentile, so a
 hitch is cut and marked red rather than flattening the rest; guides at 120, 60 and 30 fps. Hover
 one for that column's breakdown. Sampling runs every frame the layer is shown, the Frame window open
-or not. While shown, the layer turns on bgfx's profiler (`BGFX_DEBUG_PROFILER`, per-view GPU
+or not. While shown, the layer turns GPU profiling on (`gpu::setProfiling`, per-view GPU
 timestamps) and turns it off when hidden: a program that sets it itself (the `*_GPU` benchmarks) sets
-it again after. On Vulkan bgfx times the GPU at all only while the profiler is on (a patch: see
-[build](../getting-started/build.md#patched-submodules)). A pass's name is its shader's file name
+it again after. The GPU is timed at all only while profiling is on. A pass's name is its shader's file name
 (`ConstructedPass::name`, given to
-`bgfx::setViewName` each frame it draws), numbered when one shader runs in several passes.
+`gpu::setViewName` each frame it draws), numbered when one shader runs in several passes.
 
 ## `ui/user.h`
 
@@ -143,7 +142,8 @@ A dev build (`UiOptions::userReload`, on with `PROJV_DEV_UI_DEFAULT`) reloads a 
 | `visible()` | Whether any document is shown |
 | `drawCallsRecorded()`, `elementText(document, id)`, `elementBox(document, id, ...)` | For tests: what the headless interface drew, an element's text and border box |
 
-What a style sheet can use, drawn by the bgfx render interface (RmlUi's GL3 backend, ported):
+What a style sheet can use, drawn by the Vulkan render interface (RmlUi's GL3 backend, ported):
+
 
 | | |
 |---|---|

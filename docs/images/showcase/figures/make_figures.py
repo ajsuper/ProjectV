@@ -51,7 +51,7 @@ def fig_architecture():
     gy, gw = 446, 600
     s.rect(L, gy, gw, 82, fill=PANEL, stroke=LINE)
     s.text(L + 26, gy + 37, "graphics/", size=24, weight=700, mono=True)
-    s.text(L + 26, gy + 66, "window, bgfx, renderers, the voxel pool", size=18, fill=MUTED)
+    s.text(L + 26, gy + 66, "window, Vulkan, renderers, the voxel pool", size=18, fill=MUTED)
     s.text(L + gw - 22, gy + 37, "never runtime/", size=17, fill=DIM, anchor="end", italic=True)
 
     # Row D: voxel layer, EnTT side, net
@@ -337,7 +337,7 @@ def fig_world_lod():
             else:
                 s.rect(px, yy + 14, 26, 26, fill="none", stroke=LINE, sw=1.5, rx=4, dash="3 3")
     s.text(cx0 + 24, top + 548, "Two banks, up to 12 pages of 256 MB.", size=17, fill=MUTED)
-    s.text(cx0 + 24, top + 572, "A bank grows by GPU copy (bgfx::blit),", size=17, fill=MUTED)
+    s.text(cx0 + 24, top + 572, "A bank grows by GPU copy (gpu::copyTexture),", size=17, fill=MUTED)
     s.text(cx0 + 24, top + 596, "within VoxelMemory::budgetBytes.", size=17, fill=MUTED)
 
     s.footer("include/utils/scene_loading.h  ·  docs/plans/scene-optimization.md  ·  data_structures/gpuData.h")
@@ -516,7 +516,7 @@ def fig_renderer():
     s.text(tx + 24, top + 44, "renderers/fast/", size=22, weight=700, mono=True, fill=ORANGE)
     tree = [("resources.json", "uniforms, shaders,", "textures, framebuffers"),
             ("render.json", "the passes, in order", None),
-            ("shaders/*.frag", "→ .bin, compiled by", "projv_compile_shaders()")]
+            ("shaders/*.frag", "→ .spv, compiled by", "projv_compile_shaders()")]
     for k, (a, b, c) in enumerate(tree):
         yy = top + 100 + k * 112
         s.path(f"M {tx + 34} {yy - 40} L {tx + 34} {yy - 6} L {tx + 52} {yy - 6}", stroke=DIM, sw=2)

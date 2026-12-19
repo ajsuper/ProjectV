@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // =============================================================================
 // clouds.frag -- the cumulus, at a quarter of the trace pass's texels (santa-fe-reference S11, S24).
@@ -13,7 +14,7 @@ $input v_texcoord0
 // clouds' front distance, y the farthest surface it marched to, z (blocky) the size of the box it met first.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 #include <pjv_color.sc>   // pjvSrgbToLinear (mountains_far.sc)
@@ -113,6 +114,6 @@ void main() {
     vec4 outC = cur;
     float outFront = front;
     float outBox = frontBox;
-    gl_FragData[0] = outC;
-    gl_FragData[1] = vec4(outFront, tMax, outBox, farSunShadow(t0, ratio, tsize));   // z: the front box's size (blocky; 0 smooth)
+    pjv_FragData[0] = outC;
+    pjv_FragData[1] = vec4(outFront, tMax, outBox, farSunShadow(t0, ratio, tsize));   // z: the front box's size (blocky; 0 smooth)
 }

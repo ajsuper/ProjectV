@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[4];
 
 // gi_spatial.frag -- pass 2d, the lighting grid: the neighbours' samples reused (ReSTIR GI's spatial reuse;
 // gi_reservoir.sc, plan D10), resolved to the sky's light for gi_upsample. Each texel's visible point this frame,
@@ -28,7 +29,7 @@ $input v_texcoord0
 // Outputs: skyRawGi, diFinal (the light, W, M), diFinalPos (this point, its normal packed), diRawGi (the
 // emitters' estimate).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include <pjv_random.sc>      // pjvHashSeed, pjvRandomUnit
 #include "film_trace.sc"
@@ -51,10 +52,10 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 formed = texelFetch(res3, p, 0);
     if (formed.w < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(-1.0, 0.0, 0.0, 0.0);
-        gl_FragData[2] = vec4(formed.xyz, -1.0);
-        gl_FragData[3] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(-1.0, 0.0, 0.0, 0.0);
+        pjv_FragData[2] = vec4(formed.xyz, -1.0);
+        pjv_FragData[3] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 N = filmUnpackDir(formed.w);
@@ -167,8 +168,8 @@ void main() {
     vec3 d = normalize(r.xs - P);
     vec3 estimate = r.L * (max(dot(N, d), 0.0) / FILM_PI) * r.W;
     vec3 emitted = diW > 0.0 ? filmLightContribution(light, P, N) * diW : vec3(0.0, 0.0, 0.0);
-    gl_FragData[0] = vec4(estimate, r.share);
-    gl_FragData[3] = vec4(emitted, 1.0);
-    gl_FragData[1] = vec4(diLight, diW, diM, 0.0);
-    gl_FragData[2] = vec4(P, filmPackDir(N));
+    pjv_FragData[0] = vec4(estimate, r.share);
+    pjv_FragData[3] = vec4(emitted, 1.0);
+    pjv_FragData[1] = vec4(diLight, diW, diM, 0.0);
+    pjv_FragData[2] = vec4(P, filmPackDir(N));
 }

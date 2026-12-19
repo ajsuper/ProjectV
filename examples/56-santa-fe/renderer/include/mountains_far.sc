@@ -134,12 +134,7 @@ bool sfOn(uint bit) { return (uint(sfFlags.x + 0.5) & bit) != 0u; }
 bool sfOn2(uint bit) { return (uint(sfFlags.y + 0.5) & bit) != 0u; }
 uniform vec4 sfBevel;     // x: bevel width (share of a voxel's edge), y: its strength, z: "smooth more"'s amount
 
-// `static` where the shader language makes a bare global a uniform (HLSL, and SPIR-V built from it).
-#if BGFX_SHADER_LANGUAGE_GLSL
-#define SF_GLOBAL
-#else
-#define SF_GLOBAL static
-#endif
+#define SF_GLOBAL   // once `static`, for HLSL, where a bare global is a uniform
 SF_GLOBAL float mtnLodBase = 0.0;
 SF_GLOBAL float mtnLodSlope = 0.001;
 SF_GLOBAL float mtnFarCanopyLast = 0.0;

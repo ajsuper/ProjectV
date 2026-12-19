@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[3];
 
 // sky_probes.frag -- pass 1c, one texel a probe (an eighth of the render resolution each way): is the sky open
 // FAR from here? (Plan D11; sky_probe.sc.)
@@ -16,7 +17,7 @@ $input v_texcoord0
 // 5 gMotion. Outputs: probeSH (c0..c3), probePos (xyz the point, w its normal packed; -1 none), probeAge
 // (x the history's length, frames).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include <pjv_random.sc>      // pjvHashSeed, pjvRandomUnit
 #include "film_trace.sc"
@@ -37,9 +38,9 @@ void main() {
     ivec2 centre = min(probe * FILM_PROBE_TILE + ivec2(FILM_PROBE_TILE / 2, FILM_PROBE_TILE / 2), renderSize - ivec2(1, 1));
     vec4 surface = texelFetch(gPos, centre, 0);
     if (surface.w < 0.0 || filmProbes.x < 0.5) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);   // no probe here: its readers skip it (probePos.w < 0)
-        gl_FragData[1] = vec4(surface.xyz, -1.0);
-        gl_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);   // no probe here: its readers skip it (probePos.w < 0)
+        pjv_FragData[1] = vec4(surface.xyz, -1.0);
+        pjv_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -85,7 +86,7 @@ void main() {
         }
     }
     float n = min(age + 1.0, max(filmProbes.z, 1.0));
-    gl_FragData[0] = age > 0.0 ? mix(history, sh, 1.0 / n) : sh;
-    gl_FragData[1] = vec4(P, filmPackDir(N));
-    gl_FragData[2] = vec4(n, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = age > 0.0 ? mix(history, sh, 1.0 / n) : sh;
+    pjv_FragData[1] = vec4(P, filmPackDir(N));
+    pjv_FragData[2] = vec4(n, 0.0, 0.0, 0.0);
 }

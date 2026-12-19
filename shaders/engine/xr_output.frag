@@ -1,4 +1,6 @@
-$input v_color0, v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // xr_output.frag  --  An eye's image to its headset swapchain (xr/, docs/plans/xr.md P1, F1).
@@ -17,7 +19,7 @@ $input v_color0, v_texcoord0
 // renderer finished it (display-referred).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(s_xrSource, 0);
 
@@ -39,7 +41,7 @@ void main() {
     vec3 e = texture2D(s_xrSource, uv).rgb;
     float sharpen = u_xrOutput.x;
     if (sharpen <= 0.0) {
-        gl_FragColor = vec4(e, 1.0);
+        pjv_FragColor = vec4(e, 1.0);
         return;
     }
     vec2 texel = u_xrOutput.zw;
@@ -53,5 +55,5 @@ void main() {
     vec3 amp = sqrt(clamp(min(lo, vec3(1.0, 1.0, 1.0) - hi) / max(hi, vec3(1e-4, 1e-4, 1e-4)), 0.0, 1.0));
     vec3 w = -amp / mix(8.0, 5.0, clamp(sharpen, 0.0, 1.0));
     vec3 sharpened = (e + w * (b + d + g + h)) / (vec3(1.0, 1.0, 1.0) + 4.0 * w);
-    gl_FragColor = vec4(clamp(sharpened, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), 1.0);
+    pjv_FragColor = vec4(clamp(sharpened, vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)), 1.0);
 }

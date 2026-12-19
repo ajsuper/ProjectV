@@ -10,8 +10,7 @@ myRenderer/
 ├── render.json          the passes, in order
 ├── resources.json       uniforms, shaders, textures, framebuffers
 └── shaders/
-    ├── varying.def.sc   copy from an example
-    └── *.frag           one per pass
+    └── *.frag           one per pass, GLSL 4.50 (shader library: the dialect)
 ```
 
 ## 1. One pass to the window
@@ -24,7 +23,7 @@ engine's basic renderer written out as a folder. To only see a scene, no folder 
 ```json
 {
   "uniforms": [ {"name": "sunDirection", "type": "vec4"} ],
-  "shaders":  [ {"shaderID": 1, "path": "./myRenderer/shaders/main.bin"} ],
+  "shaders":  [ {"shaderID": 1, "path": "./myRenderer/shaders/main.spv"} ],
   "textures": [],
   "framebuffers": []
 }
@@ -40,14 +39,26 @@ engine's basic renderer written out as a folder. To only see a scene, no folder 
 ```
 
 - **Shader paths are relative to the working directory**, not to the folder.
-- **`-1` is the window.** A pass writing the window uses `gl_FragColor`.
+- **`-1` is the window.** A pass writing the window declares and writes `pjv_FragColor`.
 - **Every pass key is required**, `multiPass` included.
 - **The camera is not a uniform here.** Set it with `graphics::setCamera(*renderer, view)`; a shader
   reads it through `pjv_camera.sc` (`pjvViewRayOrigin`/`pjvViewRayDirection`, and `pjvPrevViewUV` to
   reproject into the frame before).
 
 `main.frag`: [basic.frag](../../examples/00-hello-voxel/renderer/shaders/basic.frag)
-(`pjvViewRayDirection` → `pjvRaySceneIntersect` → `pjvFetchVoxelColor`).
+(`pjvViewRayDirection` → `pjvRaySceneIntersect` → `pjvFetchVoxelColor`). Its head is what every pass
+starts with: the inputs and output it uses, at their locations, then the compat header
+([the dialect](../reference/shader-library.md#the-dialect)):
+
+```glsl
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
+
+#include <pjv_compat.glsl>
+#include <pjv_scene.sc>
+#include <pjv_camera.sc>
+```
 
 ## 2. Compile the shaders
 
@@ -56,9 +67,9 @@ projv_compile_shaders(TARGET my_app SHADER_DIRS myRenderer/shaders)
 projv_compile_shaders(TARGET my_app SHADER_DIRS myRenderer/shaders INCLUDE_DIRS sharedShaders)
 ```
 
-`vs_*.sc` → vertex, `*.frag` → fragment, `.bin` beside each; other `.sc` files are includes.
-The engine's shader library (`shaders/include/`: `pjv_camera.sc`, `pjv_scene.sc`, ...) and
-`bgfx_shader.sh` are always on the path. In-repo:
+`projv_glslc` compiles `vs_*.sc` as vertex shaders and `*.frag` as fragment shaders, each to a `.spv`
+beside it; other `.sc` files are includes. The engine's shader library (`shaders/include/`:
+`pjv_compat.glsl`, `pjv_camera.sc`, `pjv_scene.sc`, ...) is always on the path. In-repo:
 `projv_add_example(... SHADERS dir SHADER_INCLUDE_DIRS dir)`.
 
 ## 3. A G-buffer: two passes
@@ -80,8 +91,10 @@ The engine's shader library (`shaders/include/`: `pjv_camera.sc`, `pjv_scene.sc`
 
 ```glsl
 // pass 1: gbuffer.frag. One output per framebuffer texture, in the framebuffer's order
-gl_FragData[0] = vec4(albedo, 1.0);          // texID 1
-gl_FragData[1] = vec4(normal * 0.5 + 0.5, 1.0);   // texID 2
+layout(location = 0) out vec4 pjv_FragData[2];    // before #include <pjv_compat.glsl>
+...
+pjv_FragData[0] = vec4(albedo, 1.0);              // texID 1
+pjv_FragData[1] = vec4(normal * 0.5 + 0.5, 1.0);  // texID 2
 
 // pass 2: shade.frag. Samplers in binding order, from slot 0
 SAMPLER2D(albedo, 0);
@@ -109,7 +122,7 @@ void main() {
     vec3 now  = texture2D(current, v_texcoord0).rgb;
     vec3 past = texture2D(history, v_texcoord0).rgb;
     float n = max(frameCount.x, 1.0);
-    gl_FragColor = vec4(frameCount.y != 0.0 ? now : mix(past, now, 1.0 / n), 1.0);
+    pjv_FragColor = vec4(frameCount.y != 0.0 ? now : mix(past, now, 1.0 / n), 1.0);
 }
 ```
 
@@ -185,7 +198,8 @@ or not; any other type is a compile error.
 | Black / garbage in one input | Binding order: count slots across the input framebuffers, then resource textures |
 | A target stays 1×1 or the wrong size | Something must call `resizeRenderTargets` each frame (`renderConstructedRenderer` does) |
 | A uniform has no effect | Declared in `resources.json`? Set from a non-const value? Named the same in the shader? |
-| Shader edit not picked up | A shared include outside the shader dir isn't tracked; delete the `.bin` files |
+| Shader edit not picked up | A shared include outside the shader dir isn't tracked; delete the `.spv` files |
+
 | Loader throws about `resizable` | Old format: use `"sizeMode"` (see the [format](../reference/formats/renderer-folder.md)) |
 | Empty scene | `Loaded N chunk(s)` in the log, and `pjvFetchVoxelColor` only on a hit |
 

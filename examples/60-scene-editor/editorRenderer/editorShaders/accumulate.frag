@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // accumulate.frag  --  Pass 3 of the scene editor's viewport renderer.
@@ -25,7 +26,7 @@ $input v_texcoord0
 // Output:  FBO 2.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(shadedColor, 0);
 SAMPLER2D(accumColor,  1);
@@ -49,5 +50,5 @@ void main() {
         accumulated = (history * samples + current) / (samples + 1.0);
     }
 
-    gl_FragColor = vec4(accumulated, 1.0);
+    pjv_FragColor = vec4(accumulated, 1.0);
 }

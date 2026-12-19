@@ -1,7 +1,8 @@
 # xr
 
 VR through an OpenXR runtime (WiVRn, Monado, SteamVR), on the Vulkan backend. Namespace `projv::xr`. Built with
-`PROJV_XR` (off by default; the `xr` preset turns it on, with `PROJV_RENDER_BACKEND=vulkan`, which it needs), which
+`PROJV_XR` (off by default; the `xr` and `windows-xr` presets turn it on), which
+
 defines `PROJV_XR` for consumers. Only `src/xr/xr.cpp`
 includes OpenXR and Vulkan. Plan: [xr.md](../plans/xr.md); the program that uses it all:
 [`examples/73-vr`](../../examples/73-vr/README.md).
@@ -63,7 +64,7 @@ Environment variables, for working without looking through the headset:
 | `PROJV_XR_ALWAYS_RENDER=1` | Draw and submit even while the runtime says nobody is looking (a headset off a face draws nothing otherwise) |
 | `XR_RUNTIME_JSON=<manifest>` | The OpenXR loader's own: a runtime that registers none, as WiVRn's flatpak (its `share/openxr/1/openxr_wivrn.json`, by its resolved path, not through `current/active`) |
 
-Needs the Vulkan backend: the runtime creates its instance and device through hooks the backend offers `src/xr/`
+On the Vulkan backend: the runtime creates its instance and device through hooks the backend offers `src/xr/`
 (`gpu::vk::setDeviceHooks`), and each eye's swapchain images are wrapped as backend textures (`gpu::vk::wrapImage`), drawn
 into by the output pass and handed back as colour attachments. The OpenXR loader is an installed
 `OpenXR` package or, failing that, the Khronos SDK fetched at a pinned tag.

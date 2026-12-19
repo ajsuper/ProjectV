@@ -28,8 +28,8 @@ void main() {
     vec4 centreS = RESTIR_SPECULAR(p);
     RestirSurface s = restirSurface(texelFetch(surf0, p, 0), texelFetch(surf1, p, 0));
     if (s.t < 0.0 || restirDenoise.x < 0.5) {
-        gl_FragData[0] = centreD;
-        gl_FragData[1] = centreS;
+        pjv_FragData[0] = centreD;
+        pjv_FragData[1] = centreS;
         return;
     }
     float ld = 0.0;
@@ -82,6 +82,6 @@ void main() {
             varianceS += qsp.a * ws * ws;
             totalS += ws;
         }
-    gl_FragData[0] = totalD > 1e-6 ? vec4(sumD / totalD, varianceD / (totalD * totalD)) : centreD;
-    gl_FragData[1] = totalS > 1e-6 ? vec4(sumS / totalS, varianceS / (totalS * totalS)) : centreS;
+    pjv_FragData[0] = totalD > 1e-6 ? vec4(sumD / totalD, varianceD / (totalD * totalD)) : centreD;
+    pjv_FragData[1] = totalS > 1e-6 ? vec4(sumS / totalS, varianceS / (totalS * totalS)) : centreS;
 }

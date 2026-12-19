@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // basic.frag -- the engine's basic renderer (graphics/basic_renderer.h).
@@ -11,7 +12,7 @@ $input v_texcoord0
 // uploaded as the pjvBasic* uniforms below.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>      // the engine camera: pjvView*
 #include <pjv_color.sc>
@@ -62,5 +63,5 @@ void main() {
 
     colour = pjvDisplay(colour, 1.0, gl_FragCoord.xy);   // linear light out to the screen
 
-    gl_FragColor = vec4(colour, 1.0);
+    pjv_FragColor = vec4(colour, 1.0);
 }

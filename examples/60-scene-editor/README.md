@@ -1209,31 +1209,27 @@ The editor's renderer (`editorRenderer/`) is the previewer's three passes with o
 
 Three consequences shape `main.cpp`'s render loop, which is written out rather than calling `renderConstructedRenderer`:
 
-* **The back buffer and the scene's targets have different sizes.** The back buffer follows the OS window (`bgfx::reset`); the scene's textures follow the Viewport panel. The engine's `resizeFramebuffersAndTheirTexturesIfNeeded` couples the two — it calls `bgfx::reset` with the size it is given — so the editor has its own `resizeViewportTargets`, which is that function's texture half without the reset, and which destroys the framebuffer handles it replaces (the editor resizes on every frame of a splitter drag; leaked handles would exhaust bgfx's framebuffer pool in seconds).
+* **The back buffer and the scene's targets have different sizes.** The back buffer follows the OS window (`gpu::resetBackBuffer`); the scene's textures follow the Viewport panel. The engine's resizer sizes the render targets only, never the back buffer, so the editor sets the two independently through the same two calls the windowed drivers use. (It once kept a hand-written copy of the resizer, because the engine's also reset the back buffer to the size it was given.)
 * **The panel's size is applied one frame late, deliberately.** The interface hands ImGui the viewport texture's handle, so the handle must not change after the interface is built. Resizing happens at the top of the frame, before anything reads it, which means the texture ImGui is given is the one that frame's scene passes render into.
-* **View order does the compositing.** The scene passes take bgfx views 0–2, ImGui takes view 200, and bgfx submits views in ascending ID order — so the scene is finished before the interface samples it, regardless of the order the C++ submits them in.
+* **View order does the compositing.** The scene passes take views 0–2, ImGui takes view 200, and views run in ascending ID order — so the scene is finished before the interface samples it, regardless of the order the C++ submits them in.
 
 Because the scene is rendered at exactly the panel's resolution and the `windowRes` uniform is set to the same, there is no letterboxing or aspect distortion in the panel, and the accumulation pass resets whenever the panel is resized (its history is the wrong size).
 
 ## The ImGui backend
 
-Dear ImGui ships a GLFW **platform** backend (used here as-is) but no bgfx **renderer** backend — bgfx keeps its ImGui integration inside its example framework, which drags in bx allocators, the entry-point layer, and its own embedded shaders. `imgui_impl_bgfx.{h,cpp}` is the same job done against the engine's primitives: shaders through `graphics::loadShader`, geometry through bgfx transient buffers, one bgfx view.
+Dear ImGui ships a GLFW **platform** backend (used here as-is). The **renderer** backend is the engine's: `ui::dev::initRenderer(EDITOR_IMGUI_VIEW_ID)` and `ui::dev::renderDrawData` ([ui](../../docs/reference/ui.md)), drawing with the engine's embedded `vs_imgui`/`imgui` shaders in one view, for the editor's own ImGui context.
 
 It implements ImGui 1.92's `ImTextureData` protocol (`ImGuiBackendFlags_RendererHasTextures`), so ImGui creates, updates, and destroys its own atlases through `ImDrawData::Textures` rather than the backend building a font texture up front.
-
-The two ImGui shaders live in their own directory, `editorRenderer/imguiShaders/`, because of the `varying.def.sc` beside them: `ImDrawVert` fixes ImGui's vertex as a 2D position, one UV, and a packed RGBA byte colour, which cannot share the viewport renderer's varying definition where `a_position` is the vec3 of a fullscreen quad. Note that `varying.def.sc` files carry **no comments** — shaderc's parser for them silently drops the declaration that follows one.
 
 ## Files
 
 ```
 main.cpp                              The editor: state, panels, camera, render loop
-imgui_impl_bgfx.{h,cpp}               Dear ImGui renderer backend for bgfx
 CMakeLists.txt                        Builds ImGui and Lua, then the editor and its shaders
 editorRenderer/render.json            Four passes: albedo, shade, accumulate, display (targets FBO 3)
 editorRenderer/resources.json         previewColor/Normal/Position, shadedColor, accumColor,
                                         viewportColor + their FBOs
 editorRenderer/editorShaders/         albedo, shade, accumulate, display (+ fullscreen quad VS)
-editorRenderer/imguiShaders/          vs_imgui, imgui (+ their own varying.def.sc)
 ```
 
 Scenes are not bundled: the editor points at `../scene_previewer/scenes/` in the build tree, whose `.data` files are tens of megabytes and are already in the repository once.
@@ -1262,7 +1258,7 @@ Scenes are not bundled: the editor points at `../scene_previewer/scenes/` in the
 ## Third-Party Dependencies
 
 * **Dear ImGui** (docking branch) — `external/imgui`, a submodule of the *engine*, not of this example: it is intended to become part of the engine proper. Nothing in `lib/` links against it yet, so the example compiles the five ImGui translation units it needs directly.
-* **bgfx / bx / bimg**, **GLFW** — as every windowed example.
+* **GLFW** — as every windowed example.
 
 ## Why a saved scene used to reload black
 
@@ -1275,7 +1271,7 @@ The global palette texture is rebuilt when a watermark — the sum of every comp
 
 The two matched, the palette was declared already uploaded, and **the texture was never created at all**. Every voxel sampled an invalid texture and the scene rendered black — while the Palette panel was entirely correct, the usage counts were right, and painting a voxel reported it was already that colour, because nothing whatsoever was wrong on the CPU side. Adding any palette entry bumped a version, broke the tie, and repaired the entire scene at once, which is a confusing thing to watch and points at the palette rather than at the upload.
 
-Testing `bgfx::isValid(materialPaletteTexture)` alongside the watermark is what closes it, and it is the honest test: an invalid handle means the GPU cannot be holding what the CPU has, whatever the versions say. `loadComposeFromDisk` now also stamps `paletteVersion = 1`, matching what `addComponent` puts on the default palette it creates — 0 means "never set", which was the wrong thing for a component that has a palette to report regardless of what depended on it.
+Testing `gpu::isValid(materialPaletteTexture)` alongside the watermark is what closes it, and it is the honest test: an invalid handle means the GPU cannot be holding what the CPU has, whatever the versions say. `loadComposeFromDisk` now also stamps `paletteVersion = 1`, matching what `addComponent` puts on the default palette it creates — 0 means "never set", which was the wrong thing for a component that has a palette to report regardless of what depended on it.
 
 The diagnostic line above the guard was printing a *different* expression from the one the code branched on, so it cheerfully logged `rebuilt=true` on every frame it skipped the rebuild. It prints the real condition now, plus whether a texture exists at all.
 
@@ -1659,7 +1655,8 @@ EDITOR_BRUSH_DEMO=1 EDITOR_START_BRUSH=cracked_rock ./scene_editor <scene>
 
 ## Loading is two-phase
 
-Releasing the old scene and building the new one in the same frame keeps both resident: bgfx frees a destroyed texture only after the frames that might still reference it have been rendered. A 3.2 GB scene reloaded that way asks an 8 GB card for 6.4 GB, and the Vulkan driver dies mid-submit. So a load releases, lets eight frames pass, then builds — the viewport shows its empty state for those frames. A bad path is rejected *before* anything is torn down.
+Releasing the old scene and building the new one in the same frame keeps both resident: the GPU frees a destroyed texture only after the frames that might still reference it have been rendered.
+ A 3.2 GB scene reloaded that way asks an 8 GB card for 6.4 GB, and the Vulkan driver dies mid-submit. So a load releases, lets eight frames pass, then builds — the viewport shows its empty state for those frames. A bad path is rejected *before* anything is torn down.
 
 ## Selecting a component: the yellow outline
 

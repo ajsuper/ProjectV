@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // dof.frag -- window, after the exposure: a very slight depth of field round the autofocus (exposure.y).
 //
@@ -15,7 +16,7 @@ $input v_texcoord0
 // Inputs: 0 resolved, 1-7 the G-buffer (gPos 1, render resolution), 8 exposure (y: the focus).
 // Output: dofColor. The views (G) other than the image pass through.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(resolved, 0);
 SAMPLER2D(gPos, 1);
@@ -40,11 +41,11 @@ void main() {
     vec2 size = vec2(textureSize(resolved, 0));
     ivec2 p = ivec2(v_texcoord0 * size);
     vec3 centre = texelFetch(resolved, p, 0).rgb;
-    if (filmDof.x <= 0.0 || filmDenoise.z > 0.5) { gl_FragColor = vec4(centre, 1.0); return; }
+    if (filmDof.x <= 0.0 || filmDenoise.z > 0.5) { pjv_FragColor = vec4(centre, 1.0); return; }
 
     float focus = texelFetch(exposure, ivec2(0, 0), 0).y;
     float radius = dofRadius(dofDistance(v_texcoord0), focus);
-    if (radius < 0.25) { gl_FragColor = vec4(centre, 1.0); return; }
+    if (radius < 0.25) { pjv_FragColor = vec4(centre, 1.0); return; }
 
     vec3 sum = centre;
     float weight = 1.0;
@@ -59,5 +60,5 @@ void main() {
         sum += texelFetch(resolved, clamp(p + ivec2(round(offset)), ivec2(0, 0), last), 0).rgb * w;
         weight += w;
     }
-    gl_FragColor = vec4(sum / weight, 1.0);
+    pjv_FragColor = vec4(sum / weight, 1.0);
 }

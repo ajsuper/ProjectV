@@ -31,7 +31,7 @@
 // times 1 + its roughness (1: a glint's mirror), w its weight (0: nothing reflects here), for reflect.frag.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 #define PJV_SCENE_GRIDS_FIRST   // props: many small loose chunks over grid terrain (pjv_scene.sc)
 #include <pjv_scene.sc>
@@ -927,16 +927,16 @@ void main() {
     }
     // Debug (bit 21): the cloud-shadow map's value at what this texel sees, as grey.
     if (sfOn(2097152u) && s0.hit) { colour = vec3(sfCloudShadow(s0.p, SUN_DIR, 0.5)) * 2.0; sunRad = vec3(0.0, 0.0, 0.0); }
-    gl_FragData[0] = vec4(colour, 1.0);
-    gl_FragData[1] = vec4(at, s0.hit ? s0.t : -1.0);
-    gl_FragData[2] = vec4(s0.nf, blocker0);
+    pjv_FragData[0] = vec4(colour, 1.0);
+    pjv_FragData[1] = vec4(at, s0.hit ? s0.t : -1.0);
+    pjv_FragData[2] = vec4(s0.nf, blocker0);
 #ifdef PJV_MARCH_STATS
     // In gFace's place: the camera ray's DDA steps and scene visits, then every later segment's (the sun's)
-    gl_FragData[3] = vec4(float(statSteps0), float(statVisits0), float(pjvStatSteps - statSteps0), float(pjvStatVisits - statVisits0));
+    pjv_FragData[3] = vec4(float(statSteps0), float(statVisits0), float(pjvStatSteps - statSteps0), float(pjvStatVisits - statVisits0));
 #else
-    gl_FragData[3] = s0.face;
+    pjv_FragData[3] = s0.face;
 #endif
-    gl_FragData[4] = s0.rot;
+    pjv_FragData[4] = s0.rot;
     // z: the sky light's share of the colour -- shadow_soft darkens it by the AO (ao_trace.frag's, and its own
     // screen-space one).
     float lumC = dot(colour, vec3(0.2126, 0.7152, 0.0722));
@@ -945,9 +945,9 @@ void main() {
     // w: the leaf glow's share of the sun's light (gSun.rgb, with the shadow blur) -- shadow_soft spreads its
     // visibility across the crown (the light the edge leaves found reaches the leaves round them).
     float sssShare = clamp(dot(sssOut, vec3(0.2126, 0.7152, 0.0722)) / max(dot(sunRad, vec3(0.2126, 0.7152, 0.0722)), 1e-4), 0.0, 1.0);
-    gl_FragData[5] = vec4(thenInFront && nowInFront ? thenUV - nowUV : vec2(0.0, 0.0), share, sssShare);
+    pjv_FragData[5] = vec4(thenInFront && nowInFront ? thenUV - nowUV : vec2(0.0, 0.0), share, sssShare);
     // a: the sun's visibility, + 2 on leaves.
-    gl_FragData[6] = vec4(sunRad, vis0 + (s0.hit && s0.trans > 0.2 ? 2.0 : 0.0));
+    pjv_FragData[6] = vec4(sunRad, vis0 + (s0.hit && s0.trans > 0.2 ? 2.0 : 0.0));
     if (any(isnan(glossOut)) || any(isinf(glossOut))) glossOut = vec4(0.0, 0.0, 0.0, 0.0);
-    gl_FragData[7] = glossOut;
+    pjv_FragData[7] = glossOut;
 }

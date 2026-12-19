@@ -8,6 +8,7 @@
 //
 // Inputs: FBO 7 (the coarse G-buffer, slots 0-1, for validation) and FBO 9 (reconstructMask, slot 2).
 // =============================================================================
+layout(location = 0) out vec4 pjv_FragData[5];
 #include "reconstruct_common.sc"
 
 SAMPLER2D(reconstructMask, 2);
@@ -51,9 +52,9 @@ void main() {
         result = surfaceTexel(albedo, normalize(hit.normal), hit.foundBox.size, ray, hit.rayT);
     }
 
-    gl_FragData[0] = result.color;
-    gl_FragData[1] = result.normal;
-    gl_FragData[2] = result.position;
-    gl_FragData[3] = result.glow;
-    gl_FragData[4] = vec4(result.distance, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = result.color;
+    pjv_FragData[1] = result.normal;
+    pjv_FragData[2] = result.position;
+    pjv_FragData[3] = result.glow;
+    pjv_FragData[4] = vec4(result.distance, 0.0, 0.0, 0.0);
 }

@@ -170,7 +170,7 @@ namespace projv::graphics {
     // A pass with more than PROJV_MAX_PASS_SAMPLERS inputs binds the extra ones over the scene's stages
     // (9..15), and its own input wins. That is only wrong when the pass's shader also reads the scene
     // texture it displaced: then it reads its input through the scene's sampler. A compiled shader lists the
-    // samplers it uses (shaderc drops the ones it declares and never reads), so the check is exact:
+    // samplers it uses (the compiler drops the ones it declares and never reads), so the check is exact:
     // compositing passes that never trace may take up to sixteen inputs, and a pass that collides is an
     // error, said once, when the renderer is built.
     static void checkSceneStages(const ConstructedPass& pass, uint32_t shaderID, gpu::Shader fragmentShader) {

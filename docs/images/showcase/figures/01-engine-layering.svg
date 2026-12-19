@@ -35,7 +35,7 @@
 <text x="1108" y="372" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">no public header names a Jolt type</text>
 <rect x="64" y="446" width="600" height="82" rx="14" fill="#161a22" stroke="#2c3340" stroke-width="2"/>
 <text x="90" y="483" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="24" font-weight="700" fill="#eceff4" text-anchor="start">graphics/</text>
-<text x="90" y="512" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">window, bgfx, renderers, the voxel pool</text>
+<text x="90" y="512" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="18" font-weight="400" fill="#a3acba" text-anchor="start">window, Vulkan, renderers, the voxel pool</text>
 <text x="642" y="483" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#6b7484" text-anchor="end" font-style="italic">never runtime/</text>
 <rect x="64" y="570" width="680" height="146" rx="14" fill="#2b1d10" stroke="#f39237" stroke-width="2.5"/>
 <text x="90" y="614" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="26" font-weight="700" fill="#f39237" text-anchor="start">utils/ + data_structures/</text>

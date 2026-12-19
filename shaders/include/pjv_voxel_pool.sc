@@ -11,19 +11,9 @@
 #define PJV_POOL_WIDTH_SHIFT 12u
 #define PJV_POOL_PAGE_SHIFT  24u
 
-// bgfx has no unsigned array sampler macro; this is USAMPLER2D's shape for an array. shaderc keeps a
-// `uniform` line out of the uniform block only when the line names one of bgfx's sampler structs (as
-// USAMPLER2D's does, with BgfxUSampler2D), so the declaration carries a typedef of one on the same line.
-#if defined(PJV_COMPAT_GLSL)   // GLSL for Vulkan (pjv_compat.glsl): the stage is the binding
+// The banks: unsigned array samplers (pjv_compat.glsl's USAMPLER2DARRAY: the stage is the binding).
 #define PJV_USAMPLER2DARRAY(_name, _reg) USAMPLER2DARRAY(_name, _reg)
 #define PJV_POOL_LOAD(_bank, _xy, _layer) texelFetch(_bank, ivec3(_xy, _layer), 0)
-#elif BGFX_SHADER_LANGUAGE_GLSL
-#define PJV_USAMPLER2DARRAY(_name, _reg) uniform usampler2DArray _name
-#define PJV_POOL_LOAD(_bank, _xy, _layer) texelFetch(_bank, ivec3(_xy, _layer), 0)
-#else
-#define PJV_USAMPLER2DARRAY(_name, _reg) uniform Texture2DArray<uvec4> _name ## Texture : REGISTER(t, _reg); typedef BgfxSampler2DArray PjvSamplerTag_ ## _name
-#define PJV_POOL_LOAD(_bank, _xy, _layer) _bank ## Texture.Load(ivec4(_xy, _layer, 0))
-#endif
 PJV_USAMPLER2DARRAY(voxelBank0, 14);
 PJV_USAMPLER2DARRAY(voxelBank1, 9);
 

@@ -157,5 +157,4 @@ of affected assets.
 ## Third-party dependencies
 
 - [stb_image](https://github.com/nothings/stb) — the blue-noise LUT (`LDR_RGBA_7.png`)
-- [bgfx](https://github.com/bkaradzic/bgfx) — GPU abstraction (via ProjectV)
 - [GLFW](https://www.glfw.org/) — window and input (via ProjectV)

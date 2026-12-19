@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // composite.frag -- pass 11, render resolution: the two halves of the image. The direct light from the
 // G-buffer (emission; the sun joins in ao_apply), and the indirect light: the denoised diffuse times the
@@ -26,7 +27,7 @@ $input v_texcoord0
 // (reflect.frag: a mirror's specular, a 1 where it replaces the paths').
 // Outputs: litDirect, litIndirect.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_common.sc"
 
@@ -59,8 +60,8 @@ void main() {
     vec3 albedo = texelFetch(gAlbedo, q, 0).rgb;
     vec4 direct = texelFetch(gDirect, q, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(direct.rgb, 1.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
+        pjv_FragData[0] = vec4(direct.rgb, 1.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
@@ -81,8 +82,8 @@ void main() {
         vec3 simple = simpleDiffuse + simpleSpecular;
         if (restirView(RESTIR_VIEW_DIFFUSE)) simple = simpleDiffuse;
         else if (restirView(RESTIR_VIEW_SPECULAR)) simple = simpleSpecular;
-        gl_FragData[0] = vec4(direct.rgb, 1.0);
-        gl_FragData[1] = vec4(simple, 1.0);
+        pjv_FragData[0] = vec4(direct.rgb, 1.0);
+        pjv_FragData[1] = vec4(simple, 1.0);
         return;
     }
     ivec2 giSize = ivec2(textureSize(giDiffFinal, 0));
@@ -148,6 +149,6 @@ void main() {
     if (restirView(RESTIR_VIEW_DIFFUSE)) indirect = diffuse;
     else if (restirView(RESTIR_VIEW_SPECULAR)) indirect = specular;
 
-    gl_FragData[0] = vec4(direct.rgb, 1.0);
-    gl_FragData[1] = vec4(indirect, 1.0);
+    pjv_FragData[0] = vec4(direct.rgb, 1.0);
+    pjv_FragData[1] = vec4(indirect, 1.0);
 }

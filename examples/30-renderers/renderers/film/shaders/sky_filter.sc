@@ -15,7 +15,7 @@
 // emitters, 3 theirs (rgb, a its history length). Outputs: the light, a its history length handed on; with the
 // emitters, theirs.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "film_common.sc"
 
 SAMPLER2D(skyIn, 0);
@@ -32,9 +32,9 @@ void main() {
     vec4 surface = texelFetch(gPos, p, 0);
     vec4 centre = texelFetch(skyIn, p, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
 #ifdef FILM_SKY_WITH_DI
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
 #endif
         return;
     }
@@ -83,10 +83,10 @@ void main() {
         }
     vec3 filtered = total > 1e-6 ? sum / total : centre.rgb;
     float strength = FILM_SKY_STEP >= 4 ? mix(FILM_SKY_WIDE_SETTLED, 1.0, young) : 1.0;
-    gl_FragData[0] = vec4(mix(centre.rgb, filtered, strength), centre.a);
+    pjv_FragData[0] = vec4(mix(centre.rgb, filtered, strength), centre.a);
 #ifdef FILM_SKY_WITH_DI
     vec3 diFiltered = diTotal > 1e-6 ? diSum / diTotal : diCentre.rgb;
     float diStrength = FILM_SKY_STEP >= 4 ? mix(FILM_SKY_WIDE_SETTLED, 1.0, diYoung) : 1.0;
-    gl_FragData[1] = vec4(mix(diCentre.rgb, diFiltered, diStrength), diCentre.a);
+    pjv_FragData[1] = vec4(mix(diCentre.rgb, diFiltered, diStrength), diCentre.a);
 #endif
 }

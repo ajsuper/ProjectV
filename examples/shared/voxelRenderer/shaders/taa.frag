@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // taa.frag -- pass 5, at OUTPUT resolution, after the reconstruction. (docs/plans/voxel-renderer.md)
@@ -35,7 +36,7 @@ $input v_texcoord0
 // distance from the camera of what it shows (the nearest round it).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_filter.sc>     // pjvCatmullRomTaps
 #include <grr_common.sc>
 
@@ -129,13 +130,13 @@ void main() {
             wasFar = max(wasFar, was);
         }
     if (frameParams.z < 0.5 || renderParams.z > 0.5 || frameParams.x < 1.0) {
-        gl_FragColor = vec4(current, nearest);
+        pjv_FragColor = vec4(current, nearest);
         return;
     }
     vec2 motion = texture2D(gMotion, nearestUV).xy;
     vec2 prevUV = uv + motion;
     if (prevUV.x < 0.0 || prevUV.y < 0.0 || prevUV.x > 1.0 || prevUV.y > 1.0) {
-        gl_FragColor = vec4(current, nearest);
+        pjv_FragColor = vec4(current, nearest);
         return;
     }
     vec2 res = passTargetRes.xy;
@@ -181,5 +182,5 @@ void main() {
     float wc = alpha / (1.0 + cY.x);
     float wh = (1.0 - alpha) / (1.0 + max(hY.x, 0.0));
     vec3 result = fromYCoCg((cY * wc + hY * wh) / (wc + wh));
-    gl_FragColor = vec4(max(result, vec3(0.0, 0.0, 0.0)), nearest);
+    pjv_FragColor = vec4(max(result, vec3(0.0, 0.0, 0.0)), nearest);
 }

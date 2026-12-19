@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // shadow_blur.frag -- render resolution, after shadow_soft.frag: the penumbra's visibility averaged over
 // FILM_SHADOW_BLUR of its own half-width (at most FILM_SHADOW_BLUR_MAX texels), on this surface only
@@ -15,7 +16,7 @@ $input v_texcoord0
 // render texels); 2 gPos, 3 gNormal (resources).
 // Output: sunLight -- rgb the sun's light leaving the surface (unshadowed x visibility), a 0.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include "film_common.sc"
 
@@ -33,7 +34,7 @@ void main() {
     vec4 centre = texelFetch(sunRaw, p, 0);
     float penumbra = texelFetch(sunPenumbra, p, 0).x;
     float radius = min(penumbra * FILM_SHADOW_BLUR, FILM_SHADOW_BLUR_MAX);
-    if (radius < 1.0) { gl_FragColor = vec4(centre.rgb * centre.a, 0.0); return; }
+    if (radius < 1.0) { pjv_FragColor = vec4(centre.rgb * centre.a, 0.0); return; }
     vec4 surface = texelFetch(gPos, p, 0);
     vec3 P = surface.xyz;
     vec3 N = normalize(texelFetch(gNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
@@ -57,5 +58,5 @@ void main() {
         sum += texelFetch(sunRaw, q, 0).a * w;
         weight += w;
     }
-    gl_FragColor = vec4(centre.rgb * (sum / weight), 0.0);
+    pjv_FragColor = vec4(centre.rgb * (sum / weight), 0.0);
 }

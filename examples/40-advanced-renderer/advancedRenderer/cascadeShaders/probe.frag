@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // probe.frag  --  Pass 2. The entire indirect-light gather, in one pass.
@@ -28,7 +29,7 @@ $input v_texcoord0
 // real, which matters at a silhouette where half the neighbourhood is background.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(gPos,    0);
 SAMPLER2D(gNormal, 1);
@@ -61,7 +62,7 @@ uniform vec4 debugParams;
 
 void main() {
     if (animCleanView()) {
-        gl_FragData[0] = vec4(0.0);
+        pjv_FragData[0] = vec4(0.0);
         return;
     }
 
@@ -78,7 +79,7 @@ void main() {
 
     vec4 gp = texture2D(gPos, srcUV);
     if (gp.a < 0.0) {                       // sky: no face here, nothing to gather
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -90,7 +91,7 @@ void main() {
     vec3  P  = gf.xyz;
     float voxelSize = gf.a;
     if (voxelSize <= 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -110,5 +111,5 @@ void main() {
     // averaging them is meaningful rather than a blend of two different answers.
     vec3 voxelCentre = P - N * (voxelSize * 0.5);
 
-    gl_FragData[0] = vec4(pjvProbeGather(P, N, voxelCentre, voxelSize, key, probeTexel), 1.0);
+    pjv_FragData[0] = vec4(pjvProbeGather(P, N, voxelCentre, voxelSize, key, probeTexel), 1.0);
 }

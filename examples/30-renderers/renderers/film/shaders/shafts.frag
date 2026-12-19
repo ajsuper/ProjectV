@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // shafts.frag -- GI resolution: the sun's light scattered towards the camera by the air -- light shafts --
 // in world space, so they come through a skylight or between columns whether or not the sun is on screen.
@@ -30,7 +31,7 @@ $input v_texcoord0
 // texel at the top left of this pixel's 2x2 -- restir-pt read its GI pixels' visible points).
 // Outputs: shafts (rgb the in-scattered light, a its history length), shaftDepth (t; 1e4 the sky).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include <pjv_atmosphere.sc>   // pjvPhaseHenyeyGreenstein
@@ -50,8 +51,8 @@ void main() {
     vec3 view = normalize(surface.xyz - pjvViewPosition());
     vec3 toSun = normalize(SUN_DIR);
     if (filmShafts.x <= 0.0 || filmLum(SUN_COLOR) <= 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(t, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(t, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -91,6 +92,6 @@ void main() {
         }
     }
     n = min(n + 1.0, frameCount.z > 0.5 ? min(filmShafts.w, FILM_SUN_MOVING_HISTORY) : filmShafts.w);
-    gl_FragData[0] = vec4(mix(history, light, 1.0 / n), n);
-    gl_FragData[1] = vec4(t, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = vec4(mix(history, light, 1.0 / n), n);
+    pjv_FragData[1] = vec4(t, 0.0, 0.0, 0.0);
 }

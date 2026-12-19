@@ -116,5 +116,5 @@ anti-aliasing and no tone map, so a lit face shows the palette colour almost unc
 
 ## Third-Party Dependencies
 
-- [bgfx](https://github.com/bkaradzic/bgfx) — cross-platform GPU abstraction (via ProjectV)
-- [GLFW](https://www.glfw.org/) — window and input handling (via bgfx/ProjectV)
+- [GLFW](https://www.glfw.org/) — window and input handling (via ProjectV)
+

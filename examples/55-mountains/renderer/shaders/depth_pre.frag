@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // depth_pre.frag  --  Pass 0 of the mountains renderer: how far each ray may skip.
@@ -18,7 +19,7 @@ $input v_texcoord0
 // Output: x the distance to the hit (1e9: nothing).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #define PJV_SCENE_GRIDS_FIRST   // props: many small loose chunks over grid terrain (pjv_scene.sc)
 #include <pjv_scene.sc>
 #include <pjv_camera.sc>
@@ -47,5 +48,5 @@ void main() {
         int ring;
         if (mtnFarMarch(ray.origin, ray.direction, mtnLeaveVoxels(ray.origin, ray.direction), 2.0e5, tFar, ring)) t = tFar;
     }
-    gl_FragData[0] = vec4(t, 0.0, 0.0, 1.0);
+    pjv_FragData[0] = vec4(t, 0.0, 0.0, 1.0);
 }

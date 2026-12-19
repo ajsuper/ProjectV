@@ -46,7 +46,7 @@ This is the part worth reading. Every windowed ProjectV application does these s
 the rest of the examples are this plus their own subject.
 
 ```
-1. RenderInstance::initialize          create the window, bring bgfx up
+1. RenderInstance::initialize          create the window, bring the GPU up
    graphics::installPlatform           connect the window: Input, and close/resize events
 2. world.ctx().emplace<Scene/GPUData>  put the scene and its GPU mirror in the world
 3. buildScene() or loadComposeFromDisk get some voxels
@@ -121,7 +121,8 @@ which makes this the smallest renderer the engine can be given.
 `shaders/basic.frag` is the whole renderer. It builds a camera ray with `pjvViewRayDirection`, marches it
 with `pjvRaySceneIntersect`, and shades `pjvFetchVoxelColor` with one fixed sun (plain N·L) plus a little sky
 light. They come from the engine's shader library (`pjv_camera.sc`, `pjv_scene.sc`), which the build
-puts on shaderc's include path automatically. There are no shadows, no AO and no anti-aliasing. The looks
+puts on `projv_glslc`'s include path automatically.
+ There are no shadows, no AO and no anti-aliasing. The looks
 are in the `_demo` examples, and the techniques are in [30-renderers](../30-renderers/) and
 [40-advanced-renderer](../40-advanced-renderer/).
 

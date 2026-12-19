@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // shade.frag  --  Pass 6 of the scene editor's viewport renderer.
@@ -70,7 +71,7 @@ $input v_texcoord0
 // Output (FBO 4): shadedColor.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_math.sc>       // pjvBasisAround
 // pjvRandomUnit and pjvHashSeed: the same generator and the same (pixel, frame) hash gi.frag seeds
 // from, which is safe to reuse rather than something to decorrelate from: the two halves of the split
@@ -558,7 +559,7 @@ void main() {
     // pixel by this target's reckoning -- the peel found no opaque surface -- and a glowing one
     // still glows. See albedo.frag's miss path, which is what writes it.
     if (surface.w < 0.5) {
-        gl_FragColor = vec4(color.rgb + glow, color.a);
+        pjv_FragColor = vec4(color.rgb + glow, color.a);
         return;
     }
 
@@ -633,5 +634,5 @@ void main() {
     // Added, not multiplied, and added last -- after every darkening above has had its say about the
     // diffuse reflectance and none of them has had any say about this. Zero with the advanced
     // preview off, which makes this line a no-op and the pass byte for byte what it always was.
-    gl_FragColor = vec4(shaded + glow, color.a);
+    pjv_FragColor = vec4(shaded + glow, color.a);
 }

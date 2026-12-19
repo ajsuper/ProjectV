@@ -1,5 +1,7 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
+#define pjv_FragColor pjv_FragData[0]
 
 // ssao.frag -- pass 10, render resolution: screen-space ambient obscurance, for the contact shading the
 // paths lose. They are traced for one pixel in sixteen and blurred over dozens, so the light they bring is
@@ -16,7 +18,7 @@ $input v_texcoord0
 //
 // Inputs: 0-5 the G-buffer (gPos, gNormal, ...). Output: ao (r the unoccluded share, g distance; < 0 sky).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include "restir_common.sc"
 
@@ -53,7 +55,7 @@ float restirObscurance(vec3 P, vec3 N, float radius, float pixels, float turn, i
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 surface = texelFetch(gPos, p, 0);
-    if (surface.w < 0.0) { gl_FragColor = vec4(1.0, -1.0, 0.0, 0.0); return; }
+    if (surface.w < 0.0) { pjv_FragColor = vec4(1.0, -1.0, 0.0, 0.0); return; }
     vec3 P = surface.xyz;
     vec3 N = normalize(texelFetch(gNormal, p, 0).xyz);
     // A world unit's width in texels here.
@@ -67,5 +69,5 @@ void main() {
     float far = RESTIR_AO_FAR_PIXELS / perUnit;
     float farShare = smoothstep(2.0 * around, 4.0 * around, far);
     if (restirLook.w > 0.5 && farShare > 0.0) open *= mix(1.0, restirObscurance(P, N, far, RESTIR_AO_FAR_PIXELS, turn + 2.0, p), farShare);
-    gl_FragColor = vec4(open, surface.w, 0.0, 0.0);
+    pjv_FragColor = vec4(open, surface.w, 0.0, 0.0);
 }

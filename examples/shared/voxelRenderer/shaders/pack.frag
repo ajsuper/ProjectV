@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // pack.frag -- the GI probes (probes.frag's four targets, one texel a probe), filtered and laid side by
 // side into one texture, four texels a probe, so shade.frag and the next update read every probe through
@@ -12,7 +13,7 @@ $input v_texcoord0
 //
 // Input: FBO 12 (slots 0..3). Output: FBO 13 (giPacked).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(probeR,    0);
 SAMPLER2D(probeG,    1);
@@ -35,7 +36,7 @@ void main() {
     ivec2 probe = ivec2(pixel.x / 4, pixel.y);
     int k = pixel.x % 4;
     vec4 meta = texelFetch(probeMeta, probe, 0);
-    if (k == 3) { gl_FragColor = meta; return; }
+    if (k == 3) { pjv_FragColor = meta; return; }
     ivec3 cell = ivec3(meta.xyz);
     vec4 sum = vec4(0.0, 0.0, 0.0, 0.0);
     float weights = 0.0;
@@ -51,6 +52,6 @@ void main() {
         sum += sh * w;
         weights += w;
     }
-    gl_FragColor = weights > 0.0 ? sum / weights
+    pjv_FragColor = weights > 0.0 ? sum / weights
                  : (k == 0 ? texelFetch(probeR, probe, 0) : k == 1 ? texelFetch(probeG, probe, 0) : texelFetch(probeB, probe, 0));
 }

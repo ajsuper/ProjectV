@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // gi_upsample.frag -- pass 2e, render resolution: the sky's and the emitters' light from the lighting grid
 // (gi_spatial's, a quarter of the render resolution each way) back to each render texel, for sky_accumulate.
@@ -15,7 +16,7 @@ $input v_texcoord0
 // Inputs: 0 skyRawGi (rgb the light, a the bounce's share), 1 res3 (the lighting texels' points), 2 gPos,
 // 3 gNormal, 4 diRawGi. Outputs: skyRaw, diRaw.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "film_common.sc"
 
 SAMPLER2D(skyRawGi, 0);
@@ -28,8 +29,8 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 surface = texelFetch(gPos, p, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -64,13 +65,13 @@ void main() {
             total += w;
         }
     if (total > 1e-6) {
-        gl_FragData[0] = sum / total;
-        gl_FragData[1] = vec4(diSum / total, 1.0);
+        pjv_FragData[0] = sum / total;
+        pjv_FragData[1] = vec4(diSum / total, 1.0);
     } else if (anyTotal > 1e-6) {
-        gl_FragData[0] = anySum / anyTotal;
-        gl_FragData[1] = vec4(diAny / anyTotal, 1.0);
+        pjv_FragData[0] = anySum / anyTotal;
+        pjv_FragData[1] = vec4(diAny / anyTotal, 1.0);
     } else {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
     }
 }

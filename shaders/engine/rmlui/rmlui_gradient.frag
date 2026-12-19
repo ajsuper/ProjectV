@@ -1,11 +1,13 @@
-$input v_color0, v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // rmlui_gradient.frag -- linear, radial and conic gradients, repeating or not (RmlUi's GL3
 // gradient). u_rmluiGradient: x the function (below), y the number of stops. u_rmluiGradientPV: p
 // (linear: the start; radial, conic: the centre) and v (linear: start to end; radial: the inverse
 // radius; conic: the angle's unit vector). Stops premultiplied, at most sixteen.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 #define LINEAR 0
 #define RADIAL 1
@@ -51,5 +53,5 @@ void main() {
         if (i >= stops) break;
         colour = mix(colour, u_rmluiStopColours[i], smoothstep(stopPosition(i - 1), stopPosition(i), t));
     }
-    gl_FragColor = v_color0 * colour;
+    pjv_FragColor = v_color0 * colour;
 }

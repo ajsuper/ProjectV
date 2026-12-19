@@ -1,6 +1,6 @@
 # Vulkan backend: drawing without bgfx
 
-Status: **in progress** (V0 to V6 done 2026-12-19; V7 next). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
+Status: **in progress** (V0 to V6 done 2026-12-19; V7 built 2026-12-19, its Windows check to come). Approved 2026-12-18; first proposed 2026-12-08. Its open questions
 are decided (see the end).
 
 Asked for: a full plan for a Vulkan rewrite of the engine's drawing. The first version asked how much
@@ -317,7 +317,7 @@ adds, and what it checks:
 | V7.2 | **The shaders keep their file names** (`vs_*.sc`, `*.frag`, the library's `pjv_*.sc`): only their text changes, once, through `projv_glslc --port`, and `varying.def.sc` and `bgfx_shader.sh` go. `projv_glslc` then compiles GLSL 4.50 with no port step | Renderer folders, `#include` lines and programs outside the repo keep working; a rename of 270 files buys nothing a reader needs |
 | V7.3 | **`resources.json` names `.spv`**, and `loadShader` reads what it is given | V2.3's swap was for two backends at once |
 | V7.4 | **`dev` is the Vulkan build**; `PROJV_RENDER_BACKEND`, the `vulkan`, `windows-vulkan` and `gpu-bgfx` presets go (`build-vk/` is left to be deleted by hand), `xr` is `dev` with `PROJV_XR` | One backend, one set of presets |
-| V7.5 | **The `vcpkg` preset finds `glslang`, `SPIRV-Tools` and `stb` as packages**, as it finds the others; `ProjectVConfig` finds glslang for `projv_compile_shaders` | D3: every dependency through `find_package` there |
+| V7.5 | **The `vcpkg` preset finds `glslang` and `stb` as packages**, as it finds the others. *As built:* `projv_glslc` is installed and exported (`ProjectV::projv_glslc`) for `projv_compile_shaders`, so `ProjectVConfig` needs no glslang | D3: every dependency through `find_package` there; a consumer runs the compiler, it does not link it |
 
 ## Testing
 
@@ -551,3 +551,27 @@ check and the examples read `${PROJV_STB_DIR}`. bx and bimg are included by noth
 bgfx.cmake's targets of the same names are in the tree until then. Checked: both trees build and pass `ctest`; the user
 interface matches across backends, the island's hotbar icons decode as before, the logo demo and the mountains lab
 write their PNGs.
+
+*Commit 2 (2026-12-19): bgfx removed, the shaders ported, and the docs and CI with them* (V7.1's commits 2 and 3 in
+one: the docs test checks links into files that went):
+- The shaders' text was ported once (V7.2): each entry shader declares its inputs and outputs at the semantic's
+  location, its fragment outputs (`pjv_FragColor`, `pjv_FragData[N]`) and the predefined uniforms it reads, and
+  includes `pjv_compat.glsl`; the 15 `varying.def.sc` went. A variant that includes another entry shader declares
+  nothing of its own; the scene editor's `albedo.frag`, included by `albedo_low.frag` and `reconstruct.frag` with
+  outputs of their own, declares its five only when it is the entry. `projv_glslc` lost its port (and
+  `--varyingdef`, `--port`, the bgfx `.bin` reader in `--reflect`).
+- Checked against the last build before the port: 181 of the 182 renderer shaders and all 14 embedded engine shaders
+  compile to the same bytes, with glslang 16.7 in place of bgfx.cmake's; the one that differs (the editor's
+  `albedo_low.frag`, which includes `albedo.frag` and declares its own outputs) has the same interface (`--reflect`).
+- Gone: `src/graphics/bgfx/`, `imgui_bgfx.cpp`, `render_bgfx.cpp`, the bgfx half of `interfaces.h`, the
+  bgfx, bx, bimg and bgfx.cmake submodules (their folders are left on disk, untracked), the frame-timer patch,
+  shaderc in `ProjectVShaders.cmake` (no `PROFILE`), `PROJV_RENDER_BACKEND`, `PROJV_BGFX_STAGING_MB`,
+  `caps().shaderExtension`, the `vulkan`, `windows-vulkan` and `gpu-bgfx` presets, and CI's separate Vulkan job.
+  HLSL-only branches in three shader files went with it.
+- `PROJV_BGFX_STAGING_MB` had sized the pool's flush budget: gone, the budget read as zero and a flush uploaded one
+  blob, which `gpu_pool_copied` caught. It is a constant now, the same 96 MB.
+- glslang, SPIRV-Tools and SPIRV-Headers build from `external/` without their tools and tests (or come from
+  `find_package(glslang)`); `projv_glslc` is installed as `ProjectV::projv_glslc`.
+- Checked: a fresh `dev` tree builds; `ctest --preset dev` (`layering`, `shader_library` on projv_glslc alone,
+  `install_consumer`, the docs test), `gpu` (all six), Voxel Mayhem's and the island's self-tests, the `xr` tree and
+  the simulated VR self-test (20 of 20).

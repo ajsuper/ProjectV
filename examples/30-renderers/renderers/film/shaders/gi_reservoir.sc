@@ -82,9 +82,9 @@ void giFinalize(inout GiReservoir r, vec3 P, vec3 N) {
 
 // A macro, not a function: bgfx's HLSL-family translation only lets main() write the outputs.
 #define giWrite(GI_R, GI_P, GI_N, GI_FORMED) \
-    gl_FragData[0] = vec4((GI_R).xs, (GI_R).W); \
-    gl_FragData[1] = vec4((GI_R).L, (GI_R).M); \
-    gl_FragData[2] = vec4((GI_R).ns, (GI_R).share); \
-    gl_FragData[3] = vec4((GI_P), (GI_FORMED) ? filmPackDir(GI_N) : -1.0)
+    pjv_FragData[0] = vec4((GI_R).xs, (GI_R).W); \
+    pjv_FragData[1] = vec4((GI_R).L, (GI_R).M); \
+    pjv_FragData[2] = vec4((GI_R).ns, (GI_R).share); \
+    pjv_FragData[3] = vec4((GI_P), (GI_FORMED) ? filmPackDir(GI_N) : -1.0)
 
 #endif

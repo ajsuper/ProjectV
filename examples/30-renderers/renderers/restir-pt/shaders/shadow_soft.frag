@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // shadow_soft.frag -- render resolution, after the SSAO: the sun's light through the surface's BSDF
 // (pjv_bsdf.sc: the diffuse lobe and the specular highlight), with a soft-edged shadow.
@@ -27,7 +28,7 @@ $input v_texcoord0
 // gDirect 3 -- a the material); 7 gSoftNormal (resource): the blurred normal the light is shaded with
 // (normal_blur.frag) -- the shadow's plane and normal tests keep the G-buffer's.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 #include "restir_common.sc"
@@ -52,7 +53,7 @@ vec2 softDisc(int i, int n, float turn) {
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     vec4 surface = texelFetch(gPos, p, 0);
-    if (surface.w < 0.0) { gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0); gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    if (surface.w < 0.0) { pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0); pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0); return; }
     vec4 nb = texelFetch(gNormal, p, 0);
     vec4 ab = texelFetch(gAlbedo, p, 0);
     vec3 P = surface.xyz;
@@ -69,8 +70,8 @@ void main() {
     float pdf;
     pjvBsdfEvaluate(bsdf, shadingN, normalize(pjvViewPosition() - P), toSun, f, pdf);
     vec3 sunLit = f * SUN_COLOR * facing;
-    gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-    if (facing <= 0.0 || restirLook.z <= 0.0) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
+    pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+    if (facing <= 0.0 || restirLook.z <= 0.0) { pjv_FragData[0] = vec4(sunLit, ab.a); return; }
 
     ivec2 last = ivec2(passTargetRes.xy) - ivec2(1, 1);
     float texel = max(restirSettings.w * surface.w, 1.0e-4);           // a render texel's width here
@@ -89,7 +90,7 @@ void main() {
         if (texelFetch(gAlbedo, q, 0).a < 0.5 && qn.w > 0.0) { blockers += qn.w; found += 1.0; }
     }
     float radius = found > 0.0 ? min(0.5 * (blockers / found) * restirLook.z / texel, SOFT_MAX_RADIUS) : 0.0;
-    if (radius < 0.5) { gl_FragData[0] = vec4(sunLit, ab.a); return; }
+    if (radius < 0.5) { pjv_FragData[0] = vec4(sunLit, ab.a); return; }
 
     // 2. The visibility over the penumbra's disc, on this surface.
     float sum = ab.a;
@@ -101,6 +102,6 @@ void main() {
         sum += texelFetch(gAlbedo, q, 0).a;
         weight += 1.0;
     }
-    gl_FragData[0] = vec4(sunLit, sum / weight);
-    gl_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
+    pjv_FragData[0] = vec4(sunLit, sum / weight);
+    pjv_FragData[1] = vec4(radius, 0.0, 0.0, 0.0);
 }

@@ -3,9 +3,8 @@
 [`shaders/include/`](../../shaders/include/pjv_engine.sc) is the engine's shader include root, on every
 shader's path through `projv_compile_shaders` (installed as `<prefix>/include/projv/shaders`).
 Mechanisms only: a file takes what it needs as arguments or reads an engine-owned uniform, and holds
-no look ([plan](../plans/shader-library.md)). Its centre is the scene query, the engine's GLSL (bgfx
-shaderc) for marching rays through the voxel scene; its comments are the full reference, this is the
-map.
+no look ([plan](../plans/shader-library.md)). Its centre is the scene query, the engine's GLSL for
+marching rays through the voxel scene; its comments are the full reference, this is the map.
 
 | File | Holds |
 |---|---|
@@ -15,8 +14,38 @@ map.
 | [`pjv_motion.sc`](../../shaders/include/pjv_motion.sc) | The motion table, its sway and advection fields, `pjvAnimSeconds` |
 
 ```glsl
-#include <bgfx_shader.sh>
-#include <pjv_scene.sc>            // on shaderc's include path via projv_compile_shaders
+layout(location = 4) in vec2 v_texcoord0;          // the shader's own inputs and outputs, first
+layout(location = 0) out vec4 pjv_FragColor;
+#include <pjv_compat.glsl>
+#include <pjv_scene.sc>            // on projv_glslc's include path via projv_compile_shaders
+```
+
+## The dialect
+
+Shaders are GLSL 4.50, compiled to SPIR-V by `projv_glslc` (`tools/glslc/`, on glslang). Every shader
+includes [`pjv_compat.glsl`](../../shaders/include/pjv_compat.glsl) **after** declaring its own inputs and
+outputs with explicit locations, and the predefined uniforms it reads (`u_modelViewProj`, ...). The
+compat header keeps the spellings the shaders were written with: `SAMPLER2D(name, stage)` and the other
+sampler macros, `texture2D`, `mul`, `saturate`, `countbits`, `vec4_splat`, `mtxFromRows`.
+
+| Kind | Location |
+|---|---|
+| Vertex input, by semantic | position 0 (`a_position`), normal 1, tangent 2, bitangent 3, colour *n* 4 + *n* (`a_color0`), blend indices 8, blend weight 9, texcoord *n* 10 + *n* (`a_texcoord0`) |
+| Varying (vertex out, fragment in) | `v_color`*n* at *n*, `v_texcoord`*n* at 4 + *n* |
+| Fragment output | `out vec4 pjv_FragColor;` (one target or the window) or `out vec4 pjv_FragData[N];` (a framebuffer's *N* textures), at 0 |
+
+```glsl
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
+
+#include <pjv_compat.glsl>
+
+SAMPLER2D(s_frame, 0);
+
+void main() {
+    pjv_FragColor = texture2D(s_frame, v_texcoord0);
+}
 ```
 
 ## A complete primary ray
@@ -48,7 +77,7 @@ vec3 position   = ray.origin + ray.direction * sh.hit.rayT;   // only valid with
 | [`shaders/include/pjv_color.sc`](../../shaders/include/pjv_color.sc) | The colour convention: `pjvSrgbToLinear`/`pjvLinearToSrgb`, `pjvTonemapNeutral`, `pjvDisplay` (exposure → tone curve → sRGB → dither), `pjvGrade`, `pjvVignette`. `pjvDecodeMaterial` uses it, so every renderer gets **linear** albedo from sRGB-stored palettes. | [color-convention](../plans/color-convention.md) |
 | [`shaders/include/pjv_microfacet.sc`](../../shaders/include/pjv_microfacet.sc) | Reflection models: `pjvLambert`, `pjvGgxDistribution`, `pjvSmithG1` (separable) and `pjvSmithGCorrelated`, `pjvFresnelSchlick`, `pjvFresnelDielectric(cos, eta)` (exact, 1 under total internal reflection); samplers `pjvSampleCosine(n, u1, u2)`, `pjvSampleGgxHalf(n, alpha, u1, u2)`; `pjvPowerHeuristic`. | [shader-library](../plans/shader-library.md) |
 | [`shaders/include/pjv_atmosphere.sc`](../../shaders/include/pjv_atmosphere.sc) | Scattering and extinction, no look: phases `pjvPhaseIsotropic`, `pjvPhaseRayleigh`, `pjvPhaseHenyeyGreenstein`, `pjvPhaseSchlick`, `pjvPhaseCornetteShanks`; `pjvTransmittance`; `pjvExpMean(k)`; height layers `pjvHeightLayerDensity`, `pjvHeightLayerRise`, `pjvHeightLayerOpticalDepth(densityAtOrigin, rise, distance)` (the caller bounds both); `pjvDistanceFog`; `pjvRaySphere`. | [shader-library](../plans/shader-library.md) |
-| [`shaders/include/pjv_compat.glsl`](../../shaders/include/pjv_compat.glsl) | bgfx's shader dialect on GLSL 4.50 for the Vulkan backend: what `#include <bgfx_shader.sh>` reaches under `projv_glslc`. Stage *s*'s sampler at binding 2 + *s*, `texture2D` → `texture`, `mul`, `saturate`, `countbits`, the `*_splat`s. Defines `PJV_COMPAT_GLSL` and `BGFX_SHADER_LANGUAGE_GLSL` | [vulkan-backend](../plans/vulkan-backend.md) (V2) |
+| [`shaders/include/pjv_compat.glsl`](../../shaders/include/pjv_compat.glsl) | The shaders' dialect on GLSL 4.50 ([above](#the-dialect)), with the spellings they kept from bgfx: stage *s*'s sampler at binding 2 + *s*, `texture2D` → `texture`, `mul`, `saturate`, `countbits`, the `*_splat`s. Defines `PJV_COMPAT_GLSL`, and `BGFX_SHADER_LANGUAGE_GLSL` for shaders that still test it | [vulkan-backend](../plans/vulkan-backend.md) (V2, V7) |
 | [`shaders/include/pjv_bsdf.sc`](../../shaders/include/pjv_bsdf.sc) | The engine material as a BSDF: a Lambertian diffuse lobe under a GGX specular lobe, built from `pjv_microfacet.sc` (`pjvBsdfEvaluate`, `pjvBsdfSample`, `pjvPowerHeuristic`, ...). A default material (glossiness 0, metallic 0) costs nothing and changes nothing. The editor's path tracer, `pt-reference` and `restir-pt` all shade through it. | [restir-pt](../plans/restir-pt.md) |
 
 ## Rules
@@ -62,11 +91,10 @@ vec3 position   = ray.origin + ray.direction * sh.hit.rayT;   // only valid with
 - **Use the hit's own data.** `rayT`, `normal`, `voxelCoord`, `exitT` come straight from the march.
   Re-intersecting `foundBox` disagrees by ULPs and misclassifies boundary hits; recovering the voxel
   from the world position shades voxels with their neighbour's colour on moved chunks.
-- **Write GLSL that HLSL also takes.** bgfx's shaderc compiles a shader as HLSL; the Vulkan backend's
-  `projv_glslc` as GLSL 4.50 ([vulkan-backend](../plans/vulkan-backend.md), V2). So: no GLSL reserved word
-  as a name (`active`, `patch`, `smooth`, `half`, `input`, `output`, `filter`, `sample`), no implicit
-  `uint` → `int` in a call (`f(int(u))`), an `out` argument of the parameter's own type, and HLSL
-  intrinsics only where `pjv_compat.glsl` defines them (`countbits`).
+- **Write strict GLSL 4.50.** `projv_glslc` compiles it as such ([vulkan-backend](../plans/vulkan-backend.md), V2).
+  So: no GLSL reserved word as a name (`active`, `patch`, `smooth`, `half`, `input`, `output`, `filter`,
+  `sample`), no implicit `uint` → `int` in a call (`f(int(u))`), an `out` argument of the parameter's own
+  type, and HLSL intrinsics only where `pjv_compat.glsl` defines them (`countbits`).
 - **Build queries with a constructor.** A hand-made `PjvRayQuery` fails the `magic` check, gets its
   newer fields clamped, and stops with `PJV_STOP_BAD_QUERY`.
 
@@ -74,9 +102,10 @@ vec3 position   = ray.origin + ray.direction * sh.hit.rayT;   // only valid with
 
 | Check | What |
 |---|---|
-| `ctest -R shader_library` | Every file compiles alone and together (SPIR-V, GLSL 440, Metal, and with `projv_glslc` in a Vulkan build); no `uniform` outside `pjv_engine.sc`; every file-scope symbol `pjv`/`Pjv`/`PJV`. The scene's textures are the one exception to the uniform rule, declared by `pjv_scene.sc`, `pjv_material.sc` and `pjv_voxel_pool.sc`, which read them. `pjv_scene.sc` is also compiled with every gate on |
-| `projv_glslc --reflect <shader.spv\|shader.bin>` | A compiled shader's interface, one line per uniform read, sampler (with its stage) and vertex input, sorted: the same from shaderc's `.bin` and `projv_glslc`'s `.spv`, so the two compare with `diff` |
-| `tools/shader_sizes.py [--save f] [--against f]` | Every compiled shader's size (renderer `.bin`s and the embedded engine shaders), or the change since a saved table |
+| `ctest -R shader_library` | Every file compiles alone and together, to SPIR-V with `projv_glslc`; no `uniform` outside `pjv_engine.sc`; every file-scope symbol `pjv`/`Pjv`/`PJV`. The scene's textures are the one exception to the uniform rule, declared by `pjv_scene.sc`, `pjv_material.sc` and `pjv_voxel_pool.sc`, which read them. `pjv_scene.sc` is also compiled with every gate on |
+| `projv_glslc --reflect <shader.spv>` | A compiled shader's interface, one line per uniform read, sampler (with its stage) and vertex input, sorted, so two builds' compare with `diff` |
+| `tools/shader_sizes.py [--save f] [--against f]` | Every compiled shader's size (renderer `.spv`s and the embedded engine shaders), or the change since a saved table |
+
 | `projv_imgdiff before after [--diff out]` | Two captures (or two folders of them) within the tolerance: mean ≤ 0.1%, ≤ 0.1% of pixels off by more than 2/255; the largest difference reported |
 | `tools/render_refs/capture.sh <build> <dir>` | Every renderer at a fixed look, from one build, into one folder (one image each, named after the renderer): two builds' folders are what `projv_imgdiff` compares. `RENDER_REFS_ONLY=fast,film` runs some |
 

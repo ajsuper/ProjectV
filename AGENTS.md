@@ -14,7 +14,7 @@ cmake --build --preset dev -j$(nproc)     # build the library, the examples, and
 generator and set no job count, so a build without `-j` runs on one core -- over ten minutes for a
 first build that takes a fraction of that in parallel. Nothing in the build depends on serial order.
 
-The first build is slow: it compiles bgfx, bx, bimg and shaderc from `external/bgfx.cmake`.
+The first build is slow: it compiles glslang and SPIRV-Tools (`external/`) for the shader compiler, `projv_glslc`.
 
 Build just the library:
 ```bash
@@ -80,7 +80,7 @@ playground demos as processes: `party_selftest`, `playground_selftest`). `--pres
 tests with Clang, to check the golden physics recording on a second compiler.
 
 `ctest --preset gpu` draws four renderers headless on the Vulkan backend and compares them with references,
-and fills and empties the voxel pool (`tests/gpu/`; `gpu-bgfx` on bgfx): a GPU, no display.
+and fills and empties the voxel pool (`tests/gpu/`): a GPU, no display.
 
 The physics soak (2000 bodies, ten simulated minutes, ~30 s) is left out of that run; run it
 after changing physics:
@@ -96,19 +96,20 @@ cmake --preset dev -DPROJV_BUILD_MANUAL_TESTS=ON
 ```
 
 Presets: `dev` (default), `release` (`PROJV_LOG_MINIMAL=ON`, `PROJV_PHYSICS_ASSERTS=OFF`,
-`PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, on the Vulkan backend, in `build-xr/`), `vulkan` (`dev` on the Vulkan
-backend, `PROJV_RENDER_BACKEND=vulkan`, in `build-vk/`; plan `docs/plans/vulkan-backend.md`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
-tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `windows-vulkan` (those on the Vulkan backend), `windows-xr` (`windows-vulkan` with `PROJV_XR`), `vcpkg`
+`PROJV_DEV_UI_DEFAULT=OFF`), `xr` (`dev` with `PROJV_XR`, in `build-xr/`), `clang` (tests only, with Clang), `windows` (MSVC + Ninja, library and
+tests; test presets `windows-net`, `windows-soak`), `windows-examples` (with the examples), `windows-xr` (`windows-examples` with `PROJV_XR`), `vcpkg`
 (every dependency through `find_package`, so the install carries only ProjectV rather than the
 vendored copies too).
 
-Options: `PROJV_RENDER_BACKEND` (`bgfx` or `vulkan`), `PROJV_VK_VALIDATION_DEFAULT` (Vulkan's validation layer on unless
+Everything draws through ProjectV's Vulkan backend (`src/graphics/gpu/`, behind `gpu::`; plan `docs/plans/vulkan-backend.md`).
+Shaders are GLSL 4.50 with `pjv_compat.glsl`, compiled to `.spv` by `projv_glslc`.
+
+Options: `PROJV_VK_VALIDATION_DEFAULT` (Vulkan's validation layer on unless
 `PROJV_VK_VALIDATION=0`; off in `release`), `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
 `PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
 through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and
-export rules), `PROJV_USE_X11`, `PROJV_BGFX_STAGING_MB` (bgfx's Vulkan staging buffer per frame in flight, 128; a
-flush uploads at most three quarters of it), `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
+export rules), `PROJV_USE_X11`, `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
 The log switches (`PROJV_ENABLE_<CATEGORY>`), `PROJV_USE_X11` and `PROJV_BUILD_UI` (`PROJV_UI`) are
 `PUBLIC` defines on the target, so consumers inherit them.
 
@@ -228,7 +229,7 @@ Full version: `CONTRIBUTING.md`.
   uncommitted files.
 - **Before committing**: `ctest --preset dev`; after physics changes also `ctest --preset soak` and
   `DEMOS_SELFTEST=1 ./physics`. CI is Windows only (`.github/workflows/windows.yml`: MSVC, the
-  unit, net and soak tests, an examples build, and the Vulkan backend's build and unit tests, on a push or PR to `main`); the Linux checks are run locally.
+  unit, net and soak tests, an examples build and the xr module's, on a push or PR to `main`); the Linux checks are run locally.
   `.github/workflows/docs.yml` publishes the docs.
 - **Ask the user for camera positions and for how things feel.** If you are struggling to find a camera
   position that shows something, or need to judge how a change looks or feels (a renderer's look, a
@@ -260,7 +261,7 @@ Full version: `CONTRIBUTING.md`.
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |
 | `tools/docs/` | The docs site build (MkDocs hook, Doxygen config and comment filter) and the link checker. |
-| `tools/` | `glslc/` (`projv_glslc`, Vulkan builds: the shaders ported in memory to GLSL 4.50 and compiled to `.spv`; `--reflect` prints a `.spv`'s or `.bin`'s interface), `shader_sizes.py` (every compiled shader's size, or the change since a saved table), `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance), `render_refs/` (`capture.sh`: every renderer at a fixed look, for imgdiff between two builds) and `voxel_report/` (`projv_voxel_report`: what a scene's voxels cost in the data textures, per level). |
+| `tools/` | `glslc/` (`projv_glslc`: a shader compiled to `.spv` with glslang; `--reflect` prints a `.spv`'s interface), `shader_sizes.py` (every compiled shader's size, or the change since a saved table), `imgdiff/` (`projv_imgdiff`: two captures within the shader library's tolerance), `render_refs/` (`capture.sh`: every renderer at a fixed look, for imgdiff between two builds) and `voxel_report/` (`projv_voxel_report`: what a scene's voxels cost in the data textures, per level). |
 | `docs/plans/` | Design notes, delivery logs, and `known-latent-issues.md` / `test-suite-notes.md`. Plans live here, in the repo -- never outside it -- and are kept current as work lands. |
 
 Two documents worth reading before changing framework behaviour:

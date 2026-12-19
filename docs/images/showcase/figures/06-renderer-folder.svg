@@ -23,7 +23,7 @@
 <text x="126" y="436" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">the passes, in order</text>
 <path d="M 98 480 L 98 514 L 116 514" stroke="#6b7484" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="126" y="520" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">shaders/*.frag</text>
-<text x="126" y="548" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">→ .bin, compiled by</text>
+<text x="126" y="548" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="400" fill="#a3acba" text-anchor="start">→ .spv, compiled by</text>
 <text x="126" y="572" font-family="'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono', monospace" font-size="15" font-weight="400" fill="#a3acba" text-anchor="start">projv_compile_shaders()</text>
 <line x1="88" y1="628" x2="412" y2="628" stroke="#2c3340" stroke-width="1.5" stroke-linecap="round"/>
 <text x="88" y="666" font-family="Inter, 'DejaVu Sans', 'Helvetica Neue', Arial, sans-serif" font-size="20" font-weight="700" fill="#eceff4" text-anchor="start">Sampler slots</text>

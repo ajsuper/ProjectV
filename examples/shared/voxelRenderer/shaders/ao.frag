@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // ao.frag -- pass 2, at render resolution. Ambient occlusion at two scales, from the G-buffer alone:
@@ -21,7 +22,7 @@ $input v_texcoord0
 // Inputs: FBO 1 (G-buffer). Output (FBO 2): r = contact visibility, g = wide visibility (1 open).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvBayer4
 #include <grr_common.sc>
@@ -75,7 +76,7 @@ float gather(vec3 P, vec3 N, vec2 centre, float radius, float radiusPixels, floa
 void main() {
     vec4 pos = texture2D(gPos, v_texcoord0);
     if (pos.w < 0.0 || renderParams.y < 0.5) {
-        gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
+        pjv_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
         return;
     }
     vec4 nv = texture2D(gNormal, v_texcoord0);
@@ -98,5 +99,5 @@ void main() {
                            turn, jitter);
     float wide = gather(pos.xyz, N, centre, widePixels * pixelWorld, widePixels, bias, WIDE_SAMPLES,
                         fract(turn + 0.5), fract(jitter + 0.5));
-    gl_FragColor = vec4(clamp(1.0 - contact * CONTACT_STRENGTH, 0.0, 1.0), clamp(1.0 - wide * WIDE_STRENGTH, 0.0, 1.0), 0.0, 1.0);
+    pjv_FragColor = vec4(clamp(1.0 - contact * CONTACT_STRENGTH, 0.0, 1.0), clamp(1.0 - wide * WIDE_STRENGTH, 0.0, 1.0), 0.0, 1.0);
 }

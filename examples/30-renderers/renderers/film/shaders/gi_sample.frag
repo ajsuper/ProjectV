@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[4];
 
 // gi_sample.frag -- pass 2b, the lighting grid: ReSTIR GI's new candidate and temporal reuse (gi_reservoir.sc,
 // plan D10), for this frame's visible point of the texel's 2x2 block of render texels (filmGiTexel).
@@ -15,7 +16,7 @@ $input v_texcoord0
 // 7 cand0, 8 cand1, 9 cand2 (gi_candidate).
 // Outputs: the temporal reservoirs (gi_reservoir.sc's layout), for gi_spatial and the next frame.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include <pjv_random.sc>      // pjvHashSeed, pjvRandomUnit
 #include "film_common.sc"

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // =============================================================================
 // cloud_temporal.frag -- the clouds over frames (santa-fe-reference S24c), at their own resolution.
@@ -15,7 +16,7 @@ $input v_texcoord0
 // Inputs: clouds.frag (clouds 0, cloudDepth 1), this pass's own last output (2, 3). Outputs: the same as clouds.frag.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -37,8 +38,8 @@ void main() {
     vec2 res = passTargetRes.xy;
     vec4 c = texelFetch(cloudsNow, at, 0);
     vec4 cd = texelFetch(cloudDepthNow, at, 0);
-    gl_FragData[1] = cd;
-    if (sfTemporal.x > 0.5 || (uint(sfFlags.y + 0.5) & 1u) != 0u) { gl_FragData[0] = c; return; }
+    pjv_FragData[1] = cd;
+    if (sfTemporal.x > 0.5 || (uint(sfFlags.y + 0.5) & 1u) != 0u) { pjv_FragData[0] = c; return; }
     vec4 m1 = vec4(0.0, 0.0, 0.0, 0.0), m2 = vec4(0.0, 0.0, 0.0, 0.0);
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++) {
@@ -65,5 +66,5 @@ void main() {
         }
     }
     if (any(isnan(outC)) || any(isinf(outC))) outC = c;
-    gl_FragData[0] = outC;
+    pjv_FragData[0] = outC;
 }

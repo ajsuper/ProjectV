@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // denoise.frag  --  Pass 3 of the scene editor's viewport renderer, run three times.
@@ -16,8 +17,8 @@ $input v_texcoord0
 // and it is why the levels have to be separate passes: each one needs the previous
 // one's *filtered* result as its input, not the raw buffer.
 //
-// This file is compiled three times, once per level, with ATROUS_STRIDE defined on
-// the shaderc command line -- see compEditor.sh. The stride is a compile-time
+// This file is compiled three times, once per level, by denoise1/2/4.frag, each
+// defining ATROUS_STRIDE before including it. The stride is a compile-time
 // constant rather than a uniform for two reasons: the engine's multiPass counter is
 // published under a per-pass uniform name (`multiPassPassNumber<index>`), so a
 // single shader cannot read its own iteration number, and a constant stride lets
@@ -36,7 +37,7 @@ $input v_texcoord0
 // Output (FBO 5): occlusion.r, filtered.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(previewColor,     0);
 SAMPLER2D(previewNormal,    1);
@@ -61,7 +62,7 @@ vec2 guideUV(vec2 uv, int slot) {
     return (floor(uv * sourceRes) + 0.5) * passInputRes[slot].zw;
 }
 
-// Set per level on the shaderc command line. Guarded so the file still compiles alone.
+// Set per level by denoise1/2/4.frag. Guarded so the file still compiles alone.
 #ifndef ATROUS_STRIDE
 #define ATROUS_STRIDE 1
 #endif
@@ -119,7 +120,7 @@ void main() {
     // black there. Passing it straight through also keeps the toggled-off case free -- with the
     // whole buffer at zero this pass is a copy.
     if (previewSettings.x < 0.5 || centerSurface.w < 0.5) {
-        gl_FragColor = vec4(centerLight, depthKey);
+        pjv_FragColor = vec4(centerLight, depthKey);
         return;
     }
 
@@ -168,5 +169,5 @@ void main() {
         }
     }
 
-    gl_FragColor = vec4(lightSum / weightSum, depthKey);
+    pjv_FragColor = vec4(lightSum / weightSum, depthKey);
 }

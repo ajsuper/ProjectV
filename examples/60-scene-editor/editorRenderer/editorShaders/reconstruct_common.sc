@@ -90,7 +90,7 @@ float projectedPixels(float size, float t, vec3 direction) {
 }
 
 // The five targets albedo.frag writes, in its layout. Built by value and written once at the end of
-// main: bgfx's HLSL path turns gl_FragData into main's output parameters, so no helper can write them.
+// main: bgfx's HLSL path turns pjv_FragData into main's output parameters, so no helper can write them.
 struct ViewportGBuffer {
     vec4 color;      // albedo, a = 1 on geometry
     vec4 normal;     // face normal, a = voxel edge length

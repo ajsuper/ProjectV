@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // stereo.frag -- headsets only (film::addStereoPass adds it; the gallery's film has no such pass), window
 // resolution, between reconstruct and resolve: this eye's reconstructed image with the other eye's resolved
@@ -28,7 +29,7 @@ $input v_texcoord0
 // other eye's gPos, 4 gDirect. The other eye's two are its textures, aliased in by film::linkStereo.
 // Output: the colour resolve reads in place of reconstructed.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "film_common.sc"
 
 SAMPLER2D(reconstructed, 0);
@@ -93,7 +94,7 @@ vec4 filmOtherColour(vec2 uv) {
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 current = texelFetch(reconstructed, at, 0).rgb;
-    gl_FragColor = vec4(current, 1.0);
+    pjv_FragColor = vec4(current, 1.0);
     if (filmStereo.x < 0.5) return;
 
     vec2 res = passTargetRes.xy;
@@ -131,5 +132,5 @@ void main() {
     vec4 seen = filmOtherColour(otherUV);
     float settled = clamp(seen.a / max(filmStereo.z, 1.0), 0.0, 1.0);
     float weight = filmStereo.y * settled * (1.0 - smoothstep(0.3, 0.7, gloss));
-    gl_FragColor = vec4(mix(current, seen.rgb, weight), 1.0);
+    pjv_FragColor = vec4(mix(current, seen.rgb, weight), 1.0);
 }

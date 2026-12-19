@@ -4,7 +4,7 @@
 // Every uniform the engine owns, declared once. None of these is named in a renderer's
 // resources.json: the renderer driver creates them (manage_resources.cpp) and sets them before every
 // pass (perform_renderer.cpp). A shader includes this file instead of declaring them itself; a
-// uniform it never reads costs nothing (shaderc drops it).
+// uniform it never reads costs nothing (the compiler drops it).
 //
 // Sizes match the C++ side (data_structures/constructedRenderer.h): an array declared at any
 // other size here would bind against the wrong range.

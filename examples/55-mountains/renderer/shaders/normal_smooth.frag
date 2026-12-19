@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // =============================================================================
 // normal_smooth.frag  --  the voxels' normals, smoothed where the voxels are small on screen.
@@ -20,7 +21,7 @@ $input v_texcoord0
 // Outputs: 0 gSoft, xyz the normal shading uses (unit); 1 gSoftAlbedo, rgb the albedo it uses.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 
 SAMPLER2D(gPos, 0);
@@ -34,16 +35,16 @@ void main() {
     vec4 n0w = texture2D(gNormal, uv);
     vec3 n0 = n0w.xyz;
     vec3 a0 = texture2D(gAlbedo, uv).rgb;
-    if (p0.w < 0.0) { gl_FragData[0] = vec4(0.0, 1.0, 0.0, 0.0); gl_FragData[1] = vec4(a0, 0.0); return; }
+    if (p0.w < 0.0) { pjv_FragData[0] = vec4(0.0, 1.0, 0.0, 0.0); pjv_FragData[1] = vec4(a0, 0.0); return; }
     float faceEdge = texture2D(gFace, uv).w;
     // The far field, or voxels shaded as it near the voxels' edge (gNormal.w): taken as they are.
-    if (faceEdge <= 0.0 || n0w.w > 0.5) { gl_FragData[0] = vec4(n0, 1.0); gl_FragData[1] = vec4(a0, 1.0); return; }   // the far field: smooth already
+    if (faceEdge <= 0.0 || n0w.w > 0.5) { pjv_FragData[0] = vec4(n0, 1.0); pjv_FragData[1] = vec4(a0, 1.0); return; }   // the far field: smooth already
     float edge = faceEdge;
     // How many render texels the voxel spans.
     float texelWorld = p0.w * 2.0 * pjvViewTanHalfFov() / passTargetRes.y;
     float voxelTexels = edge / max(texelWorld, 1e-6);
     float amount = 1.0 - smoothstep(1.5, 3.5, voxelTexels);
-    if (amount <= 0.0) { gl_FragData[0] = vec4(n0, 1.0); gl_FragData[1] = vec4(a0, 1.0); return; }
+    if (amount <= 0.0) { pjv_FragData[0] = vec4(n0, 1.0); pjv_FragData[1] = vec4(a0, 1.0); return; }
 
     // A 7 x 7 kernel spaced to reach ~2.5 voxels each way.
     float width = 2.5 * edge;
@@ -69,6 +70,6 @@ void main() {
         }
     }
     vec3 soft = dot(sum, sum) > 1e-8 ? normalize(sum) : n0;
-    gl_FragData[0] = vec4(normalize(mix(n0, soft, amount)), 1.0);
-    gl_FragData[1] = vec4(mix(a0, wSum > 1e-6 ? albedoSum / wSum : a0, amount), 1.0);
+    pjv_FragData[0] = vec4(normalize(mix(n0, soft, amount)), 1.0);
+    pjv_FragData[1] = vec4(mix(a0, wSum > 1e-6 ? albedoSum / wSum : a0, amount), 1.0);
 }

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // godrays.frag  --  Crepuscular rays, in screen space, at a quarter of the pixels.
@@ -58,7 +59,7 @@ $input v_texcoord0
 // into the linear HDR frame before it tone maps.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_random.sc>     // pjvInterleavedGradientNoise
 
@@ -146,7 +147,7 @@ void main() {
     // density. Turning the god-ray gain to zero gets the same shortcut.
     if (fogParams.x <= 0.0 || volParams.w <= 0.0) {
         // See the note at the final write: alpha carries depth, and -1 means "no surface".
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
         return;
     }
 
@@ -168,7 +169,7 @@ void main() {
     // is most of the remaining work, so they are worth taking before the march.
     float faceFade = smoothstep(0.0, 0.30, facing);
     if (faceFade <= 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
         return;
     }
 
@@ -218,5 +219,5 @@ void main() {
     // entirely -- a fog-coloured hole that pulses as the geometry moves against the fixed half-res
     // grid. Recording the depth here is what lets the magnify reject a tap that belongs to a
     // different surface; the channel was carrying an unread 1.0.
-    gl_FragData[0] = vec4(shafts, gp.a);
+    pjv_FragData[0] = vec4(shafts, gp.a);
 }

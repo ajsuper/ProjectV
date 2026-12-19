@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[7];
 
 // =============================================================================
 // shadow_soft.frag -- the frame's layers, at the trace pass's resolution (santa-fe-reference S22; S11's blur is
@@ -21,7 +22,7 @@ $input v_texcoord0
 // light 10.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>
 #include <pjv_camera.sc>
 
@@ -216,11 +217,11 @@ void main() {
         face = bface;
         rot = vec4(0.0, 0.0, 0.0, 1.0);
     }
-    gl_FragData[0] = L0;
-    gl_FragData[1] = L1;
-    gl_FragData[2] = L2;
-    gl_FragData[3] = L3;
-    gl_FragData[4] = nrm;
-    gl_FragData[5] = face;
-    gl_FragData[6] = rot;
+    pjv_FragData[0] = L0;
+    pjv_FragData[1] = L1;
+    pjv_FragData[2] = L2;
+    pjv_FragData[3] = L3;
+    pjv_FragData[4] = nrm;
+    pjv_FragData[5] = face;
+    pjv_FragData[6] = rot;
 }

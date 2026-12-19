@@ -36,27 +36,27 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./renderers/fast/shaders/gbuffer_shade.bin"
+            "path": "./renderers/fast/shaders/gbuffer_shade.spv"
         },
         {
             "shaderID": 2,
-            "path": "./renderers/fast/shaders/ssao.bin"
+            "path": "./renderers/fast/shaders/ssao.spv"
         },
         {
             "shaderID": 3,
-            "path": "./renderers/fast/shaders/combine_blur.bin"
+            "path": "./renderers/fast/shaders/combine_blur.spv"
         },
         {
             "shaderID": 4,
-            "path": "./renderers/fast/shaders/reconstruct.bin"
+            "path": "./renderers/fast/shaders/reconstruct.spv"
         },
         {
             "shaderID": 5,
-            "path": "./renderers/fast/shaders/resolve.bin"
+            "path": "./renderers/fast/shaders/resolve.spv"
         },
         {
             "shaderID": 6,
-            "path": "./renderers/fast/shaders/display.bin"
+            "path": "./renderers/fast/shaders/display.spv"
         }
     ],
     "textures": [

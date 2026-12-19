@@ -29,12 +29,12 @@ my_app/
 ├── renderer/                  copy of examples/00-hello-voxel/renderer
 │   ├── render.json            the pass list
 │   ├── resources.json         uniforms, shaders, textures
-│   └── shaders/               basic.frag, varying.def.sc
+│   └── shaders/               basic.frag
 └── scene/                     any folder with a compose.json, e.g.
                                examples/10-scene-previewer/scenes/SmallVox
 ```
 
-`resources.json` shader paths are relative to the working directory: `./renderer/shaders/basic.bin`
+`resources.json` shader paths are relative to the working directory: `./renderer/shaders/basic.spv`
 works when the program runs from the folder that holds `renderer/`.
 
 ```cmake
@@ -71,7 +71,7 @@ struct Camera { core::vec3 position{0, 20, -60}; core::vec3 direction{0, 0, 1}; 
 
 void startup(Application& app) {
     auto& window = app.world.ctx().emplace<graphics::RenderInstance>();
-    window.initialize(1280, 720, "My App");                     // GLFW window + bgfx
+    window.initialize(1280, 720, "My App");                     // GLFW window + GPU device
     graphics::installPlatform(app, window);                     // Input, close button -> quit
 
     const auto here = core::executableDirectory();
@@ -91,7 +91,7 @@ void startup(Application& app) {
 
 | Call | Header | What it does |
 |---|---|---|
-| `RenderInstance::initialize` | [`graphics/render_instance.h`](../../include/graphics/render_instance.h) | Opens the window and starts bgfx |
+| `RenderInstance::initialize` | [`graphics/render_instance.h`](../../include/graphics/render_instance.h) | Opens the window and starts the GPU device |
 | `installPlatform` | [`graphics/input.h`](../../include/graphics/input.h) | Polls the window in PreUpdate, fills `Input`, sends `CloseRequested` |
 | `loadComposeFromDisk` | [`utils/compose_io.h`](../../include/utils/compose_io.h) | Reads a compose folder into a `Scene` |
 | `loadRendererSpecification` | [`graphics/disk_io.h`](../../include/graphics/disk_io.h) | Reads `render.json` + `resources.json` |
@@ -141,7 +141,8 @@ void render(Application& app) {
 
 ```cpp
 void shutdown(Application& app) {
-    graphics::destroyGPUData(app.world.ctx().get<GPUData>());   // bgfx/GLFW go with RenderInstance
+    graphics::destroyGPUData(app.world.ctx().get<GPUData>());   // GPU/GLFW go with RenderInstance
+
 }
 
 int main() {

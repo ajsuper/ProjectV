@@ -28,51 +28,51 @@
     "shaders": [
         {
             "shaderID": 1,
-            "path": "./editorRenderer/editorShaders/albedo.bin"
+            "path": "./editorRenderer/editorShaders/albedo.spv"
         },
         {
             "shaderID": 2,
-            "path": "./editorRenderer/editorShaders/accumulate.bin"
+            "path": "./editorRenderer/editorShaders/accumulate.spv"
         },
         {
             "shaderID": 3,
-            "path": "./editorRenderer/editorShaders/display.bin"
+            "path": "./editorRenderer/editorShaders/display.spv"
         },
         {
             "shaderID": 4,
-            "path": "./editorRenderer/editorShaders/shade.bin"
+            "path": "./editorRenderer/editorShaders/shade.spv"
         },
         {
             "shaderID": 5,
-            "path": "./editorRenderer/editorShaders/gi.bin"
+            "path": "./editorRenderer/editorShaders/gi.spv"
         },
         {
             "shaderID": 6,
-            "path": "./editorRenderer/editorShaders/denoise1.bin"
+            "path": "./editorRenderer/editorShaders/denoise1.spv"
         },
         {
             "shaderID": 7,
-            "path": "./editorRenderer/editorShaders/denoise2.bin"
+            "path": "./editorRenderer/editorShaders/denoise2.spv"
         },
         {
             "shaderID": 8,
-            "path": "./editorRenderer/editorShaders/denoise4.bin"
+            "path": "./editorRenderer/editorShaders/denoise4.spv"
         },
         {
             "shaderID": 9,
-            "path": "./editorRenderer/editorShaders/gi_temporal.bin"
+            "path": "./editorRenderer/editorShaders/gi_temporal.spv"
         },
         {
             "shaderID": 10,
-            "path": "./editorRenderer/editorShaders/albedo_low.bin"
+            "path": "./editorRenderer/editorShaders/albedo_low.spv"
         },
         {
             "shaderID": 11,
-            "path": "./editorRenderer/editorShaders/reconstruct.bin"
+            "path": "./editorRenderer/editorShaders/reconstruct.spv"
         },
         {
             "shaderID": 12,
-            "path": "./editorRenderer/editorShaders/reconstruct_trace.bin"
+            "path": "./editorRenderer/editorShaders/reconstruct_trace.spv"
         }
     ],
     "textures": [

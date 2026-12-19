@@ -32,7 +32,7 @@ void startup(Application& app) {
 }
 ```
 
-- **After `initialize`**: it creates GPU objects, so bgfx must be up.
+- **After `initialize`**: it creates GPU objects, so the device must be up.
 - **It emplaces a `CameraView`** (if there is none) and a `graphics::BasicRenderer`, and makes the
   renderer the active one.
 - **The Scene's changes are uploaded for you** each frame, by the scene gpu module

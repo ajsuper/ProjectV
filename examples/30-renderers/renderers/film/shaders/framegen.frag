@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // framegen.frag -- a generated frame's one pass of its own, render resolution (docs/plans/frame-generation.md):
 // the last real frame's image warped to the camera's newest pose, for display_gen to put through the film chain.
@@ -17,7 +18,7 @@ $input v_texcoord0
 // Output: genColor -- rgb the image, a where each pixel was read its glow from (an offset, packed:
 // display.sc's filmGenOffset).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include "film_common.sc"
 
@@ -140,5 +141,5 @@ void main() {
     // a: the glow's source as an offset in pixels (12 bits an axis, sixteenths, +-128 px).
     vec2 moved = clamp((glowSource - y) * res * 16.0, vec2(-2047.0, -2047.0), vec2(2047.0, 2047.0));
     vec2 q = floor(moved + 0.5) + 2048.0;
-    gl_FragData[0] = vec4(filmGenImage(source, vec2(textureSize(mbColor, 0))), q.x * 4096.0 + q.y);
+    pjv_FragData[0] = vec4(filmGenImage(source, vec2(textureSize(mbColor, 0))), q.x * 4096.0 + q.y);
 }

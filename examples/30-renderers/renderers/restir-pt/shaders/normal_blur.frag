@@ -1,5 +1,7 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
+#define pjv_FragColor pjv_FragData[0]
 
 // normal_blur.frag -- render resolution, after the G-buffer: the normals blurred, for softer voxel edges.
 // Each texel's normal is averaged with those of the surface points round it in the world -- a Gaussian in
@@ -18,7 +20,7 @@ $input v_texcoord0
 //
 // Inputs: 0-6 the G-buffer (gPos 0, gNormal 1, gDirect 3, gFace 4). Output: gSoftNormal (xyz, unit; w the slope variance the waves' faded octaves took with them, water only).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_common.sc"
 
@@ -133,15 +135,15 @@ void main() {
     vec4 surface = texelFetch(gPos, p, 0);
     vec3 N = normalize(texelFetch(gNormal, p, 0).xyz + vec3(0.0, 1e-6, 0.0));
     float edge = texelFetch(gFace, p, 0).w;
-    if (surface.w < 0.0 || edge <= 0.0) { gl_FragColor = vec4(N, 0.0); return; }
+    if (surface.w < 0.0 || edge <= 0.0) { pjv_FragColor = vec4(N, 0.0); return; }
     float texel = max(restirSettings.w * surface.w, 1.0e-6);
     if (restirIsWater(texelFetch(gDirect, p, 0).a)) {
         float lost = 0.0;
         vec3 waves = N.y > 0.5 ? restirWaves(surface.xyz, texel, normalize(pjvViewPosition() - surface.xyz), lost) : N;
-        gl_FragColor = vec4(waves, lost);
+        pjv_FragColor = vec4(waves, lost);
         return;
     }
-    if (restirNormals.x <= 0.0) { gl_FragColor = vec4(N, 0.0); return; }
+    if (restirNormals.x <= 0.0) { pjv_FragColor = vec4(N, 0.0); return; }
 
     // The disc on screen: the blur's width in the world over a render texel's width at this distance.
     float width = restirNormals.x * edge;
@@ -166,5 +168,5 @@ void main() {
     vec3 soft = normalize(mix(N, normalize(sum + vec3(0.0, 1e-6, 0.0)), NORMAL_BLUR_STRENGTH));
     // Never past the face's own plane: a normal facing into the surface would send its paths into it.
     if (dot(soft, N) < 0.1) soft = normalize(soft + N * (0.1 - dot(soft, N)));
-    gl_FragColor = vec4(soft, 0.0);
+    pjv_FragColor = vec4(soft, 0.0);
 }

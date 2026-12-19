@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // surface.frag -- pass 2, GI resolution: each GI pixel's visible point, compacted. One render texel of the
 // pixel's block (a different one each frame: restirFullPixel), its position, normal and material packed
@@ -10,7 +11,7 @@ $input v_texcoord0
 //
 // Inputs: 0-6 the G-buffer, 7 gSoftNormal (resource). Outputs: surf0 (x1, t1; t1 < 0 the sky), surf1 (oct n1, material, albedo).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "restir_common.sc"
 
 SAMPLER2D(gPos, 0);
@@ -29,9 +30,9 @@ void main() {
     vec3 hard = texelFetch(gNormal, q, 0).xyz;
     vec3 soft = texelFetch(gSoftNormal, q, 0).xyz;
     vec3 n = normalize((restirIsWater(packedMaterial) ? hard : soft) + vec3(0.0, 1e-6, 0.0));
-    gl_FragData[0] = surface;
+    pjv_FragData[0] = surface;
     // The material as the paths see it: glossiness capped (restir_common.sc).
     vec2 material = restirUnpackMaterial(texelFetch(gDirect, q, 0).a);
     float packed = restirPackMaterial(min(material.x, RESTIR_GI_MAX_GLOSSINESS), material.y);
-    gl_FragData[1] = vec4(pjvOctEncode(n), packed, restirPackColour(texelFetch(gAlbedo, q, 0).rgb));
+    pjv_FragData[1] = vec4(pjvOctEncode(n), packed, restirPackColour(texelFetch(gAlbedo, q, 0).rgb));
 }

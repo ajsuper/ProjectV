@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[3];
 
 // sky_accumulate.frag -- pass 3, render resolution: the sky's light, averaged over frames on the surface.
 //
@@ -27,7 +28,7 @@ $input v_texcoord0
 // Outputs: skyAcc (rgb the mean, a the history length), skyAccPos (xyz the point, w the bounce share's mean),
 // diAcc (rgb the emitters' light, a its history length).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "film_common.sc"
 
 SAMPLER2D(skyAcc, 0);
@@ -49,9 +50,9 @@ void main() {
     vec4 surface = texelFetch(gPos, p, 0);
     vec4 fresh = texelFetch(skyRaw, p, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(surface.xyz, 0.0);
-        gl_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(surface.xyz, 0.0);
+        pjv_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 P = surface.xyz;
@@ -126,10 +127,10 @@ void main() {
         diHistory = clamp(diHistory, max(lo - FILM_DI_CLAMP_SLACK * around, vec3(0.0, 0.0, 0.0)), hi + FILM_DI_CLAMP_SLACK * around);
     }
     float diN = min(diLen + 1.0, frameCount.w > 0.5 ? FILM_DI_HISTORY_MOVING : FILM_DI_HISTORY);
-    gl_FragData[2] = vec4(diLen > 0.0 ? mix(diHistory, diFresh, 1.0 / diN) : diFresh, diN);
+    pjv_FragData[2] = vec4(diLen > 0.0 ? mix(diHistory, diFresh, 1.0 / diN) : diFresh, diN);
     float cap = frameCount.z > 0.5 ? min(filmSky.y, FILM_SUN_MOVING_HISTORY) : filmSky.y;
     float n = min(histLen + 1.0, max(cap, 1.0));
     float a = histLen > 0.0 ? 1.0 / n : 1.0;
-    gl_FragData[0] = vec4(mix(mean, fresh.rgb, a), n);
-    gl_FragData[1] = vec4(P, mix(bounce, fresh.a, a));
+    pjv_FragData[0] = vec4(mix(mean, fresh.rgb, a), n);
+    pjv_FragData[1] = vec4(P, mix(bounce, fresh.a, a));
 }

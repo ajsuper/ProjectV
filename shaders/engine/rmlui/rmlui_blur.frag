@@ -1,10 +1,12 @@
-$input v_color0, v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // rmlui_blur.frag -- one direction of a separable Gaussian: seven taps along u_rmluiTexel.xy, four
 // distinct weights (u_rmluiWeights), taps outside u_rmluiLimits (min xy, max xy, in uv) counted as
 // transparent so nothing bleeds in from outside the region (RmlUi's GL3 blur).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(s_rmluiTexture, 0);
 uniform vec4 u_rmluiTexel;
@@ -20,5 +22,5 @@ void main() {
         float w = k == 0 ? u_rmluiWeights.x : (k == 1 ? u_rmluiWeights.y : (k == 2 ? u_rmluiWeights.z : u_rmluiWeights.w));
         colour += texture2D(s_rmluiTexture, uv) * (inside.x * inside.y * w);
     }
-    gl_FragColor = colour;
+    pjv_FragColor = colour;
 }

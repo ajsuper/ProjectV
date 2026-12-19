@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // volblur.frag  --  The anisotropic filter that makes one shadow ray per sample usable.
@@ -29,7 +30,7 @@ $input v_texcoord0
 // Output (FBO 15): 0 the filtered shafts, for display.frag to add into the linear HDR frame.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 
 SAMPLER2D(volRaw, 0);
@@ -77,7 +78,7 @@ uniform vec4 volParams;
 
 void main() {
     if (volParams.x < 0.5) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
         return;
     }
 
@@ -164,5 +165,5 @@ void main() {
     // one -- and needs the depth to reject a tap from a different surface. This pass is already
     // bilateral on the same depth, so the value is in hand; writing 1.0 here threw it away and left
     // the final magnify depth-blind, which is the one filter in the chain that could not afford to be.
-    gl_FragData[0] = vec4(weight > 1e-5 ? sum / weight : texture2D(volRaw, uv).rgb, centreDepth);
+    pjv_FragData[0] = vec4(weight > 1e-5 ? sum / weight : texture2D(volRaw, uv).rgb, centreDepth);
 }

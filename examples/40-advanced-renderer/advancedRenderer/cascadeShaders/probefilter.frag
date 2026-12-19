@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // probefilter.frag  --  Pass 3. Edge-aware spatial blur of the probe buffer.
@@ -58,7 +59,7 @@ $input v_texcoord0
 // Output (FBO 3): same layout as probeR -- rgb = filtered R, a = the validity flag, passed through.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 // Cast a real occlusion ray between probes rather than trusting the geometry heuristic. See the
 // header for what this catches that the heuristic cannot.
@@ -163,7 +164,7 @@ void main() {
     // blurred value here would invent indirect light on the background, and resolve reads the alpha
     // to know which taps are real.
     if (centre.a < 0.5) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
@@ -220,5 +221,5 @@ void main() {
         accW += w;
     }
 
-    gl_FragData[0] = vec4(acc / accW, 1.0);
+    pjv_FragData[0] = vec4(acc / accW, 1.0);
 }

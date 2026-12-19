@@ -17,7 +17,7 @@ void main() {
     vec2 pixel = floor(v_texcoord0 * passTargetRes.xy);
     vec2 uv = (pixel + 0.25) * passTargetRes.zw;
     vec4 pos = texture2D(gPos, uv);
-    if (pos.w < 0.0 || giParams.y < 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0); return; }
+    if (pos.w < 0.0 || giParams.y < 0.5) { pjv_FragColor = vec4(0.0, 0.0, 0.0, 0.0); return; }
     vec3 N = normalize(texture2D(gNormal, uv).xyz);
     // How far off the plane a tap may lie: a few pixels' worth at this distance.
     float pixelWorld = pos.w * (2.0 * pjvViewTanHalfFov()) / passTargetRes.y;
@@ -42,7 +42,7 @@ void main() {
             sum += light.rgb * w;
             weights += w;
         }
-    gl_FragColor = vec4(weights > 0.0 ? sum / weights : centre.rgb, centre.a);
+    pjv_FragColor = vec4(weights > 0.0 ? sum / weights : centre.rgb, centre.a);
 }
 
 #endif

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[8];
 
 // The trace pass without what only the reference renderer asks for (santa-fe-reference S26): the diffuse ray and
 // its bounce's sun ray, and the haze's traced shafts. Compiled out rather than switched off: the full shader's

@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[2];
 
 // reflect.frag -- pass 5d, render resolution: specular reflections from the screen (plan D12); reflect_trace
 // finishes what the screen cannot show.
@@ -21,7 +22,7 @@ $input v_texcoord0
 //
 // Inputs: 0 gPos, 1 gNormal, 2 gDirect, 3 gSoftNormal, 4 resolved (last frame's image), 5 gMotion.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include <pjv_random.sc>      // pjvInterleavedGradientNoise
 #include "film_common.sc"
@@ -109,8 +110,8 @@ void main() {
     vec2 material = filmUnpackMaterial(packed);
     bool water = filmIsWater(packed);
     if (surface.w < 0.0 || filmPreset.x < 0.5 || (material.x < FILM_SSR_FROM && !water)) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0e4);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, -1.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 1.0e4);
         return;
     }
     vec3 P = surface.xyz;
@@ -122,6 +123,6 @@ void main() {
     vec3 origin = P + face * filmSettings.y;
     float reach = 1.0e4;
     vec4 screen = filmScreenReflection(origin, face, R, reach);
-    gl_FragData[0] = screen;
-    gl_FragData[1] = vec4(R, reach);
+    pjv_FragData[0] = screen;
+    pjv_FragData[1] = vec4(R, reach);
 }

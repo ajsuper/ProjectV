@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // =============================================================================
 // display.frag  --  Pass 4 of the scene editor's viewport renderer.
@@ -55,7 +56,7 @@ $input v_texcoord0
 // Input (FBO 2): slot 0 = accumColor.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_color.sc>
 
 SAMPLER2D(accumColor, 0);
@@ -93,5 +94,5 @@ void main() {
     // the way out: an unlit albedo comes back to exactly the colour stored.
     color = pjvLinearToSrgb(color);
 
-    gl_FragColor = vec4(color, 1.0);
+    pjv_FragColor = vec4(color, 1.0);
 }

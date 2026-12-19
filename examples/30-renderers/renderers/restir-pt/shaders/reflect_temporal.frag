@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // reflect_temporal.frag -- render resolution, after reflect_spatial.frag: the glossy reflection accumulated
 // over frames, so the one ray a texel (turned each frame) averages over the lobe while the camera moves,
@@ -20,7 +21,7 @@ $input v_texcoord0
 // Outputs: reflectFinal (as reflection: rgb, a how much it replaces), reflectHistory (xyz the surface, w the
 // history's length in frames; 0 none).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "restir_common.sc"
 
 SAMPLER2D(reflectFinal, 0);
@@ -43,8 +44,8 @@ void main() {
     float packed = texelFetch(gDirect, p, 0).a;
     vec2 material = restirUnpackMaterial(packed);
     if (current.a <= 0.0 || surface.w < 0.0 || restirIsWater(packed) || material.x >= RESTIR_MIRROR_GLOSSINESS) {
-        gl_FragData[0] = current;
-        gl_FragData[1] = vec4(surface.xyz, 0.0);
+        pjv_FragData[0] = current;
+        pjv_FragData[1] = vec4(surface.xyz, 0.0);
         return;
     }
     vec3 x = surface.xyz;
@@ -105,6 +106,6 @@ void main() {
         newLength = min(historyLength + 1.0, cap);
         colour = mix(history, current.rgb, 1.0 / newLength);
     }
-    gl_FragData[0] = vec4(colour, current.a);
-    gl_FragData[1] = vec4(x, newLength);
+    pjv_FragData[0] = vec4(colour, current.a);
+    pjv_FragData[1] = vec4(x, newLength);
 }

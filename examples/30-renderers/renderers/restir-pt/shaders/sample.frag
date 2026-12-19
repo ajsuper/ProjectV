@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[5];
 
 // sample.frag -- pass 3, GI resolution: a new path, and ReSTIR PT's temporal reuse.
 //
@@ -22,7 +23,7 @@ $input v_texcoord0
 //
 // Inputs: 0 surf0, 1 surf1 (pass 2); 2-6 sres0..4 (the spatial pass, last frame). Outputs: res0..4.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include "restir_path.sc"
 

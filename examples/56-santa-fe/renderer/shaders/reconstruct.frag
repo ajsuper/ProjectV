@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[6];
 
 // =============================================================================
 // reconstruct.frag -- the Santa Fe renderer's upscaler (santa-fe-reference S6), restir-pt's pass 13 copied:
@@ -61,7 +62,7 @@ $input v_texcoord0
 // front voxel's face (centre, edge; 0 where none), and the normal and depth (-1 the sky).
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 #include <pjv_filter.sc>     // pjvTexelTent
 
@@ -174,9 +175,9 @@ void main() {
         vec4 f = texture2D(gFace, uv);
         vec3 n = texture2D(gNormal, uv).xyz;
         float d = layer3(uv).y;
-        gl_FragData[0] = layer0(uv); gl_FragData[1] = layer1(uv); gl_FragData[2] = layer2(uv); gl_FragData[3] = layer3(uv);
-        gl_FragData[4] = f.w > 0.0 ? f : vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[5] = vec4(n, d);
+        pjv_FragData[0] = layer0(uv); pjv_FragData[1] = layer1(uv); pjv_FragData[2] = layer2(uv); pjv_FragData[3] = layer3(uv);
+        pjv_FragData[4] = f.w > 0.0 ? f : vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[5] = vec4(n, d);
         return;
     }
 
@@ -351,12 +352,12 @@ void main() {
     if (any(isnan(r1)) || any(isinf(r1))) r1 = vec4(0.0, 0.0, 0.0, 0.0);
     if (any(isnan(r2)) || any(isinf(r2))) r2 = vec4(0.0, 0.0, 0.0, 1.0);
     if (any(isnan(r3)) || any(isinf(r3))) r3 = vec4(0.0, dRef, 0.0, 0.0);
-    gl_FragData[0] = r0;
-    gl_FragData[1] = r1;
-    gl_FragData[2] = r2;
-    gl_FragData[3] = r3;
+    pjv_FragData[0] = r0;
+    pjv_FragData[1] = r1;
+    pjv_FragData[2] = r2;
+    pjv_FragData[3] = r3;
     // The pixel's front voxel face (centre, edge) and its normal and depth: the window-resolution G-buffer the
     // shadow filter, the AO and the resolve read.
-    gl_FragData[4] = a1 > 0.0 ? vec4(v1 + nRef * (0.5 * s1), s1) : vec4(0.0, 0.0, 0.0, 0.0);
-    gl_FragData[5] = vec4(nRef, dRef);
+    pjv_FragData[4] = a1 > 0.0 ? vec4(v1 + nRef * (0.5 * s1), s1) : vec4(0.0, 0.0, 0.0, 0.0);
+    pjv_FragData[5] = vec4(nRef, dRef);
 }

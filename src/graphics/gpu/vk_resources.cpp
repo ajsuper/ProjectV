@@ -1,5 +1,5 @@
-// The Vulkan backend's resources (docs/plans/vulkan-backend.md, V1): images, targets, shaders read from
-// shaderc's binaries (V1.2), programs and their pipelines, uniforms, and freeing what the GPU is done with.
+// The Vulkan backend's resources (docs/plans/vulkan-backend.md, V1): images, targets, shaders (SPIR-V from
+// projv_glslc, reflected), programs and their pipelines, uniforms, and freeing what the GPU is done with.
 #include "vk_backend.h"
 
 #include <spirv_reflect.h>
@@ -596,7 +596,7 @@ namespace projv::gpu {
                 s.blockSize = uint16_t(b->block.padded_size);
                 for (uint32_t m = 0; m < b->block.member_count; m++) {
                     const SpvReflectBlockVariable& v = b->block.members[m];
-                    if (v.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED) continue;   // as shaderc dropped them
+                    if (v.flags & SPV_REFLECT_VARIABLE_FLAGS_UNUSED) continue;   // what the shader never reads
                     ShaderUniform u;
                     u.name = v.name != nullptr ? v.name : "";
                     u.type = v.numeric.matrix.column_count == 4 ? 4 : v.numeric.matrix.column_count == 3 ? 3 : 2;

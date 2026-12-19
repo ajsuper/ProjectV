@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // display.frag -- the last pass, window: linear light to the screen.
 //
@@ -16,7 +17,7 @@ $input v_texcoord0
 // Inputs: 0 mbColor (the image, after the depth of field and the motion blur), 1 exposure, 2 bloomUp1 (bloom.sc: the sum of
 // its five levels, half the window's resolution).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_engine.sc>   // passTargetRes: the window's size
 #include <pjv_color.sc>
 #include <pjv_random.sc>   // pjvHash13: the grain
@@ -131,5 +132,5 @@ void main() {
     vec3 shown = pjvDisplay(c, 1.0, gl_FragCoord.xy);
     if (image && restirFilm.y > 0.0)
         shown = restirGrain(shown, gl_FragCoord.xy, restirFilm.y, max(restirFilm.z * passTargetRes.y / 1080.0, 1.0));
-    gl_FragColor = vec4(shown, 1.0);
+    pjv_FragColor = vec4(shown, 1.0);
 }

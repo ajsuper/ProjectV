@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[4];
 
 // gi_candidate.frag -- pass 2, the lighting grid (a quarter of the render resolution each way; film_common.sc's
 // filmGiTexel): ReSTIR GI's new candidate (plan D10), one a lighting texel a frame, for this frame's visible
@@ -17,7 +18,7 @@ $input v_texcoord0
 // Inputs: 0 gPos, 1 gNormal, 2 probeSH, 3 probePos. Outputs: cand0 (xs, the bounce's share), cand1 (L; a 1 a
 // candidate, 0 none: the sky), cand2 (ns: zero for the sky).
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include <pjv_random.sc>      // pjvHashSeed, pjvRandomUnit
 #include "film_trace.sc"
@@ -36,9 +37,9 @@ void main() {
     ivec2 p = filmGiTexel(g, ivec2(textureSize(gPos, 0)));
     vec4 surface = texelFetch(gPos, p, 0);
     if (surface.w < 0.0) {
-        gl_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
-        gl_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[0] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[1] = vec4(0.0, 0.0, 0.0, 0.0);
+        pjv_FragData[2] = vec4(0.0, 0.0, 0.0, 0.0);
         return;
     }
     vec3 N = normalize(texelFetch(gNormal, p, 0).xyz);
@@ -94,7 +95,7 @@ void main() {
             }
         }
     }
-    gl_FragData[0] = vec4(c.xs, c.share);
-    gl_FragData[1] = vec4(c.L, 1.0);
-    gl_FragData[2] = vec4(c.ns, 0.0);
+    pjv_FragData[0] = vec4(c.xs, c.share);
+    pjv_FragData[1] = vec4(c.L, 1.0);
+    pjv_FragData[2] = vec4(c.ns, 0.0);
 }

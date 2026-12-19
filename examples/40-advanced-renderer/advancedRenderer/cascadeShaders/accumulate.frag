@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[3];
 
 // =============================================================================
 // accumulate.frag  --  Pass 7. Temporal mean of the indirect irradiance R.
@@ -100,7 +101,7 @@ $input v_texcoord0
 //   2 histPos  this frame's world position + camera depth, for the geometric fallback
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>      // the engine camera: pjvView*, pjvPrevView*
 
 SAMPLER2D(indirect, 0);
@@ -327,9 +328,9 @@ void main() {
 
     // Sky / background: nothing to accumulate, and nothing that may ever be matched against.
     if (gp.a < 0.0) {
-        gl_FragData[0] = vec4(cur, 0.0);
-        gl_FragData[1] = vec4(FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE);
-        gl_FragData[2] = vec4(gp.xyz, -1.0);
+        pjv_FragData[0] = vec4(cur, 0.0);
+        pjv_FragData[1] = vec4(FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE, FACE_KEY_NONE);
+        pjv_FragData[2] = vec4(gp.xyz, -1.0);
         return;
     }
 
@@ -577,7 +578,7 @@ void main() {
         }
     }
 
-    gl_FragData[0] = vec4(accum, age);
-    gl_FragData[1] = curKey;
-    gl_FragData[2] = vec4(curP, curDepth);
+    pjv_FragData[0] = vec4(accum, age);
+    pjv_FragData[1] = curKey;
+    pjv_FragData[2] = vec4(curP, curDepth);
 }

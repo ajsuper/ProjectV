@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // motion_blur.frag -- window, after the depth of field: a very subtle motion blur along each pixel's motion
 // (the G-buffer's gMotion: its chunk's own motion and the camera's, so a falling crate blurs and the still
@@ -13,7 +14,7 @@ $input v_texcoord0
 //
 // Inputs: 0 dofColor, 1-7 the G-buffer (gPos 1, gMotion 7). Output: mbColor.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include "film_common.sc"
 
 SAMPLER2D(dofColor, 0);
@@ -28,7 +29,7 @@ void main() {
     vec2 res = passTargetRes.xy;
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 centreColour = texelFetch(dofColor, at, 0).rgb;
-    if (filmDof.z <= 0.0) { gl_FragColor = vec4(centreColour, 1.0); return; }
+    if (filmDof.z <= 0.0) { pjv_FragColor = vec4(centreColour, 1.0); return; }
 
     vec2 uv = (vec2(at) + 0.5) / res;
     vec2 renderRes = vec2(textureSize(gMotion, 0));
@@ -49,7 +50,7 @@ void main() {
     // This frame's travel, in pixels (the motion vector points back to where it was).
     vec2 travel = -motion * res * filmDof.z;
     float length_ = length(travel);
-    if (length_ < 0.33) { gl_FragColor = vec4(centreColour, 1.0); return; }
+    if (length_ < 0.33) { pjv_FragColor = vec4(centreColour, 1.0); return; }
     travel *= min(length_, filmDof.w) / length_;
     float travelled = length(travel);
     if (depth < 0.0) depth = 1e30;
@@ -71,5 +72,5 @@ void main() {
         sum += texture2D(dofColor, p).rgb * w;
         total += w;
     }
-    gl_FragColor = vec4(sum / total, 1.0);
+    pjv_FragColor = vec4(sum / total, 1.0);
 }

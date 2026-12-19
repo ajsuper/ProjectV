@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragData[1];
 
 // =============================================================================
 // bloomblur.frag  --  The WIDE half of the bloom, and the pass that makes it respect geometry.
@@ -42,7 +43,7 @@ $input v_texcoord0
 // Output (FBO 13): 0 the wide bloom, for display.frag to add alongside the tight one.
 // =============================================================================
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 
 SAMPLER2D(bloomDown, 0);
 
@@ -97,5 +98,5 @@ void main() {
         weight += w;
     }
 
-    gl_FragData[0] = vec4(sum / max(weight, 1e-5), 1.0);
+    pjv_FragData[0] = vec4(sum / max(weight, 1e-5), 1.0);
 }

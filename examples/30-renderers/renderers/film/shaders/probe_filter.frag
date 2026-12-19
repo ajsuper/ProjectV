@@ -1,5 +1,6 @@
-$input v_color0
-$input v_texcoord0
+layout(location = 0) in vec4 v_color0;
+layout(location = 4) in vec2 v_texcoord0;
+layout(location = 0) out vec4 pjv_FragColor;
 
 // probe_filter.frag -- headsets' lean light only (film::makeLean adds it after sky_probes; docs/plans/xr.md, L1).
 // One texel a probe: each probe's spherical harmonics averaged with its neighbours' on the same surface.
@@ -13,7 +14,7 @@ $input v_texcoord0
 // Inputs (each by itself): 0 probeSH, 1 probePos (sky_probes' latest). Output: probeSHFiltered, which
 // composite_lean reads in probeSH's place.
 
-#include <bgfx_shader.sh>
+#include <pjv_compat.glsl>
 #include <pjv_camera.sc>
 #include "film_common.sc"
 
@@ -27,7 +28,7 @@ void main() {
     ivec2 size = ivec2(textureSize(probeSH, 0));
     vec4 centre = texelFetch(probePos, q, 0);
     if (centre.w < 0.0) {
-        gl_FragColor = texelFetch(probeSH, q, 0);
+        pjv_FragColor = texelFetch(probeSH, q, 0);
         return;
     }
     vec3 P = centre.xyz;
@@ -48,5 +49,5 @@ void main() {
             sum += texelFetch(probeSH, o, 0) * w;
             weights += w;
         }
-    gl_FragColor = weights > 0.0 ? sum / weights : texelFetch(probeSH, q, 0);
+    pjv_FragColor = weights > 0.0 ? sum / weights : texelFetch(probeSH, q, 0);
 }
