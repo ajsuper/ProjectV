@@ -425,10 +425,14 @@ namespace projv::graphics {
         voxelPasses(shown_);
     }
 
+    size_t GpuEditable::editRoom() const {
+        auto used = [](const Target& t) { return t.staged ? t.candidateCursor : 0u; };
+        return std::min<size_t>(settings_.candidates - std::min<size_t>(settings_.candidates, std::max(used(shown_), used(kept_))), 1u << 23);
+    }
+
     void GpuEditable::applyEdits(std::span<const utils::TileEdit> edits) {
         if (!valid() || edits.empty()) return;
-        auto used = [](const Target& t) { return t.staged ? t.candidateCursor : 0u; };
-        const size_t room = settings_.candidates - std::min<size_t>(settings_.candidates, std::max(used(shown_), used(kept_)));
+        const size_t room = editRoom();
         if (edits.size() > room || edits.size() > (1u << 23)) {
             core::error("GpuEditable::applyEdits: {} edits, room for {} more this frame (settings.candidates)", edits.size(), room);
             return;
@@ -539,8 +543,9 @@ namespace projv::graphics {
 
     bool GpuEditable::release(Scene& scene) {
         if (!valid() || !settled() || shown_.staged || kept_.staged || keptStale_ || kept_.reencode || shortOfRoom(shown_) ||
-            (mode_ == Mode::Two && shortOfRoom(kept_)) || size_t(blob_) >= scene.geometryPool.size())
-            return false;   // (a held encode is short of room: it grows, and encodes, first)
+            (mode_ == Mode::Two && shortOfRoom(kept_)) || size_t(blob_) >= scene.geometryPool.size() ||
+            !scene.geometryPool[size_t(blob_)].gpuPendingEdits.empty())
+            return false;   // (a held encode is short of room: it grows, and encodes, first; the CPU's edits are applied first)
         GeometryBlob& b = scene.geometryPool[size_t(blob_)];
         b.gpuEditRayBoxes = -1;   // the ray scene builds its own from the CPU's table again
         utils::TileTable t = utils::blobTiles(b);
@@ -594,6 +599,15 @@ namespace projv::graphics {
 
     bool GpuEditable::finish(Scene& scene, const GPUData& gpuData) {
         if (!valid() || size_t(blob_) >= scene.geometryPool.size()) return false;
+        // The CPU's edits since the last (updateScene's), after this frame's stages: as many as there is room for, the
+        // rest at the next.
+        if (std::vector<utils::TileEdit>& pending = scene.geometryPool[size_t(blob_)].gpuPendingEdits; !pending.empty()) {
+            const size_t take = std::min(pending.size(), editRoom());
+            if (take > 0) {
+                applyEdits(std::span<const utils::TileEdit>(pending.data(), take));
+                pending.erase(pending.begin(), pending.begin() + long(take));
+            }
+        }
         // The table the pool's range was last filled from, or could be: drawn this frame if the new one is not.
         const GpuTileTable before = shown_.tables[shown_.current];
         for (GpuTileTable& t : retired_) graphics::destroy(t);

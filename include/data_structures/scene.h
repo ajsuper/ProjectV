@@ -586,6 +586,10 @@ namespace projv{
         // gpu::RayBoxes id, a box a 16^3 block), which the ray scene names in place of one built from the CPU's
         // table; -1 when none. Set by its GpuEditable each frame.
         int32_t gpuEditRayBoxes = -1;
+        // While GPU-edited: the CPU's edits to it (updateScene's, in order), not applied to the CPU's table -- which
+        // the GPU's write-back would undo -- but handed to its GpuEditable, which applies them on the GPU at its next
+        // frame end and writes them back with the rest.
+        std::vector<utils::TileEdit> gpuPendingEdits;
     };
     
     // A grid cell whose block is on disk but not in memory (utils/scene_loading.h). Every reader

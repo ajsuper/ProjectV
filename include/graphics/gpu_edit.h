@@ -88,6 +88,9 @@ namespace projv::graphics {
         // how a program edits a GPU-edited chunk from the CPU. (Editing the blob's table directly would be undone by
         // the next readback, and never reach the GPU.)
         void applyEdits(std::span<const utils::TileEdit> edits);
+        // (The scene's own CPU edits -- utils::queueVoxelAdd and the rest, through updateScene -- reach it the same way:
+        // updateScene leaves them on the blob, GeometryBlob::gpuPendingEdits, and finish applies them after the frame's
+        // stages, as many as `candidates` has room for, the rest at the next.)
 
         // The frame's end: each table its stages touched re-encoded, the shown one copied into the pool, the kept one
         // read back into the blob when the last read has landed; room grown when it runs short. Call after the scene's
@@ -175,6 +178,7 @@ namespace projv::graphics {
         gpu::StorageBuffer rayBoxBuffer_;
         gpu::RayBoxes rayBoxes_;
         void syncRayBoxes(Scene& scene, bool encoded);
+        size_t editRoom() const;   // voxel edits applyEdits can take this frame
         // The kept table's readback into the blob, and the pool's copy of the shown table to put back after it.
         gpu::Pending<std::vector<uint8_t>> keptTexels_, keptBytes_, keptSizes_;
         bool keptInFlight_ = false, keptStale_ = false, republish_ = false;

@@ -227,6 +227,13 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   ray scene uses it in place of one built from the CPU's table, and the custom index's top bit tells the shader
   (`pjvHardwareWalk`) to march a block a hit, not a brick. `projv_gpu_edit` casts 9,216 rays at a shown-only sphere
   with the RT cores and without: the same hits on NVIDIA and llvmpipe (224 missed on NVIDIA before, all the sphere's).
+* The scene's CPU edits, as built (2026-12-20): `updateScene`'s edits to a GPU-edited chunk (`queueVoxelAdd` and the
+  rest) are no longer applied to the CPU's table, where the next write-back undid them, but left on the blob
+  (`GeometryBlob::gpuPendingEdits`) for its `GpuEditable`, whose `finish` applies them after the frame's stages, as
+  `applyEdits` does (as many as `candidates` has room for, the rest at the next; `release` waits for them).
+  `removeVoxelsNow`/`placeVoxelsNow` hand theirs over the same way, a whole block as its 4096 voxels. Edits
+  outside its cube are dropped and logged, never turning it into a grid. `projv_gpu_edit_physics` clears a block
+  under a crate with `queueVoxelRemove`; the crate falls and the written-back blob holds the edit.
 * Next, if it matters: splicing touched blocks in place for big chunks (the 1024³ encode is bandwidth, above).
 
 ## Open questions

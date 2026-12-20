@@ -108,6 +108,10 @@ void applyEditsToChunk(Scene& scene, Chunk& chunk,
             GeometryBlob& blob = scene.geometryPool[chunk.geometryPoolIndex];
             uint32_t res = chunk.header.resolution;
             const std::vector<TileEdit> edits = tileEditsFor(scene, res, ops, comp);
+            if (blob.gpuEdited) {   // the GPU's to apply (graphics/gpu_edit.h): it writes the table back
+                blob.gpuPendingEdits.insert(blob.gpuPendingEdits.end(), edits.begin(), edits.end());
+                return;
+            }
             TileTable& tiles = editBlobTiles(blob, res);
             applyTileEdits(tiles, edits);
             blob.brickMap.reset();   // an authoring path's; stale now
@@ -188,6 +192,20 @@ void applyEditsToChunk(Scene& scene, Chunk& chunk,
                         overflows = true;
                         break;
                     }
+                }
+
+                // A chunk the GPU edits keeps its cube (graphics/gpu_edit.h): what lies outside it is dropped, said so.
+                const int32_t pool = chunk.geometryPoolIndex;
+                if (overflows && pool >= 0 && size_t(pool) < scene.geometryPool.size() && scene.geometryPool[size_t(pool)].gpuEdited) {
+                    const size_t before = comp.editQueue.ops.size();
+                    std::erase_if(comp.editQueue.ops, [&](const PendingVoxelOp& op) {
+                        return glm::any(glm::lessThan(op.position, core::ivec3(0))) ||
+                               glm::any(glm::greaterThanEqual(op.position, core::ivec3(int32_t(res))));
+                    });
+                    core::warn("updateScene: {} edit(s) to '{}' dropped: outside its cube, which the GPU edits",
+                               before - comp.editQueue.ops.size(), comp.name);
+                    overflows = false;
+                    if (comp.editQueue.ops.empty()) return true;
                 }
 
                 if (overflows) {
@@ -598,6 +616,7 @@ void applyEditsToChunk(Scene& scene, Chunk& chunk,
                     ops.push_back(op);
                     if (whole[wholeAt].cells) partial.push_back({(whole[wholeAt].key >> 12) & 0xFFFFFFF, whole[wholeAt].cells});
                 }
+                const size_t wholeOps = ops.size();
                 std::vector<std::pair<size_t, size_t>> ranges;   // each block's voxels in `keyed`, in block order
                 for (size_t i = first; i < last;) {
                     size_t j = i;
@@ -616,6 +635,32 @@ void applyEditsToChunk(Scene& scene, Chunk& chunk,
                 chunk.geometryPoolIndex = newIdx;
                 if (newIdx != oldIdx) releaseBlob(scene, oldIdx);
                 GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
+                if (blob.gpuEdited) {
+                    // The GPU's to apply (graphics/gpu_edit.h), as applyEditsToChunk hands it the queue's: a voxel an
+                    // edit, a whole block its 4096 (placed whole, as through the queue).
+                    std::vector<TileEdit>& out = blob.gpuPendingEdits;
+                    auto voxelOf = [](core::ivec3 block, size_t c) { return block * 16 + core::ivec3(int(c & 15), int((c >> 4) & 15), int(c >> 8)); };
+                    for (size_t i = 0; i < wholeOps; i++) {
+                        const TileBlockOp& op = ops[i];
+                        if (op.kind == TileBlockOp::Cells) {   // the cells a block names
+                            const uint64_t want = uint64_t(op.block.x) + blocksPerAxis * (uint64_t(op.block.y) + blocksPerAxis * uint64_t(op.block.z));
+                            for (const auto& [key, named] : partial)
+                                if (key == want)
+                                    for (size_t c = 0; c < 4096; c++)
+                                        if (const uint16_t v = (*named)[c]) out.push_back({voxelOf(op.block, c), placing, uint8_t(placing ? v - 1 : 0)});
+                            continue;
+                        }
+                        const bool add = op.kind != TileBlockOp::Clear;
+                        for (size_t c = 0; c < 4096; c++) out.push_back({voxelOf(op.block, c), add, add ? op.slot : uint8_t(0)});
+                    }
+                    for (const auto& [from, to] : ranges)
+                        for (size_t k = from; k < to; k++) {
+                            const uint16_t v = cellOf(keyed[k]);
+                            out.push_back({voxelOf(blockOf(keyed[k].key), size_t(keyed[k].key & 0xFFF)), v != 0, uint8_t(v ? v - 1 : 0)});
+                        }
+                    first = last;
+                    continue;
+                }
                 TileTable& tiles = editBlobTiles(blob, uint32_t(res));
                 editTileBlocks(tiles, ops, [&](core::ivec3 block, TileBlockCells& cells) {
                     const uint64_t want = uint64_t(block.x) + blocksPerAxis * (uint64_t(block.y) + blocksPerAxis * uint64_t(block.z));

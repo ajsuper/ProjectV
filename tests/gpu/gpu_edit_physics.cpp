@@ -17,7 +17,9 @@
 #include "graphics/gpu_interface.h"
 #include "graphics/render_instance.h"
 #include "runtime/physics.h"
+#include "utils/blob_voxels.h"
 #include "utils/editing.h"
+#include "utils/tile_table.h"
 #include "utils/scene_query.h"
 
 namespace {
@@ -114,6 +116,24 @@ int main(int argc, char** argv) {
     frames(3 * 60);
     const float landed = runtime::bodyPose(app.world, dropped).position.y;
     check(landed > 2.9f && landed < 3.2f, "a crate dropped over the block the GPU filled rests on it (y " + std::to_string(landed) + ", its top 3)");
+
+    // The CPU's own edit to the GPU-edited floor (queueVoxelRemove, updateScene): handed to the GPU, applied to both
+    // tables, written back -- the filled block cleared under the crate, which falls.
+    std::vector<projv::PendingVoxelOp> hole;
+    for (const projv::PendingVoxelOp& op : fill({16, 0, 16}, {31, 15, 31})) hole.push_back({false, op.position, 0});
+    utils::queueVoxelRemove(scene, floor, hole);
+    utils::updateScene(scene);
+    const size_t handed = scene.geometryPool[size_t(scene.chunks[scene.components[floor].chunkHandle].geometryPoolIndex)].gpuPendingEdits.size();
+    const uint32_t writtenBefore = edit.writeBacks();
+    frames(2 * 60);
+    const float fellAgain = runtime::bodyPose(app.world, dropped).position.y;
+    const projv::GeometryBlob& floorBlob = scene.geometryPool[size_t(scene.chunks[scene.components[floor].chunkHandle].geometryPoolIndex)];
+    int left = 0;
+    for (const projv::PendingVoxelOp& op : hole) left += utils::tileTableVoxel(utils::blobTiles(floorBlob), op.position, nullptr) ? 1 : 0;
+    check(left == 0 && floorBlob.gpuPendingEdits.empty(), "the blob, written back, holds the CPU's edit (" + std::to_string(left) + " voxels left)");
+    check(handed == hole.size() && edit.writeBacks() > writtenBefore && fellAgain < -3.0f,
+          "a CPU edit to the GPU-edited floor is applied on the GPU and written back: the crate falls (" + std::to_string(handed) +
+              " edits handed over; y " + std::to_string(fellAgain) + ")");
 
     edit.destroy();
     clearClassify.destroy();

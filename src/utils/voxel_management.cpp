@@ -24,6 +24,7 @@ namespace projv {
         , renderLOD(rhs.renderLOD)
         , gpuEdited(rhs.gpuEdited)
         , gpuEditRayBoxes(rhs.gpuEditRayBoxes)
+        , gpuPendingEdits(rhs.gpuPendingEdits)
     {}
 
     GeometryBlob& GeometryBlob::operator=(const GeometryBlob& rhs) {
@@ -44,6 +45,7 @@ namespace projv {
         renderLOD      = rhs.renderLOD;
         gpuEdited      = rhs.gpuEdited;
         gpuEditRayBoxes = rhs.gpuEditRayBoxes;
+        gpuPendingEdits = rhs.gpuPendingEdits;
         contentStamp   = rhs.contentStamp;
         contentBoundsValid = false;
         return *this;

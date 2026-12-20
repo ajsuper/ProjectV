@@ -268,3 +268,50 @@ TEST_CASE("removeVoxelsNow and placeVoxelsNow leave what the queue leaves, voxel
         CHECK(qp.texels == np.texels);
     }
 }
+
+TEST_CASE("a GPU-edited chunk's CPU edits are handed to the GPU, its table untouched, its cube kept") {
+    projv::Scene scene;
+    ComponentHandle h = utils::addComponent(scene, projv::ComponentKind::Chunk, "c", projv::INVALID_COMPONENT_HANDLE, 16, 0.5f);
+    utils::queueVoxelAdd(scene, h, box({0, 0, 0}, {3, 3, 3}, true));
+    utils::updateScene(scene);
+    const uint32_t chunk = scene.components[h].chunkHandle;
+    projv::GeometryBlob& blob = scene.geometryPool[size_t(scene.chunks[chunk].geometryPoolIndex)];
+    const utils::TileTable before = utils::blobTiles(blob);
+    blob.gpuEdited = true;   // as graphics::GpuEditable leaves it
+
+    utils::queueVoxelRemove(scene, h, box({0, 0, 0}, {1, 0, 0}, false));
+    utils::queueVoxelAdd(scene, h, {{true, ivec3(8, 8, 8), 0x3FFFFFFFu},
+                                    {true, ivec3(20, 0, 0), 0x3FFFFFFFu}});   // outside the cube: dropped, never a grid
+    utils::updateScene(scene);
+    const projv::GeometryBlob& after = scene.geometryPool[size_t(scene.chunks[chunk].geometryPoolIndex)];
+    CHECK(scene.components[h].kind == projv::ComponentKind::Chunk);
+    CHECK(utils::blobTiles(after).texels == before.texels);
+    REQUIRE(after.gpuPendingEdits.size() == 3);
+    CHECK(after.gpuPendingEdits[0].voxel == ivec3(0, 0, 0));
+    CHECK_FALSE(after.gpuPendingEdits[0].add);
+    CHECK(after.gpuPendingEdits[2].voxel == ivec3(8, 8, 8));
+    CHECK(after.gpuPendingEdits[2].add);
+}
+
+TEST_CASE("a GPU-edited chunk's removeVoxelsNow and placeVoxelsNow are handed to the GPU too") {
+    projv::Scene scene;
+    ComponentHandle h = utils::addComponent(scene, projv::ComponentKind::Chunk, "c", projv::INVALID_COMPONENT_HANDLE, 64, 0.5f);
+    utils::queueVoxelAdd(scene, h, box({0, 0, 0}, {31, 15, 15}, true));
+    utils::updateScene(scene);
+    const uint32_t chunk = scene.components[h].chunkHandle;
+    projv::GeometryBlob& blob = scene.geometryPool[size_t(scene.chunks[chunk].geometryPoolIndex)];
+    const utils::TileTable before = utils::blobTiles(blob);
+    blob.gpuEdited = true;
+    utils::VoxelBlock whole;
+    whole.corner = ivec3(16, 0, 0);
+    utils::removeVoxelsNow(scene, h, {ivec3(1, 2, 3)}, {whole});
+    utils::placeVoxelsNow(scene, h, {ivec3(40, 40, 40)}, {5});
+    const projv::GeometryBlob& after = scene.geometryPool[size_t(scene.chunks[chunk].geometryPoolIndex)];
+    CHECK(utils::blobTiles(after).texels == before.texels);
+    const auto& edits = after.gpuPendingEdits;
+    REQUIRE(edits.size() >= 4096 + 2);
+    CHECK(std::count_if(edits.begin(), edits.end(), [](const utils::TileEdit& e) { return !e.add; }) == 4097);
+    CHECK(std::any_of(edits.begin(), edits.end(), [](const utils::TileEdit& e) { return !e.add && e.voxel == ivec3(1, 2, 3); }));
+    CHECK(std::any_of(edits.begin(), edits.end(), [](const utils::TileEdit& e) { return !e.add && e.voxel == ivec3(31, 15, 15); }));
+    CHECK(std::any_of(edits.begin(), edits.end(), [](const utils::TileEdit& e) { return e.add && e.voxel == ivec3(40, 40, 40) && e.slot == 5; }));
+}

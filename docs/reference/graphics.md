@@ -208,7 +208,7 @@ it, so a program editing a large world makes chunks GPU-edited as its edits reac
 | `leafCapacity()`, `byteCapacity()` | The room each of the four tables holds now |
 | `editBlocks(classify, candidates, cells, writeBack)`, `editBlocks(classify, boxOrigin, boxSize, cells, writeBack)` | A block stage: `classify` an invocation a candidate block (a list, or a box) names each `Clear`, `Solid(slot)`, `FillEmpty(slot)` (its empty voxels filled, as `TileBlockOp::FillEmpty`) or `Cells`; `cells` (a workgroup tiling 16^3) then edits the Cells blocks' voxels. Written back, its jobs run on both tables, so they must do nothing but edit |
 | `editVoxels(job, invocations, writeBack)` | A voxel stage: `job` (run once) appends voxel edits; on a voxel the largest (key, value) wins |
-| `applyEdits(edits)` | The CPU's edits (`TileEdit`s, in order), a voxel stage written back: how a program edits the chunk from the CPU |
+| `applyEdits(edits)` | The CPU's edits (`TileEdit`s, in order), a voxel stage written back. The scene's own edits (`queueVoxelAdd`, `updateScene`) reach it too: `updateScene` leaves them on the blob (`gpuPendingEdits`) and `finish` applies them after the frame's stages; edits outside the cube are dropped |
 | `finish(scene, gpuData)` | The frame's end, after the scene's flush: the touched tables re-encoded, the shown one copied into the pool (before the views), the kept one read back into the blob when the last read has landed, room grown. False until the chunk's range is in the pool |
 | `table()`, `keptTable()`, `status()`, `keptStatus()`, `split()`, `settled()`, `writeBacks()`, `grown()` | The tables now; their last encodes' sizes and whether a stage ran out of room, read back; whether every encode has been read |
 
