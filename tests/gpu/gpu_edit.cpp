@@ -112,9 +112,9 @@ namespace {
                 }
         utils::editTileBlocks(t, blocks, [&](ivec3 b, utils::TileBlockCells& cells) {
             const ivec3 lo = b * 16, hi = lo + 15;
-            const ivec3 far(std::abs(lo.x - c.x) > std::abs(hi.x - c.x) ? lo.x : hi.x, std::abs(lo.y - c.y) > std::abs(hi.y - c.y) ? lo.y : hi.y,
+            const ivec3 farthest(std::abs(lo.x - c.x) > std::abs(hi.x - c.x) ? lo.x : hi.x, std::abs(lo.y - c.y) > std::abs(hi.y - c.y) ? lo.y : hi.y,
                             std::abs(lo.z - c.z) > std::abs(hi.z - c.z) ? lo.z : hi.z);
-            if (dist2(far, c) <= r * r) { cells.fill(uint16_t(solidSlot + 1)); return; }
+            if (dist2(farthest, c) <= r * r) { cells.fill(uint16_t(solidSlot + 1)); return; }
             for (int z = 0; z < 16; z++)
                 for (int y = 0; y < 16; y++)
                     for (int x = 0; x < 16; x++) {
@@ -338,13 +338,13 @@ int main(int argc, char** argv) {
         utils::setBlobTiles(grown.geometryPool[0], utils::TileTable{});
         utils::TileTable cpuGrown;
         cpuGrown.resolution = RESOLUTION;
-        graphics::GpuEditSettings small;
-        small.leafCapacity = 1;
-        small.byteCapacity = 16;
-        small.cellBlocks = 256;
-        small.editMaps = 4;
-        small.voxelEdits = 1024;
-        graphics::GpuEditable g(grown, 0, small);
+        graphics::GpuEditSettings tight;
+        tight.leafCapacity = 1;
+        tight.byteCapacity = 16;
+        tight.cellBlocks = 256;
+        tight.editMaps = 4;
+        tight.voxelEdits = 1024;
+        graphics::GpuEditable g(grown, 0, tight);
         graphics::ComputeJob allCells(dir + "/all_cells.spv"), noise(dir + "/noise_cells.spv");
         projv::GPUData grownData = graphics::createTexturesForScene(grown);
         for (int i = 0; i < 3; i++) {
