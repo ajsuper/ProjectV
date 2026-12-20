@@ -1,7 +1,10 @@
-// shape.sc -- the animated shape, in voxels of a 128^3 box (its centre at 64). main.cpp has the same in C++ for
+// shape.sc -- the animated shape, in a 128^3 frame (its centre at 64) scaled to the box (animate.comp's animScale). main.cpp has the same in C++ for
 // --headless-check; keep the two alike.
 #define GPU_SHAPE_CENTRE vec3(64.0, 64.0, 64.0)
 #define GPU_SHAPE_COLOURS 8u
+// The most the distance changes a unit: 1 for the spheres, plus the wobble's gradient, at most 5 * |(0.15, 0.13,
+// 0.17)| = 1.3; the smooth minimum adds nothing. animate.comp settles a brick from its centre with it.
+#define GPU_SHAPE_STEEPEST 2.5
 
 float gpuSmoothMin(float a, float b, float k) {
     float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);

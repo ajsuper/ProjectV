@@ -8,6 +8,7 @@
 #include <pjv_gpu_voxels.sc>
 
 uniform vec4 animParams;   // x seconds; yzw the box, in bricks
+uniform vec4 animScale;    // x 128 / the box's voxels: the shape is drawn in a 128^3 frame (shape.sc)
 PJV_BUFFER(0) Leaves { uvec4 leaves[]; };
 
 #include "shape.sc"
@@ -17,12 +18,22 @@ void main() {
     ivec3 brick = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(brick, bricks))) return;
     float t = animParams.x;
+    uint material = gpuShapeMaterial((vec3(brick * 4) + 2.0) * animScale.x, t);
+    // Most bricks are far from the surface: one evaluation at the centre settles them. The shape changes by at most
+    // GPU_SHAPE_STEEPEST a unit (shape.sc), so past that times the brick's half-diagonal it is all one side.
+    float centre = gpuShape((vec3(brick * 4) + 2.0) * animScale.x, t);
+    float margin = GPU_SHAPE_STEEPEST * 3.4641 * animScale.x;
+    if (abs(centre) > margin) {
+        uint fill = centre < 0.0 ? 0xFFFFFFFFu : 0u;
+        leaves[pjvDenseLeafIndex(brick, bricks)] = pjvGpuLeaf(uvec2(fill, fill), material);
+        return;
+    }
     uvec2 mask = uvec2(0u, 0u);
     for (int z = 0; z < 4; z++)
         for (int y = 0; y < 4; y++)
             for (int x = 0; x < 4; x++) {
                 ivec3 v = ivec3(x, y, z);
-                if (gpuShape(vec3(brick * 4 + v) + 0.5, t) < 0.0) pjvLeafSet(mask, v);
+                if (gpuShape((vec3(brick * 4 + v) + 0.5) * animScale.x, t) < 0.0) pjvLeafSet(mask, v);
             }
-    leaves[pjvDenseLeafIndex(brick, bricks)] = pjvGpuLeaf(mask, gpuShapeMaterial(vec3(brick * 4) + 2.0, t));
+    leaves[pjvDenseLeafIndex(brick, bricks)] = pjvGpuLeaf(mask, material);
 }

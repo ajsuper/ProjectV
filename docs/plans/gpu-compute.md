@@ -55,7 +55,9 @@ only a renderer folder uses them, and it shows:
   clean): the pool holds exactly the job's leaves, the job's voxels are the CPU's shape (0 of 183,568 differ), and
   the job adds no upload. (The scene's flush sends its cell map, 64 kB, every frame whatever changed: the known
   cost noted in `syncSceneTables`.)
-* Not yet seen in a window: the user's look.
+* The user, in a window: "very cool, scale the size up greatly". Now 512³ by default (`--size`, up to 896³: a
+  chunk's table must fit a pool page with the pool's room to grow), the shape scaled to the box; bricks far from
+  the surface settled from their centre (4.0 → 1.0 ms at 512³). 896³: 719 million voxels, 5.1 ms.
 
 ## Open questions
 

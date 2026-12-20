@@ -1,6 +1,6 @@
 // ProjectV GPU Compute
 //
-// Voxels animated on the GPU: a compute job reshapes a 128^3 chunk every frame, and the voxel pool takes its
+// Voxels animated on the GPU: a compute job reshapes a 512^3 chunk (--size) every frame, and the voxel pool takes its
 // work straight from the GPU -- no CPU edit, no upload. The compute path in code (graphics::ComputeJob), not a
 // renderer folder's: the basic renderer draws the chunk as it draws any other. Plan: docs/plans/gpu-compute.md.
 //
@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -46,16 +47,26 @@ namespace {
     namespace graphics = projv::graphics;
     namespace gpu = projv::gpu;
 
-    constexpr int RESOLUTION = 256;               // the chunk (a power of four); the box is the first 128^3 of it
-    constexpr ivec3 BRICKS{32, 32, 32};           // the box, in bricks: whole 16^3 blocks
-    constexpr float VOXEL_SCALE = 1.0f / 16.0f;   // world units a voxel: the box is 8 units across
+    // The box, in voxels a side (--size: a multiple of 16, whole blocks, at most 896): 512, 134 million voxels, by default.
+    int g_size = 512;
+    ivec3 bricks() { return ivec3(g_size / 4); }
+    // The chunk: the smallest power of four that holds the box.
+    int resolution() {
+        int r = 64;
+        while (r < g_size) r *= 4;
+        return r;
+    }
+    constexpr float VOXEL_SCALE = 1.0f / 16.0f;   // world units a voxel: 512 voxels are 32 units
+    float boxWorld() { return float(g_size) * VOXEL_SCALE; }
 
     // shaders/shape.sc in C++, for the first frame's shape and for --headless-check.
     float smoothMin(float a, float b, float k) {
         const float h = std::clamp(0.5f + 0.5f * (b - a) / k, 0.0f, 1.0f);
         return b + (a - b) * h - k * h * (1.0f - h);
     }
+    // `p` in voxels of the box; the shape is drawn in a 128^3 frame scaled to the box (shape.sc).
     float shape(vec3 p, float t) {
+        p *= 128.0f / float(g_size);
         const vec3 q = p - vec3(64.0f);
         const float wobble = 5.0f * std::sin(0.15f * q.x + 2.0f * t) * std::sin(0.13f * q.y - 1.5f * t) * std::sin(0.17f * q.z + t);
         float d = glm::length(q) - (34.0f + wobble);
@@ -72,10 +83,10 @@ namespace {
     std::vector<uint8_t> buildScene(projv::Scene& scene) {
         projv::ChunkHeader header;
         header.chunkID = 1;
-        header.position = vec3(-4.0f, 0.0f, -4.0f);
-        header.scale = RESOLUTION * VOXEL_SCALE;
+        header.position = vec3(-0.5f * boxWorld(), 0.0f, -0.5f * boxWorld());
+        header.scale = float(resolution()) * VOXEL_SCALE;
         header.voxelScale = VOXEL_SCALE;
-        header.resolution = RESOLUTION;
+        header.resolution = uint32_t(resolution());
         projv::Chunk chunk;
         chunk.header = header;
         chunk.alive = true;
@@ -88,7 +99,7 @@ namespace {
         for (int i = 0; i < 8; i++)
             slots.push_back(projv::utils::internMaterial(scene, component, "band " + std::to_string(i), projv::packColor(colours[i])));
         // A blob to start from (one voxel): makeGpuVoxels replaces its voxels with the dense table.
-        auto brickMap = projv::utils::createVoxelBrickMap(projv::utils::computeBrickDims(RESOLUTION));
+        auto brickMap = projv::utils::createVoxelBrickMap(projv::utils::computeBrickDims(resolution()));
         projv::utils::brickMapSetVoxel(*brickMap, 0, 0, 0, slots[0]);
         projv::utils::updateChunkFromBrickMap(chunk, *brickMap);
         projv::internChunkGeometry(scene, chunk, std::move(brickMap));
@@ -103,7 +114,7 @@ namespace {
         graphics::GpuVoxels voxels;
         float time = 0.0f;
         bool paused = false;
-        float distance = 14.0f;
+        float distance = 1.75f * boxWorld();
         float orbit = 0.0f;
         // The log.
         double logAge = 0.0, jobMs = 0.0;
@@ -114,8 +125,9 @@ namespace {
     // The job and the copy, queued for this frame (both run before its views).
     void runJob(Demo& demo, const projv::GPUData* gpuData) {
         demo.animate.buffer(0, demo.voxels.leaves)
-            .uniform("animParams", {demo.time, float(BRICKS.x), float(BRICKS.y), float(BRICKS.z)})
-            .run(BRICKS);
+            .uniform("animParams", {demo.time, float(bricks().x), float(bricks().y), float(bricks().z)})
+            .uniform("animScale", {128.0f / float(g_size), 0.0f, 0.0f, 0.0f})
+            .run(bricks());
         if (gpuData != nullptr && graphics::publishGpuVoxels(*gpuData, demo.voxels)) demo.published++;
     }
 
@@ -128,7 +140,7 @@ namespace {
         auto& scene = app.world.ctx().emplace<projv::Scene>();
         Demo& demo = app.world.ctx().emplace<Demo>();
         const std::vector<uint8_t> slots = buildScene(scene);
-        demo.voxels = graphics::makeGpuVoxels(scene, 0, BRICKS, slots, [](ivec3 v) { return shape(vec3(v) + 0.5f, 0.0f) < 0.0f; });
+        demo.voxels = graphics::makeGpuVoxels(scene, 0, bricks(), slots);   // empty: the job's first frame fills it
         demo.animate = graphics::ComputeJob((here / "shaders" / "animate.spv").string());
         if (!demo.voxels.valid() || !demo.animate.valid()) {
             projv::core::error("gpu_compute: the chunk or its job did not load");
@@ -148,13 +160,13 @@ namespace {
         if (input.pressed(projv::Key::Space)) demo.paused = !demo.paused;
         const float dt = app.time().unscaledDelta;
         if (!demo.paused) demo.time += dt;
-        if (input.down(projv::Key::W)) demo.distance = std::max(6.0f, demo.distance - 8.0f * dt);
-        if (input.down(projv::Key::S)) demo.distance = std::min(40.0f, demo.distance + 8.0f * dt);
+        if (input.down(projv::Key::W)) demo.distance = std::max(0.4f * boxWorld(), demo.distance - 0.5f * boxWorld() * dt);
+        if (input.down(projv::Key::S)) demo.distance = std::min(5.0f * boxWorld(), demo.distance + 0.5f * boxWorld() * dt);
         // The camera circles the box, a little above it.
         demo.orbit += 0.15f * dt;
         const float a = demo.orbit;
         auto& view = app.world.ctx().get<projv::CameraView>();
-        const vec3 centre(0.0f, 4.0f, 0.0f);
+        const vec3 centre(0.0f, 0.5f * boxWorld(), 0.0f);
         view.position = centre + vec3(std::cos(a) * demo.distance, demo.distance * 0.35f, std::sin(a) * demo.distance);
         view.forward = glm::normalize(centre - view.position);
 
@@ -198,7 +210,7 @@ namespace {
         projv::Scene scene;
         const std::vector<uint8_t> slots = buildScene(scene);
         Demo demo;
-        demo.voxels = graphics::makeGpuVoxels(scene, 0, BRICKS, slots, [](ivec3 v) { return shape(vec3(v) + 0.5f, 0.0f) < 0.0f; });
+        demo.voxels = graphics::makeGpuVoxels(scene, 0, bricks(), slots);   // empty: the job's first frame fills it
         demo.animate = graphics::ComputeJob((here / "shaders" / "animate.spv").string());
         graphics::ComputeJob verify((here / "shaders" / "verify.spv").string());
         check(demo.voxels.valid() && demo.animate.valid() && verify.valid(), "the chunk and the jobs load");
@@ -248,12 +260,13 @@ namespace {
             // The job's voxels against the CPU's shape at the same time (float rounding moves a few at the surface).
             const std::vector<uint8_t>& bytes = *written.get();
             int64_t solid = 0, differ = 0;
-            for (int z = 0; z < BRICKS.z * 4; z++)
-                for (int y = 0; y < BRICKS.y * 4; y++)
-                    for (int x = 0; x < BRICKS.x * 4; x++) {
+            const ivec3 box = bricks();
+            for (int z = 0; z < box.z * 4; z++)
+                for (int y = 0; y < box.y * 4; y++)
+                    for (int x = 0; x < box.x * 4; x++) {
                         const ivec3 v(x, y, z), brick = v / 4, l = v % 4;
                         uint32_t leaf[4];
-                        std::memcpy(leaf, bytes.data() + size_t(projv::utils::denseTileLeafIndex(brick, BRICKS)) * 16, 16);
+                        std::memcpy(leaf, bytes.data() + size_t(projv::utils::denseTileLeafIndex(brick, box)) * 16, 16);
                         const uint32_t zo = uint32_t(projv::utils::computeLocalZOrder(l) & 63u);
                         const uint64_t mask = (uint64_t(leaf[0]) << 32) | leaf[1];
                         const bool gpuSolid = (mask >> (63u - zo)) & 1u;
@@ -261,7 +274,7 @@ namespace {
                         solid += cpuSolid;
                         differ += gpuSolid != cpuSolid;
                     }
-            check(solid > 100000 && differ * 1000 < solid,
+            check(solid > int64_t(g_size) * g_size * g_size / 20 && differ * 1000 < solid,
                   "the job's shape is the CPU's: " + std::to_string(differ) + " of " + std::to_string(solid) + " voxels differ");
             uint32_t first[4];
             std::memcpy(first, bytes.data(), 16);
@@ -279,8 +292,18 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-    for (int i = 1; i < argc; i++)
-        if (std::strcmp(argv[i], "--headless-check") == 0) return headlessCheck();
+    bool headless = false;
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
+        else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) g_size = std::atoi(argv[++i]);
+    }
+    // A chunk's table must fit one page of the voxel pool (2^24 texels), with the room the pool keeps beside a blob
+    // to grow into: 896^3 (11 million bricks) does; 960^3 does not.
+    if (g_size < 16 || g_size % 16 != 0 || g_size > 896) {
+        std::fprintf(stderr, "gpu_compute: --size takes a multiple of 16, 16 to 896\n");
+        return 2;
+    }
+    if (headless) return headlessCheck();
     projv::ui::setCommandLine(argc, argv);
     projv::Application app;
     app.addSystem(projv::Stage::Startup, "startup", startup);
