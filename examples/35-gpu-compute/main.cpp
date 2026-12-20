@@ -16,7 +16,7 @@
 // every stroke a few frames later. The animation's are not: the CPU keeps the chunk as it was made (empty).
 //
 // Controls: left button carves, right fills with clay; the wheel sizes the brush; A/D orbit, W/S zoom, R/F tilt;
-// Space pauses the animation; Esc quits.
+// Space pauses the animation; N switches smooth normals; Esc quits.
 //   --headless-check   no window: the animation against the shape on the CPU; strokes across chunks against the same
 //                      strokes on the CPU, in the blobs after write-back and after release
 //   --bench            no window: the animation as a dense box (graphics::GpuVoxels, C2) and as a table, the GPU's ms
@@ -604,6 +604,7 @@ namespace {
         gpu::setViewName(gpu::COMPUTE_BEFORE, "gpu edits");
         gpu::setProfiling(true);
         graphics::installBasicRenderer(app, window);
+        app.world.ctx().get<graphics::BasicRenderer>().options.smoothNormals = true;
         graphics::installSceneGpu(app);
     }
 
@@ -614,6 +615,10 @@ namespace {
         auto& scene = app.world.ctx().get<projv::Scene>();
         if (input.pressed(projv::Key::Escape)) app.closeRequested = true;
         if (input.pressed(projv::Key::Space)) demo.anim.paused = !demo.anim.paused;
+        if (input.pressed(projv::Key::N)) {
+            bool& smooth = app.world.ctx().get<graphics::BasicRenderer>().options.smoothNormals;
+            smooth = !smooth;
+        }
         const float dt = app.time().unscaledDelta;
         if (!demo.anim.paused) demo.anim.time += dt;
         const float extent = float(g_terrain * CHUNK) * VOXEL_SCALE;
@@ -879,6 +884,7 @@ namespace {
         b.path = strokePath(BENCH_FRAMES);
         gpu::setProfiling(true);
         graphics::installBasicRenderer(app, window);
+        app.world.ctx().get<graphics::BasicRenderer>().options.smoothNormals = true;
         graphics::installSceneGpu(app);
     }
 
@@ -1013,6 +1019,7 @@ namespace {
         const int mid = g_terrain * CHUNK / 2;
         f.at = surfaceAt(mid, mid);
         graphics::installBasicRenderer(app, window);
+        app.world.ctx().get<graphics::BasicRenderer>().options.smoothNormals = true;
         graphics::installSceneGpu(app);
     }
     void frameCheckUpdate(projv::Application& app) {

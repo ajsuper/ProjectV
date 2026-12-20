@@ -143,6 +143,8 @@ All `USAMPLER2D` read with `texelFetch`, but the banks: `RGBA32U` texture arrays
 | `pjvFetchVoxelColorFromHit(hit)` | `vec3` | Albedo only |
 | `pjvFetchVoxelMaterialAtCoord(voxelCoord, headerIndex)`, `pjvFetchVoxelColorAtCoord` | | By coordinate (re-descends) |
 | `pjvFetchVoxelColor(foundBox, headerIndex)` | `vec3` | Older form by box; prefer the `FromHit` ones |
+| `pjvSmoothVoxelNormal(voxelCoord, headerIndex, faceNormal)` | `vec3` | A loose chunk's voxels' smoothed normal, in the world: the occupancy's gradient two voxels each way (eight brick reads), across chunk faces where the neighbour's voxels line up; `faceNormal` where it gives none |
+| `pjvLooseChunkAt(world)` | `int` | The loose chunk whose cube holds a world point (the BVH by containment), or -1 |
 | `pjvMotionSet(i)`, `pjvAnimSeconds()` | | The animation table |
 
 ## `PjvRayQuery`

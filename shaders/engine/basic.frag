@@ -7,7 +7,7 @@ layout(location = 0) out vec4 pjv_FragColor;
 //
 // One primary ray per pixel, straight to the back buffer: the voxel's stored
 // colour, lit by one sun with plain N.L and light from the sky so faces turned
-// away still read. No shadows, no AO, no anti-aliasing, no history. It is a way
+// away still read; each face's own normal, or the voxels' smoothed when asked. No shadows, no AO, no anti-aliasing, no history. It is a way
 // to see a scene without writing a renderer; the look is BasicRendererOptions',
 // uploaded as the pjvBasic* uniforms below.
 // =============================================================================
@@ -23,6 +23,7 @@ uniform vec4 pjvBasicAmbientAbove;  // xyz: linear light on a face turned straig
 uniform vec4 pjvBasicAmbientBelow;  // xyz: ... and straight down
 uniform vec4 pjvBasicSkyAbove;      // xyz: the sky straight up, sRGB
 uniform vec4 pjvBasicSkyBelow;      // xyz: ... and straight down
+uniform vec4 pjvBasicShading;       // x: 1 smooth normals (pjvSmoothVoxelNormal), 0 each face's own
 
 vec3 sky(vec3 direction) {
     float height = clamp(direction.y * 0.5 + 0.5, 0.0, 1.0);
@@ -56,6 +57,7 @@ void main() {
     } else {
         vec3 albedo = pjvFetchVoxelColor(sceneHit.foundBox, sceneHit.headerIndex);
         normal = normalize(normal);
+        if (pjvBasicShading.x > 0.5) normal = pjvSmoothVoxelNormal(sceneHit.voxelCoord, sceneHit.headerIndex, normal);
         float sun = max(dot(normal, pjvBasicSun.xyz), 0.0);
         vec3 skyLight = mix(pjvBasicAmbientBelow.xyz, pjvBasicAmbientAbove.xyz, normal.y * 0.5 + 0.5);
         colour = albedo * (pjvBasicSunColour.xyz * sun + skyLight);

@@ -22,6 +22,7 @@ cd build/examples/gpu_compute && ./gpu_compute
 | Wheel | Brush radius, 8 to 128 voxels |
 | A / D, W / S, R / F | Orbit, zoom, tilt |
 | Space | Pause the animation |
+| N | Smooth normals on / off |
 | Esc | Quit |
 
 ## How

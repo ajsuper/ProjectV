@@ -3033,6 +3033,96 @@ float pjvLooseBVHEntry(vec3 origin, vec3 inverseDirection, vec3 boxMin, vec3 box
 
 #define PJV_LOOSE_BVH_STACK 32
 
+// The loose chunk whose cube holds the world point `world`, or -1: the BVH descended by containment (or the list
+// walked, without one; at most 256 entries). The first found where cubes overlap.
+int pjvLooseChunkAt(vec3 world) {
+    int looseCount = int(pjvSceneLooseCount());
+    int bvhNodes = int(pjvSceneLooseBVHNodeCount());
+    int stack[PJV_LOOSE_BVH_STACK];
+    int top = 0;
+    int rangeNext = 0, rangeEnd = bvhNodes > 0 ? 0 : min(looseCount, 256);
+    if (bvhNodes > 0) { stack[0] = 0; top = 1; }
+    for (int visit = 0; visit < 1024; visit++) {
+        while (rangeNext >= rangeEnd && top > 0) {
+            PjvLooseBVHNode node = pjvLooseBVHNode(stack[--top], looseCount);
+            if (any(lessThan(world, node.boxMin)) || any(greaterThan(world, node.boxMax))) continue;
+            if ((node.a & 0x80000000u) != 0u) {
+                rangeNext = int(node.a & 0x7FFFFFFFu);
+                rangeEnd = rangeNext + int(node.b);
+            } else if (top + 2 <= PJV_LOOSE_BVH_STACK) {
+                stack[top++] = int(node.a);
+                stack[top++] = int(node.b);
+            }
+        }
+        if (rangeNext >= rangeEnd) break;
+        uint headerIndex = pjvLooseListValue(uint(rangeNext++));
+        PjvChunkHeader h = pjvHeader(int(headerIndex));
+        vec3 local = transpose(pjvRotationFromQuat(h.rotation)) * (world - vec3(h.positionX, h.positionY, h.positionZ));
+        if (all(greaterThanEqual(local, vec3(0.0))) && all(lessThan(local, vec3(h.scale)))) return int(headerIndex);
+    }
+    return -1;
+}
+
+// A smooth normal at a voxel of a loose chunk, in the world: the direction away from the solid voxels within two
+// voxels of it (the occupancy's gradient, nearer voxels weighing more), so a staircase of voxels shades as the
+// slope it stands for. Its eight 4^3 bricks are read once, their masks then tested bit by bit: 8 leaf reads, not
+// 124 voxel reads. A brick past the chunk's faces is read from the loose chunk there (pjvLooseChunkAt) when its
+// voxels line up with this one's -- the same voxel size and rotation, offset by whole bricks -- so the normal is
+// as smooth across chunks as within one; otherwise its voxels do not count. Returns `faceNormal` where the
+// neighbourhood gives no direction, or one facing away from it (a voxel alone, a thin wall).
+vec3 pjvSmoothVoxelNormal(ivec3 voxel, uint headerIndex, vec3 faceNormal) {
+    PjvChunkHeader h = pjvHeader(int(headerIndex));
+    int res = int(h.resolution);
+    float voxelSize = h.scale / float(res);
+    vec3 P = vec3(h.positionX, h.positionY, h.positionZ);
+    mat3 R = pjvRotationFromQuat(h.rotation);
+    ivec3 b0 = (voxel - 2) >> 2;   // (an arithmetic shift: floor, below zero too)
+    uvec2 masks[8];
+    uint known = 0u;
+    for (int i = 0; i < 8; i++) {
+        ivec3 brick = b0 + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        ivec3 base = brick * 4;
+        masks[i] = uvec2(0u, 0u);
+        PjvTree64NodeData leaf;
+        if (all(greaterThanEqual(base, ivec3(0))) && all(lessThan(base, ivec3(res)))) {
+            if (pjvTileLeaf(h.geometryStartIndex, h.leafStartIndex, h.resolution, base, leaf)) masks[i] = uvec2(leaf.data1, leaf.data2);
+            known |= 1u << uint(i);
+            continue;
+        }
+        vec3 world = P + R * ((vec3(base) + 2.0) * voxelSize);   // the brick's centre
+        int other = pjvLooseChunkAt(world);
+        if (other < 0) { known |= 1u << uint(i); continue; }      // nothing there: empty
+        PjvChunkHeader n = pjvHeader(other);
+        float nSize = n.scale / float(n.resolution);
+        if (abs(nSize - voxelSize) > 1e-4 * voxelSize || any(greaterThan(abs(n.rotation - h.rotation), vec4(1e-5)))) continue;
+        vec3 at = transpose(pjvRotationFromQuat(n.rotation)) * (world - vec3(n.positionX, n.positionY, n.positionZ)) / nSize - 2.0;
+        ivec3 nb = ivec3(floor(at + 0.5));
+        if (any(greaterThan(abs(at - vec3(nb)), vec3(0.05))) || any(notEqual(nb & 3, ivec3(0)))) continue;   // not aligned
+        if (pjvTileLeaf(n.geometryStartIndex, n.leafStartIndex, n.resolution, nb, leaf)) masks[i] = uvec2(leaf.data1, leaf.data2);
+        known |= 1u << uint(i);
+    }
+    vec3 g = vec3(0.0);
+    for (int z = -2; z <= 2; z++)
+        for (int y = -2; y <= 2; y++)
+            for (int x = -2; x <= 2; x++) {
+                ivec3 o = ivec3(x, y, z);
+                ivec3 p = voxel + o;
+                ivec3 bi = (p >> 2) - b0;
+                int slot = bi.x + 2 * bi.y + 4 * bi.z;
+                if ((known & (1u << uint(slot))) == 0u) continue;
+                uvec2 m = masks[slot];
+                ivec3 l = p & 3;
+                bool solid = pjvCheckZOrderInValidMasks(m.x, m.y, pjvCalculateZOrderIndex4(uint(l.x), uint(l.y), uint(l.z)));
+                float d2 = float(x * x + y * y + z * z);
+                g += (solid ? -1.0 : 1.0) * exp(-0.35 * d2) * vec3(o);
+            }
+    vec3 nrm = R * g;
+    float len = length(nrm);
+    if (len < 1e-3) return faceNormal;
+    nrm /= len;
+    return dot(nrm, faceNormal) > 0.1 ? nrm : faceNormal;
+}
+
 // Walks one grid volume with a uniform-grid DDA, front-to-back, and returns the nearest hit
 // closer than maxDistance (or a miss). The DDA runs in grid-local space (cells axis-aligned),
 // but each occupied cell is marched with the original WORLD ray via pjvCastRayThroughTree64 —
