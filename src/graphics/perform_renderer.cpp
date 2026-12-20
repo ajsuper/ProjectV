@@ -323,8 +323,11 @@ namespace projv::graphics {
                     if (args != buffers.end())
                         gpu::dispatchIndirect(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, args->second.handle);
                 } else {
-                    gpu::dispatch(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, uint32_t(targetSize.x + 7) / 8,
-                                  uint32_t(targetSize.y + 7) / 8);
+                    // Over the pass's output, in groups of the shader's size (8x8 unless it says otherwise).
+                    const std::array<uint32_t, 3> group = gpu::groupSize(renderPass.shaderProgram);
+                    const uint32_t gx = std::max(group[0], 1u), gy = std::max(group[1], 1u);
+                    gpu::dispatch(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram, (uint32_t(targetSize.x) + gx - 1) / gx,
+                                  (uint32_t(targetSize.y) + gy - 1) / gy);
                 }
             } else {
                 gpu::drawFullscreen(gpu::ViewId(renderPass.renderPassID), renderPass.shaderProgram);

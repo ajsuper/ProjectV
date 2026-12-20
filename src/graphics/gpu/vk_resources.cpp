@@ -522,6 +522,33 @@ namespace projv::gpu {
         state().views[view].copies.push_back({dst, src, dstLayer, srcLayer, layers, dstX, dstY, srcX, srcY, width, height});
     }
 
+    Pending<std::vector<uint8_t>> readback(StorageBuffer handle, size_t offset, size_t bytes) {
+        State& st = state();
+        auto out = std::make_shared<Pending<std::vector<uint8_t>>::Shared>();
+        const StorageBufferVk* b = storageBuffer(handle);
+        if (b == nullptr || bytes == 0 || offset % 4 != 0 || bytes % 4 != 0 || offset + bytes > b->memory.size) {
+            if (b != nullptr) core::error("vulkan: readback of {} bytes at {} from a {} byte buffer: refused", bytes, offset, b->memory.size);
+            out->status = Pending<std::vector<uint8_t>>::Status::Failed;
+            return Pending<std::vector<uint8_t>>(out);
+        }
+        out->value.resize(bytes);
+        BufferReadback r;
+        r.buffer = handle;
+        r.offset = offset;
+        r.bytes = bytes;
+        r.out = out;
+        // Copied after this frame's views (COMPUTE_AFTER's jobs included), handed back once its fence has passed.
+        st.frames[st.frameIndex].bufferReadbacks.push_back(r);
+        return Pending<std::vector<uint8_t>>(out);
+    }
+
+    std::array<uint32_t, 3> groupSize(Program program) {
+        State& st = state();
+        if (program.id >= st.programs.size() || !st.programs[program.id].alive || !st.programs[program.id].compute) return {0, 0, 0};
+        const ShaderVk& cs = st.shaders[st.programs[program.id].fragment.id];
+        return {cs.groupSize[0], cs.groupSize[1], cs.groupSize[2]};
+    }
+
     Pending<Image> readback(Texture handle) {
         State& st = state();
         auto out = std::make_shared<Pending<Image>::Shared>();
@@ -597,6 +624,12 @@ namespace projv::gpu {
         s.fragment = reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_FRAGMENT_BIT;
         s.compute = reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_COMPUTE_BIT;
         bool ok = s.fragment || s.compute || reflected.shader_stage == SPV_REFLECT_SHADER_STAGE_VERTEX_BIT;
+        if (s.compute && reflected.entry_point_count > 0) {
+            const SpvReflectEntryPoint& e = reflected.entry_points[0];
+            s.groupSize[0] = std::max(1u, e.local_size.x);
+            s.groupSize[1] = std::max(1u, e.local_size.y);
+            s.groupSize[2] = std::max(1u, e.local_size.z);
+        }
 
         uint32_t n = 0;
         spvReflectEnumerateDescriptorBindings(&reflected, &n, nullptr);

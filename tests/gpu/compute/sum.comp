@@ -1,0 +1,14 @@
+// sum.comp -- gpu_compute's second job (COMPUTE_AFTER): the values summed into total[0], in groups of 32x2.
+#define PJV_GROUP_SIZE_X 32
+#define PJV_GROUP_SIZE_Y 2
+#include <pjv_compat.glsl>
+
+uniform vec4 computeCount;   // x the count
+PJV_BUFFER(0) Values { uint values[]; };
+PJV_BUFFER(1) Total { uint total[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * 32u) + gl_GlobalInvocationID.x;
+    if (i >= uint(computeCount.x)) return;
+    atomicAdd(total[0], values[i]);
+}

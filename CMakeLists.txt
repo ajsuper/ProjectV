@@ -375,6 +375,7 @@ add_library(projectV STATIC
     src/core/time.cpp
 
     src/graphics/basic_renderer.cpp
+    src/graphics/compute.cpp
     src/graphics/gpu/formats.cpp
     src/graphics/camera.cpp
     src/graphics/disk_io.cpp

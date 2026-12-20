@@ -74,3 +74,13 @@ projv_copy_runtime_dlls(projv_gpu_rays)
 projv_compile_shaders(TARGET projv_gpu_rays SHADER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/rays")
 add_test(NAME gpu_rays COMMAND projv_gpu_rays "${CMAKE_CURRENT_SOURCE_DIR}/rays/rays.spv")
 set_tests_properties(gpu_rays PROPERTIES LABELS gpu TIMEOUT 60 SKIP_RETURN_CODE 77)
+
+# Compute jobs outside a renderer (docs/plans/gpu-compute.md, C1).
+add_executable(projv_gpu_compute gpu_compute.cpp)
+target_link_libraries(projv_gpu_compute PRIVATE ProjectV::projectV)
+target_compile_features(projv_gpu_compute PRIVATE cxx_std_20)
+set_target_properties(projv_gpu_compute PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+projv_copy_runtime_dlls(projv_gpu_compute)
+projv_compile_shaders(TARGET projv_gpu_compute SHADER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/compute")
+add_test(NAME gpu_compute COMMAND projv_gpu_compute "${CMAKE_CURRENT_SOURCE_DIR}/compute")
+set_tests_properties(gpu_compute PROPERTIES LABELS gpu TIMEOUT 60)

@@ -24,7 +24,7 @@ namespace projv::gpu::vk {
         uint32_t callbackBarriers = 0;   // issued by useTexture this frame
 
         // Two a view, then the frame's start and end and the end of its uploads.
-        constexpr uint32_t FRAME_START = 2 * VIEWS, FRAME_END = FRAME_START + 1, UPLOADS_END = FRAME_START + 2;
+        constexpr uint32_t FRAME_START = 2 * VIEW_SLOTS, FRAME_END = FRAME_START + 1, UPLOADS_END = FRAME_START + 2;
         constexpr uint32_t QUERIES = FRAME_START + 3;
 
         // What a command does with an image (V3.1): the layout it needs, the stages and accesses it uses, and
@@ -58,6 +58,7 @@ namespace projv::gpu::vk {
                                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, true};
         constexpr BufferUse BUFFER_INDIRECT{VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, false};
         constexpr BufferUse BUFFER_COPY_DST{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
+        constexpr BufferUse BUFFER_COPY_SRC{VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, false};
         constexpr Use COPY_SRC{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, false};
         constexpr Use COPY_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
         constexpr Use CLEAR_DST{VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, true};
@@ -379,6 +380,15 @@ namespace projv::gpu::vk {
                 }
             }
             f.readbacks.clear();
+            for (const BufferReadback& r : f.bufferReadbacks) {
+                if (f.submitted && r.mapped != nullptr) {
+                    std::memcpy(r.out->value.data(), r.mapped, r.bytes);
+                    r.out->status = Pending<std::vector<uint8_t>>::Status::Ready;
+                } else {
+                    r.out->status = Pending<std::vector<uint8_t>>::Status::Failed;
+                }
+            }
+            f.bufferReadbacks.clear();
             // A screenshot is a file of up to tens of MB: written on a thread of its own, so the frame that
             // hands it back does not stall on the disk. A few at a time, so a recording cannot outrun it.
             for (const Screenshot& s : f.screenshots) {
@@ -543,7 +553,7 @@ namespace projv::gpu {
     }
 
     void setViewName(ViewId view, std::string_view name) {
-        if (view < VIEWS) state().views[view].name = name;
+        if (view < VIEW_SLOTS) state().views[view].name = name;
     }
 
     void setViewClear(ViewId view, bool on, uint32_t rgba) {
@@ -647,7 +657,7 @@ namespace projv::gpu {
         st.pendingBuffers = {};
         const RayScene rays = st.pendingRayScene;
         st.pendingRayScene = {};
-        if (view >= VIEWS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
+        if (view >= VIEW_SLOTS || program.id >= st.programs.size() || !st.programs[program.id].alive) return;
         const ProgramVk& p = st.programs[program.id];
         if (!p.compute) {
             core::error("vulkan: dispatch with a program that is not a compute program");
@@ -871,7 +881,9 @@ namespace projv::gpu {
             windowLayout = to;
         };
 
-        for (uint32_t vi = 0; vi < VIEWS; vi++) {
+        // The views in order, between the compute jobs asked to run before them and after them.
+        for (uint32_t slot = 0; slot < VIEW_SLOTS; slot++) {
+            const uint32_t vi = slot == 0 ? COMPUTE_BEFORE : slot == VIEW_SLOTS - 1 ? COMPUTE_AFTER : slot - 1;
             View& v = st.views[vi];
             const bool before = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return c.beforeRendering; });
             const bool inside = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return !c.beforeRendering; });
@@ -1046,7 +1058,17 @@ namespace projv::gpu {
         // Readbacks, after every pass.
         for (Readback& r : f.readbacks)
             if (TextureVk* t = texture(r.texture)) barriers.need(*t, COPY_SRC);
+        for (BufferReadback& r : f.bufferReadbacks)
+            if (StorageBufferVk* b = storageBuffer(r.buffer)) barriers.need(*b, BUFFER_COPY_SRC);
         barriers.flush(cmd);
+        for (BufferReadback& r : f.bufferReadbacks) {
+            const StorageBufferVk* b = storageBuffer(r.buffer);
+            if (b == nullptr || r.offset + r.bytes > b->memory.size) continue;   // gone
+            const VkDeviceSize at = reserve(f.readback, f.readbackUsed, r.bytes, 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+            r.mapped = f.readback.mapped + at;
+            const VkBufferCopy region{r.offset, at, r.bytes};
+            vkCmdCopyBuffer(cmd, b->memory.buffer, f.readback.buffer, 1, &region);
+        }
         for (Readback& r : f.readbacks) {
             TextureVk* t = texture(r.texture);
             if (t == nullptr || VkDeviceSize(t->width) * t->height * bytesPerTexel(t->format) != r.bytes) continue;   // gone, or remade

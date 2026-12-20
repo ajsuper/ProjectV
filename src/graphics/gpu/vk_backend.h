@@ -19,6 +19,8 @@
 namespace projv::gpu::vk {
     constexpr uint32_t FRAMES = 4;          // the most frames in flight (D7): st.framesInFlight of them are used
     constexpr uint32_t VIEWS = 256;
+    // And two slots past them for compute jobs (gpu::COMPUTE_BEFORE, COMPUTE_AFTER), run first and last.
+    constexpr uint32_t VIEW_SLOTS = VIEWS + 2;
     constexpr uint32_t STAGES = 16;         // texture stages, as bgfx's binding model has them (V1.2)
 
     // The binding model (V1.2, V2.4): one set, pushed each draw (V3.2); the uniform blocks, then stage s's
@@ -118,6 +120,7 @@ namespace projv::gpu::vk {
         };
         std::vector<Attribute> attributes;   // a vertex shader's inputs
         uint16_t blockSize = 0;
+        uint32_t groupSize[3] = {1, 1, 1};   // a compute shader's workgroup (local_size)
         std::string name;
     };
 
@@ -220,6 +223,12 @@ namespace projv::gpu::vk {
         VkDeviceSize offset = 0;
         VkDeviceSize bytes = 0;
     };
+    struct BufferReadback {
+        StorageBuffer buffer;
+        VkDeviceSize offset = 0, bytes = 0;
+        std::shared_ptr<Pending<std::vector<uint8_t>>::Shared> out;
+        const uint8_t* mapped = nullptr;   // set at frame(): where in the readback buffer it lands
+    };
     struct Screenshot {
         std::string path;
         const uint8_t* mapped = nullptr;
@@ -240,6 +249,7 @@ namespace projv::gpu::vk {
         Buffer readback;          // readbacks and screenshots
         VkDeviceSize readbackUsed = 0;
         std::vector<Readback> readbacks;
+        std::vector<BufferReadback> bufferReadbacks;
         std::vector<Screenshot> screenshots;
         std::vector<std::function<void()>> destroys;   // run once this frame's fence has passed
         VkQueryPool timestamps = VK_NULL_HANDLE;
@@ -294,7 +304,7 @@ namespace projv::gpu::vk {
         std::unordered_map<std::string, uint32_t> uniformByName;
         std::vector<uint32_t> freeTextures, freeTargets, freeShaders, freePrograms, freeUniforms;
 
-        std::array<View, VIEWS> views;
+        std::array<View, VIEW_SLOTS> views;
         std::array<Binding, STAGES> pending{};   // setTexture since the last draw
         std::array<Texture, IMAGES> pendingImages{};   // setImage since the last dispatch
         std::array<StorageBuffer, BUFFERS> pendingBuffers{};   // setStorageBuffer since the last dispatch

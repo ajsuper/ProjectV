@@ -37,6 +37,7 @@ its name (`Intel`, `llvmpipe`), else the first discrete one; `PROJV_VK_SPARSE=0`
 | `setView(view, target, size)`, `setViewName`, `setViewClear`, `touch` | A pass: a `ViewId` (0..255, run in order) |
 | `setTexture(stage, sampler, texture)`, `drawFullscreen(view, program, blend)` | Bind, then draw the quad over the view |
 | `setImage(slot, texture)`, `dispatch(view, program, x, y, z)`, `formatStorable(format)` | A compute program's storage images (`Storage` textures), then its workgroups, run in the view before its draws, ordered after what came before |
+| `COMPUTE_BEFORE`, `COMPUTE_AFTER`, `groupSize(program)`, `readback(buffer, offset, bytes)` → `Pending<std::vector<uint8_t>>` | Compute outside drawing ([plan](../plans/gpu-compute.md)): two views past the 256 that take only dispatches, run before every view and after every view; a compute program's workgroup, read from its SPIR-V; a storage buffer's bytes as they are after the views, a frame or two later |
 | `StorageBuffer`, `createStorageBuffer(bytes)`, `updateStorageBuffer(buffer, offset, data)`, `storageBufferSize`, `setStorageBuffer(slot, buffer)`, `dispatchIndirect(view, program, args, offset)` | Memory compute programs read and write (zeroed when made; written at the frame's start), and a dispatch whose group counts a buffer holds |
 | `createRayBoxes(boxes, groups)`, `createRayScene()`, `updateRayScene(scene, instances)`, `setRayScene(scene)`, `RayBox`, `RayInstance` | Acceleration structures for `GL_EXT_ray_query` ([plan](../plans/ray-queries.md)), only where `caps().rayQuery` (a device with ray queries; `PROJV_RAY_QUERY=0` turns them off). Bottom levels of boxes (in geometries of `groups` boxes, when given), a top level of their instances, built on the GPU at the start of the frame that made or changed them, the bottom levels compacted a frame or two later; a draw or dispatch reading one with none set is not run. With `caps().rayQuery`, `flushSceneUpdates` builds the scene's (`GPUData::rayScene`) while a program reads one (`rayScenesRead()`), and every pass is given it |
 | `caps()` | Renderer name, shader profile (`spirv`), limits, what works |
@@ -129,6 +130,25 @@ before the GPU device goes -- what programs wrote by hand. Plan: [application li
 graphics::installSceneGpu(app);              // in Startup, after the window
 graphics::installBasicRenderer(app, window); // draws it; the module flushes it
 runtime::openWorld(app, "worlds/b");         // the GPU data follows, a few frames later
+```
+
+## `graphics/compute.h`
+
+[`include/graphics/compute.h`](../../include/graphics/compute.h): GPU work in code, outside a renderer folder
+([plan](../plans/gpu-compute.md)). A renderer's own GPU work, which should travel with it, is a compute pass in its
+folder instead.
+
+| Name | What |
+|---|---|
+| `ComputeJob(spvPath)` | A compute shader, loaded through `loadShader` (its RT variant where the device has ray queries); move-only, freed with it |
+| `buffer(slot, b)`, `image(slot, t)`, `texture(stage, t)`, `uniform(name, value)`, `scene(gpuData)` | What it reads and writes, kept from run to run until changed; `scene` binds the scene's data (stages 9-15, the ray scene) for a shader that includes `pjv_scene.sc` |
+| `run(invocations, when)`, `runGroups(groups, when)`, `runIndirect(args, offset, when)` | Queues it this frame, `ComputeWhen::BeforeViews` (default) or `AfterViews`; `run` rounds up to the shader's workgroup (`groupSize()`) |
+
+```cpp
+graphics::ComputeJob step("shaders/step.spv");   // #define PJV_GROUP_SIZE_X 64 in the shader
+step.buffer(0, particles).uniform("stepParams", {dt, float(count), 0, 0});
+step.run({count, 1, 1});                          // each frame
+auto read = gpu::readback(particles, 0, 16);      // read.ready() a frame or two later
 ```
 
 ## `graphics/basic_renderer.h`

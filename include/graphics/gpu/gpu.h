@@ -7,6 +7,7 @@
 // A frame is passes in order. A pass is a ViewId: its place in the frame, the target it writes, and what
 // is drawn into it. Views run in ascending order (the renderer's passes from 0, the frame copy, then the
 // overlays: graphics/render_instance.h, ui/ui.h).
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -43,6 +44,10 @@ namespace projv::gpu {
 
     // A pass's place in the frame: 0..255, run in ascending order.
     using ViewId = uint16_t;
+    // Two views past the 256 that only take dispatches (docs/plans/gpu-compute.md, G2): compute jobs run before
+    // every view, and after every view (before readbacks), each ordered after what came before it.
+    inline constexpr ViewId COMPUTE_BEFORE = 256;
+    inline constexpr ViewId COMPUTE_AFTER = 257;
 
     // ---- Formats ------------------------------------------------------------------------------------
     enum class Format : uint8_t {
@@ -130,6 +135,9 @@ namespace projv::gpu {
     // Reads layer 0 of `texture` (made with ReadBack) as it is once this frame's views have run. Ready a
     // frame or two later; it fails if the texture is gone before the frame is recorded.
     Pending<Image> readback(Texture texture);
+    // Reads `bytes` at `offset` of `buffer` (both multiples of 4) as it is once this frame's views and
+    // COMPUTE_AFTER's jobs have run. Ready a frame or two later; fails if the buffer is gone first.
+    Pending<std::vector<uint8_t>> readback(StorageBuffer buffer, size_t offset, size_t bytes);
     void setName(Texture texture, std::string_view name);
 
     // ---- Targets ------------------------------------------------------------------------------------
@@ -234,6 +242,9 @@ namespace projv::gpu {
     void dispatch(ViewId view, Program program, uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ = 1);
     // Binds `buffer` as storage buffer `slot` (0..7, the shader's PJV_BUFFER slot) for the next dispatch.
     void setStorageBuffer(uint8_t slot, StorageBuffer buffer);
+    // A compute program's workgroup size (the shader's local_size; pjv_compat.glsl's PJV_GROUP_SIZE_*); zeros
+    // for anything else.
+    std::array<uint32_t, 3> groupSize(Program program);
     // As dispatch, its group counts the three uints at `offset` in `args`, written by an earlier dispatch.
     void dispatchIndirect(ViewId view, Program program, StorageBuffer args, size_t offset = 0);
 

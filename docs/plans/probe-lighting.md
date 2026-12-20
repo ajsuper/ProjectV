@@ -1,6 +1,6 @@
 # Probe lighting: film's indirect light from a world-space probe grid
 
-Status: **in progress** (2026-12-04). M1 built; M2 next. Asked for by the user for the ultra-res demo
+Status: **in progress** (2026-12-04). M1 built; M2 next; F1-F3 (the RT cores) agreed 2026-12-19. Asked for by the user for the ultra-res demo
 (`examples/98-ultra-res-demo`), whose millimetre voxels film's per-pixel indirect light was not made for.
 
 ## Why
@@ -69,6 +69,26 @@ lights the closest few per pixel, if it is missed.
 | M3 | Edits: `film::touchProbes(box)` redoes a box's probes now | An edit's light right within a second |
 | M4 | Near-field: a crystal's light per pixel within a spacing of it; occlusion finer than the grid | Look |
 | M5 | A clipmap round the camera, if a world outgrows one box | -- |
+
+## The RT cores (2026-12-19)
+
+Probe rays are incoherent bounces, the kind the RT cores trace 1.35-2x faster ([ray-queries.md](ray-queries.md)).
+Agreed with the user:
+
+**D8. Film's bounce passes ask for the RT cores** (`pjvQueryRTCores`): `probe_update`, `gi_candidate`,
+`gi_spatial`, `sky_probes`, so film's own GI gains too. **D9. The time saved goes to the probes**: a bigger update
+budget, more rays an update, a longer reach. **D10. Leaks** (Q1) get DDGI's per-probe depth (mean and mean-squared
+hit distance, Chebyshev weighting). **D11. Probes stay a choice** (`Settings::probeGrid`), never the default where
+RT cores exist (the user's call); with [gpu-compute.md](gpu-compute.md)'s C3 their passes become compute in film's
+folder, and travel with it.
+
+| | What | Check |
+|---|---|---|
+| F1 | D8 | Film's frames both ways at the mall and Quilez |
+| F2 | D9, D10 in the ultra-res demo | The light by eye; probe_update's ms |
+| F3 | M5, the clipmap | The island or mountains with probes, at film's budget |
+
+Risk: probe rays start coarse (level 2), and the hardware walk resolves LOD only inside a brick: F1 measures it.
 
 ## Open questions
 

@@ -53,8 +53,22 @@
 #define PJV_RAY_SCENE(_name)               layout(binding = 34) uniform accelerationStructureEXT _name
 
 #if defined(PJV_STAGE_COMPUTE)
-// The engine dispatches 8x8 groups over the pass's output (passTargetRes); invocations past its edge return.
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+// The workgroup: 8x8 unless the shader defines PJV_GROUP_SIZE_X (and _Y, _Z; each 1 when not given) before
+// including this (docs/plans/gpu-compute.md, G3). The engine reads it back from the SPIR-V: a renderer folder's
+// pass covers its output (passTargetRes) in groups of that size, and invocations past its edge return.
+#ifdef PJV_GROUP_SIZE_X
+#ifndef PJV_GROUP_SIZE_Y
+#define PJV_GROUP_SIZE_Y 1
+#endif
+#ifndef PJV_GROUP_SIZE_Z
+#define PJV_GROUP_SIZE_Z 1
+#endif
+#else
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 8
+#define PJV_GROUP_SIZE_Z 1
+#endif
+layout(local_size_x = PJV_GROUP_SIZE_X, local_size_y = PJV_GROUP_SIZE_Y, local_size_z = PJV_GROUP_SIZE_Z) in;
 #endif
 
 #define texture2D(_sampler, _coord)                         texture(_sampler, _coord)
