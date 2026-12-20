@@ -1,0 +1,40 @@
+// edit_decode.comp -- a stage's new cells slots filled with what their blocks are now (pjv_gpu_edit.sc): from the
+// source table, or an earlier stage's Clear or Solid. A slot a group, a brick an invocation, writing its 32 words.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+void main() {
+    uint slot = pjvEditWork[PJV_EDIT_STAGE_NEW] + gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (slot >= min(pjvEditWork[PJV_EDIT_CELLS_USED], pjvEditWork[PJV_EDIT_CELLS_CAP])) return;
+    uint bi = pjvEditWork[pjvEditWork[PJV_EDIT_SLOT_BLOCK] + slot];
+    if (bi == 0xFFFFFFFFu) return;
+    uint prior = pjvEditWork[pjvEditWork[PJV_EDIT_SLOT_PRIOR] + slot];
+    int n = pjvTileBlocks();
+    ivec3 block = ivec3(int(bi) % n, (int(bi) / n) % n, int(bi) / (n * n));
+    uint zr = gl_LocalInvocationIndex;
+    PjvTileBrick b;
+    uint kind = prior >> 30u;
+    if (kind == PJV_EDIT_KIND_CLEAR) { b.mask = uvec2(0u); b.step = 0u; b.slot = 0u; b.cellBase = -1; b.base = 0u; b.brickZ = zr; }
+    else if (kind == PJV_EDIT_KIND_SOLID) { b.mask = uvec2(0xFFFFFFFFu); b.step = 0u; b.slot = prior & 0xFFu; b.cellBase = -1; b.base = 0u; b.brickZ = zr; }
+    else b = pjvTileReadTableBrick(block, zr);
+    // The brick's voxels in Z-order, then written cell pairs (x, x + 1) at a time: both in this brick.
+    uint values[64];
+    uint k = 0u;
+    for (uint z = 0u; z < 64u; z++) {
+        values[z] = 0u;
+        if (!pjvTileBit(b.mask, z)) continue;
+        values[z] = pjvTileBrickSlot(b, z, k) + 1u;
+        k++;
+    }
+    ivec3 origin = pjvTileChildAt(zr) * 4;
+    for (int y = 0; y < 4; y++)
+        for (int z = 0; z < 4; z++)
+            for (int x = 0; x < 4; x += 2) {
+                ivec3 l = ivec3(x, y, z);
+                uint lo = values[pjvTileZ(l)], hi = values[pjvTileZ(l + ivec3(1, 0, 0))];
+                ivec3 p = origin + l;
+                uint cell = uint(p.x + 16 * (p.y + 16 * p.z));
+                pjvEditCells[slot * 2048u + (cell >> 1u)] = lo | (hi << 16u);
+            }
+}

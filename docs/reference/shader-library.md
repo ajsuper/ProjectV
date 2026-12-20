@@ -10,6 +10,7 @@ marching rays through the voxel scene; its comments are the full reference, this
 |---|---|
 | [`pjv_scene.sc`](../../shaders/include/pjv_scene.sc) | The scene's textures, `PjvRayQuery`, the march, `pjvRaySceneIntersect` and the `fetchVoxel*` lookups |
 | [`pjv_material.sc`](../../shaders/include/pjv_material.sc) | The palette and material bytes, `PjvVoxelMaterial`, `pjvDecodeMaterial` |
+| [`pjv_gpu_edit.sc`](../../shaders/include/pjv_gpu_edit.sc) | Editing a chunk's voxels from a job ([`gpu_edit.h`](graphics.md#graphicsgpu_edith)), compute only: `pjvEditCandidate`, `pjvEditBlockClear` / `Solid` / `Cells` (classify), `pjvEditCellAt`, `pjvEditCellGet` / `Set` (cells), `pjvVoxelEdit(voxel, value, key)` |
 | [`pjv_gpu_voxels.sc`](../../shaders/include/pjv_gpu_voxels.sc) | Writing a GPU-written chunk's leaves from a job ([`gpu_voxels.h`](graphics.md#graphicsgpu_voxelsh)): `pjvDenseLeafIndex(brick, bricks)`, `pjvLeafSet(mask, voxel)`, `pjvGpuLeaf(mask, materialOffset)`, `pjvChildZOrder` |
 | [`pjv_voxel_pool.sc`](../../shaders/include/pjv_voxel_pool.sc) | The voxel pool: its two banks, `pjvGeometryTexel(index)`, `pjvMaterialByte(start, offset)` |
 | [`pjv_motion.sc`](../../shaders/include/pjv_motion.sc) | The motion table, its sway and advection fields, `pjvAnimSeconds` |

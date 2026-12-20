@@ -94,6 +94,16 @@ projv_copy_runtime_dlls(projv_gpu_tile_encode)
 add_test(NAME gpu_tile_encode COMMAND projv_gpu_tile_encode)
 set_tests_properties(gpu_tile_encode PROPERTIES LABELS gpu TIMEOUT 120)
 
+# Voxels edited on the GPU against the same edits on the CPU, byte for byte (docs/plans/gpu-compute.md, E2).
+add_executable(projv_gpu_edit gpu_edit.cpp)
+target_link_libraries(projv_gpu_edit PRIVATE ProjectV::projectV)
+target_compile_features(projv_gpu_edit PRIVATE cxx_std_20)
+set_target_properties(projv_gpu_edit PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+projv_copy_runtime_dlls(projv_gpu_edit)
+projv_compile_shaders(TARGET projv_gpu_edit SHADER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/edit")
+add_test(NAME gpu_edit COMMAND projv_gpu_edit "${CMAKE_CURRENT_SOURCE_DIR}/edit")
+set_tests_properties(gpu_edit PROPERTIES LABELS gpu TIMEOUT 120)
+
 # Voxels written by a compute job (docs/plans/gpu-compute.md, C2): the example's check, no window
 # (examples/35-gpu-compute: --headless-check).
 if(TARGET gpu_compute)

@@ -13,6 +13,12 @@
 
 namespace projv::utils {
     bool blobContentBounds(const GeometryBlob& blob, core::ivec3& minimum, core::ivec3& maximum) {
+        if (blob.gpuEdited) {   // the GPU's edits may be anywhere in the cube
+            const uint32_t resolution = blobTiles(blob).resolution;
+            minimum = core::ivec3(0);
+            maximum = core::ivec3(int(resolution) - 1);
+            return resolution > 0;
+        }
         if (blob.contentBoundsValid) {
             minimum = blob.contentMin;
             maximum = blob.contentMax;

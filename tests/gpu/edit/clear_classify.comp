@@ -1,0 +1,12 @@
+// A block stage's classify job for projv_gpu_edit: every candidate cleared, except the odd ones (by x), which go to
+// cells for clear_cells to clear the lower half of.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+void main() {
+    ivec3 block;
+    if (!pjvEditCandidate(block)) return;
+    if ((block.x & 1) == 0) pjvEditBlockClear(block);
+    else pjvEditBlockCells(block);
+}

@@ -67,16 +67,27 @@ namespace projv::graphics {
         maxEdited_ = std::max(1u, maxEditedBlocks);
         layout_ = utils::tileCubeLayout(resolution);
         const uint32_t blocks = uint32_t(layout_.blockCount), regions = uint32_t(layout_.regionCount);
-        workTouched_ = 4;
+        // The header (48 words: the sizes, then pjv_gpu_edit.sc's edit state), then the encoder's parts, then the edits'.
+        workTouched_ = 48;
         workBlockRec_ = workTouched_ + blocks;
         workBlockLocal_ = workBlockRec_ + 8 * blocks;
         workRegionRec_ = workBlockLocal_ + 2 * blocks;
         workRegionBase_ = workRegionRec_ + 4 * regions;
-        const size_t words = size_t(workRegionBase_) + 2 * regions;
+        const uint32_t stageList = workRegionBase_ + 2 * regions, slotBlock = stageList + maxEdited_,
+                       slotPrior = slotBlock + maxEdited_, slotMap = slotPrior + maxEdited_;
+        const size_t words = size_t(slotMap) + maxEdited_;
         work_ = gpu::createStorageBuffer(words * 4, "gpu tile encoder");
         cells_ = gpu::createStorageBuffer(size_t(maxEdited_) * 4096 * 2, "gpu tile cells");
         if (!work_.valid() || !cells_.valid()) return;
-        gpu::updateStorageBuffer(work_, 0, std::vector<uint8_t>(words * 4, 0));
+        std::vector<uint32_t> init(words, 0u);
+        init[4] = uint32_t(resolution / 16);   // PJV_EDIT_BLOCKS
+        init[5] = workTouched_;                // PJV_EDIT_TOUCHED
+        init[6] = maxEdited_;                  // PJV_EDIT_CELLS_CAP
+        init[12] = stageList;                  // PJV_EDIT_STAGE_LIST
+        init[13] = slotBlock;                  // PJV_EDIT_SLOT_BLOCK
+        init[14] = slotPrior;                  // PJV_EDIT_SLOT_PRIOR
+        init[17] = slotMap;                    // PJV_EDIT_SLOT_MAP
+        gpu::updateStorageBuffer(work_, 0, bytesOf(init.data(), words * 4));
         stats_ = ComputeJob(loadEngineShader("tile_stats"));
         regions_ = ComputeJob(loadEngineShader("tile_regions"));
         scan_ = ComputeJob(loadEngineShader("tile_scan"));
@@ -145,7 +156,7 @@ namespace projv::graphics {
             if (glm::any(glm::lessThan(block, core::ivec3(0))) || glm::any(glm::greaterThanEqual(block, core::ivec3(n)))) continue;
             const int index = block.x + n * (block.y + n * block.z);
             gpu::updateStorageBuffer(cells_, size_t(slot) * 4096 * 2, bytesOf(cells.data(), 4096 * 2));
-            const uint32_t mark = slot + 1;
+            const uint32_t mark = (1u << 30) | slot;   // PJV_EDIT_KIND_CELLS
             gpu::updateStorageBuffer(work_, (size_t(workTouched_) + size_t(index)) * 4, bytesOf(&mark, 4));
             touched_.push_back(index);
             slot++;
@@ -165,7 +176,8 @@ namespace projv::graphics {
         const core::vec4 work2{float(workRegionBase_), 0.0f, 0.0f, 0.0f};
         auto bind = [&](ComputeJob& j) -> ComputeJob& {
             return j.buffer(0, from.table).buffer(1, from.bytes).buffer(2, to.table).buffer(3, to.bytes).buffer(4, work_)
-                .buffer(5, cells_).uniform("tileLayout", layout).uniform("tileDims", dims).uniform("tileWork", work)
+                .buffer(5, cells_).buffer(6, cells_)   // 6: the edit list (pjv_gpu_edit.sc), unused here, bound so it is
+                .uniform("tileLayout", layout).uniform("tileDims", dims).uniform("tileWork", work)
                 .uniform("tileWork2", work2);
         };
         bind(stats_).runGroups(core::ivec3(blocks), when);

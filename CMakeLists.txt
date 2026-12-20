@@ -376,6 +376,7 @@ add_library(projectV STATIC
 
     src/graphics/basic_renderer.cpp
     src/graphics/compute.cpp
+    src/graphics/gpu_edit.cpp
     src/graphics/gpu_tiles.cpp
     src/graphics/gpu_voxels.cpp
     src/graphics/gpu/formats.cpp

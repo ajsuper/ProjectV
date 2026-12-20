@@ -67,7 +67,9 @@ namespace projv::graphics {
         gpu::Pending<std::vector<uint8_t>> readSizes() const;
         static GpuTileSizes sizes(const std::vector<uint8_t>& bytes);
 
+        // Its working words (shared with the edit stages: pjv_gpu_edit.sc's header and areas) and the edited blocks' cells.
         gpu::StorageBuffer work() const { return work_; }
+        uint32_t maxEditedBlocks() const { return maxEdited_; }
         gpu::StorageBuffer cells() const { return cells_; }
         void destroy();
 

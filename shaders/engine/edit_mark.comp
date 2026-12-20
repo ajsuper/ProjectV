@@ -1,0 +1,25 @@
+// edit_mark.comp -- a voxel stage's edits (pjv_gpu_edit.sc): each one's block put into cells, and given an edit map
+// (4096 words: the winning (key, value) a voxel), once. An edit an invocation.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+PJV_BUFFER(7) EditMaps { uint editMaps[]; };
+
+void main() {
+    uint first = pjvEditWork[PJV_EDIT_STAGE_EDITS];
+    uint i = first + (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64u + gl_LocalInvocationIndex;
+    if (i >= min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP])) return;
+    uint packed = pjvEditList[i].x;
+    ivec3 voxel = ivec3(int(packed & 1023u), int((packed >> 10u) & 1023u), int((packed >> 20u) & 1023u));
+    uint slot = pjvEditEnsureCells(pjvTileBlockIndex(voxel / 16));
+    if (slot >= PJV_EDIT_PENDING) return;   // out of room, or claimed by another edit of the block (which maps it)
+    uint at = pjvEditWork[PJV_EDIT_SLOT_MAP] + slot;
+    if (pjvEditWork[at] != 0u) return;
+    // Claimed once: a map number + 1, 0xFFFFFFFF while being claimed.
+    if (atomicCompSwap(pjvEditWork[at], 0u, 0xFFFFFFFFu) != 0u) return;
+    uint map = atomicAdd(pjvEditWork[PJV_EDIT_MAPS_USED], 1u);
+    if (map >= pjvEditWork[PJV_EDIT_MAPS_CAP]) { pjvEditFlagOverflow(4u); pjvEditWork[at] = 0xFFFFFFFEu; return; }
+    // Maps are zero between stages: made so, and edit_voxels' last run clears what it used.
+    pjvEditWork[at] = map + 1u;
+}

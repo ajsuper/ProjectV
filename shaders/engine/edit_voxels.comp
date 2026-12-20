@@ -1,0 +1,37 @@
+// edit_voxels.comp -- a voxel stage's edits applied (pjv_gpu_edit.sc, G17), in two runs: EDIT_PHASE 0 each edit
+// offers (key << 9 | value) to its voxel's map (the largest stays); 1 the edit that won writes its cell. An edit an
+// invocation. edit_unmark.comp clears the maps after.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+PJV_BUFFER(7) EditMaps { uint editMaps[]; };
+uniform vec4 editPhase;   // x: 0 offer, 1 write, 2 clear the map
+
+void main() {
+    uint first = pjvEditWork[PJV_EDIT_STAGE_EDITS];
+    uint i = first + (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64u + gl_LocalInvocationIndex;
+    if (i >= min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP])) return;
+    uvec4 e = pjvEditList[i];
+    ivec3 voxel = ivec3(int(e.x & 1023u), int((e.x >> 10u) & 1023u), int((e.x >> 20u) & 1023u));
+    uint touched = pjvEditWork[pjvEditWork[PJV_EDIT_TOUCHED] + uint(pjvTileBlockIndex(voxel / 16))];
+    if ((touched >> 30u) != PJV_EDIT_KIND_CELLS) return;
+    uint slot = touched & 0x3FFFFFFFu;
+    uint map = pjvEditWork[pjvEditWork[PJV_EDIT_SLOT_MAP] + slot];
+    if (map == 0u || map >= 0xFFFFFFFEu) return;
+    ivec3 l = voxel % 16;
+    uint cell = uint(l.x + 16 * (l.y + 16 * l.z));
+    uint at = (map - 1u) * 4096u + cell;
+    uint offer = (e.z << 9u) | e.y;
+    int phase = int(editPhase.x);
+    if (phase == 0) {
+        atomicMax(editMaps[at], offer + 1u);
+    } else if (phase == 1) {
+        if (editMaps[at] != offer + 1u) return;
+        uint word = slot * 2048u + (cell >> 1u), shift = (cell & 1u) * 16u;
+        atomicAnd(pjvEditCells[word], ~(0xFFFFu << shift));
+        atomicOr(pjvEditCells[word], e.y << shift);
+    } else {
+        editMaps[at] = 0u;
+    }
+}

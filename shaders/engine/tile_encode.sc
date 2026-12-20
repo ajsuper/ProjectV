@@ -23,16 +23,18 @@ PJV_BUFFER(1) TileSrcBytes { uint srcBytes[]; };
 PJV_BUFFER(2) TileDst      { uint dst[]; };
 PJV_BUFFER(3) TileDstBytes { uint dstBytes[]; };
 // The encoder's own words (graphics/gpu_tiles.cpp lays them out; tileWork names where each part starts):
-//   sizes      4 words: leaves, bytes, 1 when either passed its capacity, 0
-//   touched    a word a block: 0, or 1 + its slot in `cells` (an edited block's voxels)
+//   header     48 words: leaves, bytes, 1 when either passed its capacity, then the edit state (pjv_gpu_edit.sc)
+//   touched    a word a block: 0, or what an edit made of it (PJV_EDIT_KIND_*: its cells, cleared, solid)
 //   blockRec   8 words a block: occupied hi, lo, full hi, lo, flags (1 occupied, 2 solid; slot << 8), leaves,
 //              full-brick bytes, leaf bytes
 //   blockLocal 2 words a block: its first leaf and its first byte, from its region's
 //   regionRec  4 words a region: full blocks, leaves, bytes, 0
 //   regionBase 2 words a region: its first leaf and its first byte in the table
-PJV_BUFFER(4) TileWork     { uint work[]; };
-// An edited block's voxels: 4096 cells, 16 bits each (0 empty, slot + 1), two to a word, x fastest.
-PJV_BUFFER(5) TileCells    { uint cells[]; };
+#include <pjv_gpu_edit.sc>
+#define work pjvEditWork
+// An edited block's voxels (pjv_gpu_edit.sc's cells slots): 4096 cells, 16 bits each (0 empty, slot + 1), two to a
+// word, x fastest.
+#define cells pjvEditCells
 
 uniform vec4 tileLayout;    // the cube layout: region starts, block masks, block starts, leaf start (texels)
 uniform vec4 tileDims;      // blocks an axis, regions an axis, the destination's leaf and byte capacity
@@ -105,6 +107,8 @@ uint pjvTileBrickSlot(PjvTileBrick b, uint z, uint k) {
     return pjvTileSrcByte(b.base + k);
 }
 
+PjvTileBrick pjvTileReadTableBrick(ivec3 block, uint zr);
+
 // Brick `zr` of block `block` from the source: an edited block from its cells, any other from the source table.
 PjvTileBrick pjvTileReadBrick(ivec3 block, uint zr) {
     PjvTileBrick b;
@@ -116,14 +120,34 @@ PjvTileBrick pjvTileReadBrick(ivec3 block, uint zr) {
     b.brickZ = zr;
     int bi = pjvTileBlockIndex(block);
     uint touched = work[pjvTileTouched() + uint(bi)];
-    if (touched != 0u) {
-        b.cellBase = int((touched - 1u) * 2048u);
+    uint kind = touched >> 30u;
+    if (kind == PJV_EDIT_KIND_CLEAR) return b;
+    if (kind == PJV_EDIT_KIND_SOLID) {
+        b.mask = uvec2(0xFFFFFFFFu);
+        b.slot = touched & 0xFFu;
+        return b;
+    }
+    if (kind == PJV_EDIT_KIND_CELLS) {
+        b.cellBase = int((touched & 0x3FFFFFFFu) * 2048u);
         for (uint z = 0u; z < 64u; z++) {
             ivec3 p = pjvTileChildAt(zr) * 4 + pjvTileChildAt(z);
             if (pjvTileCell(b.cellBase, p) != 0u) b.mask |= pjvTileBitMask(z);
         }
         return b;
     }
+    return pjvTileReadTableBrick(block, zr);
+}
+
+// The same from the source table alone, whatever an edit made of the block (the edit decode pass).
+PjvTileBrick pjvTileReadTableBrick(ivec3 block, uint zr) {
+    PjvTileBrick b;
+    b.mask = uvec2(0u);
+    b.slot = 0u;
+    b.base = 0u;
+    b.step = 0u;
+    b.cellBase = -1;
+    b.brickZ = zr;
+    int bi = pjvTileBlockIndex(block);
     ivec3 region = block / 4;
     int ri = pjvTileRegionIndex(region);
     uint rt = (PJV_TILE_REGION_MASKS + uint(ri)) * 4u;

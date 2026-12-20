@@ -577,6 +577,11 @@ namespace projv{
         // cost without any of it leaving CPU memory, so editing, persistence and the brick map are
         // all untouched by it. Set via setBlobRenderLOD below.
         uint32_t renderLOD = 0;
+        // Its voxels are edited on the GPU (graphics/gpu_edit.h; docs/plans/gpu-compute.md, E2): what the GPU holds
+        // is ahead of the CPU's table, anywhere in the cube. So what is derived from the CPU's table for drawing
+        // covers the cube (the loose BVH's box), and the upload is never coarsened or sealed (the GPU's encoder
+        // writes the pool range as it is).
+        bool gpuEdited = false;
     };
     
     // A grid cell whose block is on disk but not in memory (utils/scene_loading.h). Every reader
@@ -861,6 +866,8 @@ namespace projv{
     // header row of every chunk referencing it -- picking up the reduced resolution. Returns true
     // if the LOD actually changed, so callers can rate-limit transitions.
     inline bool setBlobRenderLOD(Scene& scene, int32_t poolIdx, uint32_t lod) {
+        if (poolIdx >= 0 && size_t(poolIdx) < scene.geometryPool.size() && scene.geometryPool[size_t(poolIdx)].gpuEdited)
+            lod = 0;   // the GPU edits it at full detail
         if (poolIdx < 0 || poolIdx >= static_cast<int32_t>(scene.geometryPool.size())) return false;
         GeometryBlob& blob = scene.geometryPool[poolIdx];
         if (blob.renderLOD == lod) return false;

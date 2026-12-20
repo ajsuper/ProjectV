@@ -1,0 +1,23 @@
+// A block stage's classify job for projv_gpu_edit: a sphere (integer, so the CPU's is the same). Blocks wholly
+// inside become solid `sphere.w`; blocks it crosses go to cells; the rest are left as they are.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 sphere;   // xyz the centre (voxels), w the radius
+uniform vec4 sphereSlot;   // x the solid slot
+
+int dist2(ivec3 a, ivec3 c) { ivec3 d = a - c; return d.x * d.x + d.y * d.y + d.z * d.z; }
+
+void main() {
+    ivec3 block;
+    if (!pjvEditCandidate(block)) return;
+    ivec3 c = ivec3(sphere.xyz);
+    int r2 = int(sphere.w) * int(sphere.w);
+    ivec3 lo = block * 16, hi = lo + 15;
+    ivec3 nearest = clamp(c, lo, hi);
+    ivec3 farthest = ivec3(abs(lo.x - c.x) > abs(hi.x - c.x) ? lo.x : hi.x, abs(lo.y - c.y) > abs(hi.y - c.y) ? lo.y : hi.y,
+                           abs(lo.z - c.z) > abs(hi.z - c.z) ? lo.z : hi.z);
+    if (dist2(farthest, c) <= r2) pjvEditBlockSolid(block, uint(sphereSlot.x));
+    else if (dist2(nearest, c) <= r2) pjvEditBlockCells(block);
+}

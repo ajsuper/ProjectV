@@ -185,6 +185,25 @@ region's run, the bytes cleared, then a block's and a region's entries, leaves a
 `projv_gpu_tile_encode` (`ctest --preset gpu`) checks it against `tileTableOverCube` and `editTileBlocks`, every
 byte. A 1024^3 cube with 1.9 million leaves, a third of them of mixed materials, encodes in 3.1 ms (RTX 3070).
 
+## `graphics/gpu_edit.h`
+
+[`include/graphics/gpu_edit.h`](../../include/graphics/gpu_edit.h): a chunk whose voxels compute jobs edit on the
+GPU as the CPU edits them -- anywhere in its cube, a material a voxel, re-encoded compactly
+([plan](../plans/gpu-compute.md), E2, G15-G17). A frame's edits are stages, applied in the order queued; the jobs
+include `pjv_gpu_edit.sc`.
+
+| Name | What |
+|---|---|
+| `GpuEditable(scene, chunk, settings)` | Makes the chunk (a blob of its own, 64^3 to 1024^3) GPU-edited: its table over the cube in storage buffers, the blob padded to `GpuEditSettings`' capacities (leaves, bytes, cells blocks, voxel edits, edit maps, candidates) so its pool range holds them; the blob's `gpuEdited` set (its loose-BVH box the cube, never coarsened or sealed) |
+| `editBlocks(classify, candidates, cells)`, `editBlocks(classify, boxOrigin, boxSize, cells)` | A block stage: `classify` an invocation a candidate block (a list, or a box) names each `Clear`, `Solid(slot)` or `Cells`; `cells` (a workgroup tiling 16^3) then edits the Cells blocks' voxels |
+| `editVoxels(job, invocations)` | A voxel stage: `job` appends voxel edits; on a voxel the largest (key, value) wins |
+| `finish(gpuData)` | The frame's end: the touched blocks re-encoded, the table copied into the pool (before the views). False until the chunk's range is in the pool |
+| `table()`, `status()` | The table now; the last encode's sizes and whether a stage ran out of room, read back |
+
+`projv_gpu_edit` (`ctest --preset gpu`): two frames of block and voxel stages, every byte of the table equal to
+`editTileBlocks` / `applyTileEdits` on the CPU. Not yet: the blob's CPU table stays as it was (E4), and the ray
+scene's boxes still come from it, so RT-core queries miss GPU edits.
+
 ## `graphics/basic_renderer.h`
 
 [`include/graphics/basic_renderer.h`](../../include/graphics/basic_renderer.h): the engine's basic

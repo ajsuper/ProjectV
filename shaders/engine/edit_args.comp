@@ -1,0 +1,26 @@
+// edit_args.comp -- a stage's indirect dispatch sizes (pjv_gpu_edit.sc), two dimensions so no count passes the
+// 65,535 groups Vulkan promises an axis. One invocation. The work words:
+//   40-42  decode: a group a new cells slot
+//   44-46  cells: editArgs.x groups a block in the stage list
+//   20-22  voxel edits: a group of 64 a run of edits
+#define PJV_GROUP_SIZE_X 1
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+uniform vec4 editArgs;   // x the cells job's groups a block
+
+void writeArgs(uint at, uint groups) {
+    uint x = min(groups, 32768u);
+    pjvEditWork[at] = x;
+    pjvEditWork[at + 1u] = x == 0u ? 0u : (groups + 32767u) / 32768u;
+    pjvEditWork[at + 2u] = 1u;
+}
+
+void main() {
+    uint cap = pjvEditWork[PJV_EDIT_CELLS_CAP];
+    uint used = min(pjvEditWork[PJV_EDIT_CELLS_USED], cap);
+    writeArgs(40u, used - min(pjvEditWork[PJV_EDIT_STAGE_NEW], used));
+    writeArgs(44u, min(pjvEditWork[PJV_EDIT_STAGE_COUNT], cap) * uint(editArgs.x));
+    uint edits = min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP]);
+    writeArgs(20u, (edits - min(pjvEditWork[PJV_EDIT_STAGE_EDITS], edits) + 63u) / 64u);
+}

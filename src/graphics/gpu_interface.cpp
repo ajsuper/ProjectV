@@ -1561,8 +1561,9 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             for (const Chunk& c : scene.chunks) {
                 if (!c.alive || c.geometryPoolIndex < 0 || size_t(c.geometryPoolIndex) >= out.size()) continue;
                 const ComponentHandle comp = chunkComponent(scene, c);
-                const std::bitset<256> slots = comp < g.componentSealable.size() ? g.componentSealable[comp] : std::bitset<256>{};
+                std::bitset<256> slots = comp < g.componentSealable.size() ? g.componentSealable[comp] : std::bitset<256>{};
                 const size_t b = size_t(c.geometryPoolIndex);
+                if (scene.geometryPool[b].gpuEdited) slots.reset();   // the GPU's encoder writes it as it is
                 out[b] = seen[b] ? (out[b] & slots) : slots;
                 seen[b] = 1;
             }

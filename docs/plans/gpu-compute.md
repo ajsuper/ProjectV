@@ -88,6 +88,9 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 | G11 | **Room grows.** The chunk's pool range and buffers hold a capacity; the encoder writes its sizes to a small buffer read back each frame (G4). Past 3/4 of the capacity, the CPU doubles it (a new pool range, the buffers copied on the GPU); an edit list that would overflow is held, not dropped, and applied the frame the room exists | A fixed budget was "okay for the first version"; parity is editing anywhere, so the budget must follow |
 | G12 | **Write-back is a pipeline's, not a chunk's** (the user's call: "off per voxel volume per compute pipeline ... one for editing, one for animation, one for fluid sim, and only the ones that should write back to the CPU actually do"). Each job that edits a chunk says whether its edits write back (on by default). A chunk then keeps **two tables on the GPU**: the *shown* one (every job's edits, in key order: what the pool and the renderers get) and the *kept* one (only the write-back jobs' edits and the CPU's: what is read back into the blob, `setBlobTiles`, for physics and saves, a frame or two behind). A frame with no write-back edit encodes only the shown table and reads nothing back. A CPU edit goes to both, as a write-back job's would | A brush's carving must reach physics and the save; an animation or a fluid's splashes must not, and must not cost a readback every frame. Two tables keep both true with one encoder, and the kept one is exactly what the CPU would hold had it made the write-back edits itself |
 | G13 | **Edit order is a key the job gives** (a 32-bit sequence; ties broken by the voxel), not thread order. The CPU applies edits in list order; on the GPU threads append in any order, so a voxel edited twice in a frame takes the highest key. The same list sorted by key on the CPU gives the same table | Determinism: a GPU-edited chunk must render, and read back, the same on every run |
+| G15 | **A frame's GPU edits are stages, in the order the program queues them**, as its CPU calls would be: a *block stage* (a job classifies candidate blocks -- `Clear`, `Solid(slot)`, or `Cells` -- then a second job edits the `Cells` blocks' voxels, a cell an invocation) or a *voxel stage* (a job appends voxel edits). A block a stage puts into cells is decoded first from what it is by then (the table, or an earlier stage's `Clear`/`Solid`), so stages compose exactly as `editTileBlocks` and `applyTileEdits` calls do. One encode at the frame's end | Parity is the same sequence giving the same table; one encode a frame keeps the cost of a stage at what it touches |
+| G16 | **`Solid(slot)` and `Clear` take no cells**: the encoder reads them straight from the block's touched word. Only blocks a surface crosses cost cells (8 kB each) | C2's animation at 512^3 touches 32,768 blocks; its surface crosses a few thousand. Cells for all of them would be 268 MB |
+| G17 | **A voxel stage orders by `(key, value)`** packed in a word: a 23-bit key and the value (0 clear, slot + 1), the largest winning on each voxel (one `atomicMax`), so the CPU gets the same table by sorting the edits that way and applying them in order | Determinism without sorting on the GPU |
 | G14 | **A whole-volume rewrite is block ops**: C2's animation becomes `Cells` ops over the blocks it covers, written a block at a time to a 4 kB scratch cell grid each (in batches), so a 512³ shape costs what it changes, and the table it leaves is compact | The animation is the case where the dense box looked necessary; it is not |
 
 ### Milestones
@@ -95,7 +98,7 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 | | What | Check |
 |---|---|---|
 | **E1** (built) | The GPU encoder (G8, G9): a table in a storage buffer re-encoded from its blocks; engine compute shaders (`shaders/engine/*.comp`, embedded like the fragment ones) | GPU test: random tables (tiles, partial bricks, several materials a brick) round-tripped, byte-identical to the CPU's |
-| **E2** | Voxel edits and block ops from a job (G13), anywhere in the cube, applied by the encoder; `graphics::GpuEditable` replaces `GpuVoxels` | GPU test: random edit lists, the GPU's table == `applyTileEdits` / `editTileBlocks` on the CPU, every byte |
+| **E2** (built) | Voxel edits and block ops from a job (G13), anywhere in the cube, applied by the encoder; `graphics::GpuEditable` replaces `GpuVoxels` | GPU test: random edit lists, the GPU's table == `applyTileEdits` / `editTileBlocks` on the CPU, every byte |
 | **E3** | Room grows (G11) | GPU test: a chunk edited from empty to full, no edit lost, the pool range moved |
 | **E4** | Write-back per job (G12): the kept and shown tables, the kept one read back into the blob; CPU edits into both | GPU test: a write-back brush and a non-write-back animation on one chunk: the blob equals the CPU applying only the brush's edits, the pool shows both; physics collides with the brushed shape |
 | **E5** | `35-gpu-compute` on it, much bigger (the user: "make the scene much bigger since we will be using the normal rendering pipeline"): a terrain of many chunks, every one GPU-editable, the animation (G14, not written back) among them, and a brush (the mouse carves and fills, written back) **bigger than the CPU can edit in real time**, across chunks | Headless: the basic renderer's frame at a fixed view, C2's dense box against the compact table; the brush's ms on the GPU against `editTileBlocks` on the CPU for the same strokes; no voxel upload |
@@ -115,6 +118,23 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   validation clean. 1024^3 with 1.9 million leaves (random mixed bricks, a worst case for bytes): 3.1 ms on an
   RTX 3070, equal too. Not yet: encoding only the regions an edit touched (every encode is the whole cube; E5 measures
   whether it matters).
+
+## E2 as built (2026-12-19)
+
+* `pjv_gpu_edit.sc` (the jobs' side, compute only) and the engine's `edit_*.comp`: reset, stage, args (two-dimension
+  indirect sizes, under Vulkan's 65,535 groups), decode (a new cells slot from the table or an earlier stage's
+  Clear/Solid), mark and voxels (G17's three runs: offer, write, clear the map). The encoder reads a touched block's
+  kind straight from its word (G16).
+* A block's cells slot is claimed before it is allocated: the first version let every invocation that lost the
+  race leak a slot, and 50,000 edits on 64 blocks ran out of 2,048.
+* `graphics/gpu_edit.h`: `GpuEditable`. `GeometryBlob::gpuEdited`: the loose BVH's box is the cube, the upload is
+  never coarsened (`setBlobRenderLOD`) or sealed.
+* `projv_gpu_edit` (gpu label): a 256^3 chunk of every kind of block; frame 1 a sphere (solid blocks, crossed blocks
+  in cells, a slot by position) and 50,000 hashed voxel edits on 64^3 (equal and unequal keys on one voxel); frame
+  2 a box cleared (whole blocks and half blocks). After each, **the table and its bytes equal the CPU's**, NVIDIA and
+  llvmpipe.
+* Not yet: the ray scene's boxes come from the CPU's table, so RT-core queries miss GPU edits (a GPU-built bottom
+  level, after E5); E3 (room grows); E4 (write-back).
 
 ## Open questions
 

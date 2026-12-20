@@ -1,0 +1,12 @@
+// The cells job paired with clear_classify: the lower half of each block (y < 8) cleared.
+#define PJV_GROUP_SIZE_X 16
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 4
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+void main() {
+    PjvEditCell c;
+    if (!pjvEditCellAt(c)) return;
+    if ((c.voxel.y & 15) < 8) pjvEditCellSet(c, 0u);
+}

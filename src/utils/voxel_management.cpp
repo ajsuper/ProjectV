@@ -22,6 +22,7 @@ namespace projv {
         , contentStamp(rhs.contentStamp)   // same voxels, same stamp
         , dirty(rhs.dirty)
         , renderLOD(rhs.renderLOD)
+        , gpuEdited(rhs.gpuEdited)
     {}
 
     GeometryBlob& GeometryBlob::operator=(const GeometryBlob& rhs) {
@@ -40,6 +41,7 @@ namespace projv {
         refCount       = rhs.refCount;
         dirty          = rhs.dirty;
         renderLOD      = rhs.renderLOD;
+        gpuEdited      = rhs.gpuEdited;
         contentStamp   = rhs.contentStamp;
         contentBoundsValid = false;
         return *this;

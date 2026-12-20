@@ -1,0 +1,21 @@
+// edit_stage.comp -- the start of a stage (pjv_gpu_edit.sc): its candidates (a list or a box), and where its new
+// cells slots and voxel edits begin. One invocation.
+#define PJV_GROUP_SIZE_X 1
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+uniform vec4 editStageCandidates;   // x count, y the list's first entry (-1: the box), z 1 when edits, else 0
+uniform vec4 editStageBoxOrigin;    // xyz: the box's first block
+uniform vec4 editStageBoxSize;      // xyz: its blocks an axis
+
+void main() {
+    pjvEditWork[PJV_EDIT_CAND_COUNT] = uint(editStageCandidates.x);
+    pjvEditWork[PJV_EDIT_CAND_BASE] = editStageCandidates.y < 0.0 ? 0xFFFFFFFFu : uint(editStageCandidates.y);
+    for (uint i = 0u; i < 3u; i++) {
+        pjvEditWork[PJV_EDIT_CAND_BOX + i] = uint(editStageBoxOrigin[i]);
+        pjvEditWork[PJV_EDIT_CAND_BOX + 3u + i] = uint(editStageBoxSize[i]);
+    }
+    pjvEditWork[PJV_EDIT_STAGE_COUNT] = 0u;
+    pjvEditWork[PJV_EDIT_STAGE_NEW] = min(pjvEditWork[PJV_EDIT_CELLS_USED], pjvEditWork[PJV_EDIT_CELLS_CAP]);
+    pjvEditWork[PJV_EDIT_STAGE_EDITS] = min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP]);
+}
