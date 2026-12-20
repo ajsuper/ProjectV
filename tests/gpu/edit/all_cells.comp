@@ -1,0 +1,9 @@
+// A block stage's classify job for projv_gpu_edit: every candidate to cells.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+void main() {
+    ivec3 block;
+    if (pjvEditCandidate(block)) pjvEditBlockCells(block);
+}

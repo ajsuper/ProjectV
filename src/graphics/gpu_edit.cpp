@@ -36,6 +36,10 @@ namespace projv::graphics {
         }
         size_t tableTexels(const GpuTileTable& t) { return t.layout.leafStart + size_t(t.leafCapacity); }
         size_t byteTexels(const GpuTileTable& t) { return (size_t(t.byteCapacity) + 15) / 16; }
+        // The most a frame can add a block it puts into cells (G11): 64 leaves; 64 full bricks' bytes or 64 leaves' runs
+        // of up to 63, and a solid block's byte.
+        constexpr uint32_t LEAVES_A_BLOCK = 64, BYTES_A_BLOCK = 4160;
+        std::span<const uint8_t> bytesOf(const void* data, size_t size) { return {static_cast<const uint8_t*>(data), size}; }
     }
 
     GpuEditable::GpuEditable(Scene& scene, uint32_t chunk, const GpuEditSettings& settings) {
@@ -59,44 +63,75 @@ namespace projv::graphics {
             return;
         }
         settings_ = settings;
-        settings_.byteCapacity = (std::max(settings_.byteCapacity, 16u) + 15u) / 16u * 16u;
-        settings_.leafCapacity = std::max(settings_.leafCapacity, 1u);
-        utils::TileTable cube = utils::tileTableOverCube(utils::blobTiles(b), resolution);
-        tables_[0] = createGpuTileTable(cube, resolution, settings_.leafCapacity, settings_.byteCapacity);
-        tables_[1] = createGpuTileTable({}, resolution, settings_.leafCapacity, settings_.byteCapacity);
-        encoder_ = GpuTileEncoder(resolution, settings_.cellBlocks);
-        list_ = gpu::createStorageBuffer((size_t(settings_.voxelEdits) + settings_.candidates) * 16, "gpu edit list");
-        maps_ = gpu::createStorageBuffer(std::max<size_t>(1, settings_.editMaps) * 4096 * 4, "gpu edit maps");
-        if (!tables_[0].valid() || !tables_[1].valid() || !encoder_.valid() || !list_.valid() || !maps_.valid()) {
-            destroy();
-            return;
-        }
-        gpu::updateStorageBuffer(maps_, 0, std::vector<uint8_t>(std::max<size_t>(1, settings_.editMaps) * 4096 * 4, 0));
-        // The edit capacities in the encoder's header (pjv_gpu_edit.sc: PJV_EDIT_EDITS_CAP, PJV_EDIT_MAPS_CAP).
-        const uint32_t edits = settings_.voxelEdits, maps = settings_.editMaps;
-        gpu::updateStorageBuffer(encoder_.work(), 11 * 4, {reinterpret_cast<const uint8_t*>(&edits), 4});
-        gpu::updateStorageBuffer(encoder_.work(), 16 * 4, {reinterpret_cast<const uint8_t*>(&maps), 4});
+        settings_.cellBlocks = std::max(settings_.cellBlocks, 1u);
+        const utils::TileTable cube = utils::tileTableOverCube(utils::blobTiles(b), resolution);
+        const uint32_t leaves = uint32_t(cube.texels.size() / 4 - cube.leafStart), bytes = uint32_t(cube.materials.size());
+        // Room for what there is and four frames of the most a frame can add, twice (G11); at least what was asked for.
+        leafCapacity_ = uint32_t(std::max<uint64_t>(settings_.leafCapacity, 2 * (leaves + 4ull * LEAVES_A_BLOCK * settings_.cellBlocks)));
+        byteCapacity_ = uint32_t((std::max<uint64_t>(settings_.byteCapacity, 2 * (bytes + 4ull * BYTES_A_BLOCK * settings_.cellBlocks)) + 15) / 16 * 16);
         reset_ = ComputeJob(loadEngineShader("edit_reset"));
         stage_ = ComputeJob(loadEngineShader("edit_stage"));
         args_ = ComputeJob(loadEngineShader("edit_args"));
         decode_ = ComputeJob(loadEngineShader("edit_decode"));
         mark_ = ComputeJob(loadEngineShader("edit_mark"));
         voxels_ = ComputeJob(loadEngineShader("edit_voxels"));
-        if (!reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !mark_.valid() || !voxels_.valid()) {
+        copy_ = ComputeJob(loadEngineShader("edit_copy"));
+        append_ = ComputeJob(loadEngineShader("edit_append"));
+        if (!makeTarget(shown_, cube, leafCapacity_, byteCapacity_) || !makeTarget(kept_, cube, leafCapacity_, byteCapacity_) ||
+            !reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !mark_.valid() || !voxels_.valid() ||
+            !copy_.valid() || !append_.valid()) {
             destroy();
             return;
         }
-        // The blob: the cube's table, padded to the capacities so its pool range holds what the GPU may write.
-        const size_t leaves = cube.texels.size() / 4 - cube.leafStart;
-        cube.texels.resize(tableTexels(tables_[0]) * 4, 0u);
-        cube.materials.resize(settings_.byteCapacity, 0u);
-        (void)leaves;
-        utils::setBlobTiles(b, std::move(cube));
-        b.gpuEdited = true;
-        b.renderLOD = 0;
-        b.dirty = true;
         chunk_ = chunk;
         blob_ = blob;
+        b.gpuEdited = true;
+        b.renderLOD = 0;
+        padBlob(scene, cube);
+    }
+
+    bool GpuEditable::makeTarget(Target& t, const utils::TileTable& cube, uint32_t leafCapacity, uint32_t byteCapacity) {
+        const uint32_t resolution = cube.resolution;
+        t.tables[0] = createGpuTileTable(cube, resolution, leafCapacity, byteCapacity);
+        t.tables[1] = createGpuTileTable({}, resolution, leafCapacity, byteCapacity);
+        t.current = 0;
+        t.encoder = GpuTileEncoder(resolution, settings_.cellBlocks);
+        t.list = gpu::createStorageBuffer((size_t(settings_.voxelEdits) + settings_.candidates) * 16, "gpu edit list");
+        const size_t mapBytes = std::max<size_t>(1, settings_.editMaps) * 4096 * 4;
+        t.maps = gpu::createStorageBuffer(mapBytes, "gpu edit maps");
+        t.knownLeaves = uint32_t(cube.texels.size() / 4 - cube.leafStart);
+        t.knownBytes = uint32_t(cube.materials.size());
+        if (!t.tables[0].valid() || !t.tables[1].valid() || !t.encoder.valid() || !t.list.valid() || !t.maps.valid()) return false;
+        gpu::updateStorageBuffer(t.maps, 0, std::vector<uint8_t>(mapBytes, 0));
+        // The edit capacities in the encoder's header (pjv_gpu_edit.sc: PJV_EDIT_EDITS_CAP, PJV_EDIT_MAPS_CAP).
+        const uint32_t edits = settings_.voxelEdits, maps = settings_.editMaps;
+        gpu::updateStorageBuffer(t.encoder.work(), 11 * 4, bytesOf(&edits, 4));
+        gpu::updateStorageBuffer(t.encoder.work(), 16 * 4, bytesOf(&maps, 4));
+        return true;
+    }
+
+    void GpuEditable::destroyTarget(Target& t) {
+        graphics::destroy(t.tables[0]);
+        graphics::destroy(t.tables[1]);
+        t.encoder.destroy();
+        if (t.list.valid()) gpu::destroy(t.list);
+        if (t.maps.valid()) gpu::destroy(t.maps);
+        t = Target{};
+    }
+
+    // The blob's table: `table` (over the cube) padded to the capacities, so its pool range holds what the GPU may
+    // write. Not marked dirty: the pool's copy is the GPU's, unless the range must grow.
+    void GpuEditable::padBlob(Scene& scene, utils::TileTable table) {
+        GeometryBlob& b = scene.geometryPool[size_t(blob_)];
+        const size_t texels = shown_.tables[0].layout.leafStart + size_t(leafCapacity_);
+        const bool grows = utils::blobTiles(b).texels.size() < texels * 4 || utils::blobTiles(b).materials.size() < byteCapacity_;
+        table.texels.resize(texels * 4, 0u);
+        table.materials.resize(byteCapacity_, 0u);
+        utils::setBlobTiles(b, std::move(table));
+        if (grows) {
+            b.dirty = true;
+            republish_ = true;
+        }
     }
 
     GpuEditable::GpuEditable(GpuEditable&& other) noexcept { *this = std::move(other); }
@@ -107,115 +142,156 @@ namespace projv::graphics {
         chunk_ = other.chunk_;
         blob_ = other.blob_;
         settings_ = other.settings_;
-        tables_[0] = other.tables_[0];
-        tables_[1] = other.tables_[1];
-        current_ = other.current_;
-        encoder_ = std::move(other.encoder_);
-        list_ = other.list_;
-        maps_ = other.maps_;
-        candidateCursor_ = other.candidateCursor_;
-        staged_ = other.staged_;
-        status_ = other.status_;
-        pendingStatus_ = std::move(other.pendingStatus_);
-        statusInFlight_ = other.statusInFlight_;
+        leafCapacity_ = other.leafCapacity_;
+        byteCapacity_ = other.byteCapacity_;
+        auto moveTarget = [](Target& to, Target& from) {
+            to.tables[0] = from.tables[0];
+            to.tables[1] = from.tables[1];
+            to.current = from.current;
+            to.encoder = std::move(from.encoder);
+            to.list = from.list;
+            to.maps = from.maps;
+            to.candidateCursor = from.candidateCursor;
+            to.staged = from.staged;
+            to.status = from.status;
+            to.pending = std::move(from.pending);
+            to.inFlight = from.inFlight;
+            to.stale = from.stale;
+            to.knownLeaves = from.knownLeaves;
+            to.knownBytes = from.knownBytes;
+            to.encodes = from.encodes;
+            to.pendingEncode = from.pendingEncode;
+            to.knownEncode = from.knownEncode;
+            from.tables[0] = {};
+            from.tables[1] = {};
+            from.list = {};
+            from.maps = {};
+        };
+        moveTarget(shown_, other.shown_);
+        moveTarget(kept_, other.kept_);
         reset_ = std::move(other.reset_);
         stage_ = std::move(other.stage_);
         args_ = std::move(other.args_);
         decode_ = std::move(other.decode_);
         mark_ = std::move(other.mark_);
         voxels_ = std::move(other.voxels_);
-        other.tables_[0] = {};
-        other.tables_[1] = {};
-        other.list_ = {};
-        other.maps_ = {};
+        copy_ = std::move(other.copy_);
+        append_ = std::move(other.append_);
+        keptTexels_ = std::move(other.keptTexels_);
+        keptBytes_ = std::move(other.keptBytes_);
+        keptSizes_ = std::move(other.keptSizes_);
+        keptInFlight_ = other.keptInFlight_;
+        keptStale_ = other.keptStale_;
+        republish_ = other.republish_;
+        writeBacks_ = other.writeBacks_;
+        grown_ = other.grown_;
+        retired_ = std::move(other.retired_);
         other.blob_ = -1;
         return *this;
     }
 
     GpuEditable::~GpuEditable() { destroy(); }
 
-    bool GpuEditable::valid() const { return blob_ >= 0 && tables_[0].valid() && tables_[1].valid() && encoder_.valid(); }
-
-    void GpuEditable::destroy() {
-        graphics::destroy(tables_[0]);
-        graphics::destroy(tables_[1]);
-        encoder_.destroy();
-        if (list_.valid()) gpu::destroy(list_);
-        if (maps_.valid()) gpu::destroy(maps_);
-        list_ = {};
-        maps_ = {};
-        for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &mark_, &voxels_}) j->destroy();
-        blob_ = -1;
-        staged_ = false;
+    bool GpuEditable::valid() const {
+        return blob_ >= 0 && shown_.tables[0].valid() && kept_.tables[0].valid() && shown_.encoder.valid() && kept_.encoder.valid();
     }
 
-    ComputeJob& GpuEditable::bindEngine(ComputeJob& job) {
-        const GpuTileTable& from = tables_[current_];
-        const GpuTileTable& to = tables_[1 - current_];
+    void GpuEditable::destroy() {
+        destroyTarget(shown_);
+        destroyTarget(kept_);
+        for (GpuTileTable& t : retired_) graphics::destroy(t);
+        retired_.clear();
+        for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &mark_, &voxels_, &copy_, &append_}) j->destroy();
+        keptInFlight_ = false;
+        blob_ = -1;
+    }
+
+    ComputeJob& GpuEditable::bindEngine(Target& t, ComputeJob& job) {
+        const GpuTileTable& from = t.tables[t.current];
+        const GpuTileTable& to = t.tables[1 - t.current];
         const utils::TileLayout& L = from.layout;
         const int blocks = int(from.resolution / 16);
-        return job.buffer(0, from.table).buffer(1, from.bytes).buffer(2, to.table).buffer(3, to.bytes).buffer(4, encoder_.work())
-            .buffer(5, encoder_.cells()).buffer(6, list_).buffer(7, maps_)
+        return job.buffer(0, from.table).buffer(1, from.bytes).buffer(2, to.table).buffer(3, to.bytes).buffer(4, t.encoder.work())
+            .buffer(5, t.encoder.cells()).buffer(6, t.list).buffer(7, t.maps)
             .uniform("tileLayout", {float(L.regionStarts), float(L.blockMasks), float(L.blockStarts), float(L.leafStart)})
             .uniform("tileDims", {float(blocks), float((blocks + 3) / 4), float(to.leafCapacity), float(to.byteCapacity)})
             .uniform("tileWork", {48.0f, 0.0f, 0.0f, 0.0f})
             .uniform("tileWork2", {0.0f, 0.0f, 0.0f, 0.0f});
     }
 
-    void GpuEditable::bindUser(ComputeJob& job) { job.buffer(4, encoder_.work()).buffer(5, encoder_.cells()).buffer(6, list_); }
+    void GpuEditable::bindUser(Target& t, ComputeJob& job) { job.buffer(4, t.encoder.work()).buffer(5, t.encoder.cells()).buffer(6, t.list); }
 
-    void GpuEditable::beginStages() {
-        if (staged_) return;
-        staged_ = true;
-        candidateCursor_ = 0;
-        const int blocks = int(tables_[0].resolution / 16);
-        bindEngine(reset_).runGroups(core::ivec3(std::min((blocks * blocks * blocks + 255) / 256, 4096), 1, 1));
+    void GpuEditable::beginStages(Target& t) {
+        if (t.staged) return;
+        t.staged = true;
+        t.candidateCursor = 0;
+        const int blocks = int(t.tables[0].resolution / 16);
+        bindEngine(t, reset_).runGroups(core::ivec3(std::min((blocks * blocks * blocks + 255) / 256, 4096), 1, 1));
     }
 
-    void GpuEditable::stage(float candidates, float listBase, core::ivec3 boxOrigin, core::ivec3 boxSize) {
-        bindEngine(stage_)
+    void GpuEditable::stage(Target& t, float candidates, float listBase, core::ivec3 boxOrigin, core::ivec3 boxSize) {
+        bindEngine(t, stage_)
             .uniform("editStageCandidates", {candidates, listBase, 0.0f, 0.0f})
             .uniform("editStageBoxOrigin", {float(boxOrigin.x), float(boxOrigin.y), float(boxOrigin.z), 0.0f})
             .uniform("editStageBoxSize", {float(boxSize.x), float(boxSize.y), float(boxSize.z), 0.0f})
             .runGroups(core::ivec3(1));
     }
 
-    void GpuEditable::args(float cellsGroupsPerBlock) {
-        bindEngine(args_).uniform("editArgs", {cellsGroupsPerBlock, 0.0f, 0.0f, 0.0f}).runGroups(core::ivec3(1));
+    void GpuEditable::args(Target& t, float cellsGroupsPerBlock) {
+        bindEngine(t, args_).uniform("editArgs", {cellsGroupsPerBlock, 0.0f, 0.0f, 0.0f}).runGroups(core::ivec3(1));
     }
 
-    void GpuEditable::editBlocks(ComputeJob& classify, std::span<const core::ivec3> candidates, ComputeJob& cells) {
-        if (!valid() || candidates.empty()) return;
-        const size_t room = settings_.candidates - std::min(settings_.candidates, candidateCursor_);
-        if (candidates.size() > room) {
-            core::error("GpuEditable::editBlocks: {} candidates, room for {} more this frame", candidates.size(), room);
-            candidates = candidates.first(room);
-            if (candidates.empty()) return;
-        }
-        beginStages();
+    void GpuEditable::blockStage(Target& t, ComputeJob& classify, float candidates, float listBase, core::ivec3 boxOrigin,
+                                 core::ivec3 boxSize, ComputeJob& cells) {
+        beginStages(t);
+        stage(t, candidates, listBase, boxOrigin, boxSize);
+        bindUser(t, classify);
+        classify.run(core::ivec3(int(candidates), 1, 1));
+        const auto g = cells.groupSize();
+        args(t, float((16 / g[0]) * (16 / g[1]) * (16 / g[2])));
+        bindEngine(t, decode_).runIndirect(t.encoder.work(), 40 * 4);
+        bindUser(t, cells);
+        cells.runIndirect(t.encoder.work(), 44 * 4);
+    }
+
+    uint32_t GpuEditable::uploadCandidates(Target& t, std::span<const core::ivec3> candidates) {
         std::vector<int32_t> words(candidates.size() * 4, 0);
         for (size_t i = 0; i < candidates.size(); i++) {
             words[i * 4] = candidates[i].x;
             words[i * 4 + 1] = candidates[i].y;
             words[i * 4 + 2] = candidates[i].z;
         }
-        const uint32_t base = settings_.voxelEdits + candidateCursor_;
-        gpu::updateStorageBuffer(list_, size_t(base) * 16, {reinterpret_cast<const uint8_t*>(words.data()), words.size() * 4});
-        candidateCursor_ += uint32_t(candidates.size());
-        stage(float(candidates.size()), float(base), core::ivec3(0), core::ivec3(0));
-        bindUser(classify);
-        classify.run(core::ivec3(int(candidates.size()), 1, 1));
-        const auto g = cells.groupSize();
-        const uint32_t perBlock = (16 / std::max(1u, g[0])) * (16 / std::max(1u, g[1])) * (16 / std::max(1u, g[2]));
-        args(float(perBlock));
-        bindEngine(decode_).runIndirect(encoder_.work(), 40 * 4);
-        bindUser(cells);
-        cells.runIndirect(encoder_.work(), 44 * 4);
+        const uint32_t base = settings_.voxelEdits + t.candidateCursor;
+        gpu::updateStorageBuffer(t.list, size_t(base) * 16, bytesOf(words.data(), words.size() * 4));
+        t.candidateCursor += uint32_t(candidates.size());
+        return base;
     }
 
-    void GpuEditable::editBlocks(ComputeJob& classify, core::ivec3 boxOrigin, core::ivec3 boxSize, ComputeJob& cells) {
+    void GpuEditable::editBlocks(ComputeJob& classify, std::span<const core::ivec3> candidates, ComputeJob& cells, bool writeBack) {
+        if (!valid() || candidates.empty()) return;
+        const auto g = cells.groupSize();
+        if (g[0] == 0 || g[1] == 0 || g[2] == 0 || 16 % g[0] || 16 % g[1] || 16 % g[2]) {
+            core::error("GpuEditable::editBlocks: the cells job's workgroup {}x{}x{} does not tile 16^3", g[0], g[1], g[2]);
+            return;
+        }
+        const size_t room = settings_.candidates - std::min(settings_.candidates, std::max(shown_.candidateCursor, kept_.candidateCursor));
+        if (candidates.size() > room) {
+            core::error("GpuEditable::editBlocks: {} candidates, room for {} more this frame", candidates.size(), room);
+            candidates = candidates.first(room);
+            if (candidates.empty()) return;
+        }
+        for (Target* t : {&shown_, &kept_}) {
+            if (t == &kept_ && !writeBack) continue;
+            if (!t->staged) t->candidateCursor = 0;
+            beginStages(*t);
+            const uint32_t base = uploadCandidates(*t, candidates);
+            blockStage(*t, classify, float(candidates.size()), float(base), core::ivec3(0), core::ivec3(0), cells);
+        }
+    }
+
+    void GpuEditable::editBlocks(ComputeJob& classify, core::ivec3 boxOrigin, core::ivec3 boxSize, ComputeJob& cells, bool writeBack) {
         if (!valid()) return;
-        const int n = int(tables_[0].resolution / 16);
+        const int n = int(shown_.tables[0].resolution / 16);
         const core::ivec3 lo = glm::clamp(boxOrigin, core::ivec3(0), core::ivec3(n));
         const core::ivec3 hi = glm::clamp(boxOrigin + boxSize, core::ivec3(0), core::ivec3(n));
         const core::ivec3 size = hi - lo;
@@ -225,57 +301,201 @@ namespace projv::graphics {
             core::error("GpuEditable::editBlocks: the cells job's workgroup {}x{}x{} does not tile 16^3", g[0], g[1], g[2]);
             return;
         }
-        beginStages();
-        stage(float(size.x * size.y * size.z), -1.0f, lo, size);
-        bindUser(classify);
-        classify.run(core::ivec3(size.x * size.y * size.z, 1, 1));
-        args(float((16 / g[0]) * (16 / g[1]) * (16 / g[2])));
-        bindEngine(decode_).runIndirect(encoder_.work(), 40 * 4);
-        bindUser(cells);
-        cells.runIndirect(encoder_.work(), 44 * 4);
+        blockStage(shown_, classify, float(size.x * size.y * size.z), -1.0f, lo, size, cells);
+        if (writeBack) blockStage(kept_, classify, float(size.x * size.y * size.z), -1.0f, lo, size, cells);
     }
 
-    void GpuEditable::editVoxels(ComputeJob& job, core::ivec3 invocations) {
-        if (!valid()) return;
-        beginStages();
-        stage(0.0f, 0.0f, core::ivec3(0), core::ivec3(0));
-        bindUser(job);
-        job.run(invocations);
-        args(1.0f);
-        bindEngine(mark_).runIndirect(encoder_.work(), 20 * 4);
-        args(1.0f);   // the slots mark made
-        bindEngine(decode_).runIndirect(encoder_.work(), 40 * 4);
+    void GpuEditable::voxelPasses(Target& t) {
+        args(t, 1.0f);
+        bindEngine(t, mark_).runIndirect(t.encoder.work(), 20 * 4);
+        args(t, 1.0f);   // the slots mark made
+        bindEngine(t, decode_).runIndirect(t.encoder.work(), 40 * 4);
         for (int phase = 0; phase < 3; phase++)
-            bindEngine(voxels_).uniform("editPhase", {float(phase), 0.0f, 0.0f, 0.0f}).runIndirect(encoder_.work(), 20 * 4);
+            bindEngine(t, voxels_).uniform("editPhase", {float(phase), 0.0f, 0.0f, 0.0f}).runIndirect(t.encoder.work(), 20 * 4);
     }
 
-    bool GpuEditable::finish(const GPUData& gpuData) {
-        if (!valid()) return false;
-        if (statusInFlight_ && (pendingStatus_.ready() || pendingStatus_.failed())) {
-            statusInFlight_ = false;
-            if (const auto* bytes = pendingStatus_.get(); bytes && bytes->size() >= 16) {
-                status_.sizes = GpuTileEncoder::sizes(*bytes);
-                uint32_t overflow = 0;
-                std::memcpy(&overflow, bytes->data() + 12, 4);
-                status_.outOfCells = overflow & 1u;
-                status_.outOfEdits = overflow & 2u;
-                status_.outOfMaps = overflow & 4u;
+    void GpuEditable::editVoxels(ComputeJob& job, core::ivec3 invocations, bool writeBack) {
+        if (!valid()) return;
+        beginStages(shown_);
+        stage(shown_, 0.0f, 0.0f, core::ivec3(0), core::ivec3(0));
+        bindUser(shown_, job);
+        job.run(invocations);
+        args(shown_, 1.0f);   // the edit run, for the copy
+        if (writeBack) {
+            beginStages(kept_);
+            stage(kept_, 0.0f, 0.0f, core::ivec3(0), core::ivec3(0));
+            copy_.buffer(0, kept_.encoder.work()).buffer(1, kept_.list).buffer(4, shown_.encoder.work()).buffer(5, shown_.encoder.cells())
+                .buffer(6, shown_.list).runIndirect(shown_.encoder.work(), 20 * 4);
+            voxelPasses(kept_);
+        }
+        voxelPasses(shown_);
+    }
+
+    void GpuEditable::applyEdits(std::span<const utils::TileEdit> edits) {
+        if (!valid() || edits.empty()) return;
+        const size_t room = settings_.candidates - std::min(settings_.candidates, std::max(shown_.candidateCursor, kept_.candidateCursor));
+        if (edits.size() > room || edits.size() > (1u << 23)) {
+            core::error("GpuEditable::applyEdits: {} edits, room for {} more this frame (settings.candidates)", edits.size(), room);
+            return;
+        }
+        const int n = int(shown_.tables[0].resolution);
+        std::vector<uint32_t> words(edits.size() * 4, 0u);
+        for (size_t i = 0; i < edits.size(); i++) {
+            const core::ivec3 v = glm::clamp(edits[i].voxel, core::ivec3(0), core::ivec3(n - 1));
+            const bool inside = v == edits[i].voxel;
+            words[i * 4] = uint32_t(v.x) | (uint32_t(v.y) << 10) | (uint32_t(v.z) << 20);
+            words[i * 4 + 1] = edits[i].add ? uint32_t(edits[i].slot) + 1u : 0u;
+            words[i * 4 + 2] = uint32_t(i);   // the key: the CPU's order
+            if (!inside) words[i * 4 + 2] = 0, words[i * 4 + 1] = 0, words[i * 4] = 0xFFFFFFFFu;   // outside: dropped below
+        }
+        // Edits outside the cube are ignored, as applyTileEdits ignores them.
+        std::vector<uint32_t> kept;
+        kept.reserve(words.size());
+        for (size_t i = 0; i < edits.size(); i++)
+            if (words[i * 4] != 0xFFFFFFFFu) kept.insert(kept.end(), words.begin() + long(i * 4), words.begin() + long(i * 4 + 4));
+        const uint32_t count = uint32_t(kept.size() / 4);
+        if (count == 0) return;
+        for (Target* t : {&shown_, &kept_}) {
+            if (!t->staged) t->candidateCursor = 0;
+            beginStages(*t);
+            stage(*t, 0.0f, 0.0f, core::ivec3(0), core::ivec3(0));
+            const uint32_t base = settings_.voxelEdits + t->candidateCursor;
+            gpu::updateStorageBuffer(t->list, size_t(base) * 16, bytesOf(kept.data(), kept.size() * 4));
+            t->candidateCursor += count;
+            bindEngine(*t, append_).uniform("editAppend", {float(base), float(count), 0.0f, 0.0f}).run(core::ivec3(int(count), 1, 1));
+            voxelPasses(*t);
+        }
+    }
+
+    void GpuEditable::readStatus(Target& t) {
+        if (!t.inFlight || !(t.pending.ready() || t.pending.failed())) return;
+        t.inFlight = false;
+        const auto* bytes = t.pending.get();
+        if (!bytes || bytes->size() < 16) return;
+        t.status.sizes = GpuTileEncoder::sizes(*bytes);
+        uint32_t overflow = 0;
+        std::memcpy(&overflow, bytes->data() + 12, 4);
+        t.status.outOfCells = overflow & 1u;
+        t.status.outOfEdits = overflow & 2u;
+        t.status.outOfMaps = overflow & 4u;
+        if (t.status.sizes.overflowed)   // never, by G11's margin: say so loudly if it happens
+            core::error("GpuEditable: chunk {}'s table outgrew its room ({} leaves, {} bytes)", chunk_, t.status.sizes.leaves, t.status.sizes.bytes);
+        t.knownLeaves = t.status.sizes.leaves;
+        t.knownBytes = t.status.sizes.bytes;
+        t.knownEncode = t.pendingEncode;
+    }
+
+    // Whether the next encode could pass the room: what the last read said, plus the most each encode since and this
+    // one can add.
+    bool GpuEditable::needsRoom(const Target& t) const {
+        const uint64_t frames = t.encodes - t.knownEncode + 1;
+        return uint64_t(t.knownLeaves) + frames * LEAVES_A_BLOCK * settings_.cellBlocks > leafCapacity_ ||
+               uint64_t(t.knownBytes) + frames * BYTES_A_BLOCK * settings_.cellBlocks > byteCapacity_;
+    }
+
+    // Twice the room each table needs, every table re-encoded into a new one on the GPU (this frame's stages with it),
+    // and the blob padded to match, so the pool moves the range.
+    void GpuEditable::grow(Scene& scene) {
+        const uint64_t frames = 4 + std::max(shown_.encodes - shown_.knownEncode, kept_.encodes - kept_.knownEncode);
+        const uint32_t leaves = std::max(shown_.knownLeaves, kept_.knownLeaves), bytes = std::max(shown_.knownBytes, kept_.knownBytes);
+        leafCapacity_ = uint32_t(std::min<uint64_t>(2 * (leaves + frames * LEAVES_A_BLOCK * settings_.cellBlocks), 1ull << 26));
+        byteCapacity_ = uint32_t(std::min<uint64_t>((2 * (bytes + frames * BYTES_A_BLOCK * settings_.cellBlocks) + 15) / 16 * 16, 1ull << 30));
+        for (Target* t : {&shown_, &kept_}) {
+            GpuTileTable next[2] = {createGpuTileTable({}, t->tables[0].resolution, leafCapacity_, byteCapacity_),
+                                    createGpuTileTable({}, t->tables[0].resolution, leafCapacity_, byteCapacity_)};
+            if (!t->staged) beginStages(*t);   // nothing touched: a plain re-encode
+            t->encoder.encode(t->tables[t->current], next[0]);
+            t->staged = false;
+            t->encodes++;
+            retired_.push_back(t->tables[0]);   // this frame's encode reads one: freed at the next finish
+            retired_.push_back(t->tables[1]);
+            t->tables[0] = next[0];
+            t->tables[1] = next[1];
+            t->current = 0;
+        }
+        padBlob(scene, utils::blobTiles(scene.geometryPool[size_t(blob_)]));
+        grown_++;
+        core::info("GpuEditable: chunk {} grew to {} leaves and {} bytes", chunk_, leafCapacity_, byteCapacity_);
+    }
+
+    bool GpuEditable::finish(Scene& scene, const GPUData& gpuData) {
+        if (!valid() || size_t(blob_) >= scene.geometryPool.size()) return false;
+        for (GpuTileTable& t : retired_) graphics::destroy(t);
+        retired_.clear();
+        readStatus(shown_);
+        readStatus(kept_);
+        const bool keptStaged = kept_.staged, shownStaged = shown_.staged;
+
+        // The kept table's last readback, into the blob.
+        if (keptInFlight_ && keptTexels_.ready() && keptBytes_.ready() && keptSizes_.ready()) {
+            keptInFlight_ = false;
+            const GpuTileSizes sizes = GpuTileEncoder::sizes(*keptSizes_.get());
+            const utils::TileLayout& L = kept_.tables[0].layout;
+            const size_t words = (L.leafStart + size_t(sizes.leaves)) * 4;
+            if (!sizes.overflowed && keptTexels_.get()->size() >= words * 4 && keptBytes_.get()->size() >= sizes.bytes) {
+                utils::TileTable t;
+                t.resolution = kept_.tables[0].resolution;
+                t.leafStart = uint32_t(L.leafStart);
+                t.texels.resize(words);
+                std::memcpy(t.texels.data(), keptTexels_.get()->data(), words * 4);
+                t.materials.assign(keptBytes_.get()->begin(), keptBytes_.get()->begin() + sizes.bytes);
+                t.partialBricks = sizes.leaves;
+                padBlob(scene, std::move(t));
+                writeBacks_++;
             }
+        } else if (keptInFlight_ && (keptTexels_.failed() || keptBytes_.failed() || keptSizes_.failed())) {
+            keptInFlight_ = false;
         }
-        if (!staged_) return true;
-        staged_ = false;
-        if (size_t(blob_) >= gpuData.blobRanges.size()) return false;
+
+        if (needsRoom(shown_) || needsRoom(kept_)) grow(scene);   // re-encodes, this frame's stages with it
+        const bool anyEncode = keptStaged || shownStaged;
+        if (kept_.staged) {
+            kept_.encoder.encode(kept_.tables[kept_.current], kept_.tables[1 - kept_.current]);
+            kept_.current = 1 - kept_.current;
+            kept_.staged = false;
+            kept_.encodes++;
+        }
+        if (shown_.staged) {
+            shown_.encoder.encode(shown_.tables[shown_.current], shown_.tables[1 - shown_.current]);
+            shown_.current = 1 - shown_.current;
+            shown_.staged = false;
+            shown_.encodes++;
+        }
+        // Each table's sizes, and the kept one's bytes when the last have landed: as much as it can hold now (the
+        // margin bounds it, G11).
+        // (An encode while one is in flight is read once it lands: `stale`.)
+        if (keptStaged) kept_.stale = true;
+        if (shownStaged) shown_.stale = true;
+        for (Target* t : {&shown_, &kept_})
+            if (t->stale && !t->inFlight) {
+                t->stale = false;
+                t->pending = gpu::readback(t->encoder.work(), 0, 16);
+                t->pendingEncode = t->encodes;
+                t->inFlight = true;
+            }
+        if (keptStaged) keptStale_ = true;
+        if (keptStale_ && !keptInFlight_) {
+            keptStale_ = false;
+            const GpuTileTable& k = kept_.tables[kept_.current];
+            const uint64_t since = kept_.encodes - kept_.knownEncode;   // the most it can have grown since the sizes known
+            const uint64_t leaves = std::min<uint64_t>(k.leafCapacity, kept_.knownLeaves + since * LEAVES_A_BLOCK * settings_.cellBlocks);
+            const uint64_t bytes = std::min<uint64_t>(k.byteCapacity, kept_.knownBytes + since * BYTES_A_BLOCK * settings_.cellBlocks);
+            keptTexels_ = gpu::readback(k.table, 0, size_t(k.layout.leafStart + leaves) * 16);
+            keptBytes_ = gpu::readback(k.bytes, 0, size_t((bytes + 3) / 4 * 4));
+            keptSizes_ = gpu::readback(kept_.encoder.work(), 0, 16);
+            keptInFlight_ = true;
+        }
+
+        // The shown table into the pool: after an encode, or once a grown range is uploaded.
+        if (!anyEncode && !republish_) return true;
+        const GeometryBlob& b = scene.geometryPool[size_t(blob_)];
+        if (b.dirty || size_t(blob_) >= gpuData.blobRanges.size()) return false;
         const GPUBlobRange& r = gpuData.blobRanges[size_t(blob_)];
-        const GpuTileTable& to = tables_[1 - current_];
-        if (!r.uploaded || r.uploadedLOD != 0 || r.geomTexelLen < tableTexels(to) || r.matTexelLen < byteTexels(to)) return false;
-        encoder_.encode(tables_[current_], to);
-        current_ = 1 - current_;
-        copyToPool(gpu::COMPUTE_BEFORE, to.table, 0, gpuData.voxelBanks[GPU_POOL_GEOMETRY], r.geomTexelOffset, tableTexels(to));
-        copyToPool(gpu::COMPUTE_BEFORE, to.bytes, 0, gpuData.voxelBanks[GPU_POOL_MATERIALS], r.matTexelOffset, byteTexels(to));
-        if (!statusInFlight_) {
-            pendingStatus_ = gpu::readback(encoder_.work(), 0, 16);
-            statusInFlight_ = true;
-        }
+        const GpuTileTable& shown = shown_.tables[shown_.current];
+        if (!r.uploaded || r.uploadedLOD != 0 || r.geomTexelLen < tableTexels(shown) || r.matTexelLen < byteTexels(shown)) return false;
+        copyToPool(gpu::COMPUTE_BEFORE, shown.table, 0, gpuData.voxelBanks[GPU_POOL_GEOMETRY], r.geomTexelOffset, tableTexels(shown));
+        copyToPool(gpu::COMPUTE_BEFORE, shown.bytes, 0, gpuData.voxelBanks[GPU_POOL_MATERIALS], r.matTexelOffset, byteTexels(shown));
+        republish_ = false;
         return true;
     }
 }

@@ -1,0 +1,22 @@
+// edit_copy.comp -- a voxel stage written back (pjv_gpu_edit.sc; docs/plans/gpu-compute.md, G12): the edits its job
+// appended to the shown table's list copied to the kept table's, after the kept list's own. Its job runs once. An
+// edit an invocation, over the shown list's stage (its edit args, work words 20-22).
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+PJV_BUFFER(0) KeptWork { uint keptWork[]; };
+PJV_BUFFER(1) KeptList { uvec4 keptList[]; };
+
+void main() {
+    uint first = pjvEditWork[PJV_EDIT_STAGE_EDITS];
+    uint count = min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP]) - first;
+    uint i = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 64u + gl_LocalInvocationIndex;
+    uint keptFirst = keptWork[PJV_EDIT_STAGE_EDITS], keptCap = keptWork[PJV_EDIT_EDITS_CAP];
+    if (i == 0u) {
+        keptWork[PJV_EDIT_EDITS_COUNT] = min(keptFirst + count, keptCap);
+        if (keptFirst + count > keptCap) atomicOr(keptWork[PJV_EDIT_OVERFLOW], 2u);
+    }
+    if (i >= count || keptFirst + i >= keptCap) return;
+    keptList[keptFirst + i] = pjvEditList[first + i];
+}

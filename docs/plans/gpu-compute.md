@@ -99,8 +99,8 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 |---|---|---|
 | **E1** (built) | The GPU encoder (G8, G9): a table in a storage buffer re-encoded from its blocks; engine compute shaders (`shaders/engine/*.comp`, embedded like the fragment ones) | GPU test: random tables (tiles, partial bricks, several materials a brick) round-tripped, byte-identical to the CPU's |
 | **E2** (built) | Voxel edits and block ops from a job (G13), anywhere in the cube, applied by the encoder; `graphics::GpuEditable` replaces `GpuVoxels` | GPU test: random edit lists, the GPU's table == `applyTileEdits` / `editTileBlocks` on the CPU, every byte |
-| **E3** | Room grows (G11) | GPU test: a chunk edited from empty to full, no edit lost, the pool range moved |
-| **E4** | Write-back per job (G12): the kept and shown tables, the kept one read back into the blob; CPU edits into both | GPU test: a write-back brush and a non-write-back animation on one chunk: the blob equals the CPU applying only the brush's edits, the pool shows both; physics collides with the brushed shape |
+| **E3** (built) | Room grows (G11) | GPU test: a chunk edited from empty to full, no edit lost, the pool range moved |
+| **E4** (built) | Write-back per job (G12): the kept and shown tables, the kept one read back into the blob; CPU edits into both | GPU test: a write-back brush and a non-write-back animation on one chunk: the blob equals the CPU applying only the brush's edits, the pool shows both; physics collides with the brushed shape |
 | **E5** | `35-gpu-compute` on it, much bigger (the user: "make the scene much bigger since we will be using the normal rendering pipeline"): a terrain of many chunks, every one GPU-editable, the animation (G14, not written back) among them, and a brush (the mouse carves and fills, written back) **bigger than the CPU can edit in real time**, across chunks | Headless: the basic renderer's frame at a fixed view, C2's dense box against the compact table; the brush's ms on the GPU against `editTileBlocks` on the CPU for the same strokes; no voxel upload |
 
 ## E1 as built (2026-12-19)
@@ -134,7 +134,24 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   2 a box cleared (whole blocks and half blocks). After each, **the table and its bytes equal the CPU's**, NVIDIA and
   llvmpipe.
 * Not yet: the ray scene's boxes come from the CPU's table, so RT-core queries miss GPU edits (a GPU-built bottom
-  level, after E5); E3 (room grows); E4 (write-back).
+  level, after E5).
+
+## E3, E4 as built (2026-12-19)
+
+* `GpuEditable` keeps a *shown* and a *kept* target (tables, encoder, edit state each). A block stage written back
+  runs on both; a voxel stage's job runs once and its edits are copied (`edit_copy.comp`); `applyEdits` uploads the
+  CPU's edits as a voxel stage, each keyed by its place in the list (`edit_append.comp`).
+* G11 is exact, not a guess: a frame adds at most 64 leaves and 4,160 bytes a cells block, so a table needs room
+  for its last size read back plus that for each encode since; it doubles (both targets re-encoded into new tables
+  on the GPU, this frame's stages with it; the old ones freed a frame later, their handles still named by this
+  frame's commands) before an encode could run short. The room kept free is set by `cellBlocks`.
+* The kept table is read back, at most one read in flight, bounded by the same margin; installed into the blob
+  padded to the room (`setBlobTiles`, not dirty: the pool's copy stays the GPU's). An encode while a read is in
+  flight is read when it lands (the first version dropped it, leaving the blob an encode behind).
+* `projv_gpu_edit`: frames 1-2 as E2, the voxel stage not written back; frame 3, 20,000 CPU edits; shown and kept
+  tables every byte the CPU's (the kept one with only the written-back stages), the blob the kept table; and a
+  chunk filled from empty, 256 mixed blocks a frame for 24 frames, growing once, every byte the CPU's. NVIDIA and
+  llvmpipe.
 
 ## Open questions
 

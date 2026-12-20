@@ -189,20 +189,25 @@ byte. A 1024^3 cube with 1.9 million leaves, a third of them of mixed materials,
 
 [`include/graphics/gpu_edit.h`](../../include/graphics/gpu_edit.h): a chunk whose voxels compute jobs edit on the
 GPU as the CPU edits them -- anywhere in its cube, a material a voxel, re-encoded compactly
-([plan](../plans/gpu-compute.md), E2, G15-G17). A frame's edits are stages, applied in the order queued; the jobs
-include `pjv_gpu_edit.sc`.
+([plan](../plans/gpu-compute.md), E2-E4, G11-G17). A frame's edits are stages, applied in the order queued; the jobs
+include `pjv_gpu_edit.sc`. **Write-back is a stage's**: the chunk keeps a *shown* table (every stage: the pool's) and
+a *kept* one (the written-back stages and the CPU's edits), read back into the blob a frame or more behind, so
+physics and saves see exactly those edits. **Room grows**: the tables keep free what the frames in flight could
+add (64 leaves and 4,160 bytes a cells block), and double, re-encoded on the GPU, before an encode could run out.
 
 | Name | What |
 |---|---|
-| `GpuEditable(scene, chunk, settings)` | Makes the chunk (a blob of its own, 64^3 to 1024^3) GPU-edited: its table over the cube in storage buffers, the blob padded to `GpuEditSettings`' capacities (leaves, bytes, cells blocks, voxel edits, edit maps, candidates) so its pool range holds them; the blob's `gpuEdited` set (its loose-BVH box the cube, never coarsened or sealed) |
-| `editBlocks(classify, candidates, cells)`, `editBlocks(classify, boxOrigin, boxSize, cells)` | A block stage: `classify` an invocation a candidate block (a list, or a box) names each `Clear`, `Solid(slot)` or `Cells`; `cells` (a workgroup tiling 16^3) then edits the Cells blocks' voxels |
-| `editVoxels(job, invocations)` | A voxel stage: `job` appends voxel edits; on a voxel the largest (key, value) wins |
-| `finish(gpuData)` | The frame's end: the touched blocks re-encoded, the table copied into the pool (before the views). False until the chunk's range is in the pool |
-| `table()`, `status()` | The table now; the last encode's sizes and whether a stage ran out of room, read back |
+| `GpuEditable(scene, chunk, settings)` | Makes the chunk (a blob of its own, 64^3 to 1024^3) GPU-edited: its tables over the cube in storage buffers, the blob padded to their room so its pool range holds them; the blob's `gpuEdited` set (its loose-BVH box the cube, never coarsened or sealed). `GpuEditSettings`: starting room, cells blocks a frame (which sets the room kept free), voxel edits, edit maps, candidates |
+| `editBlocks(classify, candidates, cells, writeBack)`, `editBlocks(classify, boxOrigin, boxSize, cells, writeBack)` | A block stage: `classify` an invocation a candidate block (a list, or a box) names each `Clear`, `Solid(slot)` or `Cells`; `cells` (a workgroup tiling 16^3) then edits the Cells blocks' voxels. Written back, its jobs run on both tables, so they must do nothing but edit |
+| `editVoxels(job, invocations, writeBack)` | A voxel stage: `job` (run once) appends voxel edits; on a voxel the largest (key, value) wins |
+| `applyEdits(edits)` | The CPU's edits (`TileEdit`s, in order), a voxel stage written back: how a program edits the chunk from the CPU |
+| `finish(scene, gpuData)` | The frame's end, after the scene's flush: the touched tables re-encoded, the shown one copied into the pool (before the views), the kept one read back into the blob when the last read has landed, room grown. False until the chunk's range is in the pool |
+| `table()`, `keptTable()`, `status()`, `keptStatus()`, `settled()`, `writeBacks()`, `grown()` | The tables now; their last encodes' sizes and whether a stage ran out of room, read back; whether every encode has been read |
 
-`projv_gpu_edit` (`ctest --preset gpu`): two frames of block and voxel stages, every byte of the table equal to
-`editTileBlocks` / `applyTileEdits` on the CPU. Not yet: the blob's CPU table stays as it was (E4), and the ray
-scene's boxes still come from it, so RT-core queries miss GPU edits.
+`projv_gpu_edit` (`ctest --preset gpu`): three frames of block, voxel and CPU stages, written back and not; both
+tables, and then the blob, every byte equal to `editTileBlocks` / `applyTileEdits` on the CPU; and a chunk grown
+from empty. Not yet: the ray scene's boxes come from the blob, a frame or more behind, so RT-core queries see
+written-back edits late and the rest never.
 
 ## `graphics/basic_renderer.h`
 

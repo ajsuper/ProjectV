@@ -1,8 +1,11 @@
-// projv_gpu_edit: voxels edited on the GPU against the same edits on the CPU (docs/plans/gpu-compute.md, E2).
-// A 256^3 chunk of every kind of block; frame 1, a block stage (a sphere: solid inside, cells where it crosses, a
-// slot by position) then a voxel stage (hashed edits, many on one voxel, keys equal and not); frame 2, a block stage
-// clearing a box (whole blocks, and half blocks through cells). After each frame the GPU's table must be, every
-// byte, editTileBlocks / applyTileEdits (sorted by key, value: G17) on the CPU, over the cube.
+// projv_gpu_edit: voxels edited on the GPU against the same edits on the CPU (docs/plans/gpu-compute.md, E2-E4).
+// A 256^3 chunk of every kind of block; frame 1, a block stage written back (a sphere: solid inside, cells where it
+// crosses, a slot by position) then a voxel stage that is not (hashed edits, many on one voxel, keys equal and not);
+// frame 2, a block stage written back clearing a box (whole blocks, and half blocks through cells); frame 3, 20,000
+// edits from the CPU (applyEdits), in order, many on one voxel. After each frame
+// the shown table must be, every byte, editTileBlocks / applyTileEdits (sorted by key, value: G17) on the CPU, over
+// the cube; the kept table and then the blob, the same with only the written-back stages (G12). Then a chunk filled
+// from empty, 256 mixed blocks a frame, must grow its room (G11) and still equal the CPU every byte.
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -178,16 +181,15 @@ int main(int argc, char** argv) {
         gpu::frame();
     }
 
-    auto compare = [&](const utils::TileTable& want, const std::string& what) {
-        const graphics::GpuTileTable& t = edit.table();
+    auto compareTable = [&](projv::Scene& scene, projv::GPUData& gpuData, graphics::GpuEditable& edit, const graphics::GpuTileTable& t, const graphics::GpuEditStatus& s,
+                            const utils::TileTable& want, const std::string& what) {
         const auto texels = gpu::readback(t.table, 0, want.texels.size() * 4);
         const auto bytes = gpu::readback(t.bytes, 0, (want.materials.size() + 3) / 4 * 4);
-        for (int i = 0; i < 10 && !(texels.ready() && bytes.ready()); i++) {
+        for (int i = 0; i < 16 && !(texels.ready() && bytes.ready() && edit.settled()); i++) {
             gpu::frame();
-            edit.finish(gpuData);
+            edit.finish(scene, gpuData);
         }
         if (!texels.get() || !bytes.get()) { check(false, what + ": read back"); return; }
-        const graphics::GpuEditStatus& s = edit.status();
         const size_t leaves = want.texels.size() / 4 - want.leafStart;
         check(s.sizes.leaves == leaves && s.sizes.bytes == want.materials.size() && !s.sizes.overflowed && !s.outOfCells &&
                   !s.outOfEdits && !s.outOfMaps,
@@ -206,6 +208,13 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < want.materials.size(); i++) bytesDiffer += (*bytes.get())[i] != want.materials[i];
         check(bytesDiffer == 0, what + ": the material bytes are the CPU's (" + std::to_string(bytesDiffer) + " differ)");
     };
+    auto compare = [&](const utils::TileTable& want, const std::string& what) {
+        compareTable(scene, gpuData, edit, edit.table(), edit.status(), want, what);
+    };
+    auto compareKept = [&](const utils::TileTable& want, const std::string& what) {
+        compareTable(scene, gpuData, edit, edit.keptTable(), edit.keptStatus(), want, what);
+    };
+    utils::TileTable kept = cpu;   // the CPU with only the written-back stages
 
     // Frame 1: a sphere, then sparks.
     const ivec3 centre(100, 120, 90);
@@ -217,19 +226,125 @@ int main(int argc, char** argv) {
     sparks.uniform("sparks", {float(sparkCount), float(sparkSize), float(seed), 0.0f});
     graphics::flushSceneUpdates(scene, gpuData);
     edit.editBlocks(sphereClassify, ivec3(0), ivec3(16), sphereCells);
-    edit.editVoxels(sparks, ivec3(int(sparkCount), 1, 1));
-    check(edit.finish(gpuData), "frame 1: encoded and published");
+    edit.editVoxels(sparks, ivec3(int(sparkCount), 1, 1), false);
+    check(edit.finish(scene, gpuData), "frame 1: encoded and published");
     cpuSphere(cpu, centre, radius, 7);
     cpuSparks(cpu, sparkCount, sparkSize, seed);
-    compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 1 (a sphere, then 50,000 voxel edits)");
+    cpuSphere(kept, centre, radius, 7);
+    compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 1, shown (a sphere, then 50,000 voxel edits)");
+    compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 1, kept (the sphere alone)");
 
     // Frame 2: a box cleared, whole blocks and half blocks.
     const ivec3 lo(2, 3, 1), size(9, 5, 7);
     graphics::flushSceneUpdates(scene, gpuData);
     edit.editBlocks(clearClassify, lo, size, clearCells);
-    check(edit.finish(gpuData), "frame 2: encoded and published");
+    check(edit.finish(scene, gpuData), "frame 2: encoded and published");
     cpuClear(cpu, lo, size);
-    compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 2 (a box cleared)");
+    cpuClear(kept, lo, size);
+    compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 2, shown (a box cleared)");
+    compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 2, kept");
+
+    // Frame 3: the CPU's edits (applyEdits), in order, many on one voxel: both tables, as applyTileEdits.
+    {
+        std::vector<utils::TileEdit> edits;
+        std::mt19937 r(11);
+        for (int i = 0; i < 20000; i++) {
+            const ivec3 v(40 + int(r() % 48u), 60 + int(r() % 48u), 30 + int(r() % 48u));
+            edits.push_back({v, r() % 4u != 0u, uint8_t(r() % 256u)});
+        }
+        graphics::flushSceneUpdates(scene, gpuData);
+        edit.applyEdits(edits);
+        check(edit.finish(scene, gpuData), "frame 3: encoded and published");
+        utils::applyTileEdits(cpu, edits);
+        utils::applyTileEdits(kept, edits);
+        compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 3, shown (20,000 CPU edits)");
+        compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 3, kept");
+    }
+
+    // The blob: the kept table read back (G12), once the last readback has landed.
+    for (int i = 0; i < 16 && !edit.settled(); i++) {
+        graphics::flushSceneUpdates(scene, gpuData);
+        edit.finish(scene, gpuData);
+        gpu::frame();
+    }
+    edit.finish(scene, gpuData);
+    {
+        const utils::TileTable want = utils::tileTableOverCube(kept, RESOLUTION);
+        const utils::TileTable& blob = utils::blobTiles(scene.geometryPool[0]);
+        bool same = blob.texels.size() >= want.texels.size() && blob.materials.size() >= want.materials.size() &&
+                    std::equal(want.texels.begin(), want.texels.end(), blob.texels.begin()) &&
+                    std::equal(want.materials.begin(), want.materials.end(), blob.materials.begin());
+        if (!same) {
+            size_t i = 0;
+            while (i < want.texels.size() && i < blob.texels.size() && want.texels[i] == blob.texels[i]) i++;
+            size_t m = 0;
+            while (m < want.materials.size() && m < blob.materials.size() && want.materials[m] == blob.materials[m]) m++;
+            std::printf("  blob: %zu words (want %zu), first differing %zu; %zu bytes (want %zu), first differing %zu\n",
+                        blob.texels.size(), want.texels.size(), i, blob.materials.size(), want.materials.size(), m);
+        }
+        int voxelsDiffer = 0;
+        for (int i = 0; i < 20000; i++) {
+            const ivec3 v(int(hash(uint32_t(i)) % RESOLUTION), int(hash(uint32_t(i) + 1u) % RESOLUTION), int(hash(uint32_t(i) + 2u) % RESOLUTION));
+            uint8_t a = 0, b = 0;
+            const bool sa = utils::tileTableVoxel(blob, v, &a), sb = utils::tileTableVoxel(kept, v, &b);
+            voxelsDiffer += sa != sb || (sa && a != b);
+        }
+        check(edit.writeBacks() >= 3 && same && voxelsDiffer == 0,
+              "the blob holds the kept table (" + std::to_string(edit.writeBacks()) + " written back; of 20,000 voxels sampled, " +
+                  std::to_string(voxelsDiffer) + " differ from the CPU's)");
+    }
+
+    // Growth: a 256^3 chunk from empty, 256 mixed blocks a frame, its room for a few frames of that.
+    {
+        projv::Scene grown;
+        buildScene(grown);
+        utils::setBlobTiles(grown.geometryPool[0], utils::TileTable{});
+        utils::TileTable cpuGrown;
+        cpuGrown.resolution = RESOLUTION;
+        graphics::GpuEditSettings small;
+        small.leafCapacity = 1;
+        small.byteCapacity = 16;
+        small.cellBlocks = 256;
+        small.editMaps = 4;
+        small.voxelEdits = 1024;
+        graphics::GpuEditable g(grown, 0, small);
+        graphics::ComputeJob allCells(dir + "/all_cells.spv"), noise(dir + "/noise_cells.spv");
+        projv::GPUData grownData = graphics::createTexturesForScene(grown);
+        for (int i = 0; i < 3; i++) {
+            graphics::flushSceneUpdates(grown, grownData);
+            gpu::frame();
+        }
+        std::mt19937 r(3);
+        const int frames = 24;
+        for (int f = 0; f < frames; f++) {
+            std::vector<ivec3> blocks;
+            while (blocks.size() < 256) {
+                const ivec3 b(int(r() % 16u), int(r() % 16u), int(r() % 16u));
+                if (std::find(blocks.begin(), blocks.end(), b) == blocks.end()) blocks.push_back(b);
+            }
+            graphics::flushSceneUpdates(grown, grownData);
+            noise.uniform("noise", {float(f), 0.0f, 0.0f, 0.0f});
+            g.editBlocks(allCells, blocks, noise, false);
+            g.finish(grown, grownData);
+            gpu::frame();
+            utils::editTileBlocks(cpuGrown, blocks, [&](ivec3 b, utils::TileBlockCells& cells) {
+                for (int z = 0; z < 16; z++)
+                    for (int y = 0; y < 16; y++)
+                        for (int x = 0; x < 16; x++) {
+                            const ivec3 v = b * 16 + ivec3(x, y, z);
+                            const uint32_t h = hash(uint32_t(v.x) + 1024u * (uint32_t(v.y) + 1024u * uint32_t(v.z)) + uint32_t(f) * 0x9E3779B9u);
+                            cells[size_t(x + 16 * (y + 16 * z))] = uint16_t(h % 3u == 0u ? 0u : (h >> 8u) % 6u + 1u);
+                        }
+            });
+        }
+        compareTable(grown, grownData, g, g.table(), g.status(), utils::tileTableOverCube(cpuGrown, RESOLUTION),
+                     std::to_string(frames) + " frames of 256 blocks from empty");
+        check(g.grown() > 0, "the room grew " + std::to_string(g.grown()) + " times");
+        allCells.destroy();
+        noise.destroy();
+        g.destroy();
+        graphics::destroyGPUData(grownData);
+    }
 
     sphereClassify.destroy();
     sphereCells.destroy();

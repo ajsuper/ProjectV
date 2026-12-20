@@ -3,24 +3,35 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include "core/math.h"
 #include "graphics/compute.h"
 #include "graphics/gpu/gpu.h"
 #include "graphics/gpu_tiles.h"
 
-// A chunk whose voxels compute jobs edit on the GPU, as the CPU edits them (docs/plans/gpu-compute.md, E2,
-// G15-G17): anywhere in its cube, a material a voxel, the table re-encoded compactly at the frame's end. Its table
+// A chunk whose voxels compute jobs edit on the GPU, as the CPU edits them (docs/plans/gpu-compute.md, E2-E4,
+// G11-G17): anywhere in its cube, a material a voxel, the table re-encoded compactly at the frame's end. Its table
 // lives in storage buffers (graphics/gpu_tiles.h) and is copied into the voxel pool after each encode; nothing is
 // uploaded. A frame's edits are stages, applied in the order queued, as the CPU's calls would be:
 //
-//     graphics::GpuEditable chunk(scene, 0, {});            // before the scene's upload
-//     chunk.editBlocks(classify, lo, size, cells);          // a block stage over a box of blocks
-//     chunk.editVoxels(sparks, {count, 1, 1});              // a voxel stage
-//     chunk.finish(gpuData);                                // encode, into the pool (before the views)
+//     graphics::GpuEditable chunk(scene, 0, {});                    // before the scene's upload
+//     chunk.editBlocks(brushClassify, blocks, brushCells);          // written back: physics and saves see it
+//     chunk.editBlocks(animClassify, lo, size, animCells, false);   // shown only
+//     chunk.editVoxels(sparks, {count, 1, 1}, false);
+//     chunk.finish(scene, gpuData);                                 // after the scene's flush, before the views
 //
-// The jobs' shaders include pjv_gpu_edit.sc (buffers 4-6 are the engine's). The CPU's blob keeps the table it had
-// (E4 reads the GPU's back).
+// **Write-back is a stage's** (G12): the chunk keeps two tables, the *shown* one (every stage: what the pool and the
+// renderers get) and the *kept* one (only the written-back stages). The kept one is read back into the blob, a
+// frame or more behind, so physics, saves and the CPU see exactly what they would had they made those edits. A block
+// stage written back runs its jobs on both tables, so its jobs must have no effect but their edits; a voxel stage's
+// job runs once, its edits copied to both.
+//
+// **Room grows** (G11): a frame can add at most 64 leaves and 4,160 material bytes a block it puts into cells, so the
+// tables keep four frames of that free past their last size read back, and grow (doubling, re-encoded on the GPU, the
+// pool range moved) before an encode could run out. An encode never drops an edit.
+//
+// The jobs' shaders include pjv_gpu_edit.sc (buffers 4-6 are the engine's).
 namespace projv {
     struct Scene;
     struct GPUData;
@@ -28,15 +39,16 @@ namespace projv {
 
 namespace projv::graphics {
     struct GpuEditSettings {
-        uint32_t leafCapacity = 1u << 20;    // leaves the table may hold (16 B each, in the pool too)
-        uint32_t byteCapacity = 16u << 20;   // material bytes
-        uint32_t cellBlocks = 4096;          // blocks a frame's stages may put into cells (8 kB each)
+        uint32_t leafCapacity = 1u << 18;    // leaves to start with (16 B each; grows)
+        uint32_t byteCapacity = 4u << 20;    // material bytes to start with (grows)
+        uint32_t cellBlocks = 1024;          // blocks a frame's stages may put into cells (8 kB each); also sets the room
+                                             // kept free (G11): 64 leaves and 4,160 bytes each, for each frame in flight
         uint32_t voxelEdits = 1u << 20;      // voxel edits a frame (16 B each)
         uint32_t editMaps = 256;             // blocks a frame's voxel stages may touch (16 kB each)
         uint32_t candidates = 1u << 16;      // candidate blocks a frame's listed block stages may name
     };
 
-    // What the last encode read back said (a frame or two late).
+    // What the last encode of a table said, read back (a frame or two late).
     struct GpuEditStatus {
         GpuTileSizes sizes;
         bool outOfCells = false, outOfEdits = false, outOfMaps = false;
@@ -58,43 +70,76 @@ namespace projv::graphics {
         // A block stage: `classify` runs an invocation a candidate (a list, or every block of a box, in 16^3
         // blocks), naming what becomes of each (pjvEditBlockClear / Solid / Cells); `cells` then runs over the
         // voxels of the Cells ones, its workgroup a tiling of 16^3 (8x8x8, 16x4x4, ...).
-        void editBlocks(ComputeJob& classify, std::span<const core::ivec3> candidates, ComputeJob& cells);
-        void editBlocks(ComputeJob& classify, core::ivec3 boxOrigin, core::ivec3 boxSize, ComputeJob& cells);
-        // A voxel stage: `job` runs over `invocations`, appending edits (pjvVoxelEdit).
-        void editVoxels(ComputeJob& job, core::ivec3 invocations);
+        void editBlocks(ComputeJob& classify, std::span<const core::ivec3> candidates, ComputeJob& cells, bool writeBack = true);
+        void editBlocks(ComputeJob& classify, core::ivec3 boxOrigin, core::ivec3 boxSize, ComputeJob& cells, bool writeBack = true);
+        // A voxel stage: `job` runs once over `invocations`, appending edits (pjvVoxelEdit).
+        void editVoxels(ComputeJob& job, core::ivec3 invocations, bool writeBack = true);
+        // The CPU's edits, as utils::applyTileEdits takes them (in order; at most 2^23), as a voxel stage written back:
+        // how a program edits a GPU-edited chunk from the CPU. (Editing the blob's table directly would be undone by
+        // the next readback, and never reach the GPU.)
+        void applyEdits(std::span<const utils::TileEdit> edits);
 
-        // The frame's end: the stages' blocks re-encoded into the table, and the table copied into the pool. Nothing
-        // when no stage ran. False, and nothing queued, until the chunk's range is in the pool at full detail.
-        bool finish(const GPUData& gpuData);
+        // The frame's end: each table its stages touched re-encoded, the shown one copied into the pool, the kept one
+        // read back into the blob when the last read has landed; room grown when it runs short. Call after the scene's
+        // flush. False, and nothing queued, until the chunk's range is in the pool at full detail.
+        bool finish(Scene& scene, const GPUData& gpuData);
 
-        // The table now (after the last finish), and what the last encode said.
-        const GpuTileTable& table() const { return tables_[current_]; }
-        const GpuEditStatus& status() const { return status_; }
+        // The shown table now (after the last finish), and the kept one; what their last encodes said.
+        const GpuTileTable& table() const { return shown_.tables[shown_.current]; }
+        const GpuTileTable& keptTable() const { return kept_.tables[kept_.current]; }
+        const GpuEditStatus& status() const { return shown_.status; }
+        const GpuEditStatus& keptStatus() const { return kept_.status; }
+        // Readbacks of the kept table installed into the blob so far, and times the tables grew.
+        uint32_t writeBacks() const { return writeBacks_; }
+        // Every encode so far read back: status(), keptStatus() and the blob are of the last one.
+        bool settled() const { return !shown_.inFlight && !shown_.stale && !kept_.inFlight && !kept_.stale && !keptInFlight_ && !keptStale_; }
+        uint32_t grown() const { return grown_; }
         uint32_t chunk() const { return chunk_; }
         int32_t blob() const { return blob_; }
         void destroy();
 
     private:
-        void beginStages();
-        void stage(float candidates, float listBase, core::ivec3 boxOrigin, core::ivec3 boxSize);
-        void args(float cellsGroupsPerBlock);
-        ComputeJob& bindEngine(ComputeJob& job);
-        void bindUser(ComputeJob& job);
+        struct Target {
+            GpuTileTable tables[2];
+            int current = 0;
+            GpuTileEncoder encoder;
+            gpu::StorageBuffer list;   // voxel edits [0, voxelEdits), then the frame's candidate lists
+            gpu::StorageBuffer maps;   // the voxel stages' edit maps
+            uint32_t candidateCursor = 0;
+            bool staged = false;
+            GpuEditStatus status;
+            gpu::Pending<std::vector<uint8_t>> pending;
+            bool inFlight = false, stale = false;
+            uint32_t knownLeaves = 0, knownBytes = 0;   // the last sizes read back
+            uint64_t encodes = 0, pendingEncode = 0, knownEncode = 0;   // encodes so far; those the sizes are of
+        };
+        bool makeTarget(Target& t, const utils::TileTable& cube, uint32_t leafCapacity, uint32_t byteCapacity);
+        void destroyTarget(Target& t);
+        ComputeJob& bindEngine(Target& t, ComputeJob& job);
+        void bindUser(Target& t, ComputeJob& job);
+        void beginStages(Target& t);
+        void stage(Target& t, float candidates, float listBase, core::ivec3 boxOrigin, core::ivec3 boxSize);
+        void args(Target& t, float cellsGroupsPerBlock);
+        void blockStage(Target& t, ComputeJob& classify, float candidates, float listBase, core::ivec3 boxOrigin,
+                        core::ivec3 boxSize, ComputeJob& cells);
+        void voxelPasses(Target& t);
+        uint32_t uploadCandidates(Target& t, std::span<const core::ivec3> candidates);
+        void readStatus(Target& t);
+        bool needsRoom(const Target& t) const;
+        void grow(Scene& scene);
+        void padBlob(Scene& scene, utils::TileTable table);
 
         uint32_t chunk_ = 0;
         int32_t blob_ = -1;
         GpuEditSettings settings_;
-        GpuTileTable tables_[2];
-        int current_ = 0;
-        GpuTileEncoder encoder_;
-        gpu::StorageBuffer list_;   // voxel edits [0, voxelEdits), then the frame's candidate lists
-        gpu::StorageBuffer maps_;   // the voxel stages' edit maps
-        uint32_t candidateCursor_ = 0;
-        bool staged_ = false;
-        GpuEditStatus status_;
-        gpu::Pending<std::vector<uint8_t>> pendingStatus_;
-        bool statusInFlight_ = false;
-        ComputeJob reset_, stage_, args_, decode_, mark_, voxels_;
+        uint32_t leafCapacity_ = 0, byteCapacity_ = 0;
+        Target shown_, kept_;
+        ComputeJob reset_, stage_, args_, decode_, mark_, voxels_, copy_, append_;
+        // The kept table's readback into the blob, and the pool's copy of the shown table to put back after it.
+        gpu::Pending<std::vector<uint8_t>> keptTexels_, keptBytes_, keptSizes_;
+        bool keptInFlight_ = false, keptStale_ = false, republish_ = false;
+        uint32_t writeBacks_ = 0, grown_ = 0;
+        std::vector<GpuTileTable> retired_;   // grown out of, freed at the next finish
     };
 }
 

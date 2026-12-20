@@ -1,0 +1,16 @@
+// edit_append.comp -- the CPU's voxel edits to a GPU-edited chunk (GpuEditable::applyEdits; docs/plans/gpu-compute.md,
+// G12): staged by the CPU in the list's candidate area, final form (voxel, value, key = its place in the CPU's list),
+// appended to the voxel stage's edits. An edit an invocation.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 editAppend;   // x the first staged entry, y how many
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(editAppend.y)) return;
+    uint at = atomicAdd(pjvEditWork[PJV_EDIT_EDITS_COUNT], 1u);
+    if (at >= pjvEditWork[PJV_EDIT_EDITS_CAP]) { atomicOr(pjvEditWork[PJV_EDIT_OVERFLOW], 2u); return; }
+    pjvEditList[at] = pjvEditList[uint(editAppend.x) + i];
+}

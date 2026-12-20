@@ -1,0 +1,18 @@
+// A block stage's cells job for projv_gpu_edit's growth check: a hashed mix of slots and holes, by voxel and frame.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 8
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 noise;   // x the frame
+
+uint hash(uint x) { x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u; return x; }
+
+void main() {
+    PjvEditCell c;
+    if (!pjvEditCellAt(c)) return;
+    uvec3 v = uvec3(c.voxel);
+    uint h = hash(v.x + 1024u * (v.y + 1024u * v.z) + uint(noise.x) * 0x9E3779B9u);
+    pjvEditCellSet(c, h % 3u == 0u ? 0u : (h >> 8u) % 6u + 1u);
+}
