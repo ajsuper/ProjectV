@@ -2,6 +2,7 @@
 #define PROJV_GRAPHICS_GPU_EDIT_H
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -25,7 +26,8 @@
 // renderers get) and the *kept* one (only the written-back stages). The kept one is read back into the blob, a
 // frame or more behind, so physics, saves and the CPU see exactly what they would had they made those edits. A block
 // stage written back runs its jobs on both tables, so its jobs must have no effect but their edits; a voxel stage's
-// job runs once, its edits copied to both.
+// job runs once, its edits copied to both. The two are one until they differ: a chunk whose stages are all written
+// back (a brush), or none (an animation), keeps one table and runs each stage once.
 //
 // **Room grows** (G11): a stage can add at most 64 leaves and 4,160 material bytes a block it could put into cells
 // (its candidates, or a voxel stage's edit maps; at most `cellBlocks` a frame) and a byte a block it makes solid. The
@@ -91,9 +93,11 @@ namespace projv::graphics {
 
         // The shown table now (after the last finish), and the kept one; what their last encodes said.
         const GpuTileTable& table() const { return shown_.tables[shown_.current]; }
-        const GpuTileTable& keptTable() const { return kept_.tables[kept_.current]; }
+        const GpuTileTable& keptTable() const { return mode_ == Mode::Two ? kept_.tables[kept_.current] : shown_.tables[shown_.current]; }
         const GpuEditStatus& status() const { return shown_.status; }
-        const GpuEditStatus& keptStatus() const { return kept_.status; }
+        const GpuEditStatus& keptStatus() const { return mode_ == Mode::Two ? kept_.status : shown_.status; }
+        // Whether the kept table is a table of its own (stages of both kinds have run).
+        bool split() const { return mode_ == Mode::Two; }
         // Ends the chunk's GPU editing once settled() (false, and nothing done, before): the blob trimmed to the kept
         // table, marked dirty (the pool uploads it; what was shown and not written back is gone) and `gpuEdited`
         // cleared; this object then holds nothing.
@@ -126,6 +130,7 @@ namespace projv::graphics {
             bool inFlight = false, stale = false;
             uint32_t knownLeaves = 0, knownBytes = 0;   // the last sizes read back
             uint64_t encodes = 0, pendingEncode = 0, knownEncode = 0;   // encodes so far; those the sizes are of
+            bool reencode = false;   // encode at the next finish, staged or not (its own sizes, after a split)
             // What this frame's stages could add (G11), and what each encode since the last sizes known could have.
             uint32_t frameCells = 0;
             uint64_t frameSolid = 0;
@@ -147,9 +152,21 @@ namespace projv::graphics {
         void addBound(Target& t, uint64_t cellsBlocks, uint64_t solidBlocks);
         struct Room { uint64_t leaves = 0, bytes = 0; };
         Room roomNeeded(const Target& t) const;
-        void grow(Scene& scene);
+        void grow();
+        bool shortOfRoom(const Target& t) const;
+        // Where a stage goes, by whether it is written back (G12), the kept target made when the two first differ.
+        void route(bool writeBack, bool& toShown, bool& toKept);
+        Target* keptSource();   // the table read back into the blob: shown in One, kept in Two, none in KeptLater
         void padBlob(Scene& scene, utils::TileTable table);
 
+        // One: every stage so far written back, the shown table is the kept one. KeptLater: stages shown only, none
+        // written back, so the kept table is the blob's as it was (made from it at the first written back). Two: both.
+        enum class Mode : uint8_t { One, KeptLater, Two };
+        Mode mode_ = Mode::One;
+        bool everWrittenBack_ = false;
+        uint32_t initialLeaves_ = 0, initialBytes_ = 0;   // the chunk's own table when made
+        std::unique_ptr<utils::TileTable> original_;     // that table, until a stage is written back: KeptLater's kept one
+        bool padPending_ = false;                          // the blob padded to grown room at the next finish
         uint32_t chunk_ = 0;
         int32_t blob_ = -1;
         GpuEditSettings settings_;

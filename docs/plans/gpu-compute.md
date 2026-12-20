@@ -152,6 +152,12 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   touches holds its table and nothing more. The pool no longer uploads a GPU-edited blob's voxels (they are a frame
   or more behind the GPU's); the chunk copies its table whenever the pool's build or the range changes, so growth,
   repacks and rebuilds cost no upload. `release` trims the blob to the kept table and hands it back to the CPU.
+* Also for E5: the kept target is made only when the tables differ. While every stage is written back, the shown
+  table is the kept one (a brush's chunks: half the memory, each stage run once). A stage shown only, before any is
+  written back (an animation), leaves the kept table the chunk's own as it was made: a copy of it is kept until a
+  stage is written back, and the kept target is made from it then. One shown only after stages written back
+  splits them mid-frame: the shown target's state so far (this frame's stages included) is encoded into the kept
+  target's table, which encodes again the next frame with its own encoder, for its sizes and its write-back.
 * The kept table is read back, at most one read in flight, bounded by the same margin; installed into the blob
   padded to the room (`setBlobTiles`, not dirty: the pool's copy stays the GPU's). An encode while a read is in
   flight is read when it lands (the first version dropped it, leaving the blob an encode behind).
@@ -159,7 +165,8 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   tables every byte the CPU's (the kept one with only the written-back stages), the blob the kept table; and a
   chunk filled from empty, 256 mixed blocks a frame for 24 frames, growing (five times, with the revised room),
   every byte the CPU's; the pool's range read back where the renderers read it, the shown table; released, the blob
-  the CPU's table unpadded. NVIDIA and llvmpipe.
+  the CPU's table unpadded; the modes: frame 1 splits mid-frame, the grown chunk stays one table, and a chunk
+  shown only and then written back gets its kept table from its own. NVIDIA and llvmpipe.
 
 ## Open questions
 

@@ -268,6 +268,7 @@ int main(int argc, char** argv) {
     cpuSphere(kept, centre, radius, 7);
     compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 1, shown (a sphere, then 50,000 voxel edits)");
     compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 1, kept (the sphere alone)");
+    check(edit.split(), "frame 1 split the kept table off the shown one, mid-frame");
 
     // Frame 2: a box cleared, whole blocks and half blocks.
     const ivec3 lo(2, 3, 1), size(9, 5, 7);
@@ -377,6 +378,7 @@ int main(int argc, char** argv) {
         compareTable(grown, grownData, g, g.table(), g.status(), utils::tileTableOverCube(cpuGrown, RESOLUTION),
                      std::to_string(frames) + " frames of 256 blocks from empty");
         check(g.grown() > 0, "the room grew " + std::to_string(g.grown()) + " times");
+        check(!g.split(), "every stage written back: one table");
         comparePool(grown, grownData, g, utils::tileTableOverCube(cpuGrown, RESOLUTION), "grown");
         // Released: the blob trimmed to its table, uploaded from the CPU.
         for (int i = 0; i < 16 && !g.settled(); i++) {
@@ -394,6 +396,36 @@ int main(int argc, char** argv) {
         noise.destroy();
         g.destroy();
         graphics::destroyGPUData(grownData);
+    }
+
+    // Shown only first, then written back: the kept table is the chunk's own as it was made (made from it then).
+    {
+        projv::Scene later;
+        buildScene(later);
+        utils::TileTable laterShown = utils::blobTiles(later.geometryPool[0]), laterKept = laterShown;
+        graphics::GpuEditable k(later, 0, settings);
+        projv::GPUData laterData = graphics::createTexturesForScene(later);
+        for (int i = 0; i < 3; i++) {
+            graphics::flushSceneUpdates(later, laterData);
+            gpu::frame();
+        }
+        graphics::flushSceneUpdates(later, laterData);
+        k.editBlocks(clearClassify, lo, size, clearCells, false);
+        k.finish(later, laterData);
+        gpu::frame();
+        const bool oneBefore = !k.split();
+        graphics::flushSceneUpdates(later, laterData);
+        k.editBlocks(sphereClassify, ivec3(0), ivec3(16), sphereCells, true);
+        k.finish(later, laterData);
+        gpu::frame();
+        cpuClear(laterShown, lo, size);
+        cpuSphere(laterShown, centre, radius, 7);
+        cpuSphere(laterKept, centre, radius, 7);
+        check(oneBefore && k.split(), "shown only, then written back: split at the first written back");
+        compareTable(later, laterData, k, k.table(), k.status(), utils::tileTableOverCube(laterShown, RESOLUTION), "later, shown");
+        compareTable(later, laterData, k, k.keptTable(), k.keptStatus(), utils::tileTableOverCube(laterKept, RESOLUTION), "later, kept");
+        k.destroy();
+        graphics::destroyGPUData(laterData);
     }
 
     poolRead.destroy();

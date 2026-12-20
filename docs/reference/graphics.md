@@ -192,7 +192,8 @@ GPU as the CPU edits them -- anywhere in its cube, a material a voxel, re-encode
 ([plan](../plans/gpu-compute.md), E2-E4, G11-G17). A frame's edits are stages, applied in the order queued; the jobs
 include `pjv_gpu_edit.sc`. **Write-back is a stage's**: the chunk keeps a *shown* table (every stage: the pool's) and
 a *kept* one (the written-back stages and the CPU's edits), read back into the blob a frame or more behind, so
-physics and saves see exactly those edits. **Room grows**: a stage can add at most 64 leaves and 4,160 bytes a block
+physics and saves see exactly those edits. The two are one until stages of both kinds have run: a chunk only
+written back (a brush) or only shown (an animation) keeps one table and runs each stage once. **Room grows**: a stage can add at most 64 leaves and 4,160 bytes a block
 it could put into cells (its candidates, or a voxel stage's edit maps) and a byte a block it makes solid; the tables
 hold their last size read back plus that for each encode since, and grow by half, re-encoded on the GPU, before an
 encode could run out. A chunk no stage touches keeps no spare room. The pool never sends a GPU-edited blob's voxels
@@ -208,7 +209,7 @@ it, so a program editing a large world makes chunks GPU-edited as its edits reac
 | `editVoxels(job, invocations, writeBack)` | A voxel stage: `job` (run once) appends voxel edits; on a voxel the largest (key, value) wins |
 | `applyEdits(edits)` | The CPU's edits (`TileEdit`s, in order), a voxel stage written back: how a program edits the chunk from the CPU |
 | `finish(scene, gpuData)` | The frame's end, after the scene's flush: the touched tables re-encoded, the shown one copied into the pool (before the views), the kept one read back into the blob when the last read has landed, room grown. False until the chunk's range is in the pool |
-| `table()`, `keptTable()`, `status()`, `keptStatus()`, `settled()`, `writeBacks()`, `grown()` | The tables now; their last encodes' sizes and whether a stage ran out of room, read back; whether every encode has been read |
+| `table()`, `keptTable()`, `status()`, `keptStatus()`, `split()`, `settled()`, `writeBacks()`, `grown()` | The tables now; their last encodes' sizes and whether a stage ran out of room, read back; whether every encode has been read |
 
 `projv_gpu_edit` (`ctest --preset gpu`): three frames of block, voxel and CPU stages, written back and not; both
 tables, and then the blob, every byte equal to `editTileBlocks` / `applyTileEdits` on the CPU; and a chunk grown

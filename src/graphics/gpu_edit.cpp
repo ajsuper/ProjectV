@@ -77,7 +77,10 @@ namespace projv::graphics {
         voxels_ = ComputeJob(loadEngineShader("edit_voxels"));
         copy_ = ComputeJob(loadEngineShader("edit_copy"));
         append_ = ComputeJob(loadEngineShader("edit_append"));
-        if (!makeTarget(shown_, cube, leafCapacity_, byteCapacity_) || !makeTarget(kept_, cube, leafCapacity_, byteCapacity_) ||
+        initialLeaves_ = leaves;
+        initialBytes_ = bytes;
+        original_ = std::make_unique<utils::TileTable>(cube);
+        if (!makeTarget(shown_, cube, leafCapacity_, byteCapacity_) ||
             !reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !mark_.valid() || !voxels_.valid() ||
             !copy_.valid() || !append_.valid()) {
             destroy();
@@ -162,6 +165,7 @@ namespace projv::graphics {
             to.encodes = from.encodes;
             to.pendingEncode = from.pendingEncode;
             to.knownEncode = from.knownEncode;
+            to.reencode = from.reencode;
             to.frameCells = from.frameCells;
             to.frameSolid = from.frameSolid;
             to.unread = std::move(from.unread);
@@ -190,6 +194,12 @@ namespace projv::graphics {
         writeBacks_ = other.writeBacks_;
         grown_ = other.grown_;
         retired_ = std::move(other.retired_);
+        mode_ = other.mode_;
+        everWrittenBack_ = other.everWrittenBack_;
+        initialLeaves_ = other.initialLeaves_;
+        initialBytes_ = other.initialBytes_;
+        padPending_ = other.padPending_;
+        original_ = std::move(other.original_);
         other.blob_ = -1;
         return *this;
     }
@@ -197,7 +207,7 @@ namespace projv::graphics {
     GpuEditable::~GpuEditable() { destroy(); }
 
     bool GpuEditable::valid() const {
-        return blob_ >= 0 && shown_.tables[0].valid() && kept_.tables[0].valid() && shown_.encoder.valid() && kept_.encoder.valid();
+        return blob_ >= 0 && shown_.tables[0].valid() && shown_.encoder.valid() && (mode_ != Mode::Two || kept_.encoder.valid());
     }
 
     void GpuEditable::destroy() {
@@ -208,6 +218,59 @@ namespace projv::graphics {
         for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &mark_, &voxels_, &copy_, &append_}) j->destroy();
         keptInFlight_ = false;
         blob_ = -1;
+        mode_ = Mode::One;
+    }
+
+    GpuEditable::Target* GpuEditable::keptSource() {
+        return mode_ == Mode::One ? &shown_ : mode_ == Mode::Two ? &kept_ : nullptr;
+    }
+
+    void GpuEditable::route(bool writeBack, bool& toShown, bool& toKept) {
+        toShown = true;
+        toKept = false;
+        if (mode_ == Mode::One) {
+            if (writeBack) {
+                everWrittenBack_ = true;
+                original_.reset();   // KeptLater cannot happen now
+                return;   // the shown table is the kept one
+            }
+            if (!everWrittenBack_) {
+                mode_ = Mode::KeptLater;   // the kept table is the blob's, as it was
+                return;
+            }
+            // They differ from here: the kept table is the shown one as it is now, this frame's stages so far with it.
+            // Encoded into a table of the kept target's own; it encodes again next frame, for its own sizes.
+            if (shortOfRoom(shown_)) grow();
+            utils::TileTable empty;   // filled by the encode below, not uploaded
+            empty.resolution = shown_.tables[0].resolution;
+            if (!makeTarget(kept_, empty, leafCapacity_, byteCapacity_)) {
+                core::error("GpuEditable: chunk {}: no memory for a kept table; the stage is written back", chunk_);
+                destroyTarget(kept_);
+                return;
+            }
+            beginStages(shown_);
+            shown_.encoder.encode(shown_.tables[shown_.current], kept_.tables[0]);
+            kept_.current = 0;
+            const Room need = roomNeeded(shown_);
+            kept_.knownLeaves = uint32_t(std::min<uint64_t>(need.leaves, leafCapacity_));
+            kept_.knownBytes = uint32_t(std::min<uint64_t>(need.bytes, byteCapacity_));
+            kept_.reencode = true;
+            keptStale_ = false;
+            mode_ = Mode::Two;
+            return;
+        }
+        if (mode_ == Mode::KeptLater && writeBack) {
+            // The first written back: the kept table is the chunk's own, as it was made.
+            const bool made = original_ && makeTarget(kept_, *original_, leafCapacity_, byteCapacity_);
+            original_.reset();
+            if (!made) {
+                core::error("GpuEditable: chunk {}: no memory for a kept table; the stage is shown only", chunk_);
+                destroyTarget(kept_);
+                return;
+            }
+            mode_ = Mode::Two;
+        }
+        toKept = writeBack && mode_ == Mode::Two;
     }
 
     ComputeJob& GpuEditable::bindEngine(Target& t, ComputeJob& job) {
@@ -278,14 +341,17 @@ namespace projv::graphics {
             core::error("GpuEditable::editBlocks: the cells job's workgroup {}x{}x{} does not tile 16^3", g[0], g[1], g[2]);
             return;
         }
-        const size_t room = settings_.candidates - std::min(settings_.candidates, std::max(shown_.candidateCursor, kept_.candidateCursor));
+        bool toShown, toKept;
+        route(writeBack, toShown, toKept);
+        auto used = [](const Target& t) { return t.staged ? t.candidateCursor : 0u; };
+        const size_t room = settings_.candidates - std::min<size_t>(settings_.candidates, std::max(used(shown_), toKept ? used(kept_) : 0u));
         if (candidates.size() > room) {
             core::error("GpuEditable::editBlocks: {} candidates, room for {} more this frame", candidates.size(), room);
             candidates = candidates.first(room);
             if (candidates.empty()) return;
         }
         for (Target* t : {&shown_, &kept_}) {
-            if (t == &kept_ && !writeBack) continue;
+            if (t == &kept_ && !toKept) continue;
             if (!t->staged) t->candidateCursor = 0;
             beginStages(*t);
             addBound(*t, candidates.size(), candidates.size());
@@ -307,9 +373,11 @@ namespace projv::graphics {
             return;
         }
         const uint64_t count = uint64_t(size.x) * size.y * size.z;
+        bool toShown, toKept;
+        route(writeBack, toShown, toKept);
         addBound(shown_, count, count);
         blockStage(shown_, classify, float(count), -1.0f, lo, size, cells);
-        if (writeBack) {
+        if (toKept) {
             addBound(kept_, count, count);
             blockStage(kept_, classify, float(count), -1.0f, lo, size, cells);
         }
@@ -326,13 +394,15 @@ namespace projv::graphics {
 
     void GpuEditable::editVoxels(ComputeJob& job, core::ivec3 invocations, bool writeBack) {
         if (!valid()) return;
+        bool toShown, toKept;
+        route(writeBack, toShown, toKept);
         beginStages(shown_);
         addBound(shown_, settings_.editMaps, 0);
         stage(shown_, 0.0f, 0.0f, core::ivec3(0), core::ivec3(0));
         bindUser(shown_, job);
         job.run(invocations);
         args(shown_, 1.0f);   // the edit run, for the copy
-        if (writeBack) {
+        if (toKept) {
             beginStages(kept_);
             addBound(kept_, settings_.editMaps, 0);
             stage(kept_, 0.0f, 0.0f, core::ivec3(0), core::ivec3(0));
@@ -345,7 +415,8 @@ namespace projv::graphics {
 
     void GpuEditable::applyEdits(std::span<const utils::TileEdit> edits) {
         if (!valid() || edits.empty()) return;
-        const size_t room = settings_.candidates - std::min(settings_.candidates, std::max(shown_.candidateCursor, kept_.candidateCursor));
+        auto used = [](const Target& t) { return t.staged ? t.candidateCursor : 0u; };
+        const size_t room = settings_.candidates - std::min<size_t>(settings_.candidates, std::max(used(shown_), used(kept_)));
         if (edits.size() > room || edits.size() > (1u << 23)) {
             core::error("GpuEditable::applyEdits: {} edits, room for {} more this frame (settings.candidates)", edits.size(), room);
             return;
@@ -367,6 +438,8 @@ namespace projv::graphics {
             if (words[i * 4] != 0xFFFFFFFFu) kept.insert(kept.end(), words.begin() + long(i * 4), words.begin() + long(i * 4 + 4));
         const uint32_t count = uint32_t(kept.size() / 4);
         if (count == 0) return;
+        bool toShown, toKept;
+        route(true, toShown, toKept);
         std::vector<uint32_t> blocks;   // the blocks the edits touch: the most they can put into cells
         for (size_t i = 0; i < count; i++) {
             const uint32_t v = kept[i * 4];
@@ -375,6 +448,7 @@ namespace projv::graphics {
         std::sort(blocks.begin(), blocks.end());
         const uint64_t touched = uint64_t(std::unique(blocks.begin(), blocks.end()) - blocks.begin());
         for (Target* t : {&shown_, &kept_}) {
+            if (t == &kept_ && !toKept) continue;
             if (!t->staged) t->candidateCursor = 0;
             beginStages(*t);
             addBound(*t, std::min<uint64_t>(touched, settings_.editMaps), 0);
@@ -426,13 +500,19 @@ namespace projv::graphics {
 
     // Twice the room each table needs, every table re-encoded into a new one on the GPU (this frame's stages with it),
     // and the blob padded to match, so the pool moves the range.
-    void GpuEditable::grow(Scene& scene) {
+    bool GpuEditable::shortOfRoom(const Target& t) const {
+        const Room need = roomNeeded(t);
+        return need.leaves > leafCapacity_ || need.bytes > byteCapacity_;
+    }
+
+    void GpuEditable::grow() {
         // Half again what either table could need: room for the frames after this one without growing again.
-        const Room a = roomNeeded(shown_), b = roomNeeded(kept_);
+        const Room a = roomNeeded(shown_), b = mode_ == Mode::Two ? roomNeeded(kept_) : Room{};
         const uint64_t leaves = std::max(a.leaves, b.leaves), bytes = std::max(a.bytes, b.bytes);
         leafCapacity_ = uint32_t(std::min<uint64_t>(std::max<uint64_t>(leafCapacity_, leaves + leaves / 2), 1ull << 26));
         byteCapacity_ = uint32_t(std::min<uint64_t>((std::max<uint64_t>(byteCapacity_, bytes + bytes / 2) + 15) / 16 * 16, 1ull << 30));
         for (Target* t : {&shown_, &kept_}) {
+            if (t == &kept_ && mode_ != Mode::Two) continue;
             GpuTileTable next[2] = {createGpuTileTable({}, t->tables[0].resolution, leafCapacity_, byteCapacity_),
                                     createGpuTileTable({}, t->tables[0].resolution, leafCapacity_, byteCapacity_)};
             if (!t->staged) beginStages(*t);   // nothing touched: a plain re-encode
@@ -448,18 +528,22 @@ namespace projv::graphics {
             t->tables[1] = next[1];
             t->current = 0;
         }
-        padBlob(scene, utils::blobTiles(scene.geometryPool[size_t(blob_)]));
+        padPending_ = true;   // the blob, and so the pool's range, at the next finish
         grown_++;
         core::info("GpuEditable: chunk {} grew to {} leaves and {} bytes", chunk_, leafCapacity_, byteCapacity_);
     }
 
     bool GpuEditable::release(Scene& scene) {
-        if (!valid() || !settled() || shown_.staged || kept_.staged || size_t(blob_) >= scene.geometryPool.size()) return false;
+        if (!valid() || !settled() || shown_.staged || kept_.staged || keptStale_ || kept_.reencode ||
+            size_t(blob_) >= scene.geometryPool.size())
+            return false;
         GeometryBlob& b = scene.geometryPool[size_t(blob_)];
         utils::TileTable t = utils::blobTiles(b);
-        const size_t words = (size_t(t.leafStart) + kept_.knownLeaves) * 4;
+        const Target* src = keptSource();
+        const uint32_t leaves = src ? src->knownLeaves : initialLeaves_, bytes = src ? src->knownBytes : initialBytes_;
+        const size_t words = (size_t(t.leafStart) + leaves) * 4;
         if (t.texels.size() > words) t.texels.resize(words);
-        if (t.materials.size() > kept_.knownBytes) t.materials.resize(kept_.knownBytes);
+        if (t.materials.size() > bytes) t.materials.resize(bytes);
         t.texels.shrink_to_fit();
         t.materials.shrink_to_fit();
         b.gpuEdited = false;
@@ -474,18 +558,17 @@ namespace projv::graphics {
         for (GpuTileTable& t : retired_) graphics::destroy(t);
         retired_.clear();
         readStatus(shown_);
-        readStatus(kept_);
-        const bool keptStaged = kept_.staged, shownStaged = shown_.staged;
+        if (mode_ == Mode::Two) readStatus(kept_);
 
         // The kept table's last readback, into the blob.
         if (keptInFlight_ && keptTexels_.ready() && keptBytes_.ready() && keptSizes_.ready()) {
             keptInFlight_ = false;
             const GpuTileSizes sizes = GpuTileEncoder::sizes(*keptSizes_.get());
-            const utils::TileLayout& L = kept_.tables[0].layout;
+            const utils::TileLayout& L = shown_.tables[0].layout;
             const size_t words = (L.leafStart + size_t(sizes.leaves)) * 4;
             if (!sizes.overflowed && keptTexels_.get()->size() >= words * 4 && keptBytes_.get()->size() >= sizes.bytes) {
                 utils::TileTable t;
-                t.resolution = kept_.tables[0].resolution;
+                t.resolution = shown_.tables[0].resolution;
                 t.leafStart = uint32_t(L.leafStart);
                 t.texels.resize(words);
                 std::memcpy(t.texels.data(), keptTexels_.get()->data(), words * 4);
@@ -498,34 +581,31 @@ namespace projv::graphics {
             keptInFlight_ = false;
         }
 
-        auto short_ = [&](const Target& t) {
-            const Room need = roomNeeded(t);
-            return need.leaves > leafCapacity_ || need.bytes > byteCapacity_;
-        };
-        if (short_(shown_) || short_(kept_)) grow(scene);   // re-encodes, this frame's stages with it
-        if (kept_.staged) {
-            kept_.encoder.encode(kept_.tables[kept_.current], kept_.tables[1 - kept_.current]);
-            kept_.current = 1 - kept_.current;
-            kept_.staged = false;
-            kept_.encodes++;
-            kept_.unread.push_back({kept_.encodes, uint64_t(LEAVES_A_BLOCK) * kept_.frameCells,
-                                    uint64_t(BYTES_A_BLOCK) * kept_.frameCells + kept_.frameSolid});
-            kept_.frameCells = 0;
-            kept_.frameSolid = 0;
+        // A kept table just split off encodes once of its own, for its sizes and its write-back.
+        if (mode_ == Mode::Two && kept_.reencode) {
+            beginStages(kept_);
+            kept_.reencode = false;
         }
-        if (shown_.staged) {
-            shown_.encoder.encode(shown_.tables[shown_.current], shown_.tables[1 - shown_.current]);
-            shown_.current = 1 - shown_.current;
-            shown_.staged = false;
-            shown_.encodes++;
-            shown_.unread.push_back({shown_.encodes, uint64_t(LEAVES_A_BLOCK) * shown_.frameCells,
-                                    uint64_t(BYTES_A_BLOCK) * shown_.frameCells + shown_.frameSolid});
-            shown_.frameCells = 0;
-            shown_.frameSolid = 0;
+        if (shortOfRoom(shown_) || (mode_ == Mode::Two && shortOfRoom(kept_))) grow();   // re-encodes, this frame's stages with it
+        if (padPending_) {
+            padBlob(scene, utils::blobTiles(scene.geometryPool[size_t(blob_)]));
+            padPending_ = false;
+        }
+        Target* src = keptSource();
+        const bool shownStaged = shown_.staged, keptStaged = mode_ == Mode::Two && kept_.staged;
+        const bool srcStaged = src == &shown_ ? shownStaged : src == &kept_ ? keptStaged : false;
+        for (Target* t : {&kept_, &shown_}) {
+            if (!t->staged) continue;
+            t->encoder.encode(t->tables[t->current], t->tables[1 - t->current]);
+            t->current = 1 - t->current;
+            t->staged = false;
+            t->encodes++;
+            t->unread.push_back({t->encodes, uint64_t(LEAVES_A_BLOCK) * t->frameCells, uint64_t(BYTES_A_BLOCK) * t->frameCells + t->frameSolid});
+            t->frameCells = 0;
+            t->frameSolid = 0;
         }
         // Each table's sizes, and the kept one's bytes when the last have landed: as much as it can hold now (the
-        // margin bounds it, G11).
-        // (An encode while one is in flight is read once it lands: `stale`.)
+        // margin bounds it, G11). (An encode while one is in flight is read once it lands: `stale`.)
         if (keptStaged) kept_.stale = true;
         if (shownStaged) shown_.stale = true;
         for (Target* t : {&shown_, &kept_})
@@ -535,16 +615,17 @@ namespace projv::graphics {
                 t->pendingEncode = t->encodes;
                 t->inFlight = true;
             }
-        if (keptStaged) keptStale_ = true;
-        if (keptStale_ && !keptInFlight_) {
+        // grow() may have re-encoded a table read back: its staged flag is clear, but its write-back is due.
+        if (srcStaged || (src != nullptr && src->stale)) keptStale_ = true;
+        if (keptStale_ && !keptInFlight_ && src != nullptr) {
             keptStale_ = false;
-            const GpuTileTable& k = kept_.tables[kept_.current];
-            const Room need = roomNeeded(kept_);   // the most it can hold now (frame* are 0 after the encode)
+            const GpuTileTable& k = src->tables[src->current];
+            const Room need = roomNeeded(*src);   // the most it can hold now (frame* are 0 after the encode)
             const uint64_t leaves = std::min<uint64_t>(k.leafCapacity, need.leaves);
             const uint64_t bytes = std::min<uint64_t>(k.byteCapacity, need.bytes);
             keptTexels_ = gpu::readback(k.table, 0, size_t(k.layout.leafStart + leaves) * 16);
             keptBytes_ = gpu::readback(k.bytes, 0, size_t((bytes + 3) / 4 * 4));
-            keptSizes_ = gpu::readback(kept_.encoder.work(), 0, 16);
+            keptSizes_ = gpu::readback(src->encoder.work(), 0, 16);
             keptInFlight_ = true;
         }
 
