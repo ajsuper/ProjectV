@@ -34,7 +34,9 @@ void main() {
     barrier();
     if (zr != 0u) return;
     bool occupied = (sOcc[0] | sOcc[1]) != 0u;
-    bool solid = sFullCount == 64u && sSlotMin == sSlotMax;
+    // An edited block is solid when its bricks are all full and one slot (the CPU's encodeBlock); a carried one when
+    // the source says so (its readBlock).
+    bool solid = pjvTileCarried(block) ? pjvTileSourceSolid(block) : (sFullCount == 64u && sSlotMin == sSlotMax);
     uint r = pjvTileBlockRec() + uint(pjvTileBlockIndex(block)) * 8u;
     work[r + 0u] = sOcc[0];
     work[r + 1u] = sOcc[1];

@@ -109,6 +109,15 @@ uint pjvTileBrickSlot(PjvTileBrick b, uint z, uint k) {
 
 PjvTileBrick pjvTileReadTableBrick(ivec3 block, uint zr);
 
+// Whether a block no edit touched is solid in the source (its region's full mask): what the encoder carries it over
+// as, as the CPU's readBlock.
+bool pjvTileSourceSolid(ivec3 block) {
+    ivec3 region = block / 4;
+    uint rt = (PJV_TILE_REGION_MASKS + uint(pjvTileRegionIndex(region))) * 4u;
+    return pjvTileBit(uvec2(src[rt + 2u], src[rt + 3u]), pjvTileZ(block - region * 4));
+}
+bool pjvTileCarried(ivec3 block) { return work[pjvTileTouched() + uint(pjvTileBlockIndex(block))] == 0u; }
+
 // Brick `zr` of block `block` from the source: an edited block from its cells, any other from the source table.
 PjvTileBrick pjvTileReadBrick(ivec3 block, uint zr) {
     PjvTileBrick b;
@@ -191,8 +200,11 @@ PjvTileBrickCode pjvTileEncodeBrick(PjvTileBrick b) {
     c.oneSlot = true;
     c.first = 0u;
     if (c.count > 0u) {
-        if (b.cellBase < 0 && b.step == 0u) {
-            c.first = b.slot;
+        if (b.cellBase < 0) {
+            // Carried over from the source as it is, as the CPU's readBlock does: a leaf's run is one slot when the
+            // leaf says so, never re-proved voxel by voxel.
+            c.first = b.step == 0u ? b.slot : pjvTileSrcByte(b.base);
+            c.oneSlot = b.step == 0u;
         } else {
             uint k = 0u;
             for (uint z = 0u; z < 64u; z++) {

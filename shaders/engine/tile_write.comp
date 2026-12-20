@@ -56,6 +56,10 @@ void main() {
         pjvTileDstByte(leafBytesAt, c.first);
         return;
     }
+    if (b.cellBase < 0) {   // a carried leaf: its run copied
+        for (uint k = 0u; k < c.count; k++) pjvTileDstByte(leafBytesAt + k, pjvTileSrcByte(b.base + k));
+        return;
+    }
     uint k = 0u;
     for (uint z = 0u; z < 64u; z++) {
         if (!pjvTileBit(b.mask, z)) continue;

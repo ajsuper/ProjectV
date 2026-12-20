@@ -56,10 +56,10 @@ namespace {
         }
     }
 
-    utils::TileTable startTable() {
+    utils::TileTable startTable(uint32_t resolution = RESOLUTION) {
         std::mt19937 rng(77);
-        utils::TileTableBuilder builder(RESOLUTION);
-        const int n = int(RESOLUTION / 16);
+        utils::TileTableBuilder builder(resolution);
+        const int n = int(resolution / 16);
         for (int z = 0; z < n; z++)
             for (int y = 0; y < n; y++)
                 for (int x = 0; x < n; x++) {
@@ -72,30 +72,70 @@ namespace {
                     }
                 }
         utils::TileTable t = builder.finish();
-        t.resolution = RESOLUTION;
+        t.resolution = resolution;
         return t;
     }
 
-    void buildScene(projv::Scene& scene) {
+    void buildScene(projv::Scene& scene, uint32_t resolution = RESOLUTION) {
         projv::ChunkHeader header;
         header.chunkID = 1;
         header.position = {0.0f, 0.0f, 0.0f};
         header.scale = 16.0f;
-        header.voxelScale = 16.0f / float(RESOLUTION);
-        header.resolution = RESOLUTION;
+        header.voxelScale = 16.0f / float(resolution);
+        header.resolution = resolution;
         projv::Chunk chunk;
         chunk.header = header;
         chunk.alive = true;
         chunk.componentHandle = 0;
         scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/gpu_edit", false, {}, -1});
-        auto brickMap = utils::createVoxelBrickMap(utils::computeBrickDims(RESOLUTION));
+        auto brickMap = utils::createVoxelBrickMap(utils::computeBrickDims(resolution));
         utils::brickMapSetVoxel(*brickMap, 0, 0, 0, 1);
         utils::updateChunkFromBrickMap(chunk, *brickMap);
         projv::internChunkGeometry(scene, chunk, std::move(brickMap));
         scene.chunks.push_back(std::move(chunk));
         scene.looseChunks.push_back(0);
         scene.looseChunkCount = 1;
-        utils::setBlobTiles(scene.geometryPool[size_t(scene.chunks[0].geometryPoolIndex)], startTable());
+        utils::setBlobTiles(scene.geometryPool[size_t(scene.chunks[0].geometryPoolIndex)], startTable(resolution));
+    }
+
+    // --bench: what a small stroke costs the GPU (stages, encode, the pool's copy; not written back) on a chunk of
+    // each size, a sixth of its blocks solid and a sixth mixed, as the median of the frames' compute.
+    int bench(const std::string& dir) {
+        gpu::setProfiling(true);
+        std::printf("projv_gpu_edit --bench: a sphere of radius 12 a frame, moving, not written back\n");
+        for (uint32_t resolution : {256u, 1024u}) {
+            projv::Scene scene;
+            buildScene(scene, resolution);
+            graphics::GpuEditable edit(scene, 0, {});
+            graphics::ComputeJob classify(dir + "/sphere_classify.spv"), cells(dir + "/sphere_cells.spv");
+            if (!edit.valid() || !classify.valid() || !cells.valid()) return 1;
+            projv::GPUData gpuData = graphics::createTexturesForScene(scene);
+            classify.uniform("sphereSlot", {7.0f, 0.0f, 0.0f, 0.0f});
+            std::vector<double> ms;
+            for (int f = 0; f < 140; f++) {
+                graphics::flushSceneUpdates(scene, gpuData);
+                const int span = int(resolution) - 64;
+                const ivec3 c(32 + (f * 37) % span, 32 + (f * 53) % span, 32 + (f * 71) % span);
+                for (graphics::ComputeJob* j : {&classify, &cells}) j->uniform("sphere", {float(c.x), float(c.y), float(c.z), 12.0f});
+                edit.editBlocks(classify, (c - 12) / 16, (c + 12) / 16 - (c - 12) / 16 + 1, cells, false);
+                edit.finish(scene, gpuData);
+                gpu::frame();
+                if (f < 40) continue;
+                double t = 0.0;
+                for (const gpu::PassTime& p : gpu::frameStats().passes)
+                    if (p.view == gpu::COMPUTE_BEFORE) t += p.gpuMs;
+                ms.push_back(t);
+            }
+            std::sort(ms.begin(), ms.end());
+            const utils::TileTable& t = utils::blobTiles(scene.geometryPool[0]);
+            std::printf("  %4u^3 (%zu leaves, %zu bytes): %.3f ms a stroke (median), %.3f at the 90th percentile\n", resolution,
+                        (t.texels.size() - size_t(t.leafStart) * 4) / 4, t.materials.size(), ms[ms.size() / 2], ms[ms.size() * 9 / 10]);
+            edit.destroy();
+            classify.destroy();
+            cells.destroy();
+            graphics::destroyGPUData(gpuData);
+        }
+        return 0;
     }
 
     // The CPU's side of each stage.
@@ -166,6 +206,7 @@ int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : "edit";
     graphics::RenderInstance ri;
     if (!ri.initializeHeadless(64, 64)) return 2;
+    if (argc > 2 && std::strcmp(argv[2], "--bench") == 0) return bench(dir);
     int failures = 0;
     auto check = [&](bool ok, const std::string& what) {
         std::printf("%s: %s\n", ok ? "ok" : "FAIL", what.c_str());

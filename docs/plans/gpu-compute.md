@@ -74,7 +74,7 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 |---|---|
 | `applyTileEdits(table, edits)`: voxels set (a slot) or cleared, in order, anywhere in the cube | A job appends `TileEdit`s to the chunk's edit list (`pjvVoxelEdit(voxel, slot)` / `pjvVoxelClear`), applied in the order of a key it gives (G13) |
 | `editTileBlocks` with `TileBlockOp`: a block's cells edited (`Cells`), its empty voxels filled (`FillEmpty`), or cleared (`Clear`) | The same three ops a block, appended by a job; `Cells` hands the job's per-cell function the block's 16^3 voxels |
-| Only the touched 16^3 blocks decoded and re-encoded; the rest carried over | The same |
+| Only the touched 16^3 blocks decoded and re-encoded; the rest carried over (copied, the table repacked) | The same: an untouched block's masks, leaves and runs copied as they are, never re-proved voxel by voxel (as built, 2026-12-20) |
 | The table compact: masks true at every level, full bricks and blocks as tiles, leaves only for partial bricks, a material a voxel where a brick has several | The same encoding, **byte for byte** (G9) |
 | The blob's table is what physics and a save read | Read back into the blob (G12) |
 
@@ -210,6 +210,13 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 * E4's physics check, built after (2026-12-20): `projv_gpu_edit_physics` carves a floor from under a sleeping crate
   with a compute job, written back, and the crate falls through; a block filled by `FillEmpty` under a dropped crate
   holds it at its top. The CPU's test of the same carve is `test_physics_edits.cpp`.
+* Carried blocks, as built (2026-12-20): an encode copies an untouched block as the CPU's `readBlock` does -- a leaf's
+  run is one slot when the leaf says so, a block solid when its region's full mask says so -- instead of re-proving
+  each from its voxels. Both sides repack the whole table on an edit (`editTileBlocks` is `readBlocks` +
+  `emitTable`), so a small stroke still costs the table's bandwidth: `projv_gpu_edit <dir> --bench` (a radius-12
+  sphere a frame, not written back) gives 0.28 ms at 256^3 (96k leaves, 3.8 MB of bytes) and 6.7 ms at 1024^3 (3.4M
+  leaves, 110 MB), was 0.29 and 6.95. Splicing touched blocks in place (the CPU's `applyTileEdits` does when they
+  fit) is the next step for big chunks; it is speed, not parity.
 * Next, if they matter: encoding only the regions an edit touched (the 1024³ encode is most of the 3.24 ms), and a
   ray-scene bottom level built on the GPU for GPU-edited chunks (RT-core queries miss their edits until release).
 
