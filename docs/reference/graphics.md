@@ -141,6 +141,7 @@ folder instead.
 | Name | What |
 |---|---|
 | `ComputeJob(spvPath)` | A compute shader, loaded through `loadShader` (its RT variant where the device has ray queries); move-only, freed with it |
+| `ComputeJob(shader)` | From a compute shader already loaded (`loadEngineShader`: the engine's own); takes it |
 | `buffer(slot, b)`, `image(slot, t)`, `texture(stage, t)`, `uniform(name, value)`, `scene(gpuData)` | What it reads and writes, kept from run to run until changed; `scene` binds the scene's data (stages 9-15, the ray scene) for a shader that includes `pjv_scene.sc` |
 | `run(invocations, when)`, `runGroups(groups, when)`, `runIndirect(args, offset, when)` | Queues it this frame, `ComputeWhen::BeforeViews` (default) or `AfterViews`; `run` rounds up to the shader's workgroup (`groupSize()`) |
 
@@ -164,6 +165,25 @@ the GPU, with no CPU edit and no upload ([plan](../plans/gpu-compute.md), G5; ex
 | `destroy(voxels)` | Frees the buffer |
 
 What the CPU holds of the chunk is its first shape: physics and saves see that.
+
+## `graphics/gpu_tiles.h`
+
+[`include/graphics/gpu_tiles.h`](../../include/graphics/gpu_tiles.h): a chunk's tile table on the GPU, re-encoded
+there into the bytes the CPU gives for the same voxels ([plan](../plans/gpu-compute.md), E1, G8-G10). Tables use the
+cube's layout (`utils::tileCubeLayout`). The encoder is six compute passes, the engine's own shaders
+(`shaders/engine/tile_*.comp`, `tile_encode.sc`): a block's masks and counts, a region's, a scan placing each
+region's run, the bytes cleared, then a block's and a region's entries, leaves and bytes written.
+
+| Name | What |
+|---|---|
+| `createGpuTileTable(table, resolution, leafCapacity, byteCapacity)` → `GpuTileTable` | `table` over the cube of `resolution` (64 to 1024), uploaded into storage buffers (`table`, `bytes`) with room for that many leaves and material bytes |
+| `GpuTileEncoder(resolution, maxEditedBlocks)` | The passes, their working buffer, and room for that many edited blocks' cells (4 kB each) |
+| `setEditedBlocks(blocks)` | The blocks (16^3, with their cells: 0 empty, slot + 1) the next encodes take from these cells rather than the source |
+| `encode(from, to, when)` | Queues `to` = `from` re-encoded, every block from its voxels (canonical, as the CPU's encoder makes it) |
+| `readSizes()`, `sizes(bytes)` → `GpuTileSizes` | The leaves and bytes the last encode wrote, and whether either passed `to`'s capacity, read back |
+
+`projv_gpu_tile_encode` (`ctest --preset gpu`) checks it against `tileTableOverCube` and `editTileBlocks`, every
+byte. A 1024^3 cube with 1.9 million leaves, a third of them of mixed materials, encodes in 3.1 ms (RTX 3070).
 
 ## `graphics/basic_renderer.h`
 

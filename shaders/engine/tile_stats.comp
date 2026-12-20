@@ -1,0 +1,47 @@
+// tile_stats.comp -- the tile encoder's first pass (tile_encode.sc): a block a group, a brick an invocation.
+// Writes the block's record: its masks, whether it is solid, and how many leaves and bytes its run takes.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+shared uint sOcc[2], sFull[2], sFullCount, sSlotMin, sSlotMax, sLeaves, sFullBytes, sLeafBytes;
+
+void main() {
+    ivec3 block = ivec3(gl_WorkGroupID);
+    uint zr = gl_LocalInvocationIndex;
+    if (zr == 0u) {
+        sOcc[0] = 0u; sOcc[1] = 0u; sFull[0] = 0u; sFull[1] = 0u;
+        sFullCount = 0u; sSlotMin = 0xFFFFu; sSlotMax = 0u; sLeaves = 0u; sFullBytes = 0u; sLeafBytes = 0u;
+    }
+    barrier();
+    PjvTileBrickCode c = pjvTileEncodeBrick(pjvTileReadBrick(block, zr));
+    if (c.count > 0u) {
+        uvec2 bit = pjvTileBitMask(zr);
+        atomicOr(sOcc[0], bit.x);
+        atomicOr(sOcc[1], bit.y);
+        if (c.full) {
+            atomicOr(sFull[0], bit.x);
+            atomicOr(sFull[1], bit.y);
+            atomicAdd(sFullCount, 1u);
+            atomicMin(sSlotMin, c.first);
+            atomicMax(sSlotMax, c.first);
+            atomicAdd(sFullBytes, 1u);
+        } else {
+            atomicAdd(sLeaves, 1u);
+            atomicAdd(sLeafBytes, c.bytes);
+        }
+    }
+    barrier();
+    if (zr != 0u) return;
+    bool occupied = (sOcc[0] | sOcc[1]) != 0u;
+    bool solid = sFullCount == 64u && sSlotMin == sSlotMax;
+    uint r = pjvTileBlockRec() + uint(pjvTileBlockIndex(block)) * 8u;
+    work[r + 0u] = sOcc[0];
+    work[r + 1u] = sOcc[1];
+    work[r + 2u] = sFull[0];
+    work[r + 3u] = sFull[1];
+    work[r + 4u] = (occupied ? 1u : 0u) | (solid ? 2u : 0u) | ((solid ? sSlotMin : 0u) << 8u);
+    work[r + 5u] = solid ? 0u : sLeaves;
+    work[r + 6u] = solid ? 0u : sFullBytes;
+    work[r + 7u] = solid ? 0u : sLeafBytes;
+}

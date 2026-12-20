@@ -59,6 +59,66 @@ only a renderer folder uses them, and it shows:
   chunk's table must fit a pool page with the pool's room to grow), the shape scaled to the box; bricks far from
   the surface settled from their centre (4.0 → 1.0 ms at 512³). 896³: 719 million voxels, 5.1 ms.
 
+## GPU editing: parity with the CPU (draft, 2026-12-19)
+
+The user, after C2: "the rendering cost matters. Do not take shortcuts in this example", then "I essentially want
+compute to have basic editing parity with cpu". C2's dense table (G5) is a shortcut in both senses: every brick of
+the box is marked occupied, so the march cannot skip empty space inside it (and the ray scene gets a box a brick),
+and a job can only rewrite bricks inside a box reserved up front, one material a brick. The CPU edits anywhere in
+the chunk's cube, a material a voxel, and re-encodes what it touched into a compact table: empty space unmarked,
+solid runs as tiles, leaves only for partly filled bricks. Parity is the GPU doing the same.
+
+What the CPU can do, and what the GPU will (`utils/tile_table.h`):
+
+| CPU | GPU |
+|---|---|
+| `applyTileEdits(table, edits)`: voxels set (a slot) or cleared, in order, anywhere in the cube | A job appends `TileEdit`s to the chunk's edit list (`pjvVoxelEdit(voxel, slot)` / `pjvVoxelClear`), applied in the order of a key it gives (G13) |
+| `editTileBlocks` with `TileBlockOp`: a block's cells edited (`Cells`), its empty voxels filled (`FillEmpty`), or cleared (`Clear`) | The same three ops a block, appended by a job; `Cells` hands the job's per-cell function the block's 16^3 voxels |
+| Only the touched 16^3 blocks decoded and re-encoded; the rest carried over | The same |
+| The table compact: masks true at every level, full bricks and blocks as tiles, leaves only for partial bricks, a material a voxel where a brick has several | The same encoding, **byte for byte** (G9) |
+| The blob's table is what physics and a save read | Read back into the blob (G12) |
+
+### Decisions
+
+| | Decision | Why |
+|---|---|---|
+| G8 | **The tile table is the GPU's working form too.** A GPU-edited chunk's table lives in a storage buffer; edits decode the blocks they touch from it, and the encoder writes the next table. No second structure (no dense brick grid as the truth) | One format means the CPU's reader, the pool, physics and a save all read what the GPU wrote, with no conversion; and "occupancy must be invisible": no extra structure for a program to manage |
+| G9 | **The GPU encoder gives the CPU's bytes**: the same tiles, ranks, leaf runs and material order as `emitTable`/`applyTileEdits` for the same voxels. Encoding is a block pass (each block's masks, leaf and byte counts), a prefix scan over blocks and regions, and a write pass | The proof of parity is equality: the same edits on both sides, the tables compared. And the march's cost is then exactly a CPU-built chunk's |
+| G10 | **The region and block boxes are the chunk's cube** while the GPU edits it (a 1024³ chunk: 4,096 regions, 262,144 block entries, 6 MB), so an edit anywhere lands in a box that exists. Leaves and material bytes are compact, as on the CPU | Growing the boxes on the GPU would move every offset; the cube's index levels are small next to the leaves |
+| G11 | **Room grows.** The chunk's pool range and buffers hold a capacity; the encoder writes its sizes to a small buffer read back each frame (G4). Past 3/4 of the capacity, the CPU doubles it (a new pool range, the buffers copied on the GPU); an edit list that would overflow is held, not dropped, and applied the frame the room exists | A fixed budget was "okay for the first version"; parity is editing anywhere, so the budget must follow |
+| G12 | **Write-back is a pipeline's, not a chunk's** (the user's call: "off per voxel volume per compute pipeline ... one for editing, one for animation, one for fluid sim, and only the ones that should write back to the CPU actually do"). Each job that edits a chunk says whether its edits write back (on by default). A chunk then keeps **two tables on the GPU**: the *shown* one (every job's edits, in key order: what the pool and the renderers get) and the *kept* one (only the write-back jobs' edits and the CPU's: what is read back into the blob, `setBlobTiles`, for physics and saves, a frame or two behind). A frame with no write-back edit encodes only the shown table and reads nothing back. A CPU edit goes to both, as a write-back job's would | A brush's carving must reach physics and the save; an animation or a fluid's splashes must not, and must not cost a readback every frame. Two tables keep both true with one encoder, and the kept one is exactly what the CPU would hold had it made the write-back edits itself |
+| G13 | **Edit order is a key the job gives** (a 32-bit sequence; ties broken by the voxel), not thread order. The CPU applies edits in list order; on the GPU threads append in any order, so a voxel edited twice in a frame takes the highest key. The same list sorted by key on the CPU gives the same table | Determinism: a GPU-edited chunk must render, and read back, the same on every run |
+| G14 | **A whole-volume rewrite is block ops**: C2's animation becomes `Cells` ops over the blocks it covers, written a block at a time to a 4 kB scratch cell grid each (in batches), so a 512³ shape costs what it changes, and the table it leaves is compact | The animation is the case where the dense box looked necessary; it is not |
+
+### Milestones
+
+| | What | Check |
+|---|---|---|
+| **E1** (built) | The GPU encoder (G8, G9): a table in a storage buffer re-encoded from its blocks; engine compute shaders (`shaders/engine/*.comp`, embedded like the fragment ones) | GPU test: random tables (tiles, partial bricks, several materials a brick) round-tripped, byte-identical to the CPU's |
+| **E2** | Voxel edits and block ops from a job (G13), anywhere in the cube, applied by the encoder; `graphics::GpuEditable` replaces `GpuVoxels` | GPU test: random edit lists, the GPU's table == `applyTileEdits` / `editTileBlocks` on the CPU, every byte |
+| **E3** | Room grows (G11) | GPU test: a chunk edited from empty to full, no edit lost, the pool range moved |
+| **E4** | Write-back per job (G12): the kept and shown tables, the kept one read back into the blob; CPU edits into both | GPU test: a write-back brush and a non-write-back animation on one chunk: the blob equals the CPU applying only the brush's edits, the pool shows both; physics collides with the brushed shape |
+| **E5** | `35-gpu-compute` on it, much bigger (the user: "make the scene much bigger since we will be using the normal rendering pipeline"): a terrain of many chunks, every one GPU-editable, the animation (G14, not written back) among them, and a brush (the mouse carves and fills, written back) **bigger than the CPU can edit in real time**, across chunks | Headless: the basic renderer's frame at a fixed view, C2's dense box against the compact table; the brush's ms on the GPU against `editTileBlocks` on the CPU for the same strokes; no voxel upload |
+
+## E1 as built (2026-12-19)
+
+* `utils::tileTableOverCube`, `tileCubeLayout` (the CPU's side: the same encoding with the cube's boxes);
+  `emitTable` takes a `cube` flag.
+* Engine compute shaders: `cmake/ProjectVEngineShaders.cmake` embeds `shaders/engine/*.comp` too;
+  `ComputeJob(gpu::Shader)` runs one.
+* `graphics/gpu_tiles.h`: `GpuTileTable`, `GpuTileEncoder`, six passes (`tile_stats`, `tile_regions`, `tile_scan`,
+  `tile_clear`, `tile_write`, `tile_regions_write`; `tile_encode.sc`). Every block is re-encoded from its voxels,
+  so the output is canonical whatever the source held. The clear strides (llvmpipe caught a 1024^3 clear at 89,716
+  groups, past Vulkan's 65,535).
+* `projv_gpu_tile_encode` (gpu label): a 256^3 table of every kind of block re-encoded, then 39 blocks edited from
+  cells, then re-encoded again: **every word and every material byte equals the CPU's**, NVIDIA and llvmpipe,
+  validation clean. 1024^3 with 1.9 million leaves (random mixed bricks, a worst case for bytes): 3.1 ms on an
+  RTX 3070, equal too. Not yet: encoding only the regions an edit touched (every encode is the whole cube; E5 measures
+  whether it matters).
+
 ## Open questions
+
+- Answered: write-back per job, on by default (G12); the example gets a brush bigger than the CPU can keep up with,
+  and a much bigger scene (E5).
 
 - Answered: two paths (G1); C2 a new example, a GPU voxel animation (G5); a fixed brick budget is fine at first.

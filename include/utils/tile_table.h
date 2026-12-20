@@ -121,6 +121,14 @@ namespace projv::utils {
     // Z-order in the block. pjv_gpu_voxels.sc has the same.
     uint32_t denseTileLeafIndex(core::ivec3 brick, core::ivec3 bricks);
 
+    // A table whose region and block boxes are the whole cube of `resolution` (16 to 16384), rather than the box its
+    // content spans: what a chunk edited on the GPU holds (graphics/gpu_tiles.h; docs/plans/gpu-compute.md, G10), so
+    // an edit anywhere lands in a box that exists. The same voxels, the same encoding past the header and the index
+    // levels' extent; an empty table becomes the cube's empty index.
+    TileTable tileTableOverCube(const TileTable& table, uint32_t resolution);
+    // The layout of such a table.
+    TileLayout tileCubeLayout(uint32_t resolution);
+
     // Whether 16^3 block `block` (in blocks) has a voxel, read off its region's mask.
     bool tileTableBlockOccupied(const TileTable& table, const TileLayout& layout, const core::ivec3& block);
     // Whether 4^3 brick `brick` (in bricks) has a voxel.

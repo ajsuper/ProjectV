@@ -14,6 +14,12 @@ namespace projv::graphics {
         if (!program_.valid()) core::error("ComputeJob: {} is not a compute shader", spvPath);
     }
 
+    ComputeJob::ComputeJob(gpu::Shader computeShader) {
+        if (!computeShader.valid()) return;
+        program_ = gpu::createComputeProgram(computeShader, true);
+        if (!program_.valid()) core::error("ComputeJob: not a compute shader");
+    }
+
     ComputeJob::~ComputeJob() { destroy(); }
 
     ComputeJob::ComputeJob(ComputeJob&& other) noexcept { *this = std::move(other); }

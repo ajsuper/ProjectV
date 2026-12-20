@@ -247,11 +247,17 @@ namespace projv::utils {
         // the builder's order -- regions in linear order over the box, each one's blocks and each block's
         // bricks in Z-order, the order the full and partial masks rank them in. Both the builder and the
         // edit repack end here, so what an edit leaves is what a fresh build of the same voxels gives.
-        TileTable emitTable(uint32_t resolution, const std::map<BlockKey, BlockData>& blocks) {
+        // `cube`: the boxes are the whole cube (tileTableOverCube), however little the blocks fill, and an empty
+        // table keeps them.
+        TileTable emitTable(uint32_t resolution, const std::map<BlockKey, BlockData>& blocks, bool cube = false) {
             TileTable t;
             t.resolution = resolution;
-            if (blocks.empty()) return t;
+            if (blocks.empty() && !cube) return t;
             core::ivec3 low(1 << 20), high(-(1 << 20));
+            if (cube) {
+                low = core::ivec3(0);
+                high = core::ivec3(int(resolution / 16) - 1);
+            }
             for (const auto& [k, d] : blocks) {
                 low = glm::min(low, blockOf(k));
                 high = glm::max(high, blockOf(k));
@@ -1113,6 +1119,17 @@ namespace projv::utils {
         if (bl < 0) return false;
         const uint32_t* block = &t.texels[(L.blockMasks + size_t(bl)) * 4];
         return maskBit(block[0], block[1], childZOrder(brick % 4));
+    }
+
+    TileLayout tileCubeLayout(uint32_t resolution) {
+        const int blocks = int(resolution / 16);
+        return layoutFor(core::ivec3(0), core::ivec3((blocks + 3) / 4), core::ivec3(0), core::ivec3(blocks));
+    }
+
+    TileTable tileTableOverCube(const TileTable& table, uint32_t resolution) {
+        if (resolution < 16 || resolution > 16384) return {};
+        if (table.texels.empty()) return emitTable(resolution, {}, true);
+        return emitTable(resolution, readBlocks(table), true);
     }
 
     bool tileTableVoxel(const TileTable& t, const core::ivec3& v, uint8_t* slot) {

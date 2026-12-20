@@ -1,0 +1,48 @@
+// tile_regions.comp -- the tile encoder's second pass (tile_encode.sc): a region a group, a block an
+// invocation (by its Z-order in the region, the order the CPU's emitTable lays runs out in). Places each block's run
+// of leaves and bytes within its region's, after the region's solid blocks' bytes, and counts the region's.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+shared uint sLeaves[64], sBytes[64], sSolid[64];
+
+void main() {
+    ivec3 region = ivec3(gl_WorkGroupID);
+    uint zb = gl_LocalInvocationIndex;
+    ivec3 block = region * 4 + pjvTileChildAt(zb);
+    bool inBox = all(lessThan(block, ivec3(pjvTileBlocks())));
+    uint leaves = 0u, bytes = 0u, solid = 0u;
+    if (inBox) {
+        uint r = pjvTileBlockRec() + uint(pjvTileBlockIndex(block)) * 8u;
+        uint flags = work[r + 4u];
+        solid = (flags & 2u) != 0u ? 1u : 0u;
+        if ((flags & 1u) != 0u && solid == 0u) {
+            leaves = work[r + 5u];
+            bytes = work[r + 6u] + work[r + 7u];
+        }
+    }
+    sLeaves[zb] = leaves;
+    sBytes[zb] = bytes;
+    sSolid[zb] = solid;
+    barrier();
+    uint leafBefore = 0u, byteBefore = 0u, solids = 0u, leafAll = 0u, byteAll = 0u;
+    for (uint i = 0u; i < 64u; i++) {
+        if (i < zb) { leafBefore += sLeaves[i]; byteBefore += sBytes[i]; }
+        leafAll += sLeaves[i];
+        byteAll += sBytes[i];
+        solids += sSolid[i];
+    }
+    if (inBox) {
+        uint l = pjvTileBlockLocal() + uint(pjvTileBlockIndex(block)) * 2u;
+        work[l] = leafBefore;
+        work[l + 1u] = solids + byteBefore;   // the region's solid blocks' bytes come first
+    }
+    if (zb == 0u) {
+        uint g = pjvTileRegionRec() + uint(pjvTileRegionIndex(region)) * 4u;
+        work[g] = solids;
+        work[g + 1u] = leafAll;
+        work[g + 2u] = solids + byteAll;
+        work[g + 3u] = 0u;
+    }
+}

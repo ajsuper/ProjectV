@@ -1,0 +1,48 @@
+// tile_scan.comp -- the tile encoder's third pass (tile_encode.sc): one group places each region's run of
+// leaves and bytes in the table (regions x fastest, as the CPU's emitTable), and writes the table's sizes.
+#define PJV_GROUP_SIZE_X 1024
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+shared uint sLeaves[1024], sBytes[1024];
+
+void main() {
+    uint t = gl_LocalInvocationIndex;
+    int n = pjvTileRegions();
+    uint count = uint(n * n * n);
+    uint per = (count + 1023u) / 1024u;
+    uint first = min(t * per, count), last = min(first + per, count);
+    uint leaves = 0u, bytes = 0u;
+    for (uint i = first; i < last; i++) {
+        uint g = pjvTileRegionRec() + i * 4u;
+        leaves += work[g + 1u];
+        bytes += work[g + 2u];
+    }
+    sLeaves[t] = leaves;
+    sBytes[t] = bytes;
+    barrier();
+    // An inclusive scan over the 1024 sums, a step at a time.
+    for (uint offset = 1u; offset < 1024u; offset <<= 1u) {
+        uint l = t >= offset ? sLeaves[t - offset] : 0u;
+        uint b = t >= offset ? sBytes[t - offset] : 0u;
+        barrier();
+        sLeaves[t] += l;
+        sBytes[t] += b;
+        barrier();
+    }
+    uint leafAt = sLeaves[t] - leaves, byteAt = sBytes[t] - bytes;
+    for (uint i = first; i < last; i++) {
+        uint g = pjvTileRegionRec() + i * 4u;
+        uint b = pjvTileRegionBase() + i * 2u;
+        work[b] = leafAt;
+        work[b + 1u] = byteAt;
+        leafAt += work[g + 1u];
+        byteAt += work[g + 2u];
+    }
+    if (t == 1023u) {
+        work[0] = sLeaves[1023];
+        work[1] = sBytes[1023];
+        work[2] = (sLeaves[1023] > uint(tileDims.z) || sBytes[1023] > uint(tileDims.w)) ? 1u : 0u;
+        work[3] = 0u;
+    }
+}

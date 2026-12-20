@@ -1,0 +1,31 @@
+// tile_regions_write.comp -- the tile encoder's last pass (tile_encode.sc): a region a group, a block an
+// invocation. Writes the region's entry and start, and its solid blocks' bytes (first in its run).
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+shared uint sOcc[2], sFull[2];
+
+void main() {
+    ivec3 region = ivec3(gl_WorkGroupID);
+    uint zb = gl_LocalInvocationIndex;
+    if (zb == 0u) { sOcc[0] = 0u; sOcc[1] = 0u; sFull[0] = 0u; sFull[1] = 0u; }
+    barrier();
+    ivec3 block = region * 4 + pjvTileChildAt(zb);
+    uint flags = 0u;
+    if (all(lessThan(block, ivec3(pjvTileBlocks())))) flags = work[pjvTileBlockRec() + uint(pjvTileBlockIndex(block)) * 8u + 4u];
+    uvec2 bit = pjvTileBitMask(zb);
+    if ((flags & 1u) != 0u) { atomicOr(sOcc[0], bit.x); atomicOr(sOcc[1], bit.y); }
+    if ((flags & 2u) != 0u) { atomicOr(sFull[0], bit.x); atomicOr(sFull[1], bit.y); }
+    barrier();
+    uint ri = uint(pjvTileRegionIndex(region));
+    uint at = work[pjvTileRegionBase() + ri * 2u + 1u];
+    if ((flags & 2u) != 0u) pjvTileDstByte(at + pjvTileRank(uvec2(sFull[0], sFull[1]), zb), flags >> 8u);
+    if (zb != 0u) return;
+    uint e = (PJV_TILE_REGION_MASKS + ri) * 4u;
+    dst[e] = sOcc[0];
+    dst[e + 1u] = sOcc[1];
+    dst[e + 2u] = sFull[0];
+    dst[e + 3u] = sFull[1];
+    dst[pjvTileRegionStarts() * 4u + ri] = at;
+}

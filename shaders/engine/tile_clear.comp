@@ -1,0 +1,11 @@
+// tile_clear.comp -- zeroes the destination's material words before the encoder ors bytes into them
+// (tile_encode.sc): tileDims.w bytes, a stride of the whole dispatch at a time (it stays under the 65,535 groups
+// Vulkan promises).
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+void main() {
+    uint words = (uint(tileDims.w) + 3u) / 4u, stride = gl_NumWorkGroups.x * 256u;
+    for (uint i = gl_GlobalInvocationID.x; i < words; i += stride) dstBytes[i] = 0u;
+}

@@ -129,6 +129,7 @@ one lattice, loose Chunk or Grid, defined where no block exists yet. The space t
 | `TileTableBuilder(res)`, `add(block, cells)`, `addSolid(block, slot)`, `absorb(other)`, `finish()`; `TileBlockCells` | A table a 16³ block at a time, from cells of slot + 1 (0 empty): what a generator builds without a whole grid in memory. `absorb` merges a builder filled on another thread (its blocks win) |
 | `tileTableVoxel(table, v, &slot)` | One voxel, looked up as the shader does |
 | `tileTableBlockOccupied(table, layout, block)`, `tileTableBrickOccupied(table, layout, brick)` | Whether a 16³ block / 4³ brick has a voxel |
+| `tileTableOverCube(table, resolution)`, `tileCubeLayout(resolution)` | The same voxels with region and block boxes the whole cube, so an edit anywhere lands in a box that exists: what a GPU-edited chunk holds ([gpu_tiles.h](graphics.md#graphicsgpu_tilesh)); its layout |
 | `denseTileTable(resolution, bricks, materials, filled)`, `denseTileLeafIndex(brick, bricks)` | A table with every brick of a box a leaf, empty or not, so a GPU job can rewrite its voxels in place ([gpu_voxels.h](graphics.md#graphicsgpu_voxelsh)); brick b's leaf |
 | `applyTileEdits(table, edits)` (`TileEdit`) | Edit in place; only the touched 16³ blocks are re-encoded |
 | `editTileBlocks(table, blocks, edit)` | Edit whole 16³ blocks as dense grids (`TileBlockCells`, slot + 1, 0 empty), the table rebuilt once: for volume brushes that touch most voxels of many blocks |

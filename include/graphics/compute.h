@@ -38,6 +38,8 @@ namespace projv::graphics {
         ComputeJob() = default;
         // Loads `spvPath` (graphics::loadShader: the RT variant where the device has ray queries).
         explicit ComputeJob(const std::string& spvPath);
+        // From a compute shader already loaded (graphics::loadEngineShader: the engine's own); takes it.
+        explicit ComputeJob(gpu::Shader computeShader);
         ~ComputeJob();
         ComputeJob(ComputeJob&& other) noexcept;
         ComputeJob& operator=(ComputeJob&& other) noexcept;
