@@ -888,7 +888,7 @@ namespace projv::gpu {
             const bool before = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return c.beforeRendering; });
             const bool inside = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return !c.beforeRendering; });
             const bool renders = !v.draws.empty() || inside || (v.touched && v.clear);
-            if (!renders && !before && v.copies.empty() && v.dispatches.empty()) {
+            if (!renders && !before && v.copies.empty() && v.dispatches.empty() && v.bufferCopies.empty()) {
                 v.touched = false;
                 continue;
             }
@@ -953,6 +953,22 @@ namespace projv::gpu {
                 barriers.flush(cmd);
                 recordDispatch(cmd, d);
                 computes++;
+            }
+            // Buffers into textures, after the dispatches that wrote them (a compute job's voxels into the pool).
+            for (const BufferCopy& c : v.bufferCopies) {
+                StorageBufferVk* b = storageBuffer(c.src);
+                TextureVk* t = texture(c.dst);
+                if (b == nullptr || t == nullptr) continue;
+                barriers.need(*b, BUFFER_COPY_SRC);
+                barriers.need(*t, COPY_DST);
+                barriers.flush(cmd);
+                VkBufferImageCopy region{};
+                region.bufferOffset = c.srcOffset;
+                region.imageSubresource = {t->aspect, 0, c.layer, 1};
+                region.imageOffset = {c.x, c.y, 0};
+                region.imageExtent = {uint32_t(c.width), uint32_t(c.height), 1};
+                vkCmdCopyBufferToImage(cmd, b->memory.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                copies++;
             }
 
             if (renders) {
@@ -1052,6 +1068,7 @@ namespace projv::gpu {
             v.draws.clear();
             v.dispatches.clear();
             v.copies.clear();
+            v.bufferCopies.clear();
             v.callbacks.clear();
         }
 

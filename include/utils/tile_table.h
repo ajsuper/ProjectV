@@ -110,6 +110,17 @@ namespace projv::utils {
     // Whether voxel `v` is set, looked up the way the shader does: region, block, then a tile or a leaf.
     // On a hit, `slot` is its palette slot.
     bool tileTableVoxel(const TileTable& table, const core::ivec3& v, uint8_t* slot = nullptr);
+    // A dense table (docs/plans/gpu-compute.md, G5): every 4^3 brick in [0, bricks) a leaf, empty or not, so its
+    // voxels can be rewritten in place -- by a GPU job -- without the table changing shape. `bricks` is whole
+    // blocks (each a multiple of 4) within `resolution`. Each leaf starts as `filled`'s voxels (nullptr: empty),
+    // uniform, material offset 0; `materials` are the palette slots a leaf's offset indexes. Brick b's leaf is
+    // texel leafStart + denseTileLeafIndex(b, bricks).
+    TileTable denseTileTable(uint32_t resolution, core::ivec3 bricks, std::vector<uint8_t> materials,
+                             const std::function<bool(core::ivec3 voxel)>& filled = nullptr);
+    // A dense table's leaf for brick `brick`: its block's index (x fastest over the blocks) * 64 + the brick's
+    // Z-order in the block. pjv_gpu_voxels.sc has the same.
+    uint32_t denseTileLeafIndex(core::ivec3 brick, core::ivec3 bricks);
+
     // Whether 16^3 block `block` (in blocks) has a voxel, read off its region's mask.
     bool tileTableBlockOccupied(const TileTable& table, const TileLayout& layout, const core::ivec3& block);
     // Whether 4^3 brick `brick` (in bricks) has a voxel.

@@ -985,3 +985,36 @@ TEST_CASE("tile block reads: a block read gives what editTileBlocks hands its ca
     projv::utils::readTileBlock(projv::utils::TileTable{}, {0, 0, 0}, cells);   // an empty table
     CHECK(std::all_of(cells.begin(), cells.end(), [](uint16_t c) { return c == 0; }));
 }
+
+TEST_CASE("tile table: a dense table keeps a leaf for every brick, empty or full, where denseTileLeafIndex says") {
+    using projv::core::ivec3;
+    const ivec3 bricks(8, 4, 12);   // 32 x 16 x 48 voxels: 2 x 1 x 3 blocks, regions 1 x 1 x 1
+    auto sphere = [](ivec3 v) {
+        const ivec3 d = v - ivec3(16, 8, 24);
+        return d.x * d.x + d.y * d.y + d.z * d.z < 100;
+    };
+    projv::utils::TileTable t = projv::utils::denseTileTable(64, bricks, {7, 9}, sphere);
+    REQUIRE(projv::utils::tileTableWellFormed(t));
+    CHECK(t.partialBricks == uint32_t(8 * 4 * 12));
+    CHECK(t.texels.size() / 4 - t.leafStart == size_t(8 * 4 * 12));
+    int mismatched = 0;
+    for (int z = 0; z < 48; z++)
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 32; x++) {
+                uint8_t slot = 0;
+                const bool solid = projv::utils::tileTableVoxel(t, ivec3(x, y, z), &slot);
+                if (solid != sphere(ivec3(x, y, z)) || (solid && slot != 7)) mismatched++;
+            }
+    CHECK(mismatched == 0);
+    // Every brick has its own leaf: writing one brick's mask through its index changes that brick alone.
+    const ivec3 brick(5, 3, 10);
+    uint32_t* leaf = &t.texels[(t.leafStart + projv::utils::denseTileLeafIndex(brick, bricks)) * 4];
+    leaf[0] = leaf[1] = 0xFFFFFFFFu;
+    leaf[2] = projv::encodeLeafNode(1, true);
+    uint8_t slot = 0;
+    CHECK(projv::utils::tileTableVoxel(t, brick * 4 + ivec3(1, 2, 3), &slot));
+    CHECK(slot == 9);
+    CHECK_FALSE(projv::utils::tileTableVoxel(t, (brick + ivec3(1, 0, 0)) * 4 + ivec3(1, 2, 3)));
+    // Not whole blocks: refused (an empty table).
+    CHECK(projv::utils::denseTileTable(64, ivec3(6, 4, 4), {1}).texels.empty());
+}

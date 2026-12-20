@@ -23,6 +23,9 @@ given back; elsewhere the banks must have grown by copy.
 views (64x1x1 groups) and one after (32x2), their workgroups read from the SPIR-V, the buffers read back and
 checked over two frames.
 
+`gpu_voxels_written` runs [`35-gpu-compute`](../../examples/35-gpu-compute/)'s `--headless-check`: a job's voxels
+copied into the voxel pool, read back from the pool, and matched against the job's and the CPU's.
+
 `projv_gpu_rays` ([`gpu_rays.cpp`](gpu_rays.cpp), `gpu_rays`) checks ray queries, a prototype
 ([`docs/plans/ray-queries.md`](../../docs/plans/ray-queries.md)): two bottom levels of boxes, three instances, a ray a
 texel cast at them by [`rays/rays.comp`](rays/rays.comp), and the hits compared with the CPU's exactly; then one

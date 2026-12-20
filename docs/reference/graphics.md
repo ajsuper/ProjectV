@@ -151,6 +151,20 @@ step.run({count, 1, 1});                          // each frame
 auto read = gpu::readback(particles, 0, 16);      // read.ready() a frame or two later
 ```
 
+## `graphics/gpu_voxels.h`
+
+[`include/graphics/gpu_voxels.h`](../../include/graphics/gpu_voxels.h): a chunk whose voxels a compute job writes on
+the GPU, with no CPU edit and no upload ([plan](../plans/gpu-compute.md), G5; example:
+[35-gpu-compute](../../examples/35-gpu-compute/)).
+
+| Name | What |
+|---|---|
+| `makeGpuVoxels(scene, chunk, bricks, materials, filled)` → `GpuVoxels` | Gives the chunk (a blob of its own) a dense table of `bricks` (whole blocks: every brick a leaf, the budget reserved up front) and `leaves`, a storage buffer of them, one `uvec4` a brick (`pjv_gpu_voxels.sc`). Before the scene's upload |
+| `publishGpuVoxels(gpuData, voxels, when)` | Copies `leaves` into the voxel pool on the GPU, after the jobs run `when`; false until the table is in the pool at full detail |
+| `destroy(voxels)` | Frees the buffer |
+
+What the CPU holds of the chunk is its first shape: physics and saves see that.
+
 ## `graphics/basic_renderer.h`
 
 [`include/graphics/basic_renderer.h`](../../include/graphics/basic_renderer.h): the engine's basic

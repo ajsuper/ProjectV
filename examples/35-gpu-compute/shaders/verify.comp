@@ -1,0 +1,15 @@
+// verify.comp -- --headless-check only: reads the chunk's leaves back out of the voxel pool, where the renderer
+// reads them, so the check sees what publishGpuVoxels copied there.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_voxel_pool.sc>
+
+uniform vec4 verifyRange;   // x, y the first leaf's pool index (high and low 16 bits); z the count
+PJV_BUFFER(0) Got { uvec4 got[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(verifyRange.z)) return;
+    uint start = (uint(verifyRange.x) << 16u) | uint(verifyRange.y);
+    got[i] = pjvGeometryTexel(start + i);
+}

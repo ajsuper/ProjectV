@@ -908,6 +908,64 @@ namespace projv::utils {
         return true;
     }
 
+    uint32_t denseTileLeafIndex(core::ivec3 brick, core::ivec3 bricks) {
+        const core::ivec3 blocks = bricks / 4, block = brick / 4;
+        return uint32_t((block.x + blocks.x * (block.y + blocks.y * block.z)) * 64) + childZOrder(brick % 4);
+    }
+
+    TileTable denseTileTable(uint32_t resolution, core::ivec3 bricks, std::vector<uint8_t> materials,
+                             const std::function<bool(core::ivec3 voxel)>& filled) {
+        TileTable t;
+        t.resolution = resolution;
+        if (bricks.x <= 0 || bricks.y <= 0 || bricks.z <= 0 || bricks.x % 4 || bricks.y % 4 || bricks.z % 4 ||
+            uint32_t(std::max({bricks.x, bricks.y, bricks.z})) * 4 > resolution || materials.empty())
+            return t;
+        const core::ivec3 blocks = bricks / 4, regions = (blocks + 3) / 4;
+        const size_t rc = size_t(regions.x) * regions.y * regions.z, bc = size_t(blocks.x) * blocks.y * blocks.z;
+        const size_t regionMasks = 1, regionStarts = regionMasks + rc, blockMasks = regionStarts + (rc + 3) / 4,
+                     blockStarts = blockMasks + bc, leafStart = blockStarts + (bc + 1) / 2;
+        const size_t leaves = bc * 64;
+        t.texels.assign((leafStart + leaves) * 4, 0u);
+        t.texels[0] = pack3(core::ivec3(0));
+        t.texels[1] = pack3(regions - 1);
+        t.texels[2] = pack3(core::ivec3(0));
+        t.texels[3] = pack3(blocks - 1);
+        // Regions: occupied where their block is in the box; never full.
+        for (int rz = 0; rz < regions.z; rz++)
+            for (int ry = 0; ry < regions.y; ry++)
+                for (int rx = 0; rx < regions.x; rx++) {
+                    uint32_t* m = &t.texels[(regionMasks + size_t(rx + regions.x * (ry + regions.y * rz))) * 4];
+                    for (int z = 0; z < 4; z++)
+                        for (int y = 0; y < 4; y++)
+                            for (int x = 0; x < 4; x++) {
+                                const core::ivec3 b = core::ivec3(rx, ry, rz) * 4 + core::ivec3(x, y, z);
+                                if (b.x < blocks.x && b.y < blocks.y && b.z < blocks.z) setBit(m[0], m[1], childZOrder(core::ivec3(x, y, z)));
+                            }
+                }
+        // Blocks: every brick occupied, none full; the leaves in order, 64 a block.
+        for (size_t b = 0; b < bc; b++) {
+            uint32_t* m = &t.texels[(blockMasks + b) * 4];
+            m[0] = m[1] = 0xFFFFFFFFu;
+            t.texels[blockStarts * 4 + b * 2] = uint32_t(b * 64);
+        }
+        for (int z = 0; z < bricks.z; z++)
+            for (int y = 0; y < bricks.y; y++)
+                for (int x = 0; x < bricks.x; x++) {
+                    const core::ivec3 brick(x, y, z);
+                    uint32_t* l = &t.texels[(leafStart + denseTileLeafIndex(brick, bricks)) * 4];
+                    l[2] = encodeLeafNode(0, true);
+                    if (!filled) continue;
+                    for (int vz = 0; vz < 4; vz++)
+                        for (int vy = 0; vy < 4; vy++)
+                            for (int vx = 0; vx < 4; vx++)
+                                if (filled(brick * 4 + core::ivec3(vx, vy, vz))) setBit(l[0], l[1], childZOrder(core::ivec3(vx, vy, vz)));
+                }
+        t.leafStart = uint32_t(leafStart);
+        t.materials = std::move(materials);
+        t.partialBricks = uint32_t(leaves);
+        return t;
+    }
+
     bool tileTableWellFormed(const TileTable& t) {
         if (t.texels.empty()) return t.materials.empty();
         if (t.resolution < 4 || t.resolution > (1u << 14) || (t.resolution & (t.resolution - 1)) != 0) return false;

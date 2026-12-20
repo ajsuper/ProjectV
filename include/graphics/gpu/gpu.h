@@ -135,6 +135,10 @@ namespace projv::gpu {
     // Reads layer 0 of `texture` (made with ReadBack) as it is once this frame's views have run. Ready a
     // frame or two later; it fails if the texture is gone before the frame is recorded.
     Pending<Image> readback(Texture texture);
+    // Copies `buffer`'s bytes from `srcOffset` (tightly packed rows) into `width` x `height` texels of `texture`
+    // (made CopyDst) at (x, y) in `layer`, after `view`'s dispatches: what a compute job wrote, into a texture.
+    void copyBufferToTexture(ViewId view, StorageBuffer buffer, size_t srcOffset, Texture texture, uint16_t layer, int x, int y,
+                             int width, int height);
     // Reads `bytes` at `offset` of `buffer` (both multiples of 4) as it is once this frame's views and
     // COMPUTE_AFTER's jobs have run. Ready a frame or two later; fails if the buffer is gone first.
     Pending<std::vector<uint8_t>> readback(StorageBuffer buffer, size_t offset, size_t bytes);

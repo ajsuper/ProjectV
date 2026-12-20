@@ -1,6 +1,6 @@
 # GPU compute outside drawing
 
-Status: **in progress** (2026-12-19). Agreed with the user 2026-12-19; C1 built; C2 next.
+Status: **in progress** (2026-12-19). Agreed with the user 2026-12-19; C1 and C2 built; C3 next.
 
 ## Why
 
@@ -43,6 +43,19 @@ only a renderer folder uses them, and it shows:
 * `graphics::ComputeJob` (`graphics/compute.h`): bindings kept between runs, uniforms by name, `scene()`.
 * `gpu_compute` passes on NVIDIA and llvmpipe, validation clean. (On llvmpipe `gpu_voxel` and `gpu_pt-reference`
   differ from their references, which are NVIDIA's.)
+
+## C2 as built (2026-12-19)
+
+* `utils::denseTileTable`, `denseTileLeafIndex` (unit test: well-formed, every brick its own leaf).
+* `gpu::copyBufferToTexture(view, buffer, offset, texture, layer, x, y, w, h)`, recorded after the view's dispatches.
+* `graphics/gpu_voxels.h`: `makeGpuVoxels`, `publishGpuVoxels` (the leaves' run of pool texels, a row piece or a
+  band of whole rows a copy), `pjv_gpu_voxels.sc` for the job's side.
+* `35-gpu-compute` (`gpu_compute`): a wobbling ball and three orbiting ones, 128³, the basic renderer. The job and
+  its copy: **0.037 ms** a frame (RTX 3070, 32,768 bricks). `--headless-check` (NVIDIA and llvmpipe, validation
+  clean): the pool holds exactly the job's leaves, the job's voxels are the CPU's shape (0 of 183,568 differ), and
+  the job adds no upload. (The scene's flush sends its cell map, 64 kB, every frame whatever changed: the known
+  cost noted in `syncSceneTables`.)
+* Not yet seen in a window: the user's look.
 
 ## Open questions
 

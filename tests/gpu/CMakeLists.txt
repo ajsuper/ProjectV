@@ -84,3 +84,11 @@ projv_copy_runtime_dlls(projv_gpu_compute)
 projv_compile_shaders(TARGET projv_gpu_compute SHADER_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/compute")
 add_test(NAME gpu_compute COMMAND projv_gpu_compute "${CMAKE_CURRENT_SOURCE_DIR}/compute")
 set_tests_properties(gpu_compute PROPERTIES LABELS gpu TIMEOUT 60)
+
+# Voxels written by a compute job (docs/plans/gpu-compute.md, C2): the example's check, no window
+# (examples/35-gpu-compute: --headless-check).
+if(TARGET gpu_compute)
+    add_test(NAME gpu_voxels_written COMMAND gpu_compute --headless-check
+             WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/examples/gpu_compute)
+    set_tests_properties(gpu_voxels_written PROPERTIES LABELS gpu TIMEOUT 120)
+endif()

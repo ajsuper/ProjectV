@@ -1,0 +1,28 @@
+// animate.comp -- the example's job: every 4^3 brick of the chunk's box, an invocation each, its voxels this
+// frame's shape (a wobbling ball, three smaller ones orbiting and merging into it), its material a band of
+// colour by height that climbs with time. Writes the leaves graphics::publishGpuVoxels copies into the pool.
+#define PJV_GROUP_SIZE_X 4
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 4
+#include <pjv_compat.glsl>
+#include <pjv_gpu_voxels.sc>
+
+uniform vec4 animParams;   // x seconds; yzw the box, in bricks
+PJV_BUFFER(0) Leaves { uvec4 leaves[]; };
+
+#include "shape.sc"
+
+void main() {
+    ivec3 bricks = ivec3(animParams.yzw);
+    ivec3 brick = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(brick, bricks))) return;
+    float t = animParams.x;
+    uvec2 mask = uvec2(0u, 0u);
+    for (int z = 0; z < 4; z++)
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++) {
+                ivec3 v = ivec3(x, y, z);
+                if (gpuShape(vec3(brick * 4 + v) + 0.5, t) < 0.0) pjvLeafSet(mask, v);
+            }
+    leaves[pjvDenseLeafIndex(brick, bricks)] = pjvGpuLeaf(mask, gpuShapeMaterial(vec3(brick * 4) + 2.0, t));
+}

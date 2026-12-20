@@ -522,6 +522,22 @@ namespace projv::gpu {
         state().views[view].copies.push_back({dst, src, dstLayer, srcLayer, layers, dstX, dstY, srcX, srcY, width, height});
     }
 
+    void copyBufferToTexture(ViewId view, StorageBuffer src, size_t srcOffset, Texture dst, uint16_t layer, int x, int y, int width,
+                             int height) {
+        if (view >= VIEW_SLOTS || width <= 0 || height <= 0) return;
+        const StorageBufferVk* b = storageBuffer(src);
+        const TextureVk* t = texture(dst);
+        if (b == nullptr || t == nullptr) return;
+        const VkDeviceSize bytes = VkDeviceSize(width) * height * bytesPerTexel(t->format);
+        if (layer >= t->layers || x < 0 || y < 0 || x + width > t->width || y + height > t->height || srcOffset % 4 != 0 ||
+            srcOffset + bytes > b->memory.size || !(t->flags & CopyDst)) {
+            core::error("vulkan: a buffer copy of {}x{} at ({}, {}, {}) into {} does not fit, or it is not CopyDst: not run", width,
+                        height, x, y, layer, t->name);
+            return;
+        }
+        state().views[view].bufferCopies.push_back({src, VkDeviceSize(srcOffset), dst, layer, x, y, width, height});
+    }
+
     Pending<std::vector<uint8_t>> readback(StorageBuffer handle, size_t offset, size_t bytes) {
         State& st = state();
         auto out = std::make_shared<Pending<std::vector<uint8_t>>::Shared>();

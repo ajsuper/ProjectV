@@ -184,6 +184,14 @@ namespace projv::gpu::vk {
         uint16_t dstLayer = 0, srcLayer = 0, layers = 1;
         int dstX = 0, dstY = 0, srcX = 0, srcY = 0, width = 0, height = 0;
     };
+    // A storage buffer's bytes into a texture's texels (gpu::copyBufferToTexture), after the view's dispatches.
+    struct BufferCopy {
+        StorageBuffer src;
+        VkDeviceSize srcOffset = 0;
+        Texture dst;
+        uint16_t layer = 0;
+        int x = 0, y = 0, width = 0, height = 0;
+    };
     // Recorded inside the view's rendering, after its draws (the ImGui renderer); or, `beforeRendering`,
     // outside it, after the view's copies and before its barriers (the RmlUi renderer, which draws into
     // images of its own and orders them itself, through useTexture for the backend's).
@@ -205,6 +213,7 @@ namespace projv::gpu::vk {
         std::vector<Draw> draws;
         std::vector<Draw> dispatches;   // run after the copies and callbacks, before the draws
         std::vector<Copy> copies;
+        std::vector<BufferCopy> bufferCopies;
         std::vector<Callback> callbacks;
     };
 
