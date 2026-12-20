@@ -192,12 +192,18 @@ GPU as the CPU edits them -- anywhere in its cube, a material a voxel, re-encode
 ([plan](../plans/gpu-compute.md), E2-E4, G11-G17). A frame's edits are stages, applied in the order queued; the jobs
 include `pjv_gpu_edit.sc`. **Write-back is a stage's**: the chunk keeps a *shown* table (every stage: the pool's) and
 a *kept* one (the written-back stages and the CPU's edits), read back into the blob a frame or more behind, so
-physics and saves see exactly those edits. **Room grows**: the tables keep free what the frames in flight could
-add (64 leaves and 4,160 bytes a cells block), and double, re-encoded on the GPU, before an encode could run out.
+physics and saves see exactly those edits. **Room grows**: a stage can add at most 64 leaves and 4,160 bytes a block
+it could put into cells (its candidates, or a voxel stage's edit maps) and a byte a block it makes solid; the tables
+hold their last size read back plus that for each encode since, and grow by half, re-encoded on the GPU, before an
+encode could run out. A chunk no stage touches keeps no spare room. The pool never sends a GPU-edited blob's voxels
+from the CPU: the chunk copies its table into whatever range the pool gives it, after any move. **`release`** ends
+it, so a program editing a large world makes chunks GPU-edited as its edits reach them and releases them after.
 
 | Name | What |
 |---|---|
-| `GpuEditable(scene, chunk, settings)` | Makes the chunk (a blob of its own, 64^3 to 1024^3) GPU-edited: its tables over the cube in storage buffers, the blob padded to their room so its pool range holds them; the blob's `gpuEdited` set (its loose-BVH box the cube, never coarsened or sealed). `GpuEditSettings`: starting room, cells blocks a frame (which sets the room kept free), voxel edits, edit maps, candidates |
+| `GpuEditable(scene, chunk, settings)` | Makes the chunk (a blob of its own, 64^3 to 1024^3) GPU-edited: its tables over the cube in storage buffers, the blob padded to their room so its pool range holds them; the blob's `gpuEdited` set (its loose-BVH box the cube, never coarsened or sealed, its pool range filled by this object only). `GpuEditSettings`: room past the chunk's own to start with, cells blocks a frame, voxel edits, edit maps, candidates |
+| `release(scene)` | Once `settled()`: the blob trimmed to the kept table and uploaded again (what was shown and not written back is gone), `gpuEdited` cleared, the GPU's state freed. False, and nothing done, before |
+| `leafCapacity()`, `byteCapacity()` | The room each of the four tables holds now |
 | `editBlocks(classify, candidates, cells, writeBack)`, `editBlocks(classify, boxOrigin, boxSize, cells, writeBack)` | A block stage: `classify` an invocation a candidate block (a list, or a box) names each `Clear`, `Solid(slot)` or `Cells`; `cells` (a workgroup tiling 16^3) then edits the Cells blocks' voxels. Written back, its jobs run on both tables, so they must do nothing but edit |
 | `editVoxels(job, invocations, writeBack)` | A voxel stage: `job` (run once) appends voxel edits; on a voxel the largest (key, value) wins |
 | `applyEdits(edits)` | The CPU's edits (`TileEdit`s, in order), a voxel stage written back: how a program edits the chunk from the CPU |

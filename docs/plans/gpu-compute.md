@@ -145,13 +145,21 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   for its last size read back plus that for each encode since; it doubles (both targets re-encoded into new tables
   on the GPU, this frame's stages with it; the old ones freed a frame later, their handles still named by this
   frame's commands) before an encode could run short. The room kept free is set by `cellBlocks`.
+* Revised for E5 (a terrain of many chunks): the margin above was `cellBlocks` x 4,160 bytes x four frames, doubled,
+  kept by every chunk whether edited or not -- ~90 MB a chunk at 512 cells blocks. Now each stage adds its own
+  bound (its candidates, a box's blocks or a voxel stage's edit maps, at most `cellBlocks` a frame; plus a byte a
+  block made solid), each encode keeps its bound until its sizes are read, and growth is by half: a chunk no stage
+  touches holds its table and nothing more. The pool no longer uploads a GPU-edited blob's voxels (they are a frame
+  or more behind the GPU's); the chunk copies its table whenever the pool's build or the range changes, so growth,
+  repacks and rebuilds cost no upload. `release` trims the blob to the kept table and hands it back to the CPU.
 * The kept table is read back, at most one read in flight, bounded by the same margin; installed into the blob
   padded to the room (`setBlobTiles`, not dirty: the pool's copy stays the GPU's). An encode while a read is in
   flight is read when it lands (the first version dropped it, leaving the blob an encode behind).
 * `projv_gpu_edit`: frames 1-2 as E2, the voxel stage not written back; frame 3, 20,000 CPU edits; shown and kept
   tables every byte the CPU's (the kept one with only the written-back stages), the blob the kept table; and a
-  chunk filled from empty, 256 mixed blocks a frame for 24 frames, growing once, every byte the CPU's. NVIDIA and
-  llvmpipe.
+  chunk filled from empty, 256 mixed blocks a frame for 24 frames, growing (five times, with the revised room),
+  every byte the CPU's; the pool's range read back where the renderers read it, the shown table; released, the blob
+  the CPU's table unpadded. NVIDIA and llvmpipe.
 
 ## Open questions
 

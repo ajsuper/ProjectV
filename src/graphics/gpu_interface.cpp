@@ -2112,9 +2112,13 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             }
             recordPrepared(blob, p, r);
 
-            uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.geomTexelOffset, p.table().texels.data(), r.geomTexelLen);
-            // Per-blob material bytes are local palette slots; the shader adds the header's paletteOffset.
-            uploadPoolSpan(gpuData, GPU_POOL_MATERIALS, r.matTexelOffset, p.materials.data(), r.matTexelLen);
+            // A GPU-edited blob's voxels are the GPU's: its GpuEditable copies its table into the range it finds
+            // (graphics/gpu_edit.h), so what the CPU holds, a frame or more behind, is not sent.
+            if (!blob.gpuEdited) {
+                uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.geomTexelOffset, p.table().texels.data(), r.geomTexelLen);
+                // Per-blob material bytes are local palette slots; the shader adds the header's paletteOffset.
+                uploadPoolSpan(gpuData, GPU_POOL_MATERIALS, r.matTexelOffset, p.materials.data(), r.matTexelLen);
+            }
             uploadPoolSpan(gpuData, GPU_POOL_GEOMETRY, r.envTexelOffset, p.env.data(), r.envTexelLen);
             uploadPoolSpan(gpuData, GPU_POOL_MATERIALS, r.envMotionTexelOffset, p.envMotion.data(), r.envMotionTexelLen);
 

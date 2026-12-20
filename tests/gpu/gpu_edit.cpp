@@ -166,8 +166,8 @@ int main(int argc, char** argv) {
     buildScene(scene);
     utils::TileTable cpu = utils::blobTiles(scene.geometryPool[0]);
     graphics::GpuEditSettings settings;
-    settings.leafCapacity = 200000;
-    settings.byteCapacity = 4u << 20;
+    settings.leafCapacity = 400000;
+    settings.byteCapacity = 24u << 20;   // room for frame 1's bound (G11), so nothing grows before the checks
     settings.cellBlocks = 2048;
     graphics::GpuEditable edit(scene, 0, settings);
     graphics::ComputeJob sphereClassify(dir + "/sphere_classify.spv"), sphereCells(dir + "/sphere_cells.spv"),
@@ -207,6 +207,41 @@ int main(int argc, char** argv) {
         size_t bytesDiffer = 0;
         for (size_t i = 0; i < want.materials.size(); i++) bytesDiffer += (*bytes.get())[i] != want.materials[i];
         check(bytesDiffer == 0, what + ": the material bytes are the CPU's (" + std::to_string(bytesDiffer) + " differ)");
+    };
+    // The pool's range, read where the renderers read it: the shown table (the pool is never sent a GPU-edited blob's
+    // voxels from the CPU, so this is the GpuEditable's copy, through growth and moves).
+    graphics::ComputeJob poolRead(dir + "/pool_read.spv");
+    auto comparePool = [&](projv::Scene& scene, projv::GPUData& gpuData, graphics::GpuEditable& edit, const utils::TileTable& want,
+                           const std::string& what) {
+        for (int i = 0; i < 4; i++) {   // the last copy in
+            graphics::flushSceneUpdates(scene, gpuData);
+            edit.finish(scene, gpuData);
+            gpu::frame();
+        }
+        const projv::GPUBlobRange& r = gpuData.blobRanges[size_t(edit.blob())];
+        const uint32_t texelCount = uint32_t(want.texels.size() / 4), byteCount = uint32_t(want.materials.size());
+        gpu::StorageBuffer texels = gpu::createStorageBuffer(size_t(texelCount) * 16, "pool texels");
+        gpu::StorageBuffer bytes = gpu::createStorageBuffer(size_t(byteCount) * 4 + 4, "pool bytes");
+        poolRead.buffer(0, texels).buffer(1, bytes).scene(&gpuData)
+            .uniform("poolRead", {float(r.geomTexelOffset >> 16), float(r.geomTexelOffset & 0xFFFFu), float(texelCount), float(byteCount)})
+            .uniform("poolRead2", {float(r.matTexelOffset >> 16), float(r.matTexelOffset & 0xFFFFu), 0.0f, 0.0f})
+            .run({int(std::min<uint32_t>(std::max(texelCount, byteCount), 4096u * 64u)), 1, 1}, graphics::ComputeWhen::AfterViews);
+        const auto gotTexels = gpu::readback(texels, 0, size_t(texelCount) * 16);
+        const auto gotBytes = gpu::readback(bytes, 0, size_t(byteCount) * 4);
+        for (int i = 0; i < 10 && !(gotTexels.ready() && gotBytes.ready()); i++) gpu::frame();
+        size_t differ = 0;
+        if (gotTexels.get() && gotBytes.get()) {
+            differ += std::memcmp(gotTexels.get()->data(), want.texels.data(), want.texels.size() * 4) != 0;
+            for (size_t i = 0; i < byteCount; i++) {
+                uint32_t w;
+                std::memcpy(&w, gotBytes.get()->data() + i * 4, 4);
+                differ += w != want.materials[i];
+            }
+        }
+        check(gotTexels.get() && gotBytes.get() && differ == 0 && !scene.geometryPool[size_t(edit.blob())].dirty,
+              what + ": the pool holds the shown table (" + std::to_string(differ) + " differ)");
+        gpu::destroy(texels);
+        gpu::destroy(bytes);
     };
     auto compare = [&](const utils::TileTable& want, const std::string& what) {
         compareTable(scene, gpuData, edit, edit.table(), edit.status(), want, what);
@@ -260,6 +295,8 @@ int main(int argc, char** argv) {
         compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 3, shown (20,000 CPU edits)");
         compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 3, kept");
     }
+
+    comparePool(scene, gpuData, edit, utils::tileTableOverCube(cpu, RESOLUTION), "frame 3");
 
     // The blob: the kept table read back (G12), once the last readback has landed.
     for (int i = 0; i < 16 && !edit.settled(); i++) {
@@ -324,7 +361,7 @@ int main(int argc, char** argv) {
             }
             graphics::flushSceneUpdates(grown, grownData);
             noise.uniform("noise", {float(f), 0.0f, 0.0f, 0.0f});
-            g.editBlocks(allCells, blocks, noise, false);
+            g.editBlocks(allCells, blocks, noise, true);   // written back: the released blob is these edits
             g.finish(grown, grownData);
             gpu::frame();
             utils::editTileBlocks(cpuGrown, blocks, [&](ivec3 b, utils::TileBlockCells& cells) {
@@ -340,12 +377,26 @@ int main(int argc, char** argv) {
         compareTable(grown, grownData, g, g.table(), g.status(), utils::tileTableOverCube(cpuGrown, RESOLUTION),
                      std::to_string(frames) + " frames of 256 blocks from empty");
         check(g.grown() > 0, "the room grew " + std::to_string(g.grown()) + " times");
+        comparePool(grown, grownData, g, utils::tileTableOverCube(cpuGrown, RESOLUTION), "grown");
+        // Released: the blob trimmed to its table, uploaded from the CPU.
+        for (int i = 0; i < 16 && !g.settled(); i++) {
+            graphics::flushSceneUpdates(grown, grownData);
+            g.finish(grown, grownData);
+            gpu::frame();
+        }
+        const bool released = g.release(grown);
+        const utils::TileTable& after = utils::blobTiles(grown.geometryPool[0]);
+        const utils::TileTable wantGrown = utils::tileTableOverCube(cpuGrown, RESOLUTION);
+        check(released && !g.valid() && !grown.geometryPool[0].gpuEdited && after.texels == wantGrown.texels &&
+                  after.materials == wantGrown.materials,
+              "released: the blob is the CPU's table, unpadded");
         allCells.destroy();
         noise.destroy();
         g.destroy();
         graphics::destroyGPUData(grownData);
     }
 
+    poolRead.destroy();
     sphereClassify.destroy();
     sphereCells.destroy();
     clearClassify.destroy();

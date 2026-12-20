@@ -1,0 +1,18 @@
+// projv_gpu_edit: a range of the voxel pool read back where the renderers read it -- geometry texels, then material
+// bytes (a word each) -- so the test sees what the chunk's GpuEditable copied there.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_voxel_pool.sc>
+
+uniform vec4 poolRead;   // x, y the first geometry texel (high, low 16 bits); z texels; w material bytes
+uniform vec4 poolRead2;  // x, y the first material texel (high, low 16 bits)
+PJV_BUFFER(0) Texels { uvec4 texels[]; };
+PJV_BUFFER(1) Bytes { uint bytes[]; };
+
+void main() {
+    uint stride = gl_NumWorkGroups.x * 64u;   // grid-stride: at most 4096 groups (Vulkan's floor is 65,535)
+    for (uint i = gl_GlobalInvocationID.x; i < uint(max(poolRead.z, poolRead.w)); i += stride) {
+        if (i < uint(poolRead.z)) texels[i] = pjvGeometryTexel(((uint(poolRead.x) << 16u) | uint(poolRead.y)) + i);
+        if (i < uint(poolRead.w)) bytes[i] = pjvMaterialByte((uint(poolRead2.x) << 16u) | uint(poolRead2.y), i);
+    }
+}
