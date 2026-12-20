@@ -207,6 +207,9 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   its empty ones filled by an engine pass (`edit_fill.comp`) before the stage's cells job, which never sees it.
   Fills are listed from the stage list's end. `projv_gpu_edit` frame 2 fills a box after a clear in the same frame
   (cleared, half-cleared, the sphere's surface and solid blocks): both tables the CPU's, every byte.
+* E4's physics check, built after (2026-12-20): `projv_gpu_edit_physics` carves a floor from under a sleeping crate
+  with a compute job, written back, and the crate falls through; a block filled by `FillEmpty` under a dropped crate
+  holds it at its top. The CPU's test of the same carve is `test_physics_edits.cpp`.
 * Next, if they matter: encoding only the regions an edit touched (the 1024³ encode is most of the 3.24 ms), and a
   ray-scene bottom level built on the GPU for GPU-edited chunks (RT-core queries miss their edits until release).
 

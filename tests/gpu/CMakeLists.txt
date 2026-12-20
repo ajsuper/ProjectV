@@ -104,6 +104,16 @@ projv_compile_shaders(TARGET projv_gpu_edit SHADER_DIRS "${CMAKE_CURRENT_SOURCE_
 add_test(NAME gpu_edit COMMAND projv_gpu_edit "${CMAKE_CURRENT_SOURCE_DIR}/edit")
 set_tests_properties(gpu_edit PROPERTIES LABELS gpu TIMEOUT 120)
 
+# Physics collides with what a GPU stage wrote back (docs/plans/gpu-compute.md, E4).
+add_executable(projv_gpu_edit_physics gpu_edit_physics.cpp)
+target_link_libraries(projv_gpu_edit_physics PRIVATE ProjectV::projectV)
+target_compile_features(projv_gpu_edit_physics PRIVATE cxx_std_20)
+set_target_properties(projv_gpu_edit_physics PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+projv_copy_runtime_dlls(projv_gpu_edit_physics)
+add_dependencies(projv_gpu_edit_physics projv_gpu_edit)   # its shaders (tests/gpu/edit)
+add_test(NAME gpu_edit_physics COMMAND projv_gpu_edit_physics "${CMAKE_CURRENT_SOURCE_DIR}/edit")
+set_tests_properties(gpu_edit_physics PROPERTIES LABELS gpu TIMEOUT 120)
+
 # Voxels written by a compute job (docs/plans/gpu-compute.md, C2): the example's check, no window
 # (examples/35-gpu-compute: --headless-check).
 if(TARGET gpu_compute)
