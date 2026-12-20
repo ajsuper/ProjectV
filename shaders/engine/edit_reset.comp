@@ -1,5 +1,7 @@
 // edit_reset.comp -- a GPU-edited chunk's edit state at the start of a frame's edits (pjv_gpu_edit.sc): every
-// touched word zeroed, and the frame's counters. A stride of the whole dispatch at a time.
+// touched word zeroed, and the frame's counters. A stride of the whole dispatch at a time. After an encode that did
+// not fit its table (PJV_EDIT_HELD), the touched blocks and their cells are kept: this frame's stages add to them, and
+// its encode applies them all to the table as it was (G11: an edit is late, never lost).
 #define PJV_GROUP_SIZE_X 256
 #include <pjv_compat.glsl>
 #include "tile_encode.sc"
@@ -7,14 +9,18 @@
 void main() {
     int n = pjvEditBlocks();
     uint blocks = uint(n * n * n), stride = gl_NumWorkGroups.x * 256u, at = pjvEditWork[PJV_EDIT_TOUCHED];
-    for (uint i = gl_GlobalInvocationID.x; i < blocks; i += stride) pjvEditWork[at + i] = 0u;
+    bool held = pjvEditWork[PJV_EDIT_HELD] != 0u;
+    if (!held)
+        for (uint i = gl_GlobalInvocationID.x; i < blocks; i += stride) pjvEditWork[at + i] = 0u;
     if (gl_GlobalInvocationID.x == 0u) {
-        pjvEditWork[PJV_EDIT_OVERFLOW] = 0u;
-        pjvEditWork[PJV_EDIT_CELLS_USED] = 0u;
+        if (!held) {
+            pjvEditWork[PJV_EDIT_OVERFLOW] = 0u;   // (held: a stage that ran out stays reported until an encode fits)
+            pjvEditWork[PJV_EDIT_CELLS_USED] = 0u;
+            pjvEditWork[PJV_EDIT_MAPS_USED] = 0u;
+        }
         pjvEditWork[PJV_EDIT_STAGE_COUNT] = 0u;
         pjvEditWork[PJV_EDIT_STAGE_NEW] = 0u;
         pjvEditWork[PJV_EDIT_EDITS_COUNT] = 0u;
-        pjvEditWork[PJV_EDIT_MAPS_USED] = 0u;
         pjvEditWork[PJV_EDIT_STAGE_EDITS] = 0u;
     }
 }

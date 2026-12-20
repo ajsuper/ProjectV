@@ -42,7 +42,7 @@ namespace projv::graphics {
     // The table's sizes, as the encoder wrote them.
     struct GpuTileSizes {
         uint32_t leaves = 0, bytes = 0;
-        bool overflowed = false;   // past the destination's capacity: what did not fit was not written
+        bool overflowed = false;   // past the destination's capacity: nothing encoded, the destination a copy of the source
     };
 
     class GpuTileEncoder {

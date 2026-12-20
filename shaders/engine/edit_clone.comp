@@ -1,0 +1,13 @@
+// edit_clone.comp -- words of one storage buffer copied into another (graphics/gpu_edit.cpp): a GPU-edited chunk's
+// edit state, its work and cells, given to the kept table's encoder when the two tables split, so an encode that held
+// (tile_clear.comp) is encoded again from the kept one's own state. A stride of the whole dispatch at a time.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+
+PJV_BUFFER(0) CloneSrc { uint cloneSrc[]; };
+PJV_BUFFER(1) CloneDst { uint cloneDst[]; };
+
+void main() {
+    uint words = min(uint(cloneSrc.length()), uint(cloneDst.length())), stride = gl_NumWorkGroups.x * 256u;
+    for (uint i = gl_GlobalInvocationID.x; i < words; i += stride) cloneDst[i] = cloneSrc[i];
+}

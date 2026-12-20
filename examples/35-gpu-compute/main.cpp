@@ -1,72 +1,272 @@
 // ProjectV GPU Compute
 //
-// Voxels animated on the GPU: a compute job reshapes a 512^3 chunk (--size) every frame, and the voxel pool takes its
-// work straight from the GPU -- no CPU edit, no upload. The compute path in code (graphics::ComputeJob), not a
-// renderer folder's: the basic renderer draws the chunk as it draws any other. Plan: docs/plans/gpu-compute.md.
+// Compute jobs edit voxels on the GPU as the CPU edits them (graphics::GpuEditable; docs/plans/gpu-compute.md, E5):
+// a terrain of 8x8 chunks of 256^3 (--terrain), carved and filled by a brush bigger than the CPU can edit in real
+// time and written back to the CPU; over it, a shape animated in a 512^3 box of a 1024^3 chunk (--size), shown only.
+// Both are tile tables, re-encoded compactly on the GPU each frame they change and drawn by the basic renderer as
+// any other chunk is. No voxel is uploaded.
 //
-//   1. a chunk with a dense table: every 4^3 brick of its box a leaf     graphics::makeGpuVoxels
-//   2. a job writing those leaves (shaders/animate.comp)                  graphics::ComputeJob, run each frame
-//   3. the leaves copied into the pool, on the GPU, before the views       graphics::publishGpuVoxels
+//   1. a chunk made GPU-edited, as the brush reaches it              graphics::GpuEditable(scene, chunk, settings)
+//   2. a frame's edits, as stages: a classify job a block            editBlocks(classify, blocks or box, cells,
+//      (clear, solid or cells), a cells job for the blocks it hands on          writeBack)
+//   3. the frame's end: re-encoded, copied into the pool, read back   finish(scene, gpuData)
+//   4. a chunk the brush has left goes back to the CPU                release(scene)
 //
-// The chunk's box is reserved up front: the job changes which of its voxels are solid, and each brick's
-// colour, but never grows past it. What the CPU holds is the first frame's shape (a save, physics).
+// The brush's stages are written back, so the CPU's tables (physics, saves, the pick that aims the brush) hold
+// every stroke a few frames later. The animation's are not: the CPU keeps the chunk as it was made (empty).
 //
-// Controls: Space pauses the animation; W/S move in and out; Esc quits.
-//   --headless-check   no window: runs the job, reads the pool back, and checks it against the CPU's shape
+// Controls: left button carves, right fills with clay; the wheel sizes the brush; A/D orbit, W/S zoom, R/F tilt;
+// Space pauses the animation; Esc quits.
+//   --headless-check   no window: the animation against the shape on the CPU; strokes across chunks against the same
+//                      strokes on the CPU, in the blobs after write-back and after release
+//   --bench            no window: the animation as a dense box (graphics::GpuVoxels, C2) and as a table, the GPU's ms
+//                      for each and the frame's render ms; the brush's GPU ms against editTileBlocks on the CPU
 //
-// Each second it logs the job's GPU time and the voxel bytes uploaded (none, once it runs).
+// Each second it logs the GPU's ms for the edits and for the frame, the chunks held and the bytes uploaded.
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/application.h"
 #include "core/log.h"
 #include "core/math.h"
 #include "core/paths.h"
+#include "data_structures/camera_view.h"
 #include "data_structures/gpuData.h"
 #include "graphics/basic_renderer.h"
 #include "graphics/compute.h"
+#include "graphics/gpu_edit.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/gpu_voxels.h"
 #include "graphics/input.h"
 #include "graphics/render_instance.h"
 #include "graphics/scene_gpu.h"
 #include "ui/ui.h"
+#include "utils/blob_voxels.h"
 #include "utils/material.h"
+#include "utils/picking.h"
+#include "utils/scene_query.h"
+#include "utils/tile_table.h"
 #include "utils/voxel_management.h"
 
 namespace {
     using projv::core::ivec3;
+    using projv::core::vec2;
     using projv::core::vec3;
     namespace graphics = projv::graphics;
     namespace gpu = projv::gpu;
+    namespace utils = projv::utils;
 
-    // The box, in voxels a side (--size: a multiple of 16, whole blocks, at most 896): 512, 134 million voxels, by default.
-    int g_size = 512;
-    ivec3 bricks() { return ivec3(g_size / 4); }
-    // The chunk: the smallest power of four that holds the box.
-    int resolution() {
+    constexpr int CHUNK = 256;                    // a terrain chunk's voxels a side
+    constexpr float VOXEL_SCALE = 1.0f / 16.0f;   // world units a voxel: a terrain chunk is 16 units
+    int g_terrain = 8;                            // terrain chunks a side (--terrain, 1 to 16)
+    int g_size = 512;                             // the animation's box in voxels (--size, a multiple of 16, 64 to 1024)
+    int animResolution() {                        // its chunk: the smallest power of four that holds it
         int r = 64;
         while (r < g_size) r *= 4;
         return r;
     }
-    constexpr float VOXEL_SCALE = 1.0f / 16.0f;   // world units a voxel: 512 voxels are 32 units
-    float boxWorld() { return float(g_size) * VOXEL_SCALE; }
+    constexpr int BRUSH_MIN = 8, BRUSH_MAX = 128;   // the brush's radius, in voxels
 
-    // shaders/shape.sc in C++, for the first frame's shape and for --headless-check.
+    // ---- The terrain ----------------------------------------------------------------------------------------------
+
+    enum Ground : uint8_t { Grass, Dirt, Rock, Sand, Snow, Clay, GROUND_COUNT };
+    const char* const GROUND_NAMES[GROUND_COUNT] = {"grass", "dirt", "rock", "sand", "snow", "clay"};
+    const projv::Color GROUND_COLOURS[GROUND_COUNT] = {{92, 138, 60}, {118, 86, 58}, {120, 118, 114},
+                                                       {212, 194, 138}, {236, 240, 244}, {204, 108, 66}};
+
+    float hash2(int x, int z) {
+        uint32_t h = uint32_t(x) * 0x8da6b343u ^ uint32_t(z) * 0xd8163841u;
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        return float(h & 0xFFFFFFu) / float(0x1000000);
+    }
+    float valueNoise(float x, float z) {
+        const float fx0 = std::floor(x), fz0 = std::floor(z);
+        const int ix = int(fx0), iz = int(fz0);
+        float fx = x - fx0, fz = z - fz0;
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fz = fz * fz * (3.0f - 2.0f * fz);
+        const float a = hash2(ix, iz), b = hash2(ix + 1, iz), c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
+        const float lower = a + (b - a) * fx, upper = c + (d - c) * fx;
+        return lower + (upper - lower) * fz;
+    }
+    // The ground's height at a column, in voxels; x and z in the terrain's voxels.
+    float heightAt(float x, float z) {
+        float n = 0.0f, amplitude = 0.5f, frequency = 1.0f / 512.0f;
+        for (int o = 0; o < 5; o++) {
+            n += amplitude * valueNoise(x * frequency + float(o) * 17.0f, z * frequency - float(o) * 31.0f);
+            amplitude *= 0.5f;
+            frequency *= 2.0f;
+        }
+        const float ridge = 1.0f - std::abs(2.0f * valueNoise(x / 300.0f + 50.0f, z / 300.0f) - 1.0f);
+        return std::clamp(30.0f + 190.0f * n * n + 40.0f * ridge * n, 4.0f, 236.0f);
+    }
+    // What a voxel `depth` below the surface of a column `h` high, as steep as `slope`, is made of.
+    Ground groundAt(float h, float slope, float depth) {
+        if (depth > 7.0f || slope > 1.6f) return Rock;
+        if (h < 48.0f) return depth < 5.0f ? Sand : Rock;
+        if (h > 196.0f) return depth < 3.0f ? Snow : Rock;
+        return depth < 1.5f ? Grass : Dirt;
+    }
+
+    // Terrain chunk (cx, cz)'s table, a block at a time: blocks deep under every column solid rock, blocks over them
+    // skipped, the rest voxel by voxel.
+    utils::TileTable generateChunk(int cx, int cz, const uint8_t (&slots)[GROUND_COUNT]) {
+        constexpr int B = CHUNK + 2;   // a column of border each side, for the slope
+        std::vector<float> h(size_t(B) * B);
+        for (int z = 0; z < B; z++)
+            for (int x = 0; x < B; x++) h[size_t(z) * B + size_t(x)] = heightAt(float(cx * CHUNK + x - 1), float(cz * CHUNK + z - 1));
+        auto height = [&](int x, int z) { return h[size_t(z + 1) * B + size_t(x + 1)]; };
+        auto slope = [&](int x, int z) {
+            return 0.5f * std::max(std::abs(height(x + 1, z) - height(x - 1, z)), std::abs(height(x, z + 1) - height(x, z - 1)));
+        };
+        utils::TileTableBuilder builder(CHUNK);
+        utils::TileBlockCells cells;
+        for (int bz = 0; bz < CHUNK / 16; bz++)
+            for (int bx = 0; bx < CHUNK / 16; bx++) {
+                float lowest = 1e9f, highest = 0.0f;
+                for (int z = 0; z < 16; z++)
+                    for (int x = 0; x < 16; x++) {
+                        lowest = std::min(lowest, height(bx * 16 + x, bz * 16 + z));
+                        highest = std::max(highest, height(bx * 16 + x, bz * 16 + z));
+                    }
+                for (int by = 0; by < CHUNK / 16; by++) {
+                    const int y0 = by * 16;
+                    if (float(y0) >= highest) break;
+                    if (float(y0 + 16) <= lowest - 8.0f) {   // deeper than 7 under every column: rock
+                        builder.addSolid({bx, by, bz}, slots[Rock]);
+                        continue;
+                    }
+                    for (int z = 0; z < 16; z++)
+                        for (int x = 0; x < 16; x++) {
+                            const int vx = bx * 16 + x, vz = bz * 16 + z;
+                            const float top = height(vx, vz), steep = slope(vx, vz);
+                            for (int y = 0; y < 16; y++) {
+                                const float centre = float(y0 + y) + 0.5f;
+                                cells[size_t(x + 16 * (y + 16 * z))] =
+                                    centre < top ? uint16_t(slots[groundAt(top, steep, top - centre)] + 1u) : uint16_t(0);
+                            }
+                        }
+                    builder.add({bx, by, bz}, cells);
+                }
+            }
+        return builder.finish();
+    }
+
+    // ---- The scene ------------------------------------------------------------------------------------------------
+
+    struct World {
+        std::vector<uint32_t> terrain;       // chunk index of terrain chunk (x, z): terrain[x + g_terrain * z]
+        uint32_t anim = 0;                   // the animation's chunk
+        int32_t dense = -1;                  // --bench: the animation as a dense box (C2), for comparison
+        uint8_t ground[GROUND_COUNT] = {};   // the terrain's palette slots (the same in each of its components)
+        uint8_t band0 = 0;                   // the animation's first band slot (eight, in order)
+        vec3 terrainOrigin{0.0f};            // world position of terrain voxel (0, 0, 0)
+        vec3 animOrigin{0.0f};
+    };
+
+    // A chunk of its own component, a blob of its own; its voxels set after. Returns the chunk's index.
+    uint32_t addChunk(projv::Scene& scene, vec3 position, int resolution, const std::string& name) {
+        const uint32_t index = uint32_t(scene.chunks.size());
+        projv::Chunk chunk;
+        chunk.header.chunkID = index + 1;
+        chunk.header.position = position;
+        chunk.header.scale = float(resolution) * VOXEL_SCALE;
+        chunk.header.voxelScale = VOXEL_SCALE;
+        chunk.header.resolution = uint32_t(resolution);
+        chunk.alive = true;
+        chunk.componentHandle = projv::ComponentHandle(scene.components.size());
+        scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, index, -1, "internal/" + name, false, {}, -1});
+        scene.components.back().name = name;
+        auto brickMap = utils::createVoxelBrickMap(utils::computeBrickDims(uint32_t(resolution)));
+        utils::brickMapSetVoxel(*brickMap, 0, 0, 0, 0);
+        utils::updateChunkFromBrickMap(chunk, *brickMap);
+        projv::internChunkGeometry(scene, chunk, std::move(brickMap));
+        scene.chunks.push_back(std::move(chunk));
+        scene.looseChunks.push_back(index);
+        scene.looseChunkCount = uint32_t(scene.looseChunks.size());
+        return index;
+    }
+
+    projv::GeometryBlob& blobOf(projv::Scene& scene, uint32_t chunk) {
+        return scene.geometryPool[size_t(scene.chunks[chunk].geometryPoolIndex)];
+    }
+
+    // The terrain (generated on every core), the animation's chunk (empty: the GPU fills it) and, for --bench, the
+    // dense box.
+    World buildScene(projv::Scene& scene, bool withDense) {
+        World w;
+        const float half = 0.5f * float(g_terrain * CHUNK) * VOXEL_SCALE;
+        w.terrainOrigin = vec3(-half, 0.0f, -half);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int cz = 0; cz < g_terrain; cz++)
+            for (int cx = 0; cx < g_terrain; cx++) {
+                const vec3 at = w.terrainOrigin + vec3(float(cx * CHUNK), 0.0f, float(cz * CHUNK)) * VOXEL_SCALE;
+                const uint32_t c = addChunk(scene, at, CHUNK, "terrain " + std::to_string(cx) + "," + std::to_string(cz));
+                projv::ComponentRecord& component = scene.components[scene.chunks[c].componentHandle];
+                for (int g = 0; g < GROUND_COUNT; g++)
+                    w.ground[g] = utils::internMaterial(scene, component, GROUND_NAMES[g], projv::packColor(GROUND_COLOURS[g]));
+                w.terrain.push_back(c);
+            }
+        std::vector<utils::TileTable> tables(w.terrain.size());
+        std::vector<std::thread> workers;
+        std::atomic<size_t> next{0};
+        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++)
+            workers.emplace_back([&] {
+                for (size_t i; (i = next++) < tables.size();) tables[i] = generateChunk(int(i) % g_terrain, int(i) / g_terrain, w.ground);
+            });
+        for (std::thread& t : workers) t.join();
+        for (size_t i = 0; i < tables.size(); i++) utils::setBlobTiles(blobOf(scene, w.terrain[i]), std::move(tables[i]));
+        projv::core::info("gpu_compute: {}x{} terrain chunks of {}^3 generated in {:.0f} ms", g_terrain, g_terrain, CHUNK,
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+
+        // The animation floats over the terrain's middle, its box's floor 15 units up.
+        const projv::Color bands[8] = {{250, 200, 80}, {245, 140, 60}, {225, 80, 80}, {180, 60, 130},
+                                       {110, 70, 170}, {60, 100, 200}, {40, 160, 190}, {80, 210, 150}};
+        const float box = float(g_size) * VOXEL_SCALE;
+        w.animOrigin = vec3(-0.5f * box, 15.0f, -0.5f * box);
+        auto addAnimChunk = [&](const std::string& name, std::vector<uint8_t>& slots) {
+            const uint32_t c = addChunk(scene, w.animOrigin, animResolution(), name);
+            projv::ComponentRecord& component = scene.components[scene.chunks[c].componentHandle];
+            for (int i = 0; i < 8; i++)
+                slots.push_back(utils::internMaterial(scene, component, "band " + std::to_string(i), projv::packColor(bands[i])));
+            utils::TileTable empty;
+            empty.resolution = uint32_t(animResolution());
+            utils::setBlobTiles(blobOf(scene, c), std::move(empty));
+            return c;
+        };
+        std::vector<uint8_t> slots;
+        w.anim = addAnimChunk("animation", slots);
+        w.band0 = slots[0];
+        for (int i = 1; i < 8; i++)
+            if (slots[size_t(i)] != uint8_t(w.band0 + i)) projv::core::error("gpu_compute: the bands' slots are not in order");
+        if (withDense) {
+            std::vector<uint8_t> denseSlots;
+            w.dense = int32_t(addAnimChunk("animation, dense", denseSlots));
+        }
+        return w;
+    }
+
+    // ---- The animation (shown only) -------------------------------------------------------------------------------
+
+    // shaders/shape.sc in C++, for --headless-check.
     float smoothMin(float a, float b, float k) {
         const float h = std::clamp(0.5f + 0.5f * (b - a) / k, 0.0f, 1.0f);
         return b + (a - b) * h - k * h * (1.0f - h);
     }
-    // `p` in voxels of the box; the shape is drawn in a 128^3 frame scaled to the box (shape.sc).
-    float shape(vec3 p, float t) {
-        p *= 128.0f / float(g_size);
+    float shape(vec3 p, float t) {   // `p` in the 128^3 frame
         const vec3 q = p - vec3(64.0f);
         const float wobble = 5.0f * std::sin(0.15f * q.x + 2.0f * t) * std::sin(0.13f * q.y - 1.5f * t) * std::sin(0.17f * q.z + t);
         float d = glm::length(q) - (34.0f + wobble);
@@ -78,57 +278,190 @@ namespace {
         return d;
     }
 
-    // One loose chunk with a palette of eight colours (a gradient, sunset to sea), its voxels the shape at t = 0.
-    // Returns the palette slots in gradient order: the materials the job's offsets index.
-    std::vector<uint8_t> buildScene(projv::Scene& scene) {
-        projv::ChunkHeader header;
-        header.chunkID = 1;
-        header.position = vec3(-0.5f * boxWorld(), 0.0f, -0.5f * boxWorld());
-        header.scale = float(resolution()) * VOXEL_SCALE;
-        header.voxelScale = VOXEL_SCALE;
-        header.resolution = uint32_t(resolution());
-        projv::Chunk chunk;
-        chunk.header = header;
-        chunk.alive = true;
-        chunk.componentHandle = 0;
-        scene.components.push_back(projv::ComponentRecord{projv::ComponentKind::Chunk, 0, -1, "internal/gpu_compute", false, {}, -1});
-        projv::ComponentRecord& component = scene.components[0];
-        const projv::Color colours[8] = {{250, 200, 80}, {245, 140, 60}, {225, 80, 80}, {180, 60, 130},
-                                         {110, 70, 170}, {60, 100, 200}, {40, 160, 190}, {80, 210, 150}};
-        std::vector<uint8_t> slots;
-        for (int i = 0; i < 8; i++)
-            slots.push_back(projv::utils::internMaterial(scene, component, "band " + std::to_string(i), projv::packColor(colours[i])));
-        // A blob to start from (one voxel): makeGpuVoxels replaces its voxels with the dense table.
-        auto brickMap = projv::utils::createVoxelBrickMap(projv::utils::computeBrickDims(resolution()));
-        projv::utils::brickMapSetVoxel(*brickMap, 0, 0, 0, slots[0]);
-        projv::utils::updateChunkFromBrickMap(chunk, *brickMap);
-        projv::internChunkGeometry(scene, chunk, std::move(brickMap));
-        scene.chunks.push_back(std::move(chunk));
-        scene.looseChunks.push_back(0);
-        scene.looseChunkCount = 1;
-        return slots;
-    }
-
-    struct Demo {
-        graphics::ComputeJob animate;
-        graphics::GpuVoxels voxels;
+    struct Anim {
+        graphics::GpuEditable edit;
+        graphics::ComputeJob classify, cells;
         float time = 0.0f;
         bool paused = false;
-        float distance = 1.75f * boxWorld();
-        float orbit = 0.0f;
-        // The log.
-        double logAge = 0.0, jobMs = 0.0;
-        int logFrames = 0, published = 0;
+    };
+
+    graphics::GpuEditSettings animSettings() {
+        graphics::GpuEditSettings s;
+        // The blocks the shape's surface crosses (anim_classify.comp): about 3.5 times a face of its box, and a frame or
+        // two more of them while an encode waits for room (G11).
+        s.cellBlocks = uint32_t(5 * (g_size / 16) * (g_size / 16));
+        s.voxelEdits = 0;
+        s.editMaps = 1;
+        s.candidates = 1;
+        return s;
+    }
+
+    bool makeAnim(Anim& a, projv::Scene& scene, const World& w, const std::filesystem::path& here) {
+        a.edit = graphics::GpuEditable(scene, w.anim, animSettings());
+        a.classify = graphics::ComputeJob((here / "shaders" / "anim_classify.spv").string());
+        a.cells = graphics::ComputeJob((here / "shaders" / "anim_cells.spv").string());
+        return a.edit.valid() && a.classify.valid() && a.cells.valid();
+    }
+
+    // This frame's shape: every block of the box, as a stage not written back.
+    void animate(Anim& a, const World& w) {
+        for (graphics::ComputeJob* j : {&a.classify, &a.cells})
+            j->uniform("animParams", {a.time, 128.0f / float(g_size), float(w.band0), 0.0f});
+        a.edit.editBlocks(a.classify, ivec3(0), ivec3(g_size / 16), a.cells, false);
+    }
+
+    // ---- The brush (written back) ---------------------------------------------------------------------------------
+
+    int dist2(ivec3 a, ivec3 b) {
+        const ivec3 d = a - b;
+        return d.x * d.x + d.y * d.y + d.z * d.z;
+    }
+
+    // A terrain chunk a sphere reaches, and its blocks the sphere reaches (in the chunk's blocks).
+    struct Reach {
+        size_t index = 0;   // into World::terrain
+        ivec3 local{0};     // the centre, in the chunk's voxels
+        std::vector<ivec3> blocks;
+    };
+    std::vector<Reach> reach(ivec3 centre, int radius) {
+        std::vector<Reach> out;
+        const int r2 = radius * radius;
+        const ivec3 lo = centre - radius, hi = centre + radius;
+        auto chunkOf = [](int v) { return v < 0 ? -1 - (-1 - v) / CHUNK : v / CHUNK; };
+        for (int cz = std::max(0, chunkOf(lo.z)); cz <= std::min(g_terrain - 1, chunkOf(hi.z)); cz++)
+            for (int cx = std::max(0, chunkOf(lo.x)); cx <= std::min(g_terrain - 1, chunkOf(hi.x)); cx++) {
+                Reach r;
+                r.index = size_t(cx + g_terrain * cz);
+                r.local = centre - ivec3(cx * CHUNK, 0, cz * CHUNK);
+                const ivec3 b0 = glm::clamp(ivec3(glm::floor(vec3(r.local - radius) / 16.0f)), ivec3(0), ivec3(CHUNK / 16 - 1));
+                const ivec3 b1 = glm::clamp(ivec3(glm::floor(vec3(r.local + radius) / 16.0f)), ivec3(0), ivec3(CHUNK / 16 - 1));
+                for (int z = b0.z; z <= b1.z; z++)
+                    for (int y = b0.y; y <= b1.y; y++)
+                        for (int x = b0.x; x <= b1.x; x++) {
+                            const ivec3 b(x, y, z), blo = b * 16;
+                            if (dist2(glm::clamp(r.local, blo, blo + 15), r.local) <= r2) r.blocks.push_back(b);
+                        }
+                if (!r.blocks.empty()) out.push_back(std::move(r));
+            }
+        return out;
+    }
+
+    struct Brush {
+        graphics::ComputeJob classify, cells;
+        struct Held {
+            graphics::GpuEditable edit;
+            int idle = 0;   // frames since a stroke reached it
+        };
+        std::map<size_t, Held> held;   // by World::terrain index
+        int radius = 64;
+        uint64_t strokes = 0;
+    };
+
+    graphics::GpuEditSettings brushSettings() {
+        graphics::GpuEditSettings s;
+        s.cellBlocks = 2048;   // the blocks a sphere of BRUSH_MAX crosses in one chunk, with room
+        s.voxelEdits = 0;
+        s.editMaps = 1;
+        s.candidates = 8192;   // the blocks in a BRUSH_MAX sphere's reach: 17^3
+        return s;
+    }
+
+    // A stroke: a sphere in the terrain's voxels, cleared or filled with clay in every chunk it reaches, each made
+    // GPU-edited as the brush gets there. Written back.
+    void stroke(Brush& brush, projv::Scene& scene, const World& w, ivec3 centre, int radius, bool fill) {
+        for (Reach& r : reach(centre, radius)) {
+            auto it = brush.held.find(r.index);
+            if (it == brush.held.end()) {
+                Brush::Held h;
+                h.edit = graphics::GpuEditable(scene, w.terrain[r.index], brushSettings());
+                if (!h.edit.valid()) continue;
+                it = brush.held.emplace(r.index, std::move(h)).first;
+            }
+            it->second.idle = 0;
+            for (graphics::ComputeJob* j : {&brush.classify, &brush.cells}) {
+                j->uniform("brush", {float(r.local.x), float(r.local.y), float(r.local.z), float(radius)});
+                j->uniform("brushMode", {fill ? 1.0f : 0.0f, float(w.ground[Clay]), 0.0f, 0.0f});
+            }
+            it->second.edit.editBlocks(brush.classify, r.blocks, brush.cells, true);
+        }
+        brush.strokes++;
+    }
+
+    // The frame's end for every chunk held; one the brush left `releaseAfter` frames ago goes back to the CPU.
+    void finishBrush(Brush& brush, projv::Scene& scene, const projv::GPUData& gpuData, int releaseAfter) {
+        for (auto it = brush.held.begin(); it != brush.held.end();) {
+            it->second.edit.finish(scene, gpuData);
+            if (++it->second.idle > releaseAfter && it->second.edit.release(scene)) it = brush.held.erase(it);
+            else ++it;
+        }
+    }
+
+    // The same stroke on the CPU, voxel for voxel (brush_classify.comp and brush_cells.comp decide alike).
+    void cpuStroke(std::vector<utils::TileTable>& tables, const World& w, ivec3 centre, int radius, bool fill) {
+        const int r2 = radius * radius;
+        for (const Reach& r : reach(centre, radius))
+            utils::editTileBlocks(tables[r.index], r.blocks, [&](ivec3 b, utils::TileBlockCells& cells) {
+                for (int z = 0; z < 16; z++)
+                    for (int y = 0; y < 16; y++)
+                        for (int x = 0; x < 16; x++)
+                            if (dist2(b * 16 + ivec3(x, y, z), r.local) <= r2)
+                                cells[size_t(x + 16 * (y + 16 * z))] = fill ? uint16_t(w.ground[Clay] + 1u) : uint16_t(0);
+            });
+    }
+    // A carving stroke the CPU's fastest way: blocks wholly inside cleared at once, only those the surface crosses
+    // decoded (TileBlockOp). What a program editing on the CPU would do.
+    void cpuCarve(std::vector<utils::TileTable>& tables, ivec3 centre, int radius) {
+        const int r2 = radius * radius;
+        for (const Reach& r : reach(centre, radius)) {
+            std::vector<utils::TileBlockOp> ops;
+            for (const ivec3& b : r.blocks) {
+                const ivec3 lo = b * 16, hi = lo + 15, c = r.local;
+                const ivec3 farthest(std::abs(lo.x - c.x) > std::abs(hi.x - c.x) ? lo.x : hi.x,
+                                     std::abs(lo.y - c.y) > std::abs(hi.y - c.y) ? lo.y : hi.y,
+                                     std::abs(lo.z - c.z) > std::abs(hi.z - c.z) ? lo.z : hi.z);
+                ops.push_back({b, dist2(farthest, c) <= r2 ? utils::TileBlockOp::Clear : utils::TileBlockOp::Cells, 0});
+            }
+            utils::editTileBlocks(tables[r.index], ops, [&](ivec3 b, utils::TileBlockCells& cells) {
+                for (int z = 0; z < 16; z++)
+                    for (int y = 0; y < 16; y++)
+                        for (int x = 0; x < 16; x++)
+                            if (dist2(b * 16 + ivec3(x, y, z), r.local) <= r2) cells[size_t(x + 16 * (y + 16 * z))] = 0;
+            });
+        }
+    }
+
+    // The ground's surface at a terrain column, in voxels (the generator's height, before any stroke).
+    ivec3 surfaceAt(int x, int z) { return ivec3(x, int(heightAt(float(x), float(z))), z); }
+
+    // A loop of stroke centres across chunk corners, for the check and the bench.
+    std::vector<ivec3> strokePath(int count) {
+        std::vector<ivec3> path;
+        const float mid = 0.5f * float(g_terrain * CHUNK), span = 0.45f * float(std::min(g_terrain, 3) * CHUNK);
+        for (int i = 0; i < count; i++) {
+            const float a = 6.2832f * float(i) / float(count);
+            path.push_back(surfaceAt(int(mid + span * std::cos(a)), int(mid + 0.8f * span * std::sin(2.0f * a))));
+        }
+        return path;
+    }
+
+    // ---- The program ----------------------------------------------------------------------------------------------
+
+    struct Demo {
+        World world;
+        Anim anim;
+        Brush brush;
+        float yaw = 0.6f, pitch = 0.5f, distance = 0.0f;
+        double logAge = 0.0, editMs = 0.0, frameMs = 0.0;
+        int logFrames = 0;
         int64_t uploaded = 0;
     };
 
-    // The job and the copy, queued for this frame (both run before its views).
-    void runJob(Demo& demo, const projv::GPUData* gpuData) {
-        demo.animate.buffer(0, demo.voxels.leaves)
-            .uniform("animParams", {demo.time, float(bricks().x), float(bricks().y), float(bricks().z)})
-            .uniform("animScale", {128.0f / float(g_size), 0.0f, 0.0f, 0.0f})
-            .run(bricks());
-        if (gpuData != nullptr && graphics::publishGpuVoxels(*gpuData, demo.voxels)) demo.published++;
+    void gpuTimes(double& compute, double& render) {
+        compute = render = 0.0;
+        for (const gpu::PassTime& p : gpu::frameStats().passes) {
+            if (p.view == gpu::COMPUTE_BEFORE) compute += p.gpuMs;
+            else if (p.view != gpu::COMPUTE_AFTER) render += p.gpuMs;
+        }
     }
 
     void startup(projv::Application& app) {
@@ -139,15 +472,16 @@ namespace {
         projv::ui::installUi(app, window);
         auto& scene = app.world.ctx().emplace<projv::Scene>();
         Demo& demo = app.world.ctx().emplace<Demo>();
-        const std::vector<uint8_t> slots = buildScene(scene);
-        demo.voxels = graphics::makeGpuVoxels(scene, 0, bricks(), slots);   // empty: the job's first frame fills it
-        demo.animate = graphics::ComputeJob((here / "shaders" / "animate.spv").string());
-        if (!demo.voxels.valid() || !demo.animate.valid()) {
-            projv::core::error("gpu_compute: the chunk or its job did not load");
+        demo.world = buildScene(scene, false);
+        demo.distance = 0.9f * float(g_terrain * CHUNK) * VOXEL_SCALE;
+        demo.brush.classify = graphics::ComputeJob((here / "shaders" / "brush_classify.spv").string());
+        demo.brush.cells = graphics::ComputeJob((here / "shaders" / "brush_cells.spv").string());
+        if (!makeAnim(demo.anim, scene, demo.world, here) || !demo.brush.classify.valid() || !demo.brush.cells.valid()) {
+            projv::core::error("gpu_compute: the chunks or their jobs did not load");
             app.closeRequested = true;
             return;
         }
-        gpu::setViewName(gpu::COMPUTE_BEFORE, "gpu voxels");
+        gpu::setViewName(gpu::COMPUTE_BEFORE, "gpu edits");
         gpu::setProfiling(true);
         graphics::installBasicRenderer(app, window);
         graphics::installSceneGpu(app);
@@ -156,48 +490,96 @@ namespace {
     void update(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
         const auto& input = app.world.ctx().get<projv::Input>();
+        auto& window = app.world.ctx().get<graphics::RenderInstance>();
+        auto& scene = app.world.ctx().get<projv::Scene>();
         if (input.pressed(projv::Key::Escape)) app.closeRequested = true;
-        if (input.pressed(projv::Key::Space)) demo.paused = !demo.paused;
+        if (input.pressed(projv::Key::Space)) demo.anim.paused = !demo.anim.paused;
         const float dt = app.time().unscaledDelta;
-        if (!demo.paused) demo.time += dt;
-        if (input.down(projv::Key::W)) demo.distance = std::max(0.4f * boxWorld(), demo.distance - 0.5f * boxWorld() * dt);
-        if (input.down(projv::Key::S)) demo.distance = std::min(5.0f * boxWorld(), demo.distance + 0.5f * boxWorld() * dt);
-        // The camera circles the box, a little above it.
-        demo.orbit += 0.15f * dt;
-        const float a = demo.orbit;
+        if (!demo.anim.paused) demo.anim.time += dt;
+        const float extent = float(g_terrain * CHUNK) * VOXEL_SCALE;
+        if (input.down(projv::Key::A)) demo.yaw -= 0.8f * dt;
+        if (input.down(projv::Key::D)) demo.yaw += 0.8f * dt;
+        if (input.down(projv::Key::W)) demo.distance = std::max(0.1f * extent, demo.distance - 0.5f * extent * dt);
+        if (input.down(projv::Key::S)) demo.distance = std::min(2.0f * extent, demo.distance + 0.5f * extent * dt);
+        if (input.down(projv::Key::R)) demo.pitch = std::min(1.45f, demo.pitch + 0.6f * dt);
+        if (input.down(projv::Key::F)) demo.pitch = std::max(0.05f, demo.pitch - 0.6f * dt);
+        if (input.scroll.y != 0.0f)
+            demo.brush.radius = std::clamp(int(float(demo.brush.radius) * std::pow(1.15f, input.scroll.y)), BRUSH_MIN, BRUSH_MAX);
         auto& view = app.world.ctx().get<projv::CameraView>();
-        const vec3 centre(0.0f, 0.5f * boxWorld(), 0.0f);
-        view.position = centre + vec3(std::cos(a) * demo.distance, demo.distance * 0.35f, std::sin(a) * demo.distance);
-        view.forward = glm::normalize(centre - view.position);
+        const vec3 target(0.0f, 8.0f, 0.0f);
+        view.position = target + demo.distance * vec3(std::cos(demo.pitch) * std::cos(demo.yaw), std::sin(demo.pitch),
+                                                      std::cos(demo.pitch) * std::sin(demo.yaw));
+        view.forward = glm::normalize(target - view.position);
 
-        // Last frame the GPU finished: the job's time, and what was uploaded.
-        const gpu::FrameStats& stats = gpu::frameStats();
-        for (const gpu::PassTime& p : stats.passes)
-            if (p.view == gpu::COMPUTE_BEFORE) demo.jobMs += p.gpuMs;
-        demo.uploaded += stats.counts.uploadBytes;
+        // The brush: where the cursor's ray meets the terrain (the CPU's tables: every stroke written back a few
+        // frames ago), while a button is held.
+        const bool carve = input.down(projv::MouseButton::Left), fill = input.down(projv::MouseButton::Right);
+        if ((carve || fill) && !input.wantCaptureMouse) {
+            const vec2 size(window.getWindowResolution());
+            const vec3 dir = utils::rayDirectionThroughImage(input.cursor / size, size, view.forward, view.verticalFovDegrees);
+            const utils::VoxelPick pick = utils::pickVoxel(scene, view.position, dir);
+            if (pick.hit && pick.chunk != demo.world.anim) {
+                const vec3 local = (pick.worldPosition - demo.world.terrainOrigin) / VOXEL_SCALE;
+                stroke(demo.brush, scene, demo.world, ivec3(glm::floor(local)), demo.brush.radius, fill && !carve);
+            }
+        }
+
+        // Last frame the GPU finished.
+        double compute = 0.0, render = 0.0;
+        gpuTimes(compute, render);
+        demo.editMs += compute;
+        demo.frameMs += render;
+        demo.uploaded += gpu::frameStats().counts.uploadBytes;
         demo.logFrames++;
         demo.logAge += dt;
         if (demo.logAge >= 1.0) {
-            projv::core::info("gpu_compute: {} frames, the job and its copy {:.3f} ms a frame on the GPU, {} bytes uploaded, "
-                              "{} copies into the pool", demo.logFrames, demo.jobMs / demo.logFrames, demo.uploaded, demo.published);
-            demo.logAge = demo.jobMs = 0.0;
-            demo.logFrames = demo.published = 0;
+            projv::core::info("gpu_compute: {} frames; on the GPU, edits {:.2f} ms and drawing {:.2f} ms a frame; brush radius {}, "
+                              "{} chunks held, {} strokes; {} bytes uploaded", demo.logFrames, demo.editMs / demo.logFrames,
+                              demo.frameMs / demo.logFrames, demo.brush.radius, demo.brush.held.size(), demo.brush.strokes, demo.uploaded);
+            demo.logAge = demo.editMs = demo.frameMs = 0.0;
+            demo.logFrames = 0;
             demo.uploaded = 0;
         }
     }
 
+    // After the scene's flush, before the views: the animation's stage, then every chunk's frame end.
     void render(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
-        runJob(demo, app.world.ctx().find<projv::GPUData>());
+        auto& scene = app.world.ctx().get<projv::Scene>();
+        const projv::GPUData* gpuData = app.world.ctx().find<projv::GPUData>();
+        if (gpuData == nullptr) return;
+        if (!demo.anim.paused || demo.anim.edit.status().sizes.leaves == 0) animate(demo.anim, demo.world);
+        demo.anim.edit.finish(scene, *gpuData);
+        finishBrush(demo.brush, scene, *gpuData, 120);
     }
 
     void shutdown(projv::Application& app) {
         Demo& demo = app.world.ctx().get<Demo>();
-        demo.animate.destroy();
-        graphics::destroy(demo.voxels);
+        demo.anim.edit.destroy();
+        demo.anim.classify.destroy();
+        demo.anim.cells.destroy();
+        demo.brush.held.clear();
+        demo.brush.classify.destroy();
+        demo.brush.cells.destroy();
     }
 
-    // --headless-check: the job's leaves against the CPU's shape, and the pool against the leaves.
+    // ---- --headless-check -----------------------------------------------------------------------------------------
+
+    // A GPU table read back into a TileTable (its sizes from the last encode).
+    bool readTable(const graphics::GpuTileTable& t, const graphics::GpuEditStatus& s, utils::TileTable& out) {
+        const auto texels = gpu::readback(t.table, 0, (t.layout.leafStart + size_t(s.sizes.leaves)) * 16);
+        const auto bytes = gpu::readback(t.bytes, 0, (size_t(s.sizes.bytes) + 3) / 4 * 4);
+        for (int i = 0; i < 10 && !(texels.ready() && bytes.ready()); i++) gpu::frame();
+        if (!texels.ready() || !bytes.ready()) return false;
+        out = {};
+        out.resolution = t.resolution;
+        out.leafStart = uint32_t(t.layout.leafStart);
+        out.texels.resize(texels.get()->size() / 4);
+        std::memcpy(out.texels.data(), texels.get()->data(), texels.get()->size());
+        out.materials.assign(bytes.get()->begin(), bytes.get()->begin() + s.sizes.bytes);
+        return true;
+    }
+
     int headlessCheck() {
         const std::filesystem::path here = projv::core::executableDirectory();
         graphics::RenderInstance ri;
@@ -207,108 +589,317 @@ namespace {
             std::printf("%s: %s\n", ok ? "ok" : "FAIL", what.c_str());
             if (!ok) failures++;
         };
+        g_terrain = std::min(g_terrain, 3);
         projv::Scene scene;
-        const std::vector<uint8_t> slots = buildScene(scene);
-        Demo demo;
-        demo.voxels = graphics::makeGpuVoxels(scene, 0, bricks(), slots);   // empty: the job's first frame fills it
-        demo.animate = graphics::ComputeJob((here / "shaders" / "animate.spv").string());
-        graphics::ComputeJob verify((here / "shaders" / "verify.spv").string());
-        check(demo.voxels.valid() && demo.animate.valid() && verify.valid(), "the chunk and the jobs load");
+        World w = buildScene(scene, false);
+        std::vector<utils::TileTable> cpu;
+        for (uint32_t c : w.terrain) cpu.push_back(utils::blobTiles(blobOf(scene, c)));
+        Anim anim;
+        Brush brush;
+        brush.classify = graphics::ComputeJob((here / "shaders" / "brush_classify.spv").string());
+        brush.cells = graphics::ComputeJob((here / "shaders" / "brush_cells.spv").string());
+        check(makeAnim(anim, scene, w, here) && brush.classify.valid() && brush.cells.valid(), "the chunks and the jobs load");
         if (failures) return 1;
         projv::GPUData gpuData = graphics::createTexturesForScene(scene);
-        for (int i = 0; i < 3; i++) gpu::frame();   // the table into the pool
-        const projv::GPUBlobRange& range = gpuData.blobRanges[size_t(demo.voxels.blob)];
-        check(range.uploaded && range.uploadedLOD == 0, "the dense table is in the pool, at full detail");
+        auto frame = [&](int releaseAfter) {
+            graphics::flushSceneUpdates(scene, gpuData);
+            anim.edit.finish(scene, gpuData);
+            finishBrush(brush, scene, gpuData, releaseAfter);
+            gpu::frame();
+        };
+        constexpr int NEVER = 1 << 30;
+        for (int i = 0; i < 3; i++) frame(NEVER);
 
-        // The scene's own uploads each flush (its small tables: the cell map is sent every time), without the job...
-        for (int frame = 0; frame < 2; frame++) {
+        // The animation: two frames of the shape, then its table read back and every other voxel of the box compared
+        // with the shape on the CPU (float rounding moves a few at the surface).
+        anim.time = 2.5f;
+        for (int i = 0; i < 2; i++) {
             graphics::flushSceneUpdates(scene, gpuData);
+            animate(anim, w);
+            anim.edit.finish(scene, gpuData);
+            finishBrush(brush, scene, gpuData, NEVER);
             gpu::frame();
         }
-        const int64_t baseline = gpu::frameStats().counts.uploadBytes;
-        // ... and with it: the voxels add nothing.
-        demo.time = 2.5f;
+        for (int i = 0; i < 10 && !anim.edit.settled(); i++) frame(NEVER);
+        utils::TileTable shown;
+        const graphics::GpuEditStatus& as = anim.edit.status();
+        check(readTable(anim.edit.table(), as, shown) && !as.outOfCells && !as.sizes.overflowed,
+              "the animation's table read back (" + std::to_string(as.sizes.leaves) + " leaves, " + std::to_string(as.sizes.bytes) +
+                  " bytes; out of cells: " + (as.outOfCells ? "yes" : "no") + ")");
+        int64_t solid = 0, differ = 0, wrongBand = 0;
+        const float scale = 128.0f / float(g_size);
+        for (int z = 0; z < g_size; z += 2)
+            for (int y = 0; y < g_size; y += 2)
+                for (int x = 0; x < g_size; x += 2) {
+                    const vec3 p = (vec3(float(x), float(y), float(z)) + 0.5f) * scale;
+                    const bool want = shape(p, anim.time) < 0.0f;
+                    uint8_t slot = 0;
+                    const bool got = utils::tileTableVoxel(shown, ivec3(x, y, z), &slot);
+                    solid += want;
+                    differ += want != got;
+                    wrongBand += got && (slot < w.band0 || slot >= w.band0 + 8);
+                }
+        check(solid > 0 && differ * 1000 < solid && wrongBand == 0,
+              "the animation is the shape: " + std::to_string(differ) + " of " + std::to_string(solid) + " voxels sampled differ");
+        check(!anim.edit.split() && anim.edit.writeBacks() == 0, "the animation is shown only: one table, nothing written back");
+
+        // The brush: strokes across chunk corners, carving and filling, the same on the CPU.
+        const std::vector<ivec3> path = strokePath(10);
+        const int radii[] = {40, 96, 24, 128, 64};
+        int64_t baseline = 0;
+        for (int i = 0; i < 3; i++) {
+            frame(NEVER);
+            baseline = gpu::frameStats().counts.uploadBytes;
+        }
         int64_t extra = 0;
-        double jobMs = 0.0;
-        gpu::setViewName(gpu::COMPUTE_BEFORE, "gpu voxels");
-        gpu::setProfiling(true);
-        gpu::StorageBuffer got = gpu::createStorageBuffer(size_t(demo.voxels.leafCount) * 16, "verify");
-        for (int frame = 0; frame < 4; frame++) {
+        for (size_t i = 0; i < path.size(); i++) {
+            const int radius = radii[i % 5];
+            const bool fill = i % 3 == 2;
             graphics::flushSceneUpdates(scene, gpuData);
-            runJob(demo, &gpuData);
+            stroke(brush, scene, w, path[i], radius, fill);
+            anim.edit.finish(scene, gpuData);
+            finishBrush(brush, scene, gpuData, NEVER);
             gpu::frame();
-            if (frame > 0) extra += gpu::frameStats().counts.uploadBytes - baseline;   // frame 0 zeroes `got`
-            for (const gpu::PassTime& p : gpu::frameStats().passes)
-                if (p.view == gpu::COMPUTE_BEFORE) jobMs = p.gpuMs;
+            if (i > 0) extra += std::max<int64_t>(0, gpu::frameStats().counts.uploadBytes - baseline);
+            cpuStroke(cpu, w, path[i], radius, fill);
         }
-        std::printf("the job and its copy into the pool: %.3f ms on the GPU (%u bricks, %u voxels)\n", jobMs,
-                    demo.voxels.leafCount, demo.voxels.leafCount * 64);
-        check(demo.published == 4, "the leaves were copied into the pool every frame");
-        check(extra == 0, "the job uploaded nothing beyond the scene's own " + std::to_string(baseline) +
-                              " bytes a frame: " + std::to_string(extra) + " more");
-        // The pool's leaves, read where the renderer reads them, and the job's own.
-        const uint32_t start = range.geomTexelOffset + range.geomLeafStart;
-        verify.buffer(0, got).scene(&gpuData)
-            .uniform("verifyRange", {float(start >> 16), float(start & 0xFFFFu), float(demo.voxels.leafCount), 0.0f})
-            .run({int(demo.voxels.leafCount), 1, 1}, graphics::ComputeWhen::AfterViews);
-        const auto inPool = gpu::readback(got, 0, size_t(demo.voxels.leafCount) * 16);
-        const auto written = gpu::readback(demo.voxels.leaves, 0, size_t(demo.voxels.leafCount) * 16);
-        for (int i = 0; i < 10 && !(inPool.ready() && written.ready()); i++) gpu::frame();
-        check(inPool.ready() && written.ready(), "both read back");
-        if (inPool.ready() && written.ready()) {
-            check(*inPool.get() == *written.get(), "the pool holds exactly the leaves the job wrote");
-            // The job's voxels against the CPU's shape at the same time (float rounding moves a few at the surface).
-            const std::vector<uint8_t>& bytes = *written.get();
-            int64_t solid = 0, differ = 0;
-            const ivec3 box = bricks();
-            for (int z = 0; z < box.z * 4; z++)
-                for (int y = 0; y < box.y * 4; y++)
-                    for (int x = 0; x < box.x * 4; x++) {
-                        const ivec3 v(x, y, z), brick = v / 4, l = v % 4;
-                        uint32_t leaf[4];
-                        std::memcpy(leaf, bytes.data() + size_t(projv::utils::denseTileLeafIndex(brick, box)) * 16, 16);
-                        const uint32_t zo = uint32_t(projv::utils::computeLocalZOrder(l) & 63u);
-                        const uint64_t mask = (uint64_t(leaf[0]) << 32) | leaf[1];
-                        const bool gpuSolid = (mask >> (63u - zo)) & 1u;
-                        const bool cpuSolid = shape(vec3(v) + 0.5f, demo.time) < 0.0f;
-                        solid += cpuSolid;
-                        differ += gpuSolid != cpuSolid;
-                    }
-            check(solid > int64_t(g_size) * g_size * g_size / 20 && differ * 1000 < solid,
-                  "the job's shape is the CPU's: " + std::to_string(differ) + " of " + std::to_string(solid) + " voxels differ");
-            uint32_t first[4];
-            std::memcpy(first, bytes.data(), 16);
-            check((first[2] & 3u) == 3u, "a leaf is a uniform leaf");
+        check(brush.held.size() > 1, std::to_string(brush.held.size()) + " chunks made GPU-edited by the strokes");
+        std::printf("texture uploads during the strokes, past the scene's own: %lld bytes\n", (long long)extra);
+        for (int i = 0; i < 16; i++) {
+            bool settled = true;
+            for (auto& [index, h] : brush.held) settled = settled && h.edit.settled();
+            if (settled) break;
+            frame(NEVER);
         }
-        gpu::destroy(got);
-        verify.destroy();
-        demo.animate.destroy();
-        graphics::destroy(demo.voxels);
+        int heldDiffer = 0, outOfCells = 0, split = 0;
+        for (auto& [index, h] : brush.held) {
+            const utils::TileTable want = utils::tileTableOverCube(cpu[index], CHUNK);
+            const utils::TileTable& blob = utils::blobTiles(blobOf(scene, w.terrain[index]));
+            const bool same = blob.texels.size() >= want.texels.size() && blob.materials.size() >= want.materials.size() &&
+                              std::equal(want.texels.begin(), want.texels.end(), blob.texels.begin()) &&
+                              std::equal(want.materials.begin(), want.materials.end(), blob.materials.begin());
+            heldDiffer += !same;
+            outOfCells += h.edit.status().outOfCells;
+            split += h.edit.split();
+        }
+        check(heldDiffer == 0 && outOfCells == 0, "every chunk the strokes reached holds, in its blob, the CPU's strokes every byte (" +
+                                                      std::to_string(heldDiffer) + " differ)");
+        check(split == 0, "the brush's chunks, every stage written back, keep one table each");
+        // Released: the blobs back to the CPU, trimmed.
+        for (int i = 0; i < 20 && !brush.held.empty(); i++) frame(0);
+        check(brush.held.empty(), "every chunk released");
+        int releasedDiffer = 0;
+        for (size_t i = 0; i < w.terrain.size(); i++) {
+            const projv::GeometryBlob& b = blobOf(scene, w.terrain[i]);
+            const utils::TileTable& blob = utils::blobTiles(b);
+            const utils::TileTable want = utils::tileTableOverCube(cpu[i], CHUNK);
+            const bool same = !b.gpuEdited && ((blob.texels == want.texels && blob.materials == want.materials) ||
+                                               (blob.texels == cpu[i].texels && blob.materials == cpu[i].materials));
+            releasedDiffer += !same;
+        }
+        check(releasedDiffer == 0, "after release every terrain blob is the CPU's table (" + std::to_string(releasedDiffer) + " differ)");
+
+        anim.edit.destroy();
+        anim.classify.destroy();
+        anim.cells.destroy();
+        brush.held.clear();
+        brush.classify.destroy();
+        brush.cells.destroy();
         graphics::destroyGPUData(gpuData);
         gpu::frame();
         std::printf(failures == 0 ? "PASS\n" : "FAIL: %d\n", failures);
         return failures == 0 ? 0 : 1;
     }
+
+    // ---- --bench --------------------------------------------------------------------------------------------------
+
+    struct Bench {
+        Demo demo;
+        graphics::GpuVoxels dense;
+        graphics::ComputeJob denseJob;
+        std::vector<utils::TileTable> before;   // the terrain's tables before any stroke, for the CPU's strokes
+        int phase = 0, frame = 0;
+        std::vector<double> compute, render;
+        std::vector<std::string> lines;
+        std::vector<ivec3> path;
+    };
+    constexpr int BENCH_WARM = 40, BENCH_FRAMES = 120;
+    constexpr int BENCH_RADII[] = {32, 64, 128};
+    constexpr int BENCH_PHASES = 2 + int(std::size(BENCH_RADII));
+
+    double median(std::vector<double> v) {
+        if (v.empty()) return 0.0;
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+    }
+
+    void benchStartup(projv::Application& app) {
+        const std::filesystem::path here = projv::core::executableDirectory();
+        auto& window = app.world.ctx().emplace<graphics::RenderInstance>();
+        if (!window.initializeHeadless(1280, 720)) std::exit(2);
+        window.wantFrameTexture(true);   // headless: the basic renderer's pass draws into a texture, and is timed
+        graphics::installPlatform(app, window);
+        auto& scene = app.world.ctx().emplace<projv::Scene>();
+        Bench& b = app.world.ctx().emplace<Bench>();
+        b.demo.world = buildScene(scene, true);
+        for (uint32_t c : b.demo.world.terrain) b.before.push_back(utils::blobTiles(blobOf(scene, c)));
+        b.demo.brush.classify = graphics::ComputeJob((here / "shaders" / "brush_classify.spv").string());
+        b.demo.brush.cells = graphics::ComputeJob((here / "shaders" / "brush_cells.spv").string());
+        std::vector<uint8_t> bands;
+        for (int i = 0; i < 8; i++) bands.push_back(uint8_t(b.demo.world.band0 + i));
+        b.dense = graphics::makeGpuVoxels(scene, uint32_t(b.demo.world.dense), ivec3(g_size / 4), bands);
+        b.denseJob = graphics::ComputeJob((here / "shaders" / "animate.spv").string());
+        if (!makeAnim(b.demo.anim, scene, b.demo.world, here) || !b.dense.valid() || !b.denseJob.valid() ||
+            !b.demo.brush.classify.valid() || !b.demo.brush.cells.valid()) {
+            projv::core::error("gpu_compute --bench: the chunks or their jobs did not load");
+            std::exit(2);
+        }
+        b.demo.anim.time = 2.5f;
+        b.path = strokePath(BENCH_FRAMES);
+        gpu::setProfiling(true);
+        graphics::installBasicRenderer(app, window);
+        graphics::installSceneGpu(app);
+    }
+
+    // Phases: 0 the dense box, 1 the table (the animation alone in view); 2.. the brush at each radius (the terrain
+    // alone). Each warms up, then measures.
+    void benchUpdate(projv::Application& app) {
+        Bench& b = app.world.ctx().get<Bench>();
+        auto& scene = app.world.ctx().get<projv::Scene>();
+        const World& w = b.demo.world;
+        auto show = [&](bool terrain, bool table, bool dense) {
+            for (uint32_t c : w.terrain) utils::setComponentRendered(scene, scene.chunks[c].componentHandle, terrain);
+            utils::setComponentRendered(scene, scene.chunks[w.anim].componentHandle, table);
+            utils::setComponentRendered(scene, scene.chunks[uint32_t(w.dense)].componentHandle, dense);
+        };
+        if (b.frame == 0) {
+            if (b.phase == 0) show(false, false, true);
+            if (b.phase == 1) show(false, true, false);
+            if (b.phase == 2) show(true, false, false);
+        }
+        auto& view = app.world.ctx().get<projv::CameraView>();
+        if (b.phase < 2) {   // the animation, framed
+            const float box = float(g_size) * VOXEL_SCALE;
+            const vec3 centre = w.animOrigin + vec3(0.5f * box);
+            view.position = centre + vec3(1.2f, 0.45f, 0.9f) * box;
+            view.forward = glm::normalize(centre - view.position);
+        } else {             // the terrain, from above the path
+            const float extent = float(g_terrain * CHUNK) * VOXEL_SCALE;
+            const vec3 middle = w.terrainOrigin + vec3(0.5f * extent, 6.0f, 0.5f * extent);
+            view.position = middle + vec3(-14.0f, 20.0f, -22.0f);
+            view.forward = glm::normalize(middle - view.position);
+        }
+
+        if (b.frame >= BENCH_WARM) {
+            double compute = 0.0, render = 0.0;
+            gpuTimes(compute, render);
+            b.compute.push_back(compute);
+            b.render.push_back(render);
+        }
+        if (++b.frame < BENCH_WARM + BENCH_FRAMES) return;
+        char line[320];
+        if (b.phase == 0)
+            std::snprintf(line, sizeof line, "animation, %d^3 box, dense (C2):  the job %.3f ms a frame, drawing %.3f ms", g_size,
+                          median(b.compute), median(b.render));
+        else if (b.phase == 1)
+            std::snprintf(line, sizeof line, "animation, %d^3 box, table:       stages and encode %.3f ms a frame, drawing %.3f ms",
+                          g_size, median(b.compute), median(b.render));
+        else {
+            // The same strokes on the CPU, its fastest way, on the terrain as it was.
+            const int radius = BENCH_RADII[b.phase - 2];
+            std::vector<utils::TileTable> tables = b.before;
+            std::vector<double> cpu;
+            for (const ivec3& c : b.path) {
+                const auto t0 = std::chrono::steady_clock::now();
+                cpuCarve(tables, c, radius);
+                cpu.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            }
+            size_t touched = 0;
+            for (const ivec3& c : b.path) touched += reach(c, radius).size();
+            std::snprintf(line, sizeof line, "brush, radius %3d (%.1f chunks a stroke): GPU %.3f ms a stroke, drawing %.3f ms; "
+                          "CPU editTileBlocks %.2f ms a stroke, %.2f the most", radius, double(touched) / double(b.path.size()),
+                          median(b.compute), median(b.render), median(cpu), *std::max_element(cpu.begin(), cpu.end()));
+        }
+        b.lines.push_back(line);
+        projv::core::info("gpu_compute --bench: {}", line);
+        b.compute.clear();
+        b.render.clear();
+        b.frame = 0;
+        if (++b.phase >= BENCH_PHASES) {
+            std::printf("\ngpu_compute --bench: %dx%d terrain chunks of %d^3, the animation's box %d^3, 1280x720, the basic renderer\n",
+                        g_terrain, g_terrain, CHUNK, g_size);
+            for (const std::string& l : b.lines) std::printf("  %s\n", l.c_str());
+            app.closeRequested = true;
+        }
+    }
+
+    void benchRender(projv::Application& app) {
+        Bench& b = app.world.ctx().get<Bench>();
+        auto& scene = app.world.ctx().get<projv::Scene>();
+        const projv::GPUData* gpuData = app.world.ctx().find<projv::GPUData>();
+        if (gpuData == nullptr) return;
+        if (b.phase == 0) {
+            b.denseJob.buffer(0, b.dense.leaves)
+                .uniform("animParams", {b.demo.anim.time, float(g_size / 4), float(g_size / 4), float(g_size / 4)})
+                .uniform("animScale", {128.0f / float(g_size), 0.0f, 0.0f, 0.0f})
+                .run(ivec3(g_size / 4));
+            graphics::publishGpuVoxels(*gpuData, b.dense);
+        }
+        if (b.phase == 1) animate(b.demo.anim, b.demo.world);
+        if (b.phase >= 2 && b.phase < BENCH_PHASES)
+            stroke(b.demo.brush, scene, b.demo.world, b.path[size_t(b.frame) % b.path.size()], BENCH_RADII[b.phase - 2], false);
+        b.demo.anim.edit.finish(scene, *gpuData);
+        finishBrush(b.demo.brush, scene, *gpuData, 1 << 30);
+    }
+
+    void benchShutdown(projv::Application& app) {
+        Bench& b = app.world.ctx().get<Bench>();
+        b.demo.anim.edit.destroy();
+        b.demo.anim.classify.destroy();
+        b.demo.anim.cells.destroy();
+        b.demo.brush.held.clear();
+        b.demo.brush.classify.destroy();
+        b.demo.brush.cells.destroy();
+        b.denseJob.destroy();
+        graphics::destroy(b.dense);
+    }
 }
 
 int main(int argc, char** argv) {
-    bool headless = false;
+    bool headless = false, bench = false;
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
+        else if (std::strcmp(argv[i], "--bench") == 0) bench = true;
         else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) g_size = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--terrain") == 0 && i + 1 < argc) g_terrain = std::atoi(argv[++i]);
     }
-    // A chunk's table must fit one page of the voxel pool (2^24 texels), with the room the pool keeps beside a blob
-    // to grow into: 896^3 (11 million bricks) does; 960^3 does not.
-    if (g_size < 16 || g_size % 16 != 0 || g_size > 896) {
-        std::fprintf(stderr, "gpu_compute: --size takes a multiple of 16, 16 to 896\n");
+    if (g_size < 64 || g_size % 16 != 0 || g_size > 1024) {
+        std::fprintf(stderr, "gpu_compute: --size takes a multiple of 16, 64 to 1024\n");
+        return 2;
+    }
+    // --bench compares with the dense box, whose table must fit a page of the pool: 896^3 at most.
+    if (bench && g_size > 896) {
+        std::fprintf(stderr, "gpu_compute: --bench compares with a dense box, 896^3 at most\n");
+        return 2;
+    }
+    if (g_terrain < 1 || g_terrain > 16) {
+        std::fprintf(stderr, "gpu_compute: --terrain takes 1 to 16 chunks a side\n");
         return 2;
     }
     if (headless) return headlessCheck();
-    projv::ui::setCommandLine(argc, argv);
     projv::Application app;
+    if (bench) {
+        app.addSystem(projv::Stage::Startup, "startup", benchStartup);
+        app.addSystem(projv::Stage::Update, "bench", benchUpdate);
+        app.addSystem(projv::Stage::Render, "gpu edits", benchRender, {.before = "basic renderer", .after = "scene gpu"});
+        app.addSystem(projv::Stage::Shutdown, "shutdown", benchShutdown);
+        app.run();
+        return 0;
+    }
+    projv::ui::setCommandLine(argc, argv);
     app.addSystem(projv::Stage::Startup, "startup", startup);
     app.addSystem(projv::Stage::Update, "gpu compute", update);
-    app.addSystem(projv::Stage::Render, "gpu voxels", render, {.before = "basic renderer"});
+    app.addSystem(projv::Stage::Render, "gpu edits", render, {.before = "basic renderer", .after = "scene gpu"});
     app.addSystem(projv::Stage::Shutdown, "shutdown", shutdown);
     app.run();
     return 0;

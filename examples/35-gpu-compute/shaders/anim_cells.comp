@@ -1,0 +1,19 @@
+// anim_cells.comp -- the animation's block stage, its cells job: each voxel of the blocks the surface crosses, solid
+// inside the shape in its band's colour, empty outside.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 8
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 animParams;   // as anim_classify.comp
+
+#include "shape.sc"
+
+void main() {
+    PjvEditCell cell;
+    if (!pjvEditCellAt(cell)) return;
+    float t = animParams.x;
+    vec3 p = (vec3(cell.voxel) + 0.5) * animParams.y;
+    pjvEditCellSet(cell, gpuShape(p, t) < 0.0 ? uint(animParams.z) + gpuShapeMaterial(p, t) + 1u : 0u);
+}

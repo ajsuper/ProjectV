@@ -8,6 +8,7 @@
 shared uint sBytes[64];
 
 void main() {
+    if (work[2] != 0u) return;   // the table does not fit: tile_clear copied the source through
     ivec3 block = ivec3(gl_WorkGroupID);
     uint zr = gl_LocalInvocationIndex;
     uint bi = uint(pjvTileBlockIndex(block));

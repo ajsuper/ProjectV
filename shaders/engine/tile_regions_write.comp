@@ -7,6 +7,7 @@
 shared uint sOcc[2], sFull[2];
 
 void main() {
+    if (work[2] != 0u) return;   // the table does not fit: tile_clear copied the source through
     ivec3 region = ivec3(gl_WorkGroupID);
     uint zb = gl_LocalInvocationIndex;
     if (zb == 0u) { sOcc[0] = 0u; sOcc[1] = 0u; sFull[0] = 0u; sFull[1] = 0u; }

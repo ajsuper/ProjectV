@@ -21,6 +21,7 @@
 // Buffers 4-6 are the engine's in these jobs; a job's own are 0-3 and 7.
 
 // The edit state's header (words): written by the engine, read here.
+#define PJV_EDIT_HELD            2u    // the last encode did not fit its table: its edits are kept staged
 #define PJV_EDIT_OVERFLOW        3u    // 1 cells, 2 voxel edits, 4 edit maps: a stage that ran out of room
 #define PJV_EDIT_BLOCKS          4u    // the chunk's blocks an axis
 #define PJV_EDIT_TOUCHED         5u    // where the touched words start (a word a block)

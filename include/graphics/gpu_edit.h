@@ -29,11 +29,11 @@
 // job runs once, its edits copied to both. The two are one until they differ: a chunk whose stages are all written
 // back (a brush), or none (an animation), keeps one table and runs each stage once.
 //
-// **Room grows** (G11): a stage can add at most 64 leaves and 4,160 material bytes a block it could put into cells
-// (its candidates, or a voxel stage's edit maps; at most `cellBlocks` a frame) and a byte a block it makes solid. The
-// tables hold their last size read back plus that bound for each encode since, and grow (by half again, re-encoded
-// on the GPU, the pool range moved) before an encode could run out: an encode never drops an edit, and a chunk no
-// stage touches keeps no room it does not use.
+// **Room grows** (G11): an encode that would not fit its table leaves the table as it was and holds the frame's edits,
+// to be encoded again with the next frame's; the room grows (to twice what the tables hold, re-encoded on the GPU, the
+// pool range moved) when what they are expected to hold -- the sizes read back, and how fast they have grown since --
+// passes three quarters of it, or an encode held. An edit can be a few frames late, never lost (unless the frames
+// held fill `cellBlocks`: flagged), and the room follows what the chunk holds.
 //
 // **Release** ends it: once every read has landed, the blob is trimmed to its table (the kept one) and uploaded
 // again, and the GPU's state freed. A program editing a large world makes chunks GPU-edited as its edits reach
@@ -49,7 +49,9 @@ namespace projv::graphics {
     struct GpuEditSettings {
         uint32_t leafCapacity = 0;           // leaves to start with, past the chunk's own (16 B each; grows as needed)
         uint32_t byteCapacity = 0;           // material bytes to start with, past the chunk's own (grows as needed)
-        uint32_t cellBlocks = 1024;          // blocks a frame's stages may put into cells (8 kB each, a table)
+        uint32_t cellBlocks = 1024;          // blocks the stages may put into cells (8 kB each, a table) by an encode;
+                                             // while one is held for room (G11) the frames held add up: give it room
+                                             // for a few frames of them
         uint32_t voxelEdits = 1u << 20;      // voxel edits a frame (16 B each)
         uint32_t editMaps = 256;             // blocks a frame's voxel stages may touch (16 kB each)
         uint32_t candidates = 1u << 16;      // candidate blocks a frame's listed block stages may name
@@ -131,11 +133,7 @@ namespace projv::graphics {
             uint32_t knownLeaves = 0, knownBytes = 0;   // the last sizes read back
             uint64_t encodes = 0, pendingEncode = 0, knownEncode = 0;   // encodes so far; those the sizes are of
             bool reencode = false;   // encode at the next finish, staged or not (its own sizes, after a split)
-            // What this frame's stages could add (G11), and what each encode since the last sizes known could have.
-            uint32_t frameCells = 0;
-            uint64_t frameSolid = 0;
-            struct Bound { uint64_t encode, leaves, bytes; };
-            std::vector<Bound> unread;
+            double leafRate = 0.0, byteRate = 0.0;   // what it has grown an encode, lately
         };
         bool makeTarget(Target& t, const utils::TileTable& cube, uint32_t leafCapacity, uint32_t byteCapacity);
         void destroyTarget(Target& t);
@@ -149,10 +147,9 @@ namespace projv::graphics {
         void voxelPasses(Target& t);
         uint32_t uploadCandidates(Target& t, std::span<const core::ivec3> candidates);
         void readStatus(Target& t);
-        void addBound(Target& t, uint64_t cellsBlocks, uint64_t solidBlocks);
-        struct Room { uint64_t leaves = 0, bytes = 0; };
-        Room roomNeeded(const Target& t) const;
         void grow();
+        struct Room { uint64_t leaves = 0, bytes = 0; };
+        Room expected(const Target& t) const;
         bool shortOfRoom(const Target& t) const;
         // Where a stage goes, by whether it is written back (G12), the kept target made when the two first differ.
         void route(bool writeBack, bool& toShown, bool& toKept);
@@ -172,7 +169,7 @@ namespace projv::graphics {
         GpuEditSettings settings_;
         uint32_t leafCapacity_ = 0, byteCapacity_ = 0;
         Target shown_, kept_;
-        ComputeJob reset_, stage_, args_, decode_, mark_, voxels_, copy_, append_;
+        ComputeJob reset_, stage_, args_, decode_, mark_, voxels_, copy_, append_, clone_;
         // The kept table's readback into the blob, and the pool's copy of the shown table to put back after it.
         gpu::Pending<std::vector<uint8_t>> keptTexels_, keptBytes_, keptSizes_;
         bool keptInFlight_ = false, keptStale_ = false, republish_ = false;

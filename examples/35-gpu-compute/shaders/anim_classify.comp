@@ -1,0 +1,30 @@
+// anim_classify.comp -- the animation's block stage, its classify job (graphics::GpuEditable::editBlocks over the
+// shape's box; not written back): each 16^3 block from the shape's distance at the centres of its eight 8^3 octants.
+// The distance changes by at most GPU_SHAPE_STEEPEST a unit (shape.sc), so an octant further than that times its
+// half-diagonal is all one side; a block whose octants are all inside is solid in the band at its centre, all outside
+// cleared. The rest -- the surface's shell, about 3.5 times a face of the box in blocks (a third fewer than judging a
+// block by its centre) -- go to anim_cells.comp, voxel by voxel.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 animParams;   // x seconds; y 128 / the box's voxels (the shape is drawn in a 128^3 frame); z the first band's slot
+
+#include "shape.sc"
+
+void main() {
+    ivec3 block;
+    if (!pjvEditCandidate(block)) return;
+    float t = animParams.x, scale = animParams.y;
+    float margin = GPU_SHAPE_STEEPEST * 6.9282 * scale;   // 4 * sqrt(3) voxels
+    bool inside = false, outside = false;
+    for (int o = 0; o < 8; o++) {
+        vec3 centre = (vec3(block * 16 + 4 + 8 * ivec3(o & 1, (o >> 1) & 1, o >> 2))) * scale;
+        float d = gpuShape(centre, t);
+        if (abs(d) <= margin) { pjvEditBlockCells(block); return; }
+        if (d < 0.0) inside = true; else outside = true;
+    }
+    if (inside && outside) pjvEditBlockCells(block);
+    else if (inside) pjvEditBlockSolid(block, uint(animParams.z) + gpuShapeMaterial((vec3(block * 16) + 8.0) * scale, t));
+    else pjvEditBlockClear(block);
+}

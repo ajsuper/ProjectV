@@ -1,0 +1,29 @@
+// brush_classify.comp -- the brush's block stage, its classify job (graphics::GpuEditable::editBlocks over the blocks
+// the CPU lists in the sphere's reach; written back): a block wholly inside the sphere is cleared (carve) or made
+// solid (fill) at once, one it crosses goes to brush_cells.comp, one it misses is left as it is. Integer distances,
+// so the CPU's mirror (main.cpp: brushVoxel) decides every voxel the same.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 brush;       // xyz the centre, in the chunk's voxels; w the radius
+uniform vec4 brushMode;   // x 0 carve, 1 fill; y the fill's slot
+
+int dist2(ivec3 a, ivec3 b) { ivec3 d = a - b; return d.x * d.x + d.y * d.y + d.z * d.z; }
+
+void main() {
+    ivec3 block;
+    if (!pjvEditCandidate(block)) return;
+    ivec3 c = ivec3(brush.xyz);
+    int r2 = int(brush.w) * int(brush.w);
+    ivec3 lo = block * 16, hi = lo + 15;
+    if (dist2(clamp(c, lo, hi), c) > r2) return;
+    ivec3 farthest = ivec3(abs(lo.x - c.x) > abs(hi.x - c.x) ? lo.x : hi.x, abs(lo.y - c.y) > abs(hi.y - c.y) ? lo.y : hi.y,
+                           abs(lo.z - c.z) > abs(hi.z - c.z) ? lo.z : hi.z);
+    if (dist2(farthest, c) <= r2) {
+        if (brushMode.x > 0.5) pjvEditBlockSolid(block, uint(brushMode.y));
+        else pjvEditBlockClear(block);
+    } else {
+        pjvEditBlockCells(block);
+    }
+}

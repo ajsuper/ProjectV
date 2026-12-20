@@ -1,0 +1,19 @@
+// brush_cells.comp -- the brush's block stage, its cells job: the voxels inside the sphere cleared or filled, the
+// rest as they were.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 8
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 brush;       // as brush_classify.comp
+uniform vec4 brushMode;
+
+void main() {
+    PjvEditCell cell;
+    if (!pjvEditCellAt(cell)) return;
+    ivec3 d = cell.voxel - ivec3(brush.xyz);
+    int r = int(brush.w);
+    if (d.x * d.x + d.y * d.y + d.z * d.z > r * r) return;
+    pjvEditCellSet(cell, brushMode.x > 0.5 ? uint(brushMode.y) + 1u : 0u);
+}

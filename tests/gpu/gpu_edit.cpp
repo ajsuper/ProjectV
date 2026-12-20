@@ -342,7 +342,7 @@ int main(int argc, char** argv) {
         graphics::GpuEditSettings tight;
         tight.leafCapacity = 1;
         tight.byteCapacity = 16;
-        tight.cellBlocks = 256;
+        tight.cellBlocks = 1024;   // four frames of blocks: room for a hold (G11)
         tight.editMaps = 4;
         tight.voxelEdits = 1024;
         graphics::GpuEditable g(grown, 0, tight);
