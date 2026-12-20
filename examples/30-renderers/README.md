@@ -60,6 +60,9 @@ the engine's `shaders/include/pjv_bsdf.sc`.
 a metal wall, a mirror panel, a red wall, a skylight and a window, a semi-glossy block, a white cube and a
 lamp. See pt-reference's README for comparing restir-pt against the reference on it.
 
+
+`GALLERY_HEADLESS=1` with `--bench` measures with no window: the passes as in a window, less the display pass
+and the swapchain's present (about 1 ms at 2560x1440). For measuring while the screen is in use.
 ## How to build
 
 ```bash

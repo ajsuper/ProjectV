@@ -1117,7 +1117,8 @@ static void activateRenderer(projv::Application& app, projv::graphics::RenderIns
     renderInstance.setActiveRenderer(gallery.built[index]);
     gallery.active = index;
     gallery.switched = true;
-    glfwSetWindowTitle(renderInstance.window, ("ProjectV — " + gallery.registry[index].id).c_str());
+    if (renderInstance.window != nullptr)
+        glfwSetWindowTitle(renderInstance.window, ("ProjectV — " + gallery.registry[index].id).c_str());
 }
 
 // The sun's angle up its arc, from the wheel's notches (see render()), and back.
@@ -1356,7 +1357,13 @@ void startup(projv::Application& app) {
     // GALLERY_SIZE=WxH: an unattended run at another fixed size (measuring at the size a user plays at).
     int width = unattendedRun ? 1280 : 1920, height = unattendedRun ? 720 : 1080;
     if (const char* size = std::getenv("GALLERY_SIZE")) std::sscanf(size, "%dx%d", &width, &height);
-    renderInstance.initialize(width, height, "ProjectV");
+    // GALLERY_HEADLESS=1 with --bench: no window, the passes timed all the same (the window's own pass, the
+    // display, is not drawn). For measuring on a machine whose screen is in use.
+    if (std::getenv("GALLERY_HEADLESS") != nullptr && g_measure.bench) {
+        if (!renderInstance.initializeHeadless(width, height)) std::exit(2);
+    } else {
+        renderInstance.initialize(width, height, "ProjectV");
+    }
 
     // Input through the engine, and the dev layer over it: the panel drives the gallery (D4, D5). An
     // unattended run hides it and leaves the cursor alone, so captures and measurements are unchanged.

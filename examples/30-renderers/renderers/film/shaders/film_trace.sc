@@ -115,6 +115,13 @@ bool filmWithCamera(uint slot) {
 }
 #endif
 
+// The RT cores (pjvQueryRTCores, docs/plans/probe-lighting.md D8): every ray but the camera's and the water's finds
+// its bricks with the GPU's ray-tracing hardware where it has them. The G-buffer, which casts those, sets 0: its
+// camera rays gained nothing at the mall, and a pass mixing kinds at runtime carries both walks.
+#ifndef FILM_RT_CORES
+#define FILM_RT_CORES 1
+#endif
+
 FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
     PjvRay ray;
     ray.origin = origin;
@@ -161,6 +168,9 @@ FilmHit filmTrace(vec3 origin, vec3 direction, int kind, float maxDistance) {
         peel.minTransmittance = 0.0;
         query.maxDistance = maxDistance + filmWater.w;
     }
+#endif
+#if FILM_RT_CORES
+    pjvQueryRTCores(query, true);   // the peel (water) keeps the software walk by itself
 #endif
     PjvSceneIntersectData found = pjvRaySceneIntersectFrom(ray, query, kind == FILM_KIND_FAR ? filmSky.x : (kind == FILM_KIND_WATER ? maxDistance : 0.0), peel);
     FilmHit h;

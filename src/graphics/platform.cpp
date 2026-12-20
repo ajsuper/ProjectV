@@ -80,6 +80,16 @@ namespace projv::graphics {
         if (app.hasModule("platform")) return;
         app.world.ctx().emplace<Input>();
         renderInstance.pollEventsInRender = false;
+        RenderInstance* instance = &renderInstance;
+        // Headless (initializeHeadless): no window, so no input -- an Input that never changes -- and the module
+        // still stops the device at the application's end.
+        if (renderInstance.window == nullptr) {
+            app.addModule("platform", [instance](Application& a) {
+                a.world.ctx().erase<Input>();
+                if (a.tearingDown()) instance->shutdown();
+            });
+            return;
+        }
 
         ScrollState& scroll = scrollStates()[renderInstance.window];
         scroll.previous = glfwSetScrollCallback(renderInstance.window, onScroll);
@@ -90,7 +100,6 @@ namespace projv::graphics {
         text.previous = glfwSetCharCallback(renderInstance.window, onChar);
         if (text.previous == onChar) text.previous = nullptr;
 
-        RenderInstance* instance = &renderInstance;
         auto firstFrame = std::make_shared<bool>(true);
         auto lastSize = std::make_shared<core::ivec2>(0);
 
@@ -156,6 +165,7 @@ namespace projv::graphics {
     void uninstallPlatform(Application& app) { app.removeModule("platform"); }
 
     void setCursorCaptured(Application& app, RenderInstance& renderInstance, bool captured) {
+        if (renderInstance.window == nullptr) return;   // headless
         glfwSetInputMode(renderInstance.window, GLFW_CURSOR, captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
         if (Input* input = app.world.ctx().find<Input>()) {
             input->cursorCaptured = captured;

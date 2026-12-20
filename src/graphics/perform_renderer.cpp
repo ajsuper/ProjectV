@@ -350,12 +350,16 @@ namespace projv::graphics {
         // Unless the platform system has taken over (graphics::installPlatform), this is where the
         // engine polls GLFW, so it is where a close request is observed. Record it; acting on it is
         // the application's decision (see the field's comment in render_instance.h).
-        if (renderInstance.pollEventsInRender) {
+        if (renderInstance.pollEventsInRender && renderInstance.window != nullptr) {
             glfwPollEvents();
             renderInstance.shouldClose = glfwWindowShouldClose(renderInstance.window) != 0;
         }
 
-        glfwGetWindowSize(renderInstance.window, &windowWidth, &windowHeight);
+        {
+            const core::ivec2 size = renderInstance.getWindowResolution();   // headless: the size it was given
+            windowWidth = size.x;
+            windowHeight = size.y;
+        }
 
         projv::core::mat4 view = core::mat4(1.0f);
         projv::core::mat4 proj = core::mat4(1.0f);

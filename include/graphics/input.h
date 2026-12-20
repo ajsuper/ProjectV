@@ -103,7 +103,8 @@ namespace projv::graphics {
     //
     // Install it after setting any GLFW scroll callback of your own: it chains to the one it finds.
     // `renderInstance` must outlive the application's loop; keeping it in world.ctx() does that.
-    // The module "platform"; installing it again does nothing.
+    // The module "platform"; installing it again does nothing. Headless (initializeHeadless: no window) it installs
+    // an Input that never changes, and still stops the device at the application's end.
     void installPlatform(Application& app, RenderInstance& renderInstance);
     // Takes it out: the system, the Input resource, and its scroll and text callbacks (the ones it
     // chained to are put back). GLFW events are polled in the render again.

@@ -55,6 +55,12 @@ Edge softness (the reconstruction's pixel) is 1.6 px. All of it is skipped by th
 
 ## Cost
 
+**The RT cores** (`FILM_RT_CORES`, `film_trace.sc`; [plan](../../../../docs/plans/probe-lighting.md), F1): every
+ray but the camera's, the sun's and the water's -- the G-buffer's -- asks for them, where the device has them.
+2560x1440, RTX 3070, `GALLERY_HEADLESS=1 --bench`: the mall 13.66 → 13.00 ms, Quilez 21.05 → 19.50 ms;
+sky_probes 0.45 → 0.07 ms at the mall (its rays start 64 voxels out, and the hardware hands back nothing nearer),
+gi_spatial 1.59 → 0.88 at Quilez. `PROJV_RAY_QUERY=0` traces them in software, for comparing.
+
 **The budget: 16.6 ms at 2560x1440** (60 fps; the user's). `GALLERY_SIZE=2560x1440 --bench`, RTX 3070:
 
 | | Quilez Security (dusk, the default view) | Cave |

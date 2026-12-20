@@ -3221,8 +3221,10 @@ void pjvHardwareWalk(PjvRay ray, PjvRayQuery rayQuery, float tMin, inout float c
     rayQueryEXT walk;
     // An occlusion ray needs any hit, not the nearest: the walk ends at the first.
     uint rayFlags = (rayQuery.flags & PJV_Q_OCCLUSION_ONLY) != 0u ? gl_RayFlagsTerminateOnFirstHitEXT : gl_RayFlagsNoneEXT;
-    rayQueryInitializeEXT(walk, pjvRayScene, rayFlags, 0xFF, ray.origin, 0.0, ray.direction,
-                          min(closestDistance, rayQuery.looseMaxDistance));
+    // From tMin: a ray asked to start further out (film's far sky rays) is handed no brick nearer than that.
+    float tMax = min(closestDistance, rayQuery.looseMaxDistance);
+    if (!(max(tMin, 0.0) < tMax)) return;   // nothing between (Vulkan asks tmin < tmax)
+    rayQueryInitializeEXT(walk, pjvRayScene, rayFlags, 0xFF, ray.origin, max(tMin, 0.0), ray.direction, tMax);
     PjvSceneIntersectData best;
     best.foundBox.size = -1.0;
     PjvRay bestRay;

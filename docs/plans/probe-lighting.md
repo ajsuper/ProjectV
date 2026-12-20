@@ -90,6 +90,21 @@ folder, and travel with it.
 
 Risk: probe rays start coarse (level 2), and the hardware walk resolves LOD only inside a brick: F1 measures it.
 
+**F1 as built** (2026-12-19). `film_trace.sc` asks for the RT cores on every kind but the G-buffer's
+(`FILM_RT_CORES`, 0 in `gbuffer.frag`): gi_candidate, gi_spatial, sky_probes, probe_update, reflect_trace and
+shafts have RT variants. The hardware walk now starts at the ray's `tMin` (`pjv_scene.sc`), which film's far sky
+rays use. 2560x1440, RTX 3070, headless bench (`GALLERY_HEADLESS=1`):
+
+| View | Software | RT cores | sky_probes | gi_candidate | gi_spatial | reflect_trace |
+|---|---|---|---|---|---|---|
+| Mall | 13.66 ms | 13.00 ms | 0.45 → 0.07 | 1.05 → 0.87 | 1.44 → 1.18 | 0.14 → 0.14 |
+| Quilez | 21.05 ms | 19.50 ms | 0.56 → 0.08 | 0.57 → 0.44 | 1.59 → 0.88 | 0.76 → 0.49 |
+
+Film's GI rays are short (64 voxels), so they gain less than restir-pt's paths. Quilez's frame is still the
+G-buffer's water rays (10.7 ms), which peel and so keep the software walk. **Not yet looked at**: measured with no
+window (the screen was in use), so the images are unchecked by eye. The probe grid itself (probe_update) was not
+measured here: only the ultra-res demo turns it on.
+
 ## Open questions
 
 - Q1. Leaks through rock thinner than a spacing: DDGI's per-probe depth (Chebyshev visibility) if seen.

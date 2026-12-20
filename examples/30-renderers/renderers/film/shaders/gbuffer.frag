@@ -35,6 +35,7 @@ layout(location = 0) out vec4 pjv_FragData[7];
 SAMPLER2D(prevPoses, 0);
 #define FILM_MOTION
 #define PJV_SCENE_TRANSPARENCY   // see-through water (film-water D3): the march peels it
+#define FILM_RT_CORES 0   // camera, sun and water rays: the software walk (film_trace.sc)
 #include "film_trace.sc"
 
 #define FILM_WATER_STEPS 4   // the most times the camera's ray is asked again through water (film-water D3): the march
