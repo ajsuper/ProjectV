@@ -195,6 +195,13 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 * **What it costs** (`--bench`, RTX 3070, 1280×720): the dense C2 box draws in 5.47 ms and its job takes 0.88; the
   table draws in 0.52 and its stages and encode take 3.24. The brush: 0.18 / 0.37 / 0.73 ms a stroke on the GPU at
   radius 32 / 64 / 128 against 1.27 / 2.95 / 5.79 ms (4.0 / 7.1 / 16.4 the most) for `editTileBlocks` alone.
+* Fixed after (2026-12-20): a chunk drew wrongly for a frame or two as a stroke first reached it. Three causes, each
+  a frame: the pool prepared a padded GPU-edited blob on its worker thread and counted its bytes against the flush's
+  budget, so its new range came a flush late (now placed at once, costing nothing); a chunk made GPU-edited had room
+  for only what it held, so its first strokes were held while it grew (the brush now asks for room for a few of its
+  largest); and a range moved while the new table did not fit it was left as the pool found it, another blob's
+  texels (now the table before is copied in). `--frame-check` reads back every frame after a stroke and a drag:
+  each is the settled image.
 * Next, if they matter: encoding only the regions an edit touched (the 1024³ encode is most of the 3.24 ms), and a
   ray-scene bottom level built on the GPU for GPU-edited chunks (RT-core queries miss their edits until release).
 

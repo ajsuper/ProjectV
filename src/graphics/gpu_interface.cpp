@@ -1950,7 +1950,9 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 const GeometryBlob& blob = scene.geometryPool[b];
                 const std::bitset<256> seal = b < sealable.size() ? sealable[b] : std::bitset<256>();
                 const utils::TileTable& t = utils::blobTiles(blob);
-                if (uint64_t(t.texels.size()) * 4 + t.materials.size() < ASYNC_PREP_BYTES) {
+                // A GPU-edited blob is placed, not uploaded (its GpuEditable fills its range): here, at once, so the
+                // range it was padded for is there for this frame's copy.
+                if (blob.gpuEdited || uint64_t(t.texels.size()) * 4 + t.materials.size() < ASYNC_PREP_BYTES) {
                     small.push_back(b);
                     continue;
                 }
@@ -2015,13 +2017,15 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             budgetLeft = bytes >= budget ? 0 : budget - bytes;   // they go first; small blobs take what is left
         }
         if (!dirty.empty()) {
+            // GPU-edited blobs first: they cost the budget nothing, and wait for no one.
+            std::stable_partition(dirty.begin(), dirty.end(), [&](uint32_t b) { return scene.geometryPool[b].gpuEdited; });
             uint64_t bytes = 0;
             size_t take = 0;
             while (take < dirty.size()) {
                 const GeometryBlob& blob = scene.geometryPool[dirty[take]];
                 const utils::TileTable& t = utils::blobTiles(blob);
-                const uint64_t est = (t.texels.size() * 4 + t.materials.size()) >> (4u * std::min(blob.renderLOD, 4u));
-                if ((take > 0 || !readyBlobs.empty()) && bytes + est > budgetLeft) break;
+                const uint64_t est = blob.gpuEdited ? 0 : (t.texels.size() * 4 + t.materials.size()) >> (4u * std::min(blob.renderLOD, 4u));
+                if ((take > 0 || !readyBlobs.empty()) && est > 0 && bytes + est > budgetLeft) break;
                 bytes += est;
                 take++;
             }
@@ -2057,11 +2061,12 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
             GeometryBlob& blob = scene.geometryPool[b];
             GPUBlobRange& r = gpuData.blobRanges[b];
             const PreparedBlob& p = prepared[i];
-            if (staged > 0 && staged + p.bytes() > budget) {
+            const uint64_t cost = blob.gpuEdited ? 0 : p.bytes();   // (nothing of a GPU-edited blob's is uploaded)
+            if (staged > 0 && cost > 0 && staged + cost > budget) {
                 requeueReady(i);
                 break;
             }
-            staged += p.bytes();
+            staged += cost;
 
             // An LOD change forces a realloc even when the blob shrank. The normal test only fires
             // on growth, so without this a demoted blob would keep its old oversized range until

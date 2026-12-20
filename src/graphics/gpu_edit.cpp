@@ -544,6 +544,8 @@ namespace projv::graphics {
 
     bool GpuEditable::finish(Scene& scene, const GPUData& gpuData) {
         if (!valid() || size_t(blob_) >= scene.geometryPool.size()) return false;
+        // The table the pool's range was last filled from, or could be: drawn this frame if the new one is not.
+        const GpuTileTable before = shown_.tables[shown_.current];
         for (GpuTileTable& t : retired_) graphics::destroy(t);
         retired_.clear();
         readStatus(shown_);
@@ -618,17 +620,30 @@ namespace projv::graphics {
 
         // The shown table into the pool, when it holds another: after an encode, and whenever the range has moved
         // (grown, repacked, the pool rebuilt), since the pool fills a GPU-edited blob's range from nothing else.
-        const GeometryBlob& b = scene.geometryPool[size_t(blob_)];
-        if (b.dirty || size_t(blob_) >= gpuData.blobRanges.size()) return false;
+        // The range drawn this frame, even with the blob padded since the flush (it moves at the next). The new table
+        // when it fits; when it does not (grown this frame: the range follows at the next flush), the one before, if the
+        // range has moved since it was filled -- never a range left as the pool found it, holding another blob's texels.
+        if (size_t(blob_) >= gpuData.blobRanges.size()) return false;
         const GPUBlobRange& r = gpuData.blobRanges[size_t(blob_)];
         const GpuTileTable& shown = shown_.tables[shown_.current];
-        if (!r.uploaded || r.uploadedLOD != 0 || r.geomTexelLen < tableTexels(shown) || r.matTexelLen < byteTexels(shown)) return false;
+        if (!r.uploaded || r.uploadedLOD != 0) return false;
+        const bool fits = r.geomTexelLen >= tableTexels(shown) && r.matTexelLen >= byteTexels(shown);
         const Published now{gpuData.generation, r.geomTexelOffset, r.matTexelOffset, shown_.encodes};
-        if (!republish_ && now == published_) return true;
+        const bool moved = now.generation != published_.generation || now.geom != published_.geom ||
+                           now.mat != published_.mat;
+        if (!fits) {
+            republish_ = true;   // the new one, once the range holds it
+            if (!moved || r.geomTexelLen < tableTexels(before) || r.matTexelLen < byteTexels(before)) return false;
+            copyToPool(gpu::COMPUTE_BEFORE, before.table, 0, gpuData.voxelBanks[GPU_POOL_GEOMETRY], r.geomTexelOffset, tableTexels(before));
+            copyToPool(gpu::COMPUTE_BEFORE, before.bytes, 0, gpuData.voxelBanks[GPU_POOL_MATERIALS], r.matTexelOffset, byteTexels(before));
+            published_ = now;
+            return false;
+        }
+        if (!republish_ && now == published_) return !scene.geometryPool[size_t(blob_)].dirty;
         copyToPool(gpu::COMPUTE_BEFORE, shown.table, 0, gpuData.voxelBanks[GPU_POOL_GEOMETRY], r.geomTexelOffset, tableTexels(shown));
         copyToPool(gpu::COMPUTE_BEFORE, shown.bytes, 0, gpuData.voxelBanks[GPU_POOL_MATERIALS], r.matTexelOffset, byteTexels(shown));
         published_ = now;
         republish_ = false;
-        return true;
+        return !scene.geometryPool[size_t(blob_)].dirty;
     }
 }

@@ -1,15 +1,17 @@
 # 35 — GPU compute
 
 Voxels edited on the GPU as the CPU edits them ([`graphics/gpu_edit.h`](../../include/graphics/gpu_edit.h)): a
-terrain of 8×8 chunks of 256³ carved and filled by a brush up to 256 voxels across -- bigger than the CPU can edit in
+terrain of 16×16 chunks of 256³, four deep (tunnels, caverns, ore, slate and magma under the grass), carved and filled by a brush up to 256 voxels across -- bigger than the CPU can edit in
 real time -- and written back to the CPU; over it a shape animated in a 512³ box every frame, shown only. Both are
 ordinary tile tables, re-encoded compactly on the GPU each frame they change and drawn by the basic renderer as any
 chunk is. No voxel is uploaded. Plan: [gpu-compute.md](../../docs/plans/gpu-compute.md) (E5).
 
 ```bash
 cd build/examples/gpu_compute && ./gpu_compute
-./gpu_compute --terrain 12 --size 1024   # chunks a side (1 to 16); the animation's box (a multiple of 16, 64 to 1024)
+./gpu_compute --terrain 24 --depth 6    # chunks a side (1 to 32) and deep (1 to 8)
+./gpu_compute --size 1024                # the animation's box (a multiple of 16, 64 to 1024)
 ./gpu_compute --headless-check           # no window: both against the CPU
+./gpu_compute --frame-check              # no window: every frame after a stroke drawn as the settled one
 ./gpu_compute --bench                    # no window: what each costs
 ```
 

@@ -1,7 +1,7 @@
 // ProjectV GPU Compute
 //
 // Compute jobs edit voxels on the GPU as the CPU edits them (graphics::GpuEditable; docs/plans/gpu-compute.md, E5):
-// a terrain of 8x8 chunks of 256^3 (--terrain), carved and filled by a brush bigger than the CPU can edit in real
+// a terrain of 16x16 chunks of 256^3 (--terrain), four deep (--depth) with caves, ore and magma under it, carved and filled by a brush bigger than the CPU can edit in real
 // time and written back to the CPU; over it, a shape animated in a 512^3 box of a 1024^3 chunk (--size), shown only.
 // Both are tile tables, re-encoded compactly on the GPU each frame they change and drawn by the basic renderer as
 // any other chunk is. No voxel is uploaded.
@@ -69,7 +69,8 @@ namespace {
 
     constexpr int CHUNK = 256;                    // a terrain chunk's voxels a side
     constexpr float VOXEL_SCALE = 1.0f / 16.0f;   // world units a voxel: a terrain chunk is 16 units
-    int g_terrain = 8;                            // terrain chunks a side (--terrain, 1 to 16)
+    int g_terrain = 16;                           // terrain chunks a side (--terrain, 1 to 32)
+    int g_depth = 4;                              // terrain chunks deep (--depth, 1 to 8): the surface in the top one
     int g_size = 512;                             // the animation's box in voxels (--size, a multiple of 16, 64 to 1024)
     int animResolution() {                        // its chunk: the smallest power of four that holds it
         int r = 64;
@@ -80,11 +81,35 @@ namespace {
 
     // ---- The terrain ----------------------------------------------------------------------------------------------
 
-    enum Ground : uint8_t { Grass, Dirt, Rock, Sand, Snow, Clay, GROUND_COUNT };
-    const char* const GROUND_NAMES[GROUND_COUNT] = {"grass", "dirt", "rock", "sand", "snow", "clay"};
-    const projv::Color GROUND_COLOURS[GROUND_COUNT] = {{92, 138, 60}, {118, 86, 58}, {120, 118, 114},
-                                                       {212, 194, 138}, {236, 240, 244}, {204, 108, 66}};
+    enum Ground : uint8_t { Grass, Dirt, Rock, Sand, Snow, Clay, Slate, Ore, Magma, GROUND_COUNT };
+    const char* const GROUND_NAMES[GROUND_COUNT] = {"grass", "dirt", "rock", "sand", "snow", "clay", "slate", "ore", "magma"};
+    const projv::Color GROUND_COLOURS[GROUND_COUNT] = {{92, 138, 60},   {118, 86, 58},  {120, 118, 114},
+                                                       {212, 194, 138}, {236, 240, 244}, {204, 108, 66},
+                                                       {62, 64, 74},    {64, 190, 170},  {255, 96, 24}};
 
+    float hash3(int x, int y, int z) {
+        uint32_t h = uint32_t(x) * 0x8da6b343u ^ uint32_t(y) * 0xcb1ab31fu ^ uint32_t(z) * 0xd8163841u;
+        h ^= h >> 13;
+        h *= 0x5bd1e995u;
+        h ^= h >> 15;
+        return float(h & 0xFFFFFFu) / float(0x1000000);
+    }
+    float valueNoise3(float x, float y, float z) {
+        const float fx0 = std::floor(x), fy0 = std::floor(y), fz0 = std::floor(z);
+        const int ix = int(fx0), iy = int(fy0), iz = int(fz0);
+        float fx = x - fx0, fy = y - fy0, fz = z - fz0;
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fy = fy * fy * (3.0f - 2.0f * fy);
+        fz = fz * fz * (3.0f - 2.0f * fz);
+        float v[2];
+        for (int k = 0; k < 2; k++) {
+            const float a = hash3(ix, iy, iz + k), b = hash3(ix + 1, iy, iz + k);
+            const float c = hash3(ix, iy + 1, iz + k), d = hash3(ix + 1, iy + 1, iz + k);
+            const float lower = a + (b - a) * fx, upper = c + (d - c) * fx;
+            v[k] = lower + (upper - lower) * fy;
+        }
+        return v[0] + (v[1] - v[0]) * fz;
+    }
     float hash2(int x, int z) {
         uint32_t h = uint32_t(x) * 0x8da6b343u ^ uint32_t(z) * 0xd8163841u;
         h ^= h >> 13;
@@ -121,45 +146,128 @@ namespace {
         return depth < 1.5f ? Grass : Dirt;
     }
 
-    // Terrain chunk (cx, cz)'s table, a block at a time: blocks deep under every column solid rock, blocks over them
-    // skipped, the rest voxel by voxel.
-    utils::TileTable generateChunk(int cx, int cz, const uint8_t (&slots)[GROUND_COUNT]) {
+    // Under the surface, in the terrain's voxels (y from the bottom of the deepest chunk): a cave where `cave` < 0
+    // (tunnels where two noises are both near their middle, and caverns), ore where `ore` > ORE_AT, slate below a wavy
+    // line, magma pooled in the deepest caves, and a floor nothing digs out of.
+    constexpr float ORE_AT = 0.8f;
+    constexpr int MAGMA_BELOW = 56, FLOOR = 8, CAVE_ROOF = 24;   // voxels
+    float caveAt(float x, float y, float z, float depth) {
+        if (y < float(FLOOR)) return 1.0f;
+        const float a = valueNoise3(x / 150.0f, y / 110.0f, z / 150.0f) - 0.5f;
+        const float b = valueNoise3(x / 150.0f + 40.0f, y / 110.0f - 13.0f, z / 150.0f + 7.0f) - 0.5f;
+        const float tunnel = a * a + b * b - 0.0045f;
+        const float cavern = (0.74f - valueNoise3(x / 260.0f - 21.0f, y / 140.0f + 5.0f, z / 260.0f + 33.0f)) * 0.08f;
+        return std::min(tunnel, cavern) + std::max(0.0f, float(CAVE_ROOF) - depth) * 0.002f;
+    }
+    float oreAt(float x, float y, float z) { return valueNoise3(x / 36.0f + 9.0f, y / 28.0f, z / 36.0f - 17.0f); }
+    float slateLine(float x, float z) {
+        return float((g_depth - 1) * CHUNK) - 56.0f + 72.0f * valueNoise(x / 230.0f + 3.0f, z / 230.0f - 8.0f);
+    }
+
+    // Terrain chunk (cx, cy, cz)'s table, a block at a time. The caves and ore are sampled every 4 voxels and blended
+    // between, so a block whose samples are all one side is all one thing: solid, skipped (over the ground, or cave),
+    // or voxel by voxel.
+    utils::TileTable generateChunk(int cx, int cy, int cz, const uint8_t (&slots)[GROUND_COUNT]) {
         constexpr int B = CHUNK + 2;   // a column of border each side, for the slope
-        std::vector<float> h(size_t(B) * B);
+        const float base = float((g_depth - 1) * CHUNK), y0chunk = float(cy * CHUNK);
+        std::vector<float> h(size_t(B) * B), slate(size_t(B) * B);
         for (int z = 0; z < B; z++)
-            for (int x = 0; x < B; x++) h[size_t(z) * B + size_t(x)] = heightAt(float(cx * CHUNK + x - 1), float(cz * CHUNK + z - 1));
+            for (int x = 0; x < B; x++) {
+                const float gx = float(cx * CHUNK + x - 1), gz = float(cz * CHUNK + z - 1);
+                h[size_t(z) * B + size_t(x)] = base + heightAt(gx, gz);
+                slate[size_t(z) * B + size_t(x)] = slateLine(gx, gz);
+            }
         auto height = [&](int x, int z) { return h[size_t(z + 1) * B + size_t(x + 1)]; };
+        auto slateAt = [&](int x, int z) { return slate[size_t(z + 1) * B + size_t(x + 1)]; };
         auto slope = [&](int x, int z) {
             return 0.5f * std::max(std::abs(height(x + 1, z) - height(x - 1, z)), std::abs(height(x, z + 1) - height(x, z - 1)));
         };
+        float highestAll = 0.0f;
+        for (float v : h) highestAll = std::max(highestAll, v);
+        if (y0chunk >= highestAll) return utils::TileTableBuilder(CHUNK).finish();
+
+        // The lattice: 65^3 samples, 4 voxels apart.
+        constexpr int L = CHUNK / 4 + 1;
+        std::vector<float> cave(size_t(L) * L * L), ore(size_t(L) * L * L);
+        for (int z = 0; z < L; z++)
+            for (int y = 0; y < L; y++)
+                for (int x = 0; x < L; x++) {
+                    const float gx = float(cx * CHUNK + 4 * x), gy = y0chunk + float(4 * y), gz = float(cz * CHUNK + 4 * z);
+                    const size_t at = size_t(x + L * (y + L * z));
+                    const float depth = height(std::min(4 * x, CHUNK), std::min(4 * z, CHUNK)) - gy;
+                    cave[at] = depth < 0.0f ? 1.0f : caveAt(gx, gy, gz, depth);
+                    ore[at] = oreAt(gx, gy, gz);
+                }
+        auto blend = [&](const std::vector<float>& f, int x, int y, int z) {
+            const int lx = x >> 2, ly = y >> 2, lz = z >> 2;
+            const float tx = float(x & 3) * 0.25f, ty = float(y & 3) * 0.25f, tz = float(z & 3) * 0.25f;
+            const int nx = std::min(lx + 1, L - 1), ny = std::min(ly + 1, L - 1), nz = std::min(lz + 1, L - 1);
+            auto v = [&](int a, int b, int c) { return f[size_t(a + L * (b + L * c))]; };
+            const float x00 = v(lx, ly, lz) + (v(nx, ly, lz) - v(lx, ly, lz)) * tx;
+            const float x10 = v(lx, ny, lz) + (v(nx, ny, lz) - v(lx, ny, lz)) * tx;
+            const float x01 = v(lx, ly, nz) + (v(nx, ly, nz) - v(lx, ly, nz)) * tx;
+            const float x11 = v(lx, ny, nz) + (v(nx, ny, nz) - v(lx, ny, nz)) * tx;
+            const float y0 = x00 + (x10 - x00) * ty, y1 = x01 + (x11 - x01) * ty;
+            return y0 + (y1 - y0) * tz;
+        };
+
         utils::TileTableBuilder builder(CHUNK);
         utils::TileBlockCells cells;
         for (int bz = 0; bz < CHUNK / 16; bz++)
             for (int bx = 0; bx < CHUNK / 16; bx++) {
-                float lowest = 1e9f, highest = 0.0f;
+                float lowest = 1e9f, highest = -1e9f, slateLow = 1e9f, slateHigh = -1e9f;
                 for (int z = 0; z < 16; z++)
                     for (int x = 0; x < 16; x++) {
                         lowest = std::min(lowest, height(bx * 16 + x, bz * 16 + z));
                         highest = std::max(highest, height(bx * 16 + x, bz * 16 + z));
+                        slateLow = std::min(slateLow, slateAt(bx * 16 + x, bz * 16 + z));
+                        slateHigh = std::max(slateHigh, slateAt(bx * 16 + x, bz * 16 + z));
                     }
                 for (int by = 0; by < CHUNK / 16; by++) {
-                    const int y0 = by * 16;
-                    if (float(y0) >= highest) break;
-                    if (float(y0 + 16) <= lowest - 8.0f) {   // deeper than 7 under every column: rock
-                        builder.addSolid({bx, by, bz}, slots[Rock]);
+                    const float gy0 = y0chunk + float(by * 16);
+                    if (gy0 >= highest) break;
+                    float caveLow = 1e9f, caveHigh = -1e9f, oreHigh = -1e9f;
+                    for (int z = 0; z <= 4; z++)
+                        for (int y = 0; y <= 4; y++)
+                            for (int x = 0; x <= 4; x++) {
+                                const size_t at = size_t(bx * 4 + x + L * (by * 4 + y + L * (bz * 4 + z)));
+                                caveLow = std::min(caveLow, cave[at]);
+                                caveHigh = std::max(caveHigh, cave[at]);
+                                oreHigh = std::max(oreHigh, ore[at]);
+                            }
+                    const bool underAll = gy0 + 16.0f <= lowest - 8.0f;   // deeper than 7 under every column
+                    if (underAll && caveLow > 0.0f && oreHigh <= ORE_AT && (gy0 + 16.0f <= slateLow || gy0 >= slateHigh)) {
+                        builder.addSolid({bx, by, bz}, slots[gy0 + 16.0f <= slateLow ? Slate : Rock]);
                         continue;
                     }
+                    if (underAll && caveHigh < 0.0f) {   // all cave: open, or magma
+                        if (gy0 + 16.0f <= float(MAGMA_BELOW)) builder.addSolid({bx, by, bz}, slots[Magma]);
+                        else if (gy0 >= float(MAGMA_BELOW)) continue;
+                    }
+                    bool any = false;
                     for (int z = 0; z < 16; z++)
                         for (int x = 0; x < 16; x++) {
                             const int vx = bx * 16 + x, vz = bz * 16 + z;
-                            const float top = height(vx, vz), steep = slope(vx, vz);
+                            const float top = height(vx, vz), steep = slope(vx, vz), slateY = slateAt(vx, vz);
                             for (int y = 0; y < 16; y++) {
-                                const float centre = float(y0 + y) + 0.5f;
-                                cells[size_t(x + 16 * (y + 16 * z))] =
-                                    centre < top ? uint16_t(slots[groundAt(top, steep, top - centre)] + 1u) : uint16_t(0);
+                                const int vy = by * 16 + y;
+                                const float centre = y0chunk + float(vy) + 0.5f, depth = top - centre;
+                                uint16_t v = 0;
+                                if (depth > 0.0f) {
+                                    if (blend(cave, vx, vy, vz) < 0.0f) {
+                                        if (centre < float(MAGMA_BELOW)) v = uint16_t(slots[Magma] + 1u);
+                                    } else if (depth <= 7.0f || steep > 1.6f) {
+                                        v = uint16_t(slots[groundAt(top - base, steep, depth)] + 1u);
+                                    } else {
+                                        const Ground g = blend(ore, vx, vy, vz) > ORE_AT ? Ore : centre < slateY ? Slate : Rock;
+                                        v = uint16_t(slots[g] + 1u);
+                                    }
+                                }
+                                any = any || v != 0;
+                                cells[size_t(x + 16 * (y + 16 * z))] = v;
                             }
                         }
-                    builder.add({bx, by, bz}, cells);
+                    if (any) builder.add({bx, by, bz}, cells);
                 }
             }
         return builder.finish();
@@ -168,7 +276,7 @@ namespace {
     // ---- The scene ------------------------------------------------------------------------------------------------
 
     struct World {
-        std::vector<uint32_t> terrain;       // chunk index of terrain chunk (x, z): terrain[x + g_terrain * z]
+        std::vector<uint32_t> terrain;       // chunk index of terrain chunk (x, y, z): terrain[terrainIndex(x, y, z)]
         uint32_t anim = 0;                   // the animation's chunk
         int32_t dense = -1;                  // --bench: the animation as a dense box (C2), for comparison
         uint8_t ground[GROUND_COUNT] = {};   // the terrain's palette slots (the same in each of its components)
@@ -176,6 +284,8 @@ namespace {
         vec3 terrainOrigin{0.0f};            // world position of terrain voxel (0, 0, 0)
         vec3 animOrigin{0.0f};
     };
+
+    size_t terrainIndex(int cx, int cy, int cz) { return size_t(cx + g_terrain * (cz + g_terrain * cy)); }
 
     // A chunk of its own component, a blob of its own; its voxels set after. Returns the chunk's index.
     uint32_t addChunk(projv::Scene& scene, vec3 position, int resolution, const std::string& name) {
@@ -209,27 +319,32 @@ namespace {
     World buildScene(projv::Scene& scene, bool withDense) {
         World w;
         const float half = 0.5f * float(g_terrain * CHUNK) * VOXEL_SCALE;
-        w.terrainOrigin = vec3(-half, 0.0f, -half);
+        w.terrainOrigin = vec3(-half, -float((g_depth - 1) * CHUNK) * VOXEL_SCALE, -half);   // the surface's chunks at y 0
         const auto t0 = std::chrono::steady_clock::now();
-        for (int cz = 0; cz < g_terrain; cz++)
-            for (int cx = 0; cx < g_terrain; cx++) {
-                const vec3 at = w.terrainOrigin + vec3(float(cx * CHUNK), 0.0f, float(cz * CHUNK)) * VOXEL_SCALE;
-                const uint32_t c = addChunk(scene, at, CHUNK, "terrain " + std::to_string(cx) + "," + std::to_string(cz));
-                projv::ComponentRecord& component = scene.components[scene.chunks[c].componentHandle];
-                for (int g = 0; g < GROUND_COUNT; g++)
-                    w.ground[g] = utils::internMaterial(scene, component, GROUND_NAMES[g], projv::packColor(GROUND_COLOURS[g]));
-                w.terrain.push_back(c);
-            }
+        for (int cy = 0; cy < g_depth; cy++)
+            for (int cz = 0; cz < g_terrain; cz++)
+                for (int cx = 0; cx < g_terrain; cx++) {
+                    const vec3 at = w.terrainOrigin + vec3(float(cx * CHUNK), float(cy * CHUNK), float(cz * CHUNK)) * VOXEL_SCALE;
+                    const uint32_t c = addChunk(scene, at, CHUNK,
+                                                "terrain " + std::to_string(cx) + "," + std::to_string(cy) + "," + std::to_string(cz));
+                    projv::ComponentRecord& component = scene.components[scene.chunks[c].componentHandle];
+                    for (int g = 0; g < GROUND_COUNT; g++)
+                        w.ground[g] = utils::internMaterial(scene, component, GROUND_NAMES[g], projv::packColor(GROUND_COLOURS[g]));
+                    w.terrain.push_back(c);
+                }
         std::vector<utils::TileTable> tables(w.terrain.size());
         std::vector<std::thread> workers;
         std::atomic<size_t> next{0};
         for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++)
             workers.emplace_back([&] {
-                for (size_t i; (i = next++) < tables.size();) tables[i] = generateChunk(int(i) % g_terrain, int(i) / g_terrain, w.ground);
+                for (size_t i; (i = next++) < tables.size();) {
+                    const int cx = int(i) % g_terrain, cz = (int(i) / g_terrain) % g_terrain, cy = int(i) / (g_terrain * g_terrain);
+                    tables[i] = generateChunk(cx, cy, cz, w.ground);
+                }
             });
         for (std::thread& t : workers) t.join();
         for (size_t i = 0; i < tables.size(); i++) utils::setBlobTiles(blobOf(scene, w.terrain[i]), std::move(tables[i]));
-        projv::core::info("gpu_compute: {}x{} terrain chunks of {}^3 generated in {:.0f} ms", g_terrain, g_terrain, CHUNK,
+        projv::core::info("gpu_compute: {}x{}x{} terrain chunks of {}^3 generated in {:.0f} ms", g_terrain, g_depth, g_terrain, CHUNK,
                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 
         // The animation floats over the terrain's middle, its box's floor 15 units up.
@@ -328,11 +443,12 @@ namespace {
         const int r2 = radius * radius;
         const ivec3 lo = centre - radius, hi = centre + radius;
         auto chunkOf = [](int v) { return v < 0 ? -1 - (-1 - v) / CHUNK : v / CHUNK; };
+        for (int cy = std::max(0, chunkOf(lo.y)); cy <= std::min(g_depth - 1, chunkOf(hi.y)); cy++)
         for (int cz = std::max(0, chunkOf(lo.z)); cz <= std::min(g_terrain - 1, chunkOf(hi.z)); cz++)
             for (int cx = std::max(0, chunkOf(lo.x)); cx <= std::min(g_terrain - 1, chunkOf(hi.x)); cx++) {
                 Reach r;
-                r.index = size_t(cx + g_terrain * cz);
-                r.local = centre - ivec3(cx * CHUNK, 0, cz * CHUNK);
+                r.index = terrainIndex(cx, cy, cz);
+                r.local = centre - ivec3(cx * CHUNK, cy * CHUNK, cz * CHUNK);
                 const ivec3 b0 = glm::clamp(ivec3(glm::floor(vec3(r.local - radius) / 16.0f)), ivec3(0), ivec3(CHUNK / 16 - 1));
                 const ivec3 b1 = glm::clamp(ivec3(glm::floor(vec3(r.local + radius) / 16.0f)), ivec3(0), ivec3(CHUNK / 16 - 1));
                 for (int z = b0.z; z <= b1.z; z++)
@@ -363,6 +479,10 @@ namespace {
         s.voxelEdits = 0;
         s.editMaps = 1;
         s.candidates = 8192;   // the blocks in a BRUSH_MAX sphere's reach: 17^3
+        // Room past the chunk's own for a few of the largest strokes (a BRUSH_MAX sphere's surface is ~13,000 bricks):
+        // a stroke that does not fit is held until the room grows, and the chunk drawn as it was for those frames.
+        s.leafCapacity = 48 * 1024;
+        s.byteCapacity = 3u << 20;
         return s;
     }
 
@@ -431,7 +551,7 @@ namespace {
     }
 
     // The ground's surface at a terrain column, in voxels (the generator's height, before any stroke).
-    ivec3 surfaceAt(int x, int z) { return ivec3(x, int(heightAt(float(x), float(z))), z); }
+    ivec3 surfaceAt(int x, int z) { return ivec3(x, (g_depth - 1) * CHUNK + int(heightAt(float(x), float(z))), z); }
 
     // A loop of stroke centres across chunk corners, for the check and the bench.
     std::vector<ivec3> strokePath(int count) {
@@ -590,6 +710,7 @@ namespace {
             if (!ok) failures++;
         };
         g_terrain = std::min(g_terrain, 3);
+        g_depth = std::min(g_depth, 2);   // strokes reach down into the second
         projv::Scene scene;
         World w = buildScene(scene, false);
         std::vector<utils::TileTable> cpu;
@@ -785,7 +906,7 @@ namespace {
             view.forward = glm::normalize(centre - view.position);
         } else {             // the terrain, from above the path
             const float extent = float(g_terrain * CHUNK) * VOXEL_SCALE;
-            const vec3 middle = w.terrainOrigin + vec3(0.5f * extent, 6.0f, 0.5f * extent);
+            const vec3 middle = vec3(w.terrainOrigin.x + 0.5f * extent, 6.0f, w.terrainOrigin.z + 0.5f * extent);
             view.position = middle + vec3(-14.0f, 20.0f, -22.0f);
             view.forward = glm::normalize(middle - view.position);
         }
@@ -826,8 +947,8 @@ namespace {
         b.render.clear();
         b.frame = 0;
         if (++b.phase >= BENCH_PHASES) {
-            std::printf("\ngpu_compute --bench: %dx%d terrain chunks of %d^3, the animation's box %d^3, 1280x720, the basic renderer\n",
-                        g_terrain, g_terrain, CHUNK, g_size);
+            std::printf("\ngpu_compute --bench: %dx%dx%d terrain chunks of %d^3, the animation's box %d^3, 1280x720, the basic renderer\n",
+                        g_terrain, g_depth, g_terrain, CHUNK, g_size);
             for (const std::string& l : b.lines) std::printf("  %s\n", l.c_str());
             app.closeRequested = true;
         }
@@ -865,13 +986,120 @@ namespace {
     }
 }
 
+namespace {
+    // ---- --frame-check: what is drawn the frames after a stroke --------------------------------------------------
+    // One stroke, then a drag of strokes, each followed by frames with none; every frame read back and compared with
+    // the last, settled one. The GPU shows a stroke the frame it is made, so no frame after it may differ.
+    struct FrameCheck {
+        Demo demo;
+        int frame = 0;
+        std::vector<gpu::Pending<gpu::Image>> images;
+        ivec3 at{0};
+    };
+    constexpr int FC_SETTLE = 30, FC_ONE = 30, FC_DRAG = 12, FC_AFTER = 40;
+
+    void frameCheckStartup(projv::Application& app) {
+        const std::filesystem::path here = projv::core::executableDirectory();
+        auto& window = app.world.ctx().emplace<graphics::RenderInstance>();
+        if (!window.initializeHeadless(640, 360)) std::exit(2);
+        window.wantFrameTexture(true);
+        graphics::installPlatform(app, window);
+        auto& scene = app.world.ctx().emplace<projv::Scene>();
+        FrameCheck& f = app.world.ctx().emplace<FrameCheck>();
+        f.demo.world = buildScene(scene, false);
+        f.demo.brush.classify = graphics::ComputeJob((here / "shaders" / "brush_classify.spv").string());
+        f.demo.brush.cells = graphics::ComputeJob((here / "shaders" / "brush_cells.spv").string());
+        utils::setComponentRendered(scene, scene.chunks[f.demo.world.anim].componentHandle, false);
+        const int mid = g_terrain * CHUNK / 2;
+        f.at = surfaceAt(mid, mid);
+        graphics::installBasicRenderer(app, window);
+        graphics::installSceneGpu(app);
+    }
+    void frameCheckUpdate(projv::Application& app) {
+        FrameCheck& f = app.world.ctx().get<FrameCheck>();
+        auto& view = app.world.ctx().get<projv::CameraView>();
+        const vec3 at = f.demo.world.terrainOrigin + vec3(f.at) * VOXEL_SCALE;
+        view.position = at + vec3(-10.0f, 14.0f, -16.0f);
+        view.forward = glm::normalize(at - view.position);
+        if (f.frame >= FC_SETTLE - 1) f.images.push_back(gpu::readback(app.world.ctx().get<graphics::RenderInstance>().frameTexture()));
+        // The strokes before the scene's flush, as the program makes them.
+        auto& scene = app.world.ctx().get<projv::Scene>();
+        const int k = f.frame - FC_SETTLE;
+        if (k == 0) stroke(f.demo.brush, scene, f.demo.world, f.at, 96, false);
+        if (k >= FC_ONE && k < FC_ONE + FC_DRAG)
+            stroke(f.demo.brush, scene, f.demo.world, f.at + ivec3(12 * (k - FC_ONE) - 60, 0, 40), 64, (k & 1) != 0);
+    }
+    void frameCheckRender(projv::Application& app) {
+        FrameCheck& f = app.world.ctx().get<FrameCheck>();
+        auto& scene = app.world.ctx().get<projv::Scene>();
+        const projv::GPUData* gpuData = app.world.ctx().find<projv::GPUData>();
+        if (gpuData == nullptr) return;
+        finishBrush(f.demo.brush, scene, *gpuData, 8);
+        if (++f.frame < FC_SETTLE + FC_ONE + FC_DRAG + FC_AFTER) return;
+        // Read every image (they land some frames late), then compare.
+        for (int i = 0; i < 20; i++) gpu::frame();
+        const gpu::Image* last = f.images.back().get();
+        int bad = 0;
+        auto differ = [&](size_t i) {
+            const gpu::Image* img = f.images[i].get();
+            if (img == nullptr || last == nullptr || img->texels.size() != last->texels.size()) return -1;
+            int n = 0;
+            for (size_t p = 0; p + 3 < img->texels.size(); p += 4) {
+                int d = 0;
+                for (int c = 0; c < 3; c++) d = std::max(d, std::abs(int(img->texels[p + c]) - int(last->texels[p + c])));
+                n += d > 8;
+            }
+            return n;
+        };
+        // Frames whose content must already be the final: from the stroke to the drag (its own region), and after it.
+        std::vector<int> one;
+        for (int i = 0; i < FC_ONE; i++) one.push_back(i);
+        const gpu::Image* settledOne = f.images[size_t(FC_ONE)].get();   // (image 0: the frame before the stroke)
+        for (int i : one) {
+            const gpu::Image* img = f.images[size_t(i + 1)].get();
+            int n = 0;
+            if (img && settledOne && img->texels.size() == settledOne->texels.size())
+                for (size_t p = 0; p + 3 < img->texels.size(); p += 4) {
+                    int d = 0;
+                    for (int c = 0; c < 3; c++) d = std::max(d, std::abs(int(img->texels[p + c]) - int(settledOne->texels[p + c])));
+                    n += d > 8;
+                }
+            if (n != 0) {
+                std::printf("one stroke: frame +%d differs from the settled one in %d pixels\n", i, n);
+                bad++;
+            }
+        }
+        for (int i = FC_ONE + FC_DRAG; i < int(f.images.size()); i++) {
+            const int n = differ(size_t(i));
+            if (n != 0) {
+                std::printf("drag: frame +%d after its last stroke differs from the settled one in %d pixels\n", i - (FC_ONE + FC_DRAG), n);
+                bad++;
+            }
+        }
+        if (const char* dir = std::getenv("FRAME_CHECK_DUMP"))   // each frame as a PPM, for a look
+            for (size_t i = 0; i < f.images.size(); i++)
+                if (const gpu::Image* img = f.images[i].get()) {
+                    const std::string path = std::string(dir) + "/frame" + std::to_string(i) + ".ppm";
+                    if (FILE* out = std::fopen(path.c_str(), "wb")) {
+                        std::fprintf(out, "P6 %d %d 255\n", img->width, img->height);
+                        for (size_t q = 0; q + 3 < img->texels.size(); q += 4) std::fwrite(&img->texels[q], 1, 3, out);
+                        std::fclose(out);
+                    }
+                }
+        std::printf("%s: %d frames drawn other than as settled\n", bad == 0 ? "PASS" : "FAIL", bad);
+        std::exit(bad == 0 ? 0 : 1);
+    }
+}
+
 int main(int argc, char** argv) {
-    bool headless = false, bench = false;
+    bool headless = false, bench = false, frameCheck = false;
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--headless-check") == 0) headless = true;
         else if (std::strcmp(argv[i], "--bench") == 0) bench = true;
+        else if (std::strcmp(argv[i], "--frame-check") == 0) frameCheck = true;
         else if (std::strcmp(argv[i], "--size") == 0 && i + 1 < argc) g_size = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--terrain") == 0 && i + 1 < argc) g_terrain = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--depth") == 0 && i + 1 < argc) g_depth = std::atoi(argv[++i]);
     }
     if (g_size < 64 || g_size % 16 != 0 || g_size > 1024) {
         std::fprintf(stderr, "gpu_compute: --size takes a multiple of 16, 64 to 1024\n");
@@ -882,11 +1110,25 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "gpu_compute: --bench compares with a dense box, 896^3 at most\n");
         return 2;
     }
-    if (g_terrain < 1 || g_terrain > 16) {
-        std::fprintf(stderr, "gpu_compute: --terrain takes 1 to 16 chunks a side\n");
+    if (g_terrain < 1 || g_terrain > 32) {
+        std::fprintf(stderr, "gpu_compute: --terrain takes 1 to 32 chunks a side\n");
+        return 2;
+    }
+    if (g_depth < 1 || g_depth > 8) {
+        std::fprintf(stderr, "gpu_compute: --depth takes 1 to 8 chunks\n");
         return 2;
     }
     if (headless) return headlessCheck();
+    if (frameCheck) {
+        g_terrain = std::min(g_terrain, 3);
+        g_depth = std::min(g_depth, 2);
+        projv::Application app;
+        app.addSystem(projv::Stage::Startup, "startup", frameCheckStartup);
+        app.addSystem(projv::Stage::Update, "frame check", frameCheckUpdate);
+        app.addSystem(projv::Stage::Render, "gpu edits", frameCheckRender, {.before = "basic renderer", .after = "scene gpu"});
+        app.run();
+        return 0;
+    }
     projv::Application app;
     if (bench) {
         app.addSystem(projv::Stage::Startup, "startup", benchStartup);
