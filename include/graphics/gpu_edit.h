@@ -170,7 +170,11 @@ namespace projv::graphics {
         GpuEditSettings settings_;
         uint32_t leafCapacity_ = 0, byteCapacity_ = 0;
         Target shown_, kept_;
-        ComputeJob reset_, stage_, args_, decode_, fill_, mark_, voxels_, copy_, append_, clone_;
+        ComputeJob reset_, stage_, args_, decode_, fill_, mark_, voxels_, copy_, append_, clone_, rayBoxesJob_;
+        // The ray scene's bottom level for the shown table (while a program reads it): a box a block, written here.
+        gpu::StorageBuffer rayBoxBuffer_;
+        gpu::RayBoxes rayBoxes_;
+        void syncRayBoxes(Scene& scene, bool encoded);
         // The kept table's readback into the blob, and the pool's copy of the shown table to put back after it.
         gpu::Pending<std::vector<uint8_t>> keptTexels_, keptBytes_, keptSizes_;
         bool keptInFlight_ = false, keptStale_ = false, republish_ = false;

@@ -784,3 +784,13 @@ because bgfx's copy size was a uint32, and the flush budget is bgfx's staging bu
 Nothing is wrong today: the limits are only tighter than the Vulkan backend needs. Fix: for each, check what the
 Vulkan backend allows (maxImageArrayLayers, VMA's allocation limits) and lift or keep it, with a pool test past
 the old limit; reword the comments either way.
+
+## 51. RT-core queries miss bricks on lavapipe
+
+Found 2026-12-20, checking RT-core queries against GPU edits ([gpu-compute](gpu-compute.md)). The ray scene's bottom
+levels built from the CPU's tables (`syncRayScene`, `src/graphics/gpu_interface.cpp`) mark an occupied block's empty
+bricks inactive with a NaN minimum, as the Vulkan spec allows; lavapipe does not honour it, and its walk misses bricks
+the software walk finds (1,317 of 9,216 rays in `projv_gpu_edit`'s check, with the GPU-written level turned off; a
+level mostly of NaN boxes misses everything). NVIDIA is right. The GPU-written levels already avoid it (an empty
+block's box is a point at the cube's origin). Fix: the same for the CPU's empty bricks, a point the march finds
+nothing in, measured on NVIDIA first (they are many: a box each, where NaN boxes cost the build nothing).

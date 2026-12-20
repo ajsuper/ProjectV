@@ -44,8 +44,8 @@ USAMPLER2D(looseList, 11);
 
 // The RT cores (docs/plans/ray-queries.md): in a shader's RT variant (PJV_RT_CORES_COMPILED, which projv_glslc
 // defines in <name>.rt.spv), a query that asks for them (pjvQueryRTCores) has the chunks' bricks -- loose and in
-// grids -- found by the GPU's ray-tracing hardware, from the engine's ray scene (a box per occupied 4^3 brick),
-// and marches only the bricks it is handed.
+// grids -- found by the GPU's ray-tracing hardware, from the engine's ray scene (a box per occupied 4^3 brick; a chunk
+// edited on the GPU, a box per occupied 16^3 block, written there), and marches only the boxes it is handed.
 #ifdef PJV_RT_CORES_COMPILED
 #define PJV_SCENE_RAY_QUERY_WALK 1
 PJV_RAY_SCENE(pjvRayScene);
@@ -3322,16 +3322,20 @@ void pjvHardwareWalk(PjvRay ray, PjvRayQuery rayQuery, float tMin, inout float c
     float bestToLocal = 1.0;
     while (rayQueryProceedEXT(walk)) {
         // The chunk's header; the block's place in its tile table's block grid (x fastest), and the brick in it.
-        uint headerIndex = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(walk, false));
-        int cell = rayQueryGetIntersectionGeometryIndexEXT(walk, false);
+        // The custom index: the header; its top bit (a chunk edited on the GPU, its boxes written there) a box a
+        // block, the primitive index the block.
+        uint custom = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(walk, false));
+        uint headerIndex = custom & 0x7FFFFFu;
+        bool blocks = (custom >> 23u) != 0u;
+        int cell = blocks ? rayQueryGetIntersectionPrimitiveIndexEXT(walk, false) : rayQueryGetIntersectionGeometryIndexEXT(walk, false);
         int brick = rayQueryGetIntersectionPrimitiveIndexEXT(walk, false);
         PjvChunkHeader h = pjvHeader(int(headerIndex));
         PjvTiles tiles = pjvTilesAt(h.geometryStartIndex);
         ivec3 dims = max(tiles.blockDims, ivec3(1));
         ivec3 block = tiles.blockOrigin + ivec3(cell % dims.x, (cell / dims.x) % dims.y, cell / (dims.x * dims.y));
         PjvBoxAABB box;
-        box.position = vec3(block * 16 + ivec3(brick & 3, (brick >> 2) & 3, brick >> 4) * 4);
-        box.size = 4.0;
+        box.position = blocks ? vec3(block * 16) : vec3(block * 16 + ivec3(brick & 3, (brick >> 2) & 3, brick >> 4) * 4);
+        box.size = blocks ? 16.0 : 4.0;
         // Voxels per world unit; the object-space direction is the world's times it, so it is divided out (the
         // march takes a unit direction, and its distances in voxels).
         float toLocal = float(h.resolution) / h.scale;

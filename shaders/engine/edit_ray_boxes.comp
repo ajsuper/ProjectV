@@ -1,0 +1,30 @@
+// edit_ray_boxes.comp -- a GPU-edited chunk's ray-query boxes (graphics/gpu_edit.h; docs/plans/gpu-compute.md): a box
+// a 16^3 block of the cube (x fastest), the block when its table's region mask has it, else a point, for the bottom level gpu::createRayBoxes builds from them after the frame's compute jobs.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+
+PJV_BUFFER(0) EditRayTable { uint table[]; };      // the shown table (the cube's layout: region masks from texel 1)
+PJV_BUFFER(1) EditRayBoxes { float rayBoxes[]; };  // 6 floats a block: minimum, maximum
+
+uniform vec4 rayBoxesDims;   // x blocks an axis, y regions an axis
+
+void main() {
+    int n = int(rayBoxesDims.x), regions = int(rayBoxesDims.y);
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(n * n * n)) return;
+    ivec3 block = ivec3(int(i) % n, (int(i) / n) % n, int(i) / (n * n));
+    ivec3 region = block / 4;
+    uint rt = (1u + uint(region.x + regions * (region.y + regions * region.z))) * 4u;
+    uvec3 l = uvec3(block - region * 4);   // the block's Z-order in its region; bit 63 is Z 0
+    uint z = (l.x & 1u) | ((l.y & 1u) << 1u) | ((l.z & 1u) << 2u) | ((l.x & 2u) << 2u) | ((l.y & 2u) << 3u) | ((l.z & 2u) << 4u);
+    bool occupied = z < 32u ? ((table[rt] >> (31u - z)) & 1u) != 0u : ((table[rt + 1u] >> (63u - z)) & 1u) != 0u;
+    // An empty block's box: a point at the cube's origin, all of them together (not NaN, the spec's inactive box,
+    // which not every implementation honours: lavapipe's bottom level misses everything with it). A ray that finds one
+    // marches an empty block, and finds nothing.
+    vec3 lo = occupied ? vec3(block * 16) : vec3(0.0);
+    vec3 hi = occupied ? lo + 16.0 : vec3(0.0);
+    for (uint k = 0u; k < 3u; k++) {
+        rayBoxes[i * 6u + k] = lo[k];
+        rayBoxes[i * 6u + 3u + k] = hi[k];
+    }
+}

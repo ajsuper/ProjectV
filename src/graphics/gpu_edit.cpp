@@ -73,6 +73,7 @@ namespace projv::graphics {
         args_ = ComputeJob(loadEngineShader("edit_args"));
         decode_ = ComputeJob(loadEngineShader("edit_decode"));
         fill_ = ComputeJob(loadEngineShader("edit_fill"));
+        rayBoxesJob_ = ComputeJob(loadEngineShader("edit_ray_boxes"));
         mark_ = ComputeJob(loadEngineShader("edit_mark"));
         voxels_ = ComputeJob(loadEngineShader("edit_voxels"));
         copy_ = ComputeJob(loadEngineShader("edit_copy"));
@@ -82,7 +83,7 @@ namespace projv::graphics {
         initialBytes_ = bytes;
         original_ = std::make_unique<utils::TileTable>(cube);
         if (!makeTarget(shown_, cube, leafCapacity_, byteCapacity_) ||
-            !reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !fill_.valid() || !mark_.valid() || !voxels_.valid() ||
+            !reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !fill_.valid() || !rayBoxesJob_.valid() || !mark_.valid() || !voxels_.valid() ||
             !copy_.valid() || !append_.valid() || !clone_.valid()) {
             destroy();
             return;
@@ -181,6 +182,11 @@ namespace projv::graphics {
         args_ = std::move(other.args_);
         decode_ = std::move(other.decode_);
         fill_ = std::move(other.fill_);
+        rayBoxesJob_ = std::move(other.rayBoxesJob_);
+        rayBoxBuffer_ = other.rayBoxBuffer_;
+        rayBoxes_ = other.rayBoxes_;
+        other.rayBoxBuffer_ = {};
+        other.rayBoxes_ = {};
         mark_ = std::move(other.mark_);
         voxels_ = std::move(other.voxels_);
         copy_ = std::move(other.copy_);
@@ -217,7 +223,11 @@ namespace projv::graphics {
         destroyTarget(kept_);
         for (GpuTileTable& t : retired_) graphics::destroy(t);
         retired_.clear();
-        for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &fill_, &mark_, &voxels_, &copy_, &append_, &clone_}) j->destroy();
+        for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &fill_, &rayBoxesJob_, &mark_, &voxels_, &copy_, &append_, &clone_}) j->destroy();
+        if (rayBoxes_.valid()) gpu::destroy(rayBoxes_);   // (release() takes the blob's name for it back first)
+        if (rayBoxBuffer_.valid()) gpu::destroy(rayBoxBuffer_);
+        rayBoxes_ = {};
+        rayBoxBuffer_ = {};
         keptInFlight_ = false;
         blob_ = -1;
         mode_ = Mode::One;
@@ -532,6 +542,7 @@ namespace projv::graphics {
             (mode_ == Mode::Two && shortOfRoom(kept_)) || size_t(blob_) >= scene.geometryPool.size())
             return false;   // (a held encode is short of room: it grows, and encodes, first)
         GeometryBlob& b = scene.geometryPool[size_t(blob_)];
+        b.gpuEditRayBoxes = -1;   // the ray scene builds its own from the CPU's table again
         utils::TileTable t = utils::blobTiles(b);
         const Target* src = keptSource();
         const uint32_t leaves = src ? src->knownLeaves : initialLeaves_, bytes = src ? src->knownBytes : initialBytes_;
@@ -545,6 +556,40 @@ namespace projv::graphics {
         b.dirty = true;
         destroy();
         return true;
+    }
+
+    // The ray scene's bottom level for the shown table, while a program reads it (else freed): its boxes written after
+    // each encode, and when made; built after the frame's compute jobs (gpu::refreshRayBoxes).
+    void GpuEditable::syncRayBoxes(Scene& scene, bool encoded) {
+        GeometryBlob& blob = scene.geometryPool[size_t(blob_)];
+        const bool wanted = gpu::caps().rayQuery && gpu::rayScenesRead();
+        if (!wanted) {
+            if (rayBoxes_.valid()) gpu::destroy(rayBoxes_);
+            if (rayBoxBuffer_.valid()) gpu::destroy(rayBoxBuffer_);
+            rayBoxes_ = {};
+            rayBoxBuffer_ = {};
+            blob.gpuEditRayBoxes = -1;
+            return;
+        }
+        const GpuTileTable& shown = shown_.tables[shown_.current];
+        const uint32_t blocks = shown.resolution / 16, count = blocks * blocks * blocks;
+        bool write = encoded;
+        if (!rayBoxes_.valid()) {
+            rayBoxBuffer_ = gpu::createStorageBuffer(size_t(count) * 24, "gpu edit ray boxes");
+            rayBoxes_ = rayBoxBuffer_.valid() ? gpu::createRayBoxes(rayBoxBuffer_, count) : gpu::RayBoxes{};
+            write = true;
+        }
+        if (!rayBoxes_.valid()) {
+            blob.gpuEditRayBoxes = -1;
+            return;
+        }
+        if (write) {
+            rayBoxesJob_.buffer(0, shown.table).buffer(1, rayBoxBuffer_)
+                .uniform("rayBoxesDims", {float(blocks), float((blocks + 3) / 4), 0.0f, 0.0f})
+                .run(core::ivec3(int(count), 1, 1));
+            gpu::refreshRayBoxes(rayBoxes_);
+        }
+        blob.gpuEditRayBoxes = int32_t(rayBoxes_.id);
     }
 
     bool GpuEditable::finish(Scene& scene, const GPUData& gpuData) {
@@ -599,6 +644,7 @@ namespace projv::graphics {
             t->staged = false;
             t->encodes++;
         }
+        syncRayBoxes(scene, shownStaged);
         // Each table's sizes, and the kept one's words and bytes when the last have landed: as much as it can hold.
         // (An encode while one is in flight is read once it lands: `stale`.)
         if (keptStaged) kept_.stale = true;

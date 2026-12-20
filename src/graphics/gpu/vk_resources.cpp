@@ -848,9 +848,11 @@ namespace projv::gpu {
         State& st = state();
         if (bytes == 0) return {};
         const VkDeviceSize size = (VkDeviceSize(bytes) + 3) / 4 * 4;
-        Buffer memory = createBuffer(size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                               VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                     false);
+        VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        if (st.caps.rayQuery)   // a job may write boxes a bottom level is built from (createRayBoxes(StorageBuffer, ...))
+            usage |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+        Buffer memory = createBuffer(size, usage, false);
         if (memory.buffer == VK_NULL_HANDLE) {
             core::error("vulkan: no memory for a {} byte storage buffer", bytes);
             return {};

@@ -1,0 +1,25 @@
+// projv_gpu_edit's ray check: a grid of rays straight down onto the chunk (world 0..16 a side), the scene's query with
+// the RT cores or without, each ray's hit written: its distance, the chunk's header, 1 when it hit.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_scene.sc>
+
+PJV_BUFFER(0) RayHits { vec4 hits[]; };
+
+uniform vec4 rayGrid;   // x rays an axis, y 1: the RT cores
+
+void main() {
+    uint n = uint(rayGrid.x), i = gl_GlobalInvocationID.x;
+    if (i >= n * n) return;
+    PjvRay ray;
+    ray.origin = vec3((float(i % n) + 0.37) * 16.0 / float(n), 20.0, (float(i / n) + 0.61) * 16.0 / float(n));
+    ray.direction = normalize(vec3(0.05, -1.0, 0.03));
+    PjvRayQuery q = pjvPrimaryQuery(512u);
+    q.startLOD = 0u;
+    q.finishLOD = 0u;
+    q.distanceToFinishLOD = 10000u;
+    pjvQueryRTCores(q, rayGrid.y > 0.5);
+    PjvSceneIntersectData found = pjvRaySceneIntersect(ray, q).hit;
+    bool hit = found.foundBox.size > 0.0 && found.rayT >= 0.0;
+    hits[i] = vec4(hit ? found.rayT : -1.0, float(found.headerIndex), hit ? 1.0 : 0.0, 0.0);
+}

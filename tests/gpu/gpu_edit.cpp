@@ -7,6 +7,7 @@
 // the cube; the kept table and then the blob, the same with only the written-back stages (G12). Then a chunk filled
 // from empty, 256 mixed blocks a frame, must grow its room (G11) and still equal the CPU every byte.
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -493,6 +494,66 @@ int main(int argc, char** argv) {
               "the edit written back to the fork, the other chunk's blob untouched");
         s.destroy();
         graphics::destroyGPUData(sharedData);
+    }
+
+    // RT-core queries see what the GPU shows: a sphere added, never written back, and rays cast at it with the RT cores
+    // and without (the GPU's own bottom level, a box a block, against the software walk): the same hits.
+    if (gpu::caps().rayQuery) {
+        projv::Scene seen;
+        buildScene(seen);
+        graphics::GpuEditable r(seen, 0, settings);
+        graphics::ComputeJob rays(dir + "/ray_hits.spv"), raysRT(dir + "/ray_hits.spv");
+        projv::GPUData seenData = graphics::createTexturesForScene(seen);
+        constexpr int N = 96;
+        const gpu::StorageBuffer soft = gpu::createStorageBuffer(N * N * 16, "ray hits"), hard = gpu::createStorageBuffer(N * N * 16, "ray hits RT");
+        rays.scene(&seenData).buffer(0, soft).uniform("rayGrid", {float(N), 0.0f, 0.0f, 0.0f});
+        raysRT.scene(&seenData).buffer(0, hard).uniform("rayGrid", {float(N), 1.0f, 0.0f, 0.0f});
+        // A sphere above the chunk's middle, shown only: none of it in the CPU's table.
+        const ivec3 c(128, 200, 128);
+        for (graphics::ComputeJob* j : {&sphereClassify, &sphereCells}) j->uniform("sphere", {float(c.x), float(c.y), float(c.z), 40.0f});
+        std::vector<uint8_t> a, b;
+        for (int f = 0; f < 3; f++) {
+            graphics::flushSceneUpdates(seen, seenData);
+            if (f == 0) r.editBlocks(sphereClassify, ivec3(0), ivec3(16), sphereCells, false);
+            r.finish(seen, seenData);
+            if (f == 2) {
+                rays.run(ivec3(N * N, 1, 1), graphics::ComputeWhen::AfterViews);
+                raysRT.run(ivec3(N * N, 1, 1), graphics::ComputeWhen::AfterViews);
+            }
+            gpu::frame();
+        }
+        gpu::Pending<std::vector<uint8_t>> pa = gpu::readback(soft, 0, N * N * 16), pb = gpu::readback(hard, 0, N * N * 16);
+        for (int i = 0; i < 16 && !(pa.ready() && pb.ready()); i++) gpu::frame();
+        int hits = 0, differ = 0, onSphere = 0, missed = 0, extra = 0;
+        float farthest = 0.0f;
+        if (pa.ready() && pb.ready()) {
+            const float* x = reinterpret_cast<const float*>(pa.get()->data());
+            const float* y = reinterpret_cast<const float*>(pb.get()->data());
+            for (int i = 0; i < N * N; i++) {
+                const float* u = x + i * 4;
+                const float* v = y + i * 4;
+                hits += u[2] > 0.5f;
+                onSphere += u[2] > 0.5f && u[0] < 20.0f - (float(c.y) + 30.0f) * 16.0f / 256.0f;   // stopped above the table
+                differ += u[2] != v[2] || (u[2] > 0.5f && (std::fabs(u[0] - v[0]) > 1e-3f || u[1] != v[1]));
+                missed += u[2] > 0.5f && v[2] < 0.5f;
+                extra += u[2] < 0.5f && v[2] > 0.5f;
+                if (u[2] > 0.5f && v[2] > 0.5f) farthest = std::max(farthest, std::fabs(u[0] - v[0]));
+            }
+        }
+        check(pa.ready() && pb.ready() && hits > 0 && onSphere > 0 && differ == 0,
+              "RT-core queries see a shown-only GPU edit: " + std::to_string(differ) + " of " + std::to_string(N * N) + " rays differ from the software walk (" +
+                  std::to_string(hits) + " hit, " + std::to_string(onSphere) + " on the sphere; " + std::to_string(missed) + " missed, " +
+                  std::to_string(extra) + " found nothing there, distances apart by " + std::to_string(farthest) + " at most)");
+        for (graphics::ComputeJob* j : {&sphereClassify, &sphereCells})   // as the cases after this one have them
+            j->uniform("sphere", {float(centre.x), float(centre.y), float(centre.z), float(radius)});
+        r.destroy();
+        rays.destroy();
+        raysRT.destroy();
+        gpu::destroy(soft);
+        gpu::destroy(hard);
+        graphics::destroyGPUData(seenData);
+    } else {
+        std::printf("skip: RT-core queries (the device has no ray queries)\n");
     }
 
     // Shown only first, then written back: the kept table is the chunk's own as it was made (made from it then).

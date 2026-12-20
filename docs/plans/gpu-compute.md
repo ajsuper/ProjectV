@@ -134,7 +134,7 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   2 a box cleared (whole blocks and half blocks). After each, **the table and its bytes equal the CPU's**, NVIDIA and
   llvmpipe.
 * Not yet: the ray scene's boxes come from the CPU's table, so RT-core queries miss GPU edits (a GPU-built bottom
-  level, after E5).
+  level, after E5). Built after (2026-12-20): see "RT-core queries" below.
 
 ## E3, E4 as built (2026-12-19)
 
@@ -219,8 +219,15 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   fit) is the next step for big chunks; it is speed, not parity.
 * Shared blobs, as built (2026-12-20): `GpuEditable` forks a blob other chunks share (`forkBlob`, then
   `releaseBlob` on the old one), as a CPU edit does, instead of refusing it; the others keep it as it was.
-* Next, if they matter: encoding only the regions an edit touched (the 1024³ encode is most of the 3.24 ms), and a
-  ray-scene bottom level built on the GPU for GPU-edited chunks (RT-core queries miss their edits until release).
+* RT-core queries, as built (2026-12-20): while a program reads the ray scene, a `GpuEditable` writes its shown
+  table's boxes on the GPU after each encode -- a box a 16^3 block (`edit_ray_boxes.comp`), an empty block's a point at
+  the cube's origin (lavapipe misses everything in a level of NaN boxes, the spec's inactive ones) -- into a bottom
+  level of its own (`gpu::createRayBoxes(StorageBuffer, count)`), rebuilt after the frame's compute jobs before the
+  views, with the top levels naming it (`refreshRayBoxes`). The blob names it (`GeometryBlob::gpuEditRayBoxes`), the
+  ray scene uses it in place of one built from the CPU's table, and the custom index's top bit tells the shader
+  (`pjvHardwareWalk`) to march a block a hit, not a brick. `projv_gpu_edit` casts 9,216 rays at a shown-only sphere
+  with the RT cores and without: the same hits on NVIDIA and llvmpipe (224 missed on NVIDIA before, all the sphere's).
+* Next, if it matters: splicing touched blocks in place for big chunks (the 1024³ encode is bandwidth, above).
 
 ## Open questions
 

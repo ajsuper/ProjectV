@@ -921,11 +921,13 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                     continue;
                 const size_t pool = size_t(c.geometryPoolIndex);
                 const GeometryBlob& blob = scene.geometryPool[pool];
+                // Edited on the GPU: the bottom level it writes there, a box a block.
+                const bool gpuBoxes = blob.gpuEdited && blob.gpuEditRayBoxes >= 0;
                 if (gpuData.rayBlobs.size() <= pool) {
                     gpuData.rayBlobs.resize(pool + 1);
                     gpuData.rayBlobStamps.resize(pool + 1, 0);
                 }
-                if (!gpuData.rayBlobs[pool].valid() || gpuData.rayBlobStamps[pool] != blob.contentStamp) {
+                if (!gpuBoxes && (!gpuData.rayBlobs[pool].valid() || gpuData.rayBlobStamps[pool] != blob.contentStamp)) {
                     if (gpuData.rayBlobs[pool].valid()) gpu::destroy(gpuData.rayBlobs[pool]);
                     gpuData.rayBlobs[pool] = {};
                     const utils::TileTable& tiles = utils::blobTiles(blob);
@@ -955,7 +957,7 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                     }
                     gpuData.rayBlobStamps[pool] = blob.contentStamp;
                 }
-                if (!gpuData.rayBlobs[pool].valid()) continue;
+                if (!gpuBoxes && !gpuData.rayBlobs[pool].valid()) continue;
                 // Voxel units to the world: the chunk's rotation, scaled by scale / resolution, then its position.
                 const glm::mat3 r = glm::mat3_cast(c.header.rotation) * (c.header.scale / float(c.header.resolution));
                 gpu::RayInstance in;
@@ -963,9 +965,10 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                     for (int col = 0; col < 3; col++) in.transform[row * 4 + col] = r[col][row];
                     in.transform[row * 4 + 3] = c.header.position[row];
                 }
-                if (h >= (1u << 24)) continue;   // the custom index has 24 bits
-                in.customIndex = h;
-                in.boxes = gpuData.rayBlobs[pool];
+                // The custom index (24 bits): the header, and in its top bit whether its boxes are blocks.
+                if (h >= (1u << 23)) continue;
+                in.customIndex = h | (gpuBoxes ? 1u << 23 : 0u);
+                in.boxes = gpuBoxes ? gpu::RayBoxes{uint32_t(blob.gpuEditRayBoxes)} : gpuData.rayBlobs[pool];
                 instances.push_back(in);
             }
             gpu::updateRayScene(gpuData.rayScene, instances);
@@ -1092,6 +1095,15 @@ GPUChunkHeader makeHeader(const Chunk& chunk, const GPUBlobRange& r,
                 // content stamp: a grid chunk whose voxels change in place (water re-voxelized as it moves) keeps
                 // its cell, and its bottom level must still follow it.
                 uint64_t cells = signature;
+                // GPU-edited chunks' bottom levels, which come and go with a program reading the ray scene.
+                for (uint32_t i = 0; i < gpuData.looseCount && i < looseList.size(); i++) {
+                    const uint32_t c = looseList[i];
+                    if (c >= scene.chunks.size()) continue;
+                    const int32_t pool = scene.chunks[c].geometryPoolIndex;
+                    if (pool < 0 || size_t(pool) >= scene.geometryPool.size() || !scene.geometryPool[size_t(pool)].gpuEdited) continue;
+                    cells ^= uint64_t(uint32_t(scene.geometryPool[size_t(pool)].gpuEditRayBoxes)) + (uint64_t(c) << 32);
+                    cells *= 1099511628211ull;
+                }
                 for (uint32_t c : cellMapData) {
                     cells ^= c;
                     cells *= 1099511628211ull;

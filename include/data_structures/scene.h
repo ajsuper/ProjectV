@@ -582,6 +582,10 @@ namespace projv{
         // covers the cube (the loose BVH's box), and the upload is never coarsened or sealed (the GPU's encoder
         // writes the pool range as it is).
         bool gpuEdited = false;
+        // While GPU-edited and a program reads the ray scene: the bottom level the GPU writes its boxes for (a
+        // gpu::RayBoxes id, a box a 16^3 block), which the ray scene names in place of one built from the CPU's
+        // table; -1 when none. Set by its GpuEditable each frame.
+        int32_t gpuEditRayBoxes = -1;
     };
     
     // A grid cell whose block is on disk but not in memory (utils/scene_loading.h). Every reader

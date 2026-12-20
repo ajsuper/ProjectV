@@ -197,6 +197,11 @@ namespace projv::gpu {
     // `groups`, when given: the boxes are that many geometries, of those counts in order (0 allowed), which a shader
     // tells apart by rayQueryGetIntersectionGeometryIndexEXT (the primitive index counting from 0 in each).
     RayBoxes createRayBoxes(std::span<const RayBox> boxes, std::span<const uint32_t> groups = {});
+    // Boxes a compute job writes: the first `count` of `source` (6 floats each: minimum, maximum; an inactive one a
+    // NaN minimum), one geometry. Built after the frame's compute jobs before the views -- the frame it is made in,
+    // then each frame refreshRayBoxes asks -- with the top levels naming it. `source` must outlive it.
+    RayBoxes createRayBoxes(StorageBuffer source, uint32_t count);
+    void refreshRayBoxes(RayBoxes boxes);
     RayScene createRayScene();
     // Its instances from this frame on (rebuilt at the frame's start).
     void updateRayScene(RayScene scene, std::span<const RayInstance> instances);

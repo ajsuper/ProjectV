@@ -884,6 +884,7 @@ namespace projv::gpu {
         // The views in order, between the compute jobs asked to run before them and after them.
         for (uint32_t slot = 0; slot < VIEW_SLOTS; slot++) {
             const uint32_t vi = slot == 0 ? COMPUTE_BEFORE : slot == VIEW_SLOTS - 1 ? COMPUTE_AFTER : slot - 1;
+            if (slot == 1) recordDeviceRayBuilds(cmd);   // boxes the compute jobs before the views wrote
             View& v = st.views[vi];
             const bool before = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return c.beforeRendering; });
             const bool inside = std::any_of(v.callbacks.begin(), v.callbacks.end(), [](const Callback& c) { return !c.beforeRendering; });

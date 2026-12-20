@@ -13,9 +13,9 @@
 //   tile_clear       the destination's material words zeroed (bytes are or-ed in)
 //   tile_write       a block a group: its entry, its full bricks' bytes, its leaves and theirs
 //   tile_regions_write  a region a group: its entry, its start, its solid blocks' bytes
-// A block is always re-encoded from its voxels, so the result is canonical whatever the source held, as the CPU's
-// encodeLeaves makes it: a brick of 64 voxels of one slot is full, a leaf is uniform when its slots are all one,
-// and a block of 64 full bricks of one slot is solid.
+// A block an edit touched is re-encoded from its voxels, canonical as the CPU's encodeLeaves makes it: a brick of
+// 64 voxels of one slot is full, a leaf is uniform when its slots are all one, and a block of 64 full bricks of one
+// slot is solid. Any other is carried over as the source holds it, as the CPU's readBlock carries it.
 
 // Buffers. Tables are uint words: texel t is words 4t..4t+3. Material bytes four to a word, little-endian.
 PJV_BUFFER(0) TileSrc      { uint src[]; };

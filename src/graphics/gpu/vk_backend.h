@@ -376,6 +376,7 @@ namespace projv::gpu::vk {
 
     // Ray queries (vk_rays.cpp, a prototype).
     void recordRayBuilds(VkCommandBuffer cmd);   // this frame's builds, at its start
+    void recordDeviceRayBuilds(VkCommandBuffer cmd);   // GPU-written boxes', after the compute jobs before the views
     VkAccelerationStructureKHR rayScene(RayScene handle);   // built, or null
     void destroyRayResources();
 
