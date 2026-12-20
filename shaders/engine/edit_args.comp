@@ -3,6 +3,7 @@
 //   40-42  decode: a group a new cells slot
 //   44-46  cells: editArgs.x groups a block in the stage list
 //   20-22  voxel edits: a group of 64 a run of edits
+//   24-26  fills: 8 groups of 256 a block the stage fills (edit_fill.comp)
 #define PJV_GROUP_SIZE_X 1
 #include <pjv_compat.glsl>
 #include "tile_encode.sc"
@@ -21,6 +22,7 @@ void main() {
     uint used = min(pjvEditWork[PJV_EDIT_CELLS_USED], cap);
     writeArgs(40u, used - min(pjvEditWork[PJV_EDIT_STAGE_NEW], used));
     writeArgs(44u, min(pjvEditWork[PJV_EDIT_STAGE_COUNT], cap) * uint(editArgs.x));
+    writeArgs(24u, min(pjvEditWork[PJV_EDIT_STAGE_FILLS], cap) * 8u);
     uint edits = min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP]);
     writeArgs(20u, (edits - min(pjvEditWork[PJV_EDIT_STAGE_EDITS], edits) + 63u) / 64u);
 }

@@ -16,6 +16,7 @@ void main() {
         pjvEditWork[PJV_EDIT_CAND_BOX + 3u + i] = uint(editStageBoxSize[i]);
     }
     pjvEditWork[PJV_EDIT_STAGE_COUNT] = 0u;
+    pjvEditWork[PJV_EDIT_STAGE_FILLS] = 0u;
     pjvEditWork[PJV_EDIT_STAGE_NEW] = min(pjvEditWork[PJV_EDIT_CELLS_USED], pjvEditWork[PJV_EDIT_CELLS_CAP]);
     pjvEditWork[PJV_EDIT_STAGE_EDITS] = min(pjvEditWork[PJV_EDIT_EDITS_COUNT], pjvEditWork[PJV_EDIT_EDITS_CAP]);
 }

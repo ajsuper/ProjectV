@@ -202,6 +202,11 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   largest); and a range moved while the new table did not fit it was left as the pool found it, another blob's
   texels (now the table before is copied in). `--frame-check` reads back every frame after a stroke and a drag:
   each is the settled image.
+* Parity, finished after (2026-12-20). `FillEmpty` on the GPU: `pjvEditBlockFillEmpty(block, slot)` in a classify
+  job; a block cleared earlier in the frame becomes solid, a solid one stays, any other is decoded into cells and
+  its empty ones filled by an engine pass (`edit_fill.comp`) before the stage's cells job, which never sees it.
+  Fills are listed from the stage list's end. `projv_gpu_edit` frame 2 fills a box after a clear in the same frame
+  (cleared, half-cleared, the sphere's surface and solid blocks): both tables the CPU's, every byte.
 * Next, if they matter: encoding only the regions an edit touched (the 1024³ encode is most of the 3.24 ms), and a
   ray-scene bottom level built on the GPU for GPU-edited chunks (RT-core queries miss their edits until release).
 

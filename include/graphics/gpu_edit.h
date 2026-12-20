@@ -77,7 +77,7 @@ namespace projv::graphics {
         bool valid() const;
 
         // A block stage: `classify` runs an invocation a candidate (a list, or every block of a box, in 16^3
-        // blocks), naming what becomes of each (pjvEditBlockClear / Solid / Cells); `cells` then runs over the
+        // blocks), naming what becomes of each (pjvEditBlockClear / Solid / FillEmpty / Cells); `cells` then runs over the
         // voxels of the Cells ones, its workgroup a tiling of 16^3 (8x8x8, 16x4x4, ...).
         void editBlocks(ComputeJob& classify, std::span<const core::ivec3> candidates, ComputeJob& cells, bool writeBack = true);
         void editBlocks(ComputeJob& classify, core::ivec3 boxOrigin, core::ivec3 boxSize, ComputeJob& cells, bool writeBack = true);
@@ -169,7 +169,7 @@ namespace projv::graphics {
         GpuEditSettings settings_;
         uint32_t leafCapacity_ = 0, byteCapacity_ = 0;
         Target shown_, kept_;
-        ComputeJob reset_, stage_, args_, decode_, mark_, voxels_, copy_, append_, clone_;
+        ComputeJob reset_, stage_, args_, decode_, fill_, mark_, voxels_, copy_, append_, clone_;
         // The kept table's readback into the blob, and the pool's copy of the shown table to put back after it.
         gpu::Pending<std::vector<uint8_t>> keptTexels_, keptBytes_, keptSizes_;
         bool keptInFlight_ = false, keptStale_ = false, republish_ = false;

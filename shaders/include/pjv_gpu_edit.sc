@@ -10,6 +10,7 @@
 //     if (!pjvEditCandidate(block)) return;
 //     if (allInside) pjvEditBlockSolid(block, slot); else if (allOutside) pjvEditBlockClear(block);
 //     else if (crossed) pjvEditBlockCells(block);   // its voxels, to the cells job; a block not named is left as it is
+//     (or pjvEditBlockFillEmpty(block, slot): its empty voxels filled, the rest kept -- the CPU's TileBlockOp::FillEmpty)
 // ... and its cells job: an invocation a voxel of each block put into cells (its workgroup must tile 16^3),
 //     PjvEditCell c;
 //     if (!pjvEditCellAt(c)) return;                      // c.voxel: in the chunk
@@ -38,6 +39,7 @@
 #define PJV_EDIT_MAPS_CAP        16u
 #define PJV_EDIT_SLOT_MAP        17u   // where each cells slot's edit map (+1, 0 none) starts
 #define PJV_EDIT_STAGE_EDITS     18u   // the first voxel edit of this voxel stage
+#define PJV_EDIT_STAGE_FILLS     19u   // blocks this block stage fills (FillEmpty), listed from the stage list's end
 #define PJV_EDIT_CAND_COUNT      32u   // this block stage's candidates
 #define PJV_EDIT_CAND_BASE       33u   // their first entry in the list, 0xFFFFFFFF: a box
 #define PJV_EDIT_CAND_BOX        34u   // the box: origin xyz, then size xyz (blocks)
@@ -113,6 +115,21 @@ void pjvEditBlockCells(ivec3 block) {
     if (pjvEditEnsureCells(bi) == 0xFFFFFFFFu) return;   // (a stage names a block once: never pending here)
     uint i = atomicAdd(pjvEditWork[PJV_EDIT_STAGE_COUNT], 1u);
     if (i < pjvEditWork[PJV_EDIT_CELLS_CAP]) pjvEditWork[pjvEditWork[PJV_EDIT_STAGE_LIST] + i] = uint(bi);
+}
+
+// FillEmpty: the block's empty voxels filled with `slot`, its solid ones kept, as the CPU's TileBlockOp::FillEmpty.
+// Cleared earlier this frame: solid. Solid: as it is. Otherwise its cells, filled by the engine (edit_fill.comp)
+// before the stage's cells job, which does not see it.
+void pjvEditBlockFillEmpty(ivec3 block, uint slot) {
+    if (!pjvEditInCube(block)) return;
+    int bi = pjvEditBlockIndex(block);
+    uint at = pjvEditWork[PJV_EDIT_TOUCHED] + uint(bi);
+    uint kind = pjvEditWork[at] >> 30u;
+    if (kind == PJV_EDIT_KIND_CLEAR) { pjvEditWork[at] = (PJV_EDIT_KIND_SOLID << 30u) | (slot & 0xFFu); return; }
+    if (kind == PJV_EDIT_KIND_SOLID) return;
+    if (pjvEditEnsureCells(bi) == 0xFFFFFFFFu) return;
+    uint i = atomicAdd(pjvEditWork[PJV_EDIT_STAGE_FILLS], 1u), cap = pjvEditWork[PJV_EDIT_CELLS_CAP];
+    if (i < cap) pjvEditWork[pjvEditWork[PJV_EDIT_STAGE_LIST] + cap - 1u - i] = uint(bi) | ((slot & 0xFFu) << 24u);
 }
 
 // Cells: this invocation's voxel of a block the stage put into cells.

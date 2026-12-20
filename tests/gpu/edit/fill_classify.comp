@@ -1,0 +1,13 @@
+// A block stage's classify job for projv_gpu_edit: FillEmpty with `fillSlot.x` on two blocks in three (by the sum of
+// their coordinates), the rest left as they are.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+
+uniform vec4 fillSlot;   // x the slot
+
+void main() {
+    ivec3 block;
+    if (!pjvEditCandidate(block)) return;
+    if ((block.x + block.y + block.z) % 3 != 0) pjvEditBlockFillEmpty(block, uint(fillSlot.x));
+}

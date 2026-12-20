@@ -138,6 +138,16 @@ namespace {
         for (const E& e : list) edits.push_back(e.edit);
         utils::applyTileEdits(t, edits);
     }
+    void cpuFill(utils::TileTable& t, ivec3 lo, ivec3 size, uint8_t slot) {
+        std::vector<utils::TileBlockOp> ops;
+        for (int z = 0; z < size.z; z++)
+            for (int y = 0; y < size.y; y++)
+                for (int x = 0; x < size.x; x++) {
+                    const ivec3 b = lo + ivec3(x, y, z);
+                    if ((b.x + b.y + b.z) % 3 != 0) ops.push_back({b, utils::TileBlockOp::FillEmpty, slot});
+                }
+        utils::editTileBlocks(t, ops, [](ivec3, utils::TileBlockCells&) {});
+    }
     void cpuClear(utils::TileTable& t, ivec3 lo, ivec3 size) {
         std::vector<ivec3> blocks;
         for (int z = 0; z < size.z; z++)
@@ -171,8 +181,9 @@ int main(int argc, char** argv) {
     settings.cellBlocks = 2048;
     graphics::GpuEditable edit(scene, 0, settings);
     graphics::ComputeJob sphereClassify(dir + "/sphere_classify.spv"), sphereCells(dir + "/sphere_cells.spv"),
-        clearClassify(dir + "/clear_classify.spv"), clearCells(dir + "/clear_cells.spv"), sparks(dir + "/sparks.spv");
-    check(edit.valid() && sphereClassify.valid() && sphereCells.valid() && clearClassify.valid() && clearCells.valid() && sparks.valid(),
+        clearClassify(dir + "/clear_classify.spv"), clearCells(dir + "/clear_cells.spv"), sparks(dir + "/sparks.spv"),
+        fillClassify(dir + "/fill_classify.spv");
+    check(edit.valid() && sphereClassify.valid() && sphereCells.valid() && clearClassify.valid() && clearCells.valid() && sparks.valid() && fillClassify.valid(),
           "the chunk and the jobs are made");
     if (failures) return 1;
     projv::GPUData gpuData = graphics::createTexturesForScene(scene);
@@ -270,14 +281,20 @@ int main(int argc, char** argv) {
     compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 1, kept (the sphere alone)");
     check(edit.split(), "frame 1 split the kept table off the shown one, mid-frame");
 
-    // Frame 2: a box cleared, whole blocks and half blocks.
+    // Frame 2: a box cleared, whole blocks and half blocks; then, in the same frame, a larger box's blocks filled
+    // (FillEmpty): cleared ones become solid, half-cleared ones whole, the sphere's surface closed, solid ones kept.
     const ivec3 lo(2, 3, 1), size(9, 5, 7);
+    const ivec3 fillLo(0, 1, 0), fillSize(12, 9, 10);
+    fillClassify.uniform("fillSlot", {42.0f, 0.0f, 0.0f, 0.0f});
     graphics::flushSceneUpdates(scene, gpuData);
     edit.editBlocks(clearClassify, lo, size, clearCells);
+    edit.editBlocks(fillClassify, fillLo, fillSize, clearCells);   // (no block of it reaches the cells job)
     check(edit.finish(scene, gpuData), "frame 2: encoded and published");
-    cpuClear(cpu, lo, size);
-    cpuClear(kept, lo, size);
-    compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 2, shown (a box cleared)");
+    for (utils::TileTable* t : {&cpu, &kept}) {
+        cpuClear(*t, lo, size);
+        cpuFill(*t, fillLo, fillSize, 42);
+    }
+    compare(utils::tileTableOverCube(cpu, RESOLUTION), "frame 2, shown (a box cleared, then a box's empty voxels filled)");
     compareKept(utils::tileTableOverCube(kept, RESOLUTION), "frame 2, kept");
 
     // Frame 3: the CPU's edits (applyEdits), in order, many on one voxel: both tables, as applyTileEdits.

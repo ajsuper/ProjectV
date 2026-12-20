@@ -1,0 +1,20 @@
+// edit_fill.comp -- a block stage's FillEmpty blocks (pjv_gpu_edit.sc): every empty cell of each set to its slot,
+// after the stage's new slots are decoded and before its cells job. 8 groups of 256 a block, a word (two cells) an
+// invocation; the blocks listed from the stage list's end.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+void main() {
+    uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint entry = group / 8u, cap = pjvEditWork[PJV_EDIT_CELLS_CAP];
+    if (entry >= min(pjvEditWork[PJV_EDIT_STAGE_FILLS], cap)) return;
+    uint e = pjvEditWork[pjvEditWork[PJV_EDIT_STAGE_LIST] + cap - 1u - entry];
+    uint touched = pjvEditWork[pjvEditWork[PJV_EDIT_TOUCHED] + (e & 0xFFFFFFu)];
+    if ((touched >> 30u) != PJV_EDIT_KIND_CELLS) return;
+    uint value = (e >> 24u) + 1u;
+    uint w = (touched & 0x3FFFFFFFu) * 2048u + (group % 8u) * 256u + gl_LocalInvocationIndex;
+    uint pair = pjvEditCells[w];
+    uint lo = pair & 0xFFFFu, hi = pair >> 16u;
+    pjvEditCells[w] = (lo == 0u ? value : lo) | ((hi == 0u ? value : hi) << 16u);
+}

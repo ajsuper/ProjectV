@@ -70,6 +70,7 @@ namespace projv::graphics {
         stage_ = ComputeJob(loadEngineShader("edit_stage"));
         args_ = ComputeJob(loadEngineShader("edit_args"));
         decode_ = ComputeJob(loadEngineShader("edit_decode"));
+        fill_ = ComputeJob(loadEngineShader("edit_fill"));
         mark_ = ComputeJob(loadEngineShader("edit_mark"));
         voxels_ = ComputeJob(loadEngineShader("edit_voxels"));
         copy_ = ComputeJob(loadEngineShader("edit_copy"));
@@ -79,7 +80,7 @@ namespace projv::graphics {
         initialBytes_ = bytes;
         original_ = std::make_unique<utils::TileTable>(cube);
         if (!makeTarget(shown_, cube, leafCapacity_, byteCapacity_) ||
-            !reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !mark_.valid() || !voxels_.valid() ||
+            !reset_.valid() || !stage_.valid() || !args_.valid() || !decode_.valid() || !fill_.valid() || !mark_.valid() || !voxels_.valid() ||
             !copy_.valid() || !append_.valid() || !clone_.valid()) {
             destroy();
             return;
@@ -177,6 +178,7 @@ namespace projv::graphics {
         stage_ = std::move(other.stage_);
         args_ = std::move(other.args_);
         decode_ = std::move(other.decode_);
+        fill_ = std::move(other.fill_);
         mark_ = std::move(other.mark_);
         voxels_ = std::move(other.voxels_);
         copy_ = std::move(other.copy_);
@@ -213,7 +215,7 @@ namespace projv::graphics {
         destroyTarget(kept_);
         for (GpuTileTable& t : retired_) graphics::destroy(t);
         retired_.clear();
-        for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &mark_, &voxels_, &copy_, &append_, &clone_}) j->destroy();
+        for (ComputeJob* j : {&reset_, &stage_, &args_, &decode_, &fill_, &mark_, &voxels_, &copy_, &append_, &clone_}) j->destroy();
         keptInFlight_ = false;
         blob_ = -1;
         mode_ = Mode::One;
@@ -319,6 +321,7 @@ namespace projv::graphics {
         const auto g = cells.groupSize();
         args(t, float((16 / g[0]) * (16 / g[1]) * (16 / g[2])));
         bindEngine(t, decode_).runIndirect(t.encoder.work(), 40 * 4);
+        bindEngine(t, fill_).runIndirect(t.encoder.work(), 24 * 4);   // FillEmpty's blocks, before the cells job
         bindUser(t, cells);
         cells.runIndirect(t.encoder.work(), 44 * 4);
     }
