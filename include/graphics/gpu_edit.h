@@ -66,8 +66,9 @@ namespace projv::graphics {
     class GpuEditable {
     public:
         GpuEditable() = default;
-        // Makes chunk `chunk` (alive, a blob of its own, resolution 64 to 1024) GPU-edited: its table over the cube,
-        // padded to the capacities so the pool reserves them. Call before the scene's upload, or flush after.
+        // Makes chunk `chunk` (alive, resolution 64 to 1024) GPU-edited: its table over the cube, padded to the
+        // capacities so the pool reserves them. A blob shared with other chunks is forked first (forkBlob), as a CPU
+        // edit forks it: they keep it as it was. Call before the scene's upload, or flush after.
         GpuEditable(Scene& scene, uint32_t chunk, const GpuEditSettings& settings);
         GpuEditable(GpuEditable&& other) noexcept;
         GpuEditable& operator=(GpuEditable&& other) noexcept;

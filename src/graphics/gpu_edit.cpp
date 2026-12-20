@@ -44,14 +44,9 @@ namespace projv::graphics {
             core::error("GpuEditable: chunk {} is not alive", chunk);
             return;
         }
-        const int32_t blob = scene.chunks[chunk].geometryPoolIndex;
+        int32_t blob = scene.chunks[chunk].geometryPoolIndex;
         if (blob < 0 || size_t(blob) >= scene.geometryPool.size()) {
             core::error("GpuEditable: chunk {} has no blob", chunk);
-            return;
-        }
-        GeometryBlob& b = scene.geometryPool[size_t(blob)];
-        if (b.refCount > 1) {
-            core::error("GpuEditable: chunk {}'s blob is shared by {} chunks: give it one of its own", chunk, b.refCount);
             return;
         }
         const uint32_t resolution = scene.chunks[chunk].header.resolution;
@@ -59,6 +54,13 @@ namespace projv::graphics {
             core::error("GpuEditable: chunk {} is {}^3; the GPU edits 64^3 to 1024^3", chunk, resolution);
             return;
         }
+        if (scene.geometryPool[size_t(blob)].refCount > 1) {   // shared: a copy of its own, as a CPU edit forks it
+            const int32_t own = forkBlob(scene, blob);
+            scene.chunks[chunk].geometryPoolIndex = own;
+            releaseBlob(scene, blob);
+            blob = own;
+        }
+        GeometryBlob& b = scene.geometryPool[size_t(blob)];
         settings_ = settings;
         settings_.cellBlocks = std::max(settings_.cellBlocks, 1u);
         const utils::TileTable cube = utils::tileTableOverCube(utils::blobTiles(b), resolution);

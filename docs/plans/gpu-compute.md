@@ -217,6 +217,8 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   sphere a frame, not written back) gives 0.28 ms at 256^3 (96k leaves, 3.8 MB of bytes) and 6.7 ms at 1024^3 (3.4M
   leaves, 110 MB), was 0.29 and 6.95. Splicing touched blocks in place (the CPU's `applyTileEdits` does when they
   fit) is the next step for big chunks; it is speed, not parity.
+* Shared blobs, as built (2026-12-20): `GpuEditable` forks a blob other chunks share (`forkBlob`, then
+  `releaseBlob` on the old one), as a CPU edit does, instead of refusing it; the others keep it as it was.
 * Next, if they matter: encoding only the regions an edit touched (the 1024³ encode is most of the 3.24 ms), and a
   ray-scene bottom level built on the GPU for GPU-edited chunks (RT-core queries miss their edits until release).
 

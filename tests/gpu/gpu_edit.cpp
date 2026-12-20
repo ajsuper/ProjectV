@@ -456,6 +456,45 @@ int main(int argc, char** argv) {
         graphics::destroyGPUData(grownData);
     }
 
+    // A blob two chunks share: GPU-edited, the chunk gets a copy of its own (as a CPU edit forks it), and the other
+    // keeps it as it was.
+    {
+        projv::Scene shared;
+        buildScene(shared);
+        projv::Chunk twin = shared.chunks[0];
+        twin.header.chunkID = 2;
+        shared.chunks.push_back(twin);
+        shared.geometryPool[size_t(twin.geometryPoolIndex)].refCount++;
+        const int32_t was = twin.geometryPoolIndex;
+        const utils::TileTable before = utils::blobTiles(shared.geometryPool[size_t(was)]);
+        utils::TileTable want = before;
+        graphics::GpuEditable s(shared, 1, settings);
+        projv::GPUData sharedData = graphics::createTexturesForScene(shared);
+        graphics::flushSceneUpdates(shared, sharedData);
+        s.editBlocks(clearClassify, lo, size, clearCells);
+        s.finish(shared, sharedData);
+        for (int i = 0; i < 16 && !s.settled(); i++) {
+            graphics::flushSceneUpdates(shared, sharedData);
+            s.finish(shared, sharedData);
+            gpu::frame();
+        }
+        s.finish(shared, sharedData);
+        cpuClear(want, lo, size);
+        const int32_t own = shared.chunks[1].geometryPoolIndex;
+        const utils::TileTable wantCube = utils::tileTableOverCube(want, RESOLUTION);
+        const utils::TileTable& got = utils::blobTiles(shared.geometryPool[size_t(own)]);
+        const utils::TileTable& other = utils::blobTiles(shared.geometryPool[size_t(was)]);
+        check(s.valid() && own != was && shared.chunks[0].geometryPoolIndex == was && shared.geometryPool[size_t(was)].refCount == 1 &&
+                  shared.geometryPool[size_t(own)].refCount == 1 && !shared.geometryPool[size_t(was)].gpuEdited,
+              "a shared blob forked: the edited chunk has its own, the other keeps it");
+        check(other.texels == before.texels && other.materials == before.materials &&
+                  std::equal(wantCube.texels.begin(), wantCube.texels.end(), got.texels.begin()) &&
+                  std::equal(wantCube.materials.begin(), wantCube.materials.end(), got.materials.begin()),
+              "the edit written back to the fork, the other chunk's blob untouched");
+        s.destroy();
+        graphics::destroyGPUData(sharedData);
+    }
+
     // Shown only first, then written back: the kept table is the chunk's own as it was made (made from it then).
     {
         projv::Scene later;
