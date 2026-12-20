@@ -1,6 +1,9 @@
 # GPU compute outside drawing
 
-Status: **in progress** (2026-12-19). Agreed with the user 2026-12-19; C1, C2 and E1-E5 (GPU editing) built; C3 next.
+Status: **in progress** (2026-12-20). Agreed with the user 2026-12-19; C1, C2 and E1-E5 (GPU editing) built, and
+editing parity with the CPU finished 2026-12-20 (FillEmpty, physics on a written-back chunk, carried blocks, shared
+blobs, RT-core queries, the scene's CPU edits handed over; left: held edits past `cellBlocks` are lost, and a
+GPU-edited chunk draws at LOD 0); C3 next.
 
 ## Why
 
@@ -59,7 +62,7 @@ only a renderer folder uses them, and it shows:
   chunk's table must fit a pool page with the pool's room to grow), the shape scaled to the box; bricks far from
   the surface settled from their centre (4.0 → 1.0 ms at 512³). 896³: 719 million voxels, 5.1 ms.
 
-## GPU editing: parity with the CPU (draft, 2026-12-19)
+## GPU editing: parity with the CPU (built, 2026-12-20)
 
 The user, after C2: "the rendering cost matters. Do not take shortcuts in this example", then "I essentially want
 compute to have basic editing parity with cpu". C2's dense table (G5) is a shortcut in both senses: every brick of
