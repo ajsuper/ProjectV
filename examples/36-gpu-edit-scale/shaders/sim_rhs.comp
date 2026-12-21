@@ -10,15 +10,22 @@
 PJV_BUFFER(3) SimB { float b[]; };
 PJV_BUFFER(4) SimType { uint type[]; };
 
+// Whether water crosses the face toward d: not a wall, the floor or a solid.
+bool open(ivec3 c, ivec3 d) {
+    ivec3 n = c + d;
+    return simInside(n) && type[simCell(n)] != SIM_SOLID;
+}
+
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (!simInside(c)) return;
     uint i = simCell(c);
     if (type[i] != SIM_FLUID) { b[i] = 0.0; return; }
     float h = simH(), side = simRowHeight(c.y) * h;
-    float uL = c.x == 0 ? 0.0 : vu[simU(c)], uR = c.x + 1 == simNX() ? 0.0 : vu[simU(c + ivec3(1, 0, 0))];
-    float wL = c.z == 0 ? 0.0 : vw[simW(c)], wR = c.z + 1 == simNZ() ? 0.0 : vw[simW(c + ivec3(0, 0, 1))];
-    float vB = c.y == 0 ? 0.0 : vv[simV(c)], vT = vv[simV(c + ivec3(0, 1, 0))];
+    float uL = open(c, ivec3(-1, 0, 0)) ? vu[simU(c)] : 0.0, uR = open(c, ivec3(1, 0, 0)) ? vu[simU(c + ivec3(1, 0, 0))] : 0.0;
+    float wL = open(c, ivec3(0, 0, -1)) ? vw[simW(c)] : 0.0, wR = open(c, ivec3(0, 0, 1)) ? vw[simW(c + ivec3(0, 0, 1))] : 0.0;
+    float vB = open(c, ivec3(0, -1, 0)) ? vv[simV(c)] : 0.0;
+    float vT = c.y + 1 == simRows() || open(c, ivec3(0, 1, 0)) ? vv[simV(c + ivec3(0, 1, 0))] : 0.0;
     float out_ = side * (uR - uL + wR - wL) + h * h * (vT - vB);
     b[i] = -out_;
 }

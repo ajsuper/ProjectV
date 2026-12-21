@@ -228,9 +228,9 @@ sky; its shader is embedded (`basic`, below). Guide: [Draw a scene](../guides/dr
 |---|---|
 | `installBasicRenderer(app, renderInstance, options)` | Creates it, makes it active, emplaces `BasicRenderer` and a `CameraView`, and adds the Render system `"basic renderer"`: flush the `Scene` into the `GPUData` (unless [`scene gpu`](#graphicsscene_gpuh) is installed: it flushes), draw from the `CameraView` (all `world.ctx()`) |
 | `uninstallBasicRenderer(app)` | Its system and `BasicRenderer` out, and the active renderer cleared when it is still this one; the `CameraView` stays |
-| `BasicRendererOptions` | The look: `sunDirection`, `sunColour`, `ambientAbove`/`Below`, `skyAbove`/`Below` (sRGB), `smoothNormals` (off: each face's own normal; on: the voxels' smoothed, `pjvSmoothVoxelNormal`). No crosshair: that is UI ([ui](ui.md#uiuserh)) |
-| `BasicRenderer` | The `world.ctx()` resource: `renderer`, `options` (change any time) |
-| `createBasicRenderer()` | → `std::shared_ptr<ConstructedRenderer>`, or nullptr (logged); the device must be up |
+| `BasicRendererOptions` | The look: `sunDirection`, `sunColour`, `ambientAbove`/`Below`, `skyAbove`/`Below` (sRGB), `smoothNormals` (off: each face's own normal; on: the voxels' smoothed, `pjvSmoothVoxelNormal`), `transparency` (off; on: the ray goes on through a see-through body to the first solid voxel, dimmed and coloured by the body's albedo and `transmission`, its surface reflecting the sky by Fresnel; a second shader, `basic_transparent`, built when first asked for), `refraction` (with it: one bend at the surface, by the IOR), `transparentDistance` (the farthest through a body, 24). No crosshair: that is UI ([ui](ui.md#uiuserh)) |
+| `BasicRenderer` | The `world.ctx()` resource: `renderer`, `options` (change any time), `transparent` (the see-through one, once asked for) |
+| `createBasicRenderer(transparency = false)` | → `std::shared_ptr<ConstructedRenderer>`, or nullptr (logged); the device must be up |
 | `drawBasicRenderer(renderInstance, renderer, gpu, view, options)` | One frame, submitted; uploads nothing |
 | `setBasicRendererUniforms(renderer, options)` | Just the look's uniforms, for a program that drives the renderer itself (a headset's eyes: [xr](xr.md)) |
 

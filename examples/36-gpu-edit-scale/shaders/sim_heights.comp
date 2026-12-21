@@ -1,0 +1,30 @@
+// sim_heights.comp -- a column's water height (metres from the sea level), from the level set: where it first turns
+// from water to air, going up the band (interpolated between the cells either side). Buffer 3 the level set, 4 the
+// heights (nx x nz).
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(3) Phi { float phi[]; };
+PJV_BUFFER(4) Heights { float heights[]; };
+
+void main() {
+    ivec2 col = ivec2(gl_GlobalInvocationID.xy);
+    if (col.x >= simNX() || col.y >= simNZ()) return;
+    int band = simRows() - 1;
+    float h = simH();
+    float height = simGeom.y + float(band) * h;   // full to the top
+    float below = phi[uint(col.x + simNX() * (band * col.y))];
+    if (below >= 0.0) height = simGeom.y;          // dry to the bottom
+    else
+        for (int y = 1; y < band; y++) {
+            float above = phi[uint(col.x + simNX() * (y + band * col.y))];
+            if (above >= 0.0) {
+                height = simGeom.y + (float(y) - 0.5 + below / (below - above)) * h;
+                break;
+            }
+            below = above;
+        }
+    heights[uint(col.x + simNX() * col.y)] = height;
+}

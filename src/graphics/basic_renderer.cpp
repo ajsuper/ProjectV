@@ -20,8 +20,8 @@ namespace projv::graphics {
                                                  "pjvBasicShading"};
     }
 
-    std::shared_ptr<ConstructedRenderer> createBasicRenderer() {
-        std::span<const uint8_t> fragment = engineShader("basic");
+    std::shared_ptr<ConstructedRenderer> createBasicRenderer(bool transparency) {
+        std::span<const uint8_t> fragment = engineShader(transparency ? "basic_transparent" : "basic");
         if (fragment.empty()) {
             core::error("No basic renderer for shader profile {}", gpu::caps().shaderProfile);
             return nullptr;
@@ -50,7 +50,8 @@ namespace projv::graphics {
             core::vec4(options.ambientBelow, 0.0f),
             core::vec4(options.skyAbove, 0.0f),
             core::vec4(options.skyBelow, 0.0f),
-            core::vec4(options.smoothNormals ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
+            core::vec4(options.smoothNormals ? 1.0f : 0.0f, options.refraction ? 1.0f : 0.0f, 0.0f,
+                       options.transparentDistance),
         };
         for (size_t i = 0; i < std::size(values); i++) {
             setUniformToValue(renderer, basicUniformNames[i], values[i]);
@@ -84,13 +85,27 @@ namespace projv::graphics {
             // The scene gpu module flushes (and must not be bypassed while it replaces the data).
             if (!app.hasModule("scene gpu"))
                 if (Scene* scene = context.find<Scene>()) flushSceneUpdates(*scene, *gpuData);
-            const BasicRenderer& basic = context.get<BasicRenderer>();
-            drawBasicRenderer(renderInstance, basic.renderer, *gpuData, context.get<CameraView>(), basic.options);
+            BasicRenderer& basic = context.get<BasicRenderer>();
+            std::shared_ptr<ConstructedRenderer> drawn = basic.renderer;
+            if (basic.options.transparency) {
+                if (!basic.transparent) {
+                    basic.transparent = createBasicRenderer(true);
+                    if (!basic.transparent) basic.options.transparency = false;   // logged
+                }
+                if (basic.transparent) drawn = basic.transparent;
+            }
+            // The one drawn is the active one (the window's size, its frame texture).
+            if (renderInstance.getActiveRenderer() != drawn &&
+                (renderInstance.getActiveRenderer() == basic.renderer || renderInstance.getActiveRenderer() == basic.transparent))
+                renderInstance.setActiveRenderer(drawn);
+            drawBasicRenderer(renderInstance, drawn, *gpuData, context.get<CameraView>(), basic.options);
         }, {.before = "", .after = "", .group = "basic renderer"});
         app.addModule("basic renderer", [&renderInstance](Application& a) {
             a.removeSystems("basic renderer");
             if (const BasicRenderer* basic = a.world.ctx().find<BasicRenderer>()) {
-                if (renderInstance.getActiveRenderer() == basic->renderer) renderInstance.setActiveRenderer(nullptr);
+                if (renderInstance.getActiveRenderer() == basic->renderer ||
+                    (basic->transparent && renderInstance.getActiveRenderer() == basic->transparent))
+                    renderInstance.setActiveRenderer(nullptr);
                 a.world.ctx().erase<BasicRenderer>();
             }
         });

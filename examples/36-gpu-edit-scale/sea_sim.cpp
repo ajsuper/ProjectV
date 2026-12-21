@@ -45,8 +45,11 @@ bool SeaSim::create(const std::filesystem::path& shaders, const Settings& settin
     redistance_ = job("sim_redistance");
     volumeJob_ = job("sim_volume");
     correct_ = job("sim_correct");
+    waves_ = job("sim_waves");
+    heightsJob_ = job("sim_heights");
+    open_ = job("sim_open");
     for (ComputeJob* j : {&types_, &advectVel_, &extrapolate_, &rhs_, &smooth_, &residual_, &restrict_, &prolong_, &coarsest_,
-                          &project_, &advectPhi_, &redistance_, &volumeJob_, &correct_})
+                          &project_, &advectPhi_, &redistance_, &volumeJob_, &correct_, &waves_, &heightsJob_, &open_})
         if (!j->valid()) return false;
 
     // The levels: halved in x, z and the band's rows (the tall cell stays a row) until one group can solve it.
@@ -71,6 +74,9 @@ bool SeaSim::create(const std::filesystem::path& shaders, const Settings& settin
         phi_[i] = zeroed(nx * size_t(s_.band) * nz * 4, "sea level set");
     }
     volume_ = zeroed(16, "sea volume");
+    solidCells_ = zeroed(nx * rows * nz * 4, "sea solid cells");
+    heights_ = zeroed(nx * nz * 4, "sea heights");
+    opened_ = zeroed(nx * rows * nz * 4, "sea opened cells");
     none_ = zeroed(16, "sea none");
     projv::core::info("SeaSim: {} x {} columns of {} cells and a tall cell, {} m cells; {} levels (coarsest {} x {} x {})", s_.nx, s_.nz,
                       s_.band, s_.h, levels_.size(), levels_.back().nx, levels_.back().rows, levels_.back().nz);
@@ -79,7 +85,7 @@ bool SeaSim::create(const std::filesystem::path& shaders, const Settings& settin
 
 void SeaSim::destroy() {
     for (ComputeJob* j : {&types_, &advectVel_, &extrapolate_, &rhs_, &smooth_, &residual_, &restrict_, &prolong_, &coarsest_,
-                          &project_, &advectPhi_, &redistance_, &volumeJob_, &correct_})
+                          &project_, &advectPhi_, &redistance_, &volumeJob_, &correct_, &waves_, &heightsJob_, &open_})
         j->destroy();
     auto drop = [](gpu::StorageBuffer& b) {
         if (b.valid()) gpu::destroy(b);
@@ -94,6 +100,10 @@ void SeaSim::destroy() {
     drop(phi_[1]);
     drop(volume_);
     drop(none_);
+    drop(solidCells_);
+    drop(heights_);
+    drop(opened_);
+    solidWords_.clear();
 }
 
 void SeaSim::setSurface(const std::function<float(float, float)>& height) {
@@ -111,6 +121,55 @@ void SeaSim::setSurface(const std::function<float(float, float)>& height) {
     first_ = true;
     const std::vector<uint8_t> zeros(16, 0);
     gpu::updateStorageBuffer(volume_, 0, zeros);
+}
+
+void SeaSim::setSolid(const std::vector<uint8_t>& cells) {
+    const int nx = s_.nx, nz = s_.nz, band = s_.band, rows = band + 1;
+    solid_ = !cells.empty();
+    std::vector<uint32_t> words(size_t(nx) * rows * nz, 0u);
+    if (cells.size() == words.size())
+        for (size_t i = 0; i < words.size(); i++) words[i] = cells[i] ? 1u : 0u;
+    auto bytes = [](const std::vector<uint32_t>& v) { return std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(v.data()), v.size() * 4); };
+    if (solidWords_.size() == words.size()) {
+        std::vector<uint32_t> opened(words.size(), 0u);
+        bool any = false;
+        for (size_t i = 0; i < words.size(); i++)
+            if (solidWords_[i] != 0u && words[i] == 0u) opened[i] = 1u, any = true;
+        if (any) {
+            gpu::updateStorageBuffer(opened_, 0, bytes(opened));
+            dims(open_, levels_[0], dt_);
+            for (int i = 0; i < 2; i++) open_.buffer(3, phi_[i]).buffer(5, opened_).run(ivec3(nx, band, nz));
+        }
+    }
+    solidWords_ = words;
+    gpu::updateStorageBuffer(solidCells_, 0, bytes(words));
+}
+
+void SeaSim::fillWithSwell() {
+    const ivec3 cells(s_.nx, s_.band + 1, s_.nz);
+    const ivec3 faces[3] = {cells + ivec3(1, 0, 0), cells + ivec3(0, 1, 0), cells + ivec3(0, 0, 1)};
+    dims(waves_, levels_[0], dt_);
+    auto fill = [&](int mode, gpu::StorageBuffer field, ivec3 count) {
+        waves_.buffer(4, field)
+            .uniform("simParams", {float(mode), 1.0f, 0.0f, 0.0f})
+            .uniform("simSwell", {s_.swellLength, s_.zone, s_.swellAmplitude, time_})
+            .uniform("simSplash", projv::core::vec4(0.0f))
+            .uniform("simSplash2", projv::core::vec4(0.0f))
+            .run(count);
+    };
+    for (int a = 0; a < 3; a++) fill(a, vel_[velNow_][a], faces[a]);
+    fill(3, phi_[phiNow_], ivec3(s_.nx, s_.band, s_.nz));
+    swellRamp_ = false;
+}
+
+void SeaSim::splash(projv::core::vec3 centre, float radius, float speed) {
+    splash_ = {centre.x, centre.y, centre.z, radius};
+    splashSpeed_ = {speed, 0.0f, 0.0f, 0.0f};
+}
+
+void SeaSim::measureHeights() {
+    dims(heightsJob_, levels_[0], dt_);
+    heightsJob_.buffer(3, phi_[phiNow_]).buffer(4, heights_).run(ivec3(s_.nx, s_.nz, 1));
 }
 
 void SeaSim::dims(ComputeJob& job, const Level& l, float dt) {
@@ -174,7 +233,8 @@ void SeaSim::step(float dt) {
     velNow_ = 1 - velNow_;
     // Which cells are water, the velocities carried into the air above, the divergence.
     dims(types_, l0, dt);
-    types_.buffer(2, l0.type).buffer(3, phi_[phiNow_]).buffer(5, none_).uniform("simParams", {0.0f, 0.0f, 0.0f, 0.0f}).run(cells);
+    types_.buffer(2, l0.type).buffer(3, phi_[phiNow_]).buffer(5, solidCells_).uniform("simParams", {solid_ ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f})
+        .run(cells);
     extrapolate();
     dims(rhs_, l0, dt);
     rhs_.buffer(0, vel_[velNow_][0]).buffer(1, vel_[velNow_][1]).buffer(2, vel_[velNow_][2]).buffer(3, l0.b).buffer(4, l0.type).run(cells);
@@ -185,6 +245,21 @@ void SeaSim::step(float dt) {
         project_.buffer(0, l0.P).buffer(1, l0.b).buffer(2, l0.type).buffer(3, phi_[phiNow_]).buffer(4, vel_[velNow_][a])
             .uniform("simParams", {float(a), 1.0f, 0.0f, 0.0f})
             .run(faces[a]);
+    // The edges: the swell made at one, still water at the others (a ramp in, so it does not start with a jolt).
+    time_ += dt;
+    auto edges = [&](int mode, gpu::StorageBuffer field, ivec3 count) {
+        const float ramp = swellRamp_ ? std::min(time_ / std::max(s_.swellRamp, 1e-3f), 1.0f) : 1.0f;
+        dims(waves_, l0, dt);
+        waves_.buffer(4, field)
+            .uniform("simParams", {float(mode), 0.0f, 0.0f, 0.0f})
+            .uniform("simSwell", {s_.swellLength, s_.zone, s_.swellAmplitude * ramp * ramp * (3.0f - 2.0f * ramp), time_})
+            .uniform("simSplash", splash_)
+            .uniform("simSplash2", splashSpeed_)
+            .run(count);
+    };
+    if (s_.swell || splash_.w > 0.0f)
+        for (int a = 0; a < 3; a++) edges(a, vel_[velNow_][a], faces[a]);
+    splash_ = projv::core::vec4(0.0f);
     extrapolate();
     // The surface carried by the water, kept a distance, its volume held.
     const ivec3 bandCells(s_.nx, s_.band, s_.nz);
@@ -197,6 +272,7 @@ void SeaSim::step(float dt) {
         redistance_.buffer(3, phi_[phiNow_]).buffer(4, phi_[1 - phiNow_]).run(bandCells);
         phiNow_ = 1 - phiNow_;
     }
+    if (s_.swell) edges(3, phi_[phiNow_], bandCells);
     dims(volumeJob_, l0, dt);
     volumeJob_.buffer(3, phi_[phiNow_]).buffer(5, volume_).uniform("simParams", {float(parity_), 0.0f, 0.0f, 0.0f}).run(bandCells);
     dims(correct_, l0, dt);

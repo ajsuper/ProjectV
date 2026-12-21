@@ -14,7 +14,10 @@ uint blockState(ivec3 block, ivec2 range, float t) {
     ivec3 v = seaVoxelAt(block * 16);   // its low corner in the sea's voxels
     float bottom = float(v.y) + 0.5, top = float(v.y) + 15.5;   // its voxels' centres
     if (float(range.y) < bottom) return 0u;
-    if (float(range.x) - top >= seaShape.x) return 2u + seaDeepSlot(v >> 4, t, seaShape.y);
+    if (float(range.x) - top >= seaShape.x) {
+        bool clear = seaShape.w > 0.5 && float(v.y) + 16.0 > seaTime.w;   // see-through down to seaTime.w
+        return 2u + (clear ? SEA_CLEAR - SEA_DEEP0 : seaDeepSlot(v >> 4, t, seaShape.y));
+    }
     return 1u;
 }
 

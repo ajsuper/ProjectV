@@ -4,8 +4,9 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
 uniform vec4 seaChunk;   // xz: the chunk's corner in the sea's voxels; y: the sea level in the chunk's voxels; w: the first slot
-uniform vec4 seaTime;    // x: now; z: 1 to name every block (the first frame, or after a frame lost)
-uniform vec4 seaShape;   // x: the graded layer's voxels; y: the depths' flow; z: the sea's columns a side
+uniform vec4 seaTime;    // x: now; z: 1 to name every block (the first frame, or after a frame lost); w: the clear
+                         // water's bottom, voxels from the sea level
+uniform vec4 seaShape;   // x: the graded layer's voxels; y: the depths' flow; z: the sea's columns a side; w: 1 clear
 
 // Counts this frame (main.cpp zeroes them, reads them back): voxels the cells jobs changed, voxels they decided, blocks
 // the classify jobs changed whole, blocks they sent to cells.

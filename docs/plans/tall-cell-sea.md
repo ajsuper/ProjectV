@@ -1,6 +1,7 @@
 # A tall-cell sea for example 36
 
-Status: **in progress** (2026-12-21). Agreed with the user 2026-12-21; W1 built, W2 next. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
+Status: **in progress** (2026-12-21). Agreed with the user 2026-12-21; W1 built; W2 built and judged (below: the
+second round, T14-T20, agreed 2026-12-21), W3 next. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
 chaotic, and the simulation barely matters"; wanted: "a more physically based and accurate simulation", a real
 tall-cell grid, a calm swell rolling in, no wind, and the sea flooding the islands where they are carved.
 
@@ -30,14 +31,36 @@ water barely moves. It fits the voxels: the band is decided voxel by voxel, the 
 | T12 | **The sim lives in the example**, not the framework | A sea is policy (`architecture.md`); promoting a water sim is the user's call later |
 | T13 | **A toggle draws the water with real transparency** (asked for by the user, 2026-12-21): the sea through a renderer that refracts and sees through water, the basic renderer's opaque voxels the default | The basic renderer draws albedo only; transparency is a renderer's, so the toggle switches the sea's look, not the sim |
 
+### The second round (2026-12-21)
+
+The user on W2: "the water behavior is accurate now, but far too smooth"; transparency "barely working, and only in
+some chunks"; the foam poor, no spray or finer detail; "the waves are just bumps, not large crashing waves like I had
+envisioned"; and the brush does nothing in squares with no island. Asked: 1-2 m surf, 60 fps at 1440p kept, the
+march fixed in the framework.
+
+| | Decision | Why |
+|---|---|---|
+| T14 | **Surf: a swell of 1-2 m breaking on gentle beaches.** The islands get shelves (about 1:15 from -6 m to the shore) and the swell grows (about 20 m long, 0.5-1 m amplitude), so it steepens over the shelf and plunges | Deep water never breaks a calm swell; a shoaling beach is what makes a breaker. A 0.3 m swell on 10 m islands read as bumps |
+| T15 | **The water drawn from the 3D level set (T8 as first planned)**, not a height a column: a voxel is water where the level set, read trilinearly, is inside; the blocks the surface crosses decided voxel by voxel | A height a column cannot hold an overhang: a breaker's lip, a curl, a sheet over a rock. W2 drew heights for speed and so flattened every overhang the sim made |
+| T16 | **The lip's resolution by measurement**: W4 draws 1/2 m cells' level set first; if a 1-2 m lip is too coarse (it is 2-4 cells), either finer cells in the surf zone (a nested 1/4 m grid round the shores) or a particle level set (marker particles at the surface, keeping thin sheets the grid smears) | Both cost; which buys a lip is a measurement, not a guess. The whole grid at 1/4 m was 6.1 ms (W1), over T11 |
+| T17 | **Vorticity confinement**: each step a force along the vorticity's gradient (Fedkiw et al. 2001), scaled by a cell | The semi-Lagrangian grid damps swirl at 1/2 m; confinement gives it back, cheaply, where the flow already turns (a breaking crest, behind an island) |
+| T18 | **Spray, foam and bubbles as GPU particles** (Ihmsen et al. 2012's diffuse particles): made where crests break, air is trapped and the water is fast; spray flies (gravity, drag), foam rides the surface with its flow and fades (streaks, not a dither), bubbles rise. Drawn as voxels: the particles mark a bit a voxel over the band, the classify job sends the blocks they mark to the cells job | The detail a 1/2 m grid cannot carry, at the voxels' 1/16 m; foam that moves with the water is what reads as real |
+| T19 | **The march sees through a body where components overlap** (framework, `pjv_scene.sc`): where the ray's start lies in more than one component's bounds, the others are marched first and the see-through body is then passed in place up to the nearest of their hits, rather than handed back a voxel at a time | W2's clear water went black or flat wherever an island chunk's bounds overlap the sea: the peel restarted a voxel at a time and spent its budget in a few voxels. A see-through body in an overlap is any scene's case, not this example's |
+| T20 | **The brush builds anywhere**: filling where no island chunk is makes one (empty) | The islands' chunks exist only where land was generated, so open sea could not be built on |
+
+T11 stands: the sim, the edits and drawing within 16.6 ms at 1440p on the RTX 3070, the detail (T16-T18) scaled to
+fit. The clear water (T13) is a toggle, measured apart.
+
 ## Milestones
 
 | | What | Check |
 |---|---|---|
 | **W1** | The sim alone: the grid, advection, the multigrid solve with tall cells, the level set, its volume | Headless: still water stays still (under 1 mm/s after 60 s), the volume within 0.1% after 60 s, a standing wave in a closed basin at the deep-water period within 5%; its ms |
 | **W2** | The sea drawn from it: the swell's maker and sponge, the islands as solids (T6), the classify and cells jobs reading the level set | A swell rolls in and bends and reflects around the islands; the counts still equal the tables' difference; the user judges the look |
-| **W3** | Flooding: the land bits follow the brush (T9) | Headless: a channel carved from the sea into an island fills within a few seconds, and the volume holds |
-| **W4** | Foam (T10), the budget tuned, the docs | `--bench` within 16.6 ms; the user judges it |
+| **W3** | The march through overlapping components (T19); the clear water's look; the brush anywhere (T20); flooding (T9: built in W2, its check kept) | The GPU renderer tests against their references; clear water reaches the bottom everywhere (a stop-reason capture); a beach carved away fills (headless); the user judges the clear water |
+| **W4** | Surf: shelves and the larger swell (T14), the 3D level set drawn (T15), the lip measured (T16) | Headless: the counts still equal the tables' difference; waves break on the shelves (the level set overhangs: a column with water above air); the user judges the breakers |
+| **W5** | Vorticity confinement (T17); spray, foam and bubbles (T18) | Headless: particles made only where the water breaks, conserved by their lifetimes; `--bench` within 16.6 ms; the user judges it |
+| **W6** | The budget tuned, the docs | `--bench` within 16.6 ms at 1440p |
 
 ## W1 as built (2026-12-21)
 
@@ -55,6 +78,18 @@ water barely moves. It fits the voxels: the band is decided voxel by voxel, the 
   period of 3.30 s against deep water's 3.20 (3%, the grid's: four cycles give the same) and keeps its height over
   10 s.
 
+## W2 as built (2026-12-21)
+
+* The sea drawn from the sim's heights (`sim_heights.comp`, then `surface.comp` between columns by Catmull-Rom), the
+  swell made at -x with sponges at the other edges, the sea starting full of the swell; the islands solid from their
+  tables' voxels, read again after each brush stroke, a cell the brush opens starting dry (`sim_open.comp`); splashes;
+  `[` and `]` the swell's height. Judged by the user as accurate but smooth, bumps rather than breakers: T14-T18.
+* T13 built as the basic renderer's `transparency` option (`basic_transparent.frag`, from `basic.sc`): Fresnel at the
+  surface, one bend, film's in-march peel (analytic, unbounded layers), the body dimming by its colour. It works only
+  where one component's bounds hold the ray (T19), and drew at about 29 ms against 6 ms opaque with the GPU shared.
+* Found on the way: an engine shader's `.frag` include is not a build dependency (only `.sc` ones are), so the
+  transparent variant kept a stale copy until the body moved to `basic.sc`.
+
 ## Risks
 
 * The solve's cost: 2.6M band cells is more than Chentanez and Müller's grids. If two V-cycles do not fit in T11,
@@ -64,4 +99,5 @@ water barely moves. It fits the voxels: the band is decided voxel by voxel, the 
 
 ## Open questions
 
-* None blocking. A moving band (T2) and a rougher sea are for later, if wanted.
+* T16: a nested surf grid or a particle level set, decided by W4's measurement.
+* T18's particle count within the budget: decided by W5's bench.

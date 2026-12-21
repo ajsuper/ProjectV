@@ -41,6 +41,16 @@ namespace projv::graphics {
         /// Shade by the voxels' smoothed normal (the occupancy's gradient over two voxels each way,
         /// pjvSmoothVoxelNormal) rather than each face's own: a staircase of voxels reads as a slope.
         bool smoothNormals = false;
+        /// See through transparent voxels (a material's transparency): the camera's ray goes on through a
+        /// body to the first solid voxel, which the body dims and colours -- each channel taken at its
+        /// `transmission` (extinction a world unit) times one less its albedo, and given back as the
+        /// body's albedo, lit -- and the body's surface reflects the sky by Fresnel at its IOR. A second
+        /// shader, built the first frame it is asked for; off, nothing of it is in the march.
+        bool transparency = false;
+        /// With transparency: the ray bends once, at the body's surface, by its IOR.
+        bool refraction = true;
+        /// With transparency: the farthest the ray goes through a body (world units); past it, all body.
+        float transparentDistance = 24.0f;
         // No crosshair: a crosshair is UI, drawn by the program (examples/shared/ui/crosshair.rml).
     };
 
@@ -51,6 +61,7 @@ namespace projv::graphics {
     struct BasicRenderer {
         std::shared_ptr<ConstructedRenderer> renderer;
         BasicRendererOptions options;
+        std::shared_ptr<ConstructedRenderer> transparent;   ///< The see-through one, once options.transparency asked for it.
     };
 
     /**
@@ -58,7 +69,7 @@ namespace projv::graphics {
      * @return The renderer, or nullptr (logged) when the library has no basic renderer for the
      *         running renderer type.
      */
-    std::shared_ptr<ConstructedRenderer> createBasicRenderer();
+    std::shared_ptr<ConstructedRenderer> createBasicRenderer(bool transparency = false);
 
     /**
      * Sets the basic renderer's look (its uniforms) from `options`, for the next frame it draws.

@@ -1,5 +1,5 @@
-// sim_types.comp -- the finest level's cells: a tall cell water, a band cell water where the level set is negative,
-// solid where buffer 5 says so (simParams.x 1: the land, W2).
+// sim_types.comp -- the finest level's cells: solid where buffer 5 says so (simParams.x 1: the land), else a tall cell
+// water, a band cell water where the level set is negative.
 #define PJV_GROUP_SIZE_X 8
 #define PJV_GROUP_SIZE_Y 4
 #define PJV_GROUP_SIZE_Z 8
@@ -14,7 +14,7 @@ void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (!simInside(c)) return;
     uint i = simCell(c);
-    if (c.y == 0) { type[i] = SIM_FLUID; return; }
     if (simParams.x > 0.5 && solid[i] != 0u) { type[i] = SIM_SOLID; return; }
+    if (c.y == 0) { type[i] = SIM_FLUID; return; }
     type[i] = phi[simPhi(c)] < 0.0 ? SIM_FLUID : SIM_AIR;
 }

@@ -1,0 +1,63 @@
+// sim_waves.comp -- the sea's edges (relaxation zones, the plan's T7) and splashes: within simSwell.y metres of the
+// windward edge (x = 0) the water is pulled toward a linear deep-water swell running +x, within that of the other
+// three toward still water, harder the nearer the edge. simParams.x: 0..2 a velocity component (buffer 4), 3 the
+// level set (buffer 4). A splash pushes the water down in a sphere (v only). simParams.y 1: the swell everywhere (the
+// sea's start).
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(4) Field { float field[]; };
+
+uniform vec4 simSwell;    // x wavelength (m), y the zones' width (m), z amplitude (m) now, w time (s)
+uniform vec4 simSplash;   // xyz centre (m), w radius (m; 0: none)
+uniform vec4 simSplash2;  // x the speed it pushes the water down at (m/s)
+
+void main() {
+    int mode = int(simParams.x);
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    ivec3 dims = ivec3(simNX(), simRows(), simNZ());
+    if (mode == 0) dims.x += 1;
+    else if (mode == 1) dims.y += 1;
+    else if (mode == 2) dims.z += 1;
+    else dims.y -= 1;   // the level set: band rows from 0
+    if (any(greaterThanEqual(c, dims))) return;
+    float h = simH();
+    if (mode != 3 && c.y == 0) return;   // the floor's face, the tall cells' sideways ones: left as they are
+    vec3 p;
+    uint i;
+    if (mode == 0) { p = vec3(float(c.x) * h, simRowCentre(c.y), (float(c.z) + 0.5) * h); i = simU(c); }
+    else if (mode == 1) { p = vec3((float(c.x) + 0.5) * h, simGeom.y + float(c.y - 1) * h, (float(c.z) + 0.5) * h); i = simV(c); }
+    else if (mode == 2) { p = vec3((float(c.x) + 0.5) * h, simRowCentre(c.y), float(c.z) * h); i = simW(c); }
+    else { p = vec3((float(c.x) + 0.5) * h, simGeom.y + (float(c.y) + 0.5) * h, (float(c.z) + 0.5) * h); i = uint(c.x + simNX() * (c.y + (simRows() - 1) * c.z)); }
+    float value = field[i];
+
+    float width = simSwell.y, lx = float(simNX()) * h, lz = float(simNZ()) * h;
+    float inflow = p.x < width ? (1.0 - p.x / width) : 0.0;
+    float edge = min(min(lx - p.x, p.z), lz - p.z);
+    float outflow = edge < width ? (1.0 - edge / width) : 0.0;
+    inflow *= inflow;
+    outflow *= outflow;
+    float pull = max(inflow, outflow);
+    if (simParams.y > 0.5) { inflow = 1.0; outflow = 0.0; pull = 1.0; }
+    if (pull > 0.0) {
+        float target = 0.0;
+        if (inflow >= outflow) {
+            float k = 6.2831853 / simSwell.x, omega = sqrt(simGeom.w * k), theta = k * p.x - omega * simSwell.w;
+            float a = simSwell.z, decay = exp(k * min(p.y, 0.0));
+            if (mode == 0) target = a * omega * decay * cos(theta);
+            else if (mode == 1) target = a * omega * decay * sin(theta);
+            else if (mode == 3) target = p.y - a * cos(theta);
+        } else if (mode == 3) {
+            target = p.y;
+        }
+        value = mix(value, target, pull);
+    }
+    if (mode == 1 && simSplash.w > 0.0) {
+        float d = distance(p, simSplash.xyz);
+        if (d < simSplash.w) value -= simSplash2.x * (1.0 - d / simSplash.w) * (1.0 - d / simSplash.w);
+    }
+    field[i] = value;
+}

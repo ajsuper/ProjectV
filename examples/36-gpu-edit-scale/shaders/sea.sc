@@ -1,12 +1,11 @@
-// sea.sc -- the sea (shaders/*.comp; main.cpp mirrors its colours for --headless-check and the first table). A
-// tall-cell sea: the water's bulk is whole 16^3 blocks, its surface a height a column, and the voxels near the surface
-// decided one by one from that height.
+// sea.sc -- the sea (shaders/*.comp; main.cpp mirrors its colours for --headless-check and the first table). The
+// water's bulk is whole 16^3 blocks, its surface a height a column, and the voxels near the surface decided one by one
+// from that height.
 //
-//   swell     twelve Gerstner waves (seaGerstner) on deep water's dispersion: sharp crests, broad troughs, a spread of
-//             directions about the wind; they fade over the islands' shallows
-//   ripples   a wave-equation height field (wave_sim.comp) the islands reflect, the shallows drive and the brush
-//             splashes
-//   foam      where the swell folds over (its Jacobian), breaks in the shallows, or the ripples are steep; it lingers
+//   water     the tall-cell simulation (sea_sim.h, sim_*.comp): a swell made at one edge rolls in, the islands
+//             stand in it as solids, the brush splashes it; its heights between its columns by surface.comp
+//   foam      where the water is steep; it lingers
+//   clear     with the renderer's transparency (T): every water voxel the one see-through slot, foam on it
 //
 // Coordinates: voxels across the whole sea (x, z from the sea's corner), y from the sea level up. A column is
 // x + seaSize * z.
@@ -23,6 +22,7 @@
 #define SEA_SHADE0 4u
 #define SEA_DEEP0 8u
 #define SEA_DEEP_SLOTS 6u
+#define SEA_CLEAR 14u
 
 uint seaHashU(uvec3 u) {
     uint h = u.x * 0x8da6b343u ^ u.y * 0xcb1ab31fu ^ u.z * 0xd8163841u;
@@ -52,11 +52,13 @@ uint seaDeepSlot(ivec3 block, float t, float flow) {
 float seaDither(ivec3 v) { return float(seaHashU(uvec3(v + 65536)) & 0xFFFFu) / 65536.0; }
 
 // A voxel's value (0 empty, else its slot offset + 1) under a surface at `h`, with `foam` (0..1) on it and `crest`
-// (the swell's height there over its amplitude, -1..1); `layer` voxels of graded water above the depths' blocks.
-uint seaVoxel(ivec3 v, float h, float foam, float crest, float layer, float t, float flow) {
+// (the swell's height there over its amplitude, -1..1); `layer` voxels of graded water above the depths' blocks;
+// `clear`: the see-through slot instead (foam stays).
+uint seaVoxel(ivec3 v, float h, float foam, float crest, float layer, float t, float flow, bool clear) {
     float depth = h - (float(v.y) + 0.5);
     if (depth < 0.0) return 0u;
     float d = seaDither(v);
+    if (clear) return (depth < 1.5 && d < foam ? SEA_FOAM : SEA_CLEAR) + 1u;
     if (depth < 1.5) {
         if (d < foam) return SEA_FOAM + 1u;
         return (crest > 0.55 + 0.3 * d ? SEA_CREST : SEA_SURFACE) + 1u;

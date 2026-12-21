@@ -63,6 +63,9 @@ after the frame is drawn (timings, a screenshot) orders itself `{.after = "basic
 | `sunColour` | `0.75` grey | Linear |
 | `ambientAbove`, `ambientBelow` | `0.4`, `0.2` grey | Linear light on a face turned up, down; mixed by the normal |
 | `skyAbove`, `skyBelow` | `(0.42, 0.55, 0.72)`, `(0.10, 0.11, 0.14)` | sRGB, as picked; mixed by the ray's height, squared |
+| `smoothNormals` | off | Shade by the voxels' smoothed normal rather than each face's |
+| `transparency` | off | See through transparent voxels: a body dims and colours what is behind it by its albedo and `transmission`, its surface reflects the sky (Fresnel). A second shader, built when first asked for |
+| `refraction`, `transparentDistance` | on, `24` | With `transparency`: one bend at the surface; the farthest a ray goes through a body |
 
 ```cpp
 graphics::installBasicRenderer(app, window, {.sunDirection = {-0.3f, 0.6f, 0.2f}});

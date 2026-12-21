@@ -15,7 +15,7 @@ void main() {
     if (ok) {
         ivec3 v = seaVoxelAt(cell.voxel);
         vec4 s = seaSurface[uint(v.x) + uint(seaShape.z) * uint(v.z)];
-        uint value = seaVoxel(v, s.x, s.y, s.z, seaShape.x, seaTime.x, seaShape.y);
+        uint value = seaVoxel(v, s.x, s.y, s.z, seaShape.x, seaTime.x, seaShape.y, seaShape.w > 0.5);
         uint slotted = value == 0u ? 0u : uint(seaChunk.w) + value;
         changed = pjvEditCellGet(cell) != slotted ? 1u : 0u;
         pjvEditCellSet(cell, slotted);

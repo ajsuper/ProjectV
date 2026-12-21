@@ -1,10 +1,11 @@
 // ProjectV GPU Edit Scale
 //
 // As many voxels changed every frame as the GPU can change at 60 fps (graphics::GpuEditable; docs/plans/gpu-compute.md,
-// E6): a sea of 1024^3 chunks (--sea N a side) -- its surface a height a column, swell and ripples (shaders/sea.sc),
-// decided voxel by voxel near it, its depths recoloured a 16^3 block at a time by a convection -- shown only, never
-// read back; and islands a brush carves and fills, written back to the CPU as example 35's terrain is. Drawn by the
-// basic renderer at 2560x1440; the sea's open sides show its depths.
+// E6): a sea of 1024^3 chunks (--sea N a side) -- its water a tall-cell Eulerian simulation (sea_sim.h; a calm swell
+// rolls in from one side and runs up the islands; docs/plans/tall-cell-sea.md), its surface a height a column decided
+// voxel by voxel near it, its depths recoloured a 16^3 block at a time by a convection -- shown only, never read back;
+// and islands a brush carves and fills, written back to the CPU as example 35's terrain is. Drawn by the basic
+// renderer at 2560x1440; the sea's open sides show its depths.
 //
 // Every frame each sea chunk is one block stage (sea_classify.comp, sea_cells.comp): a block that was and is one slot
 // is named only when that changed, one the surface's layer crosses is decided voxel by voxel. The jobs count what
@@ -15,13 +16,18 @@
 //   whole block   the voxels of blocks changed whole, a block word each: the depths' convection
 //
 // Controls: left button carves the islands, right fills with clay (on the sea, either splashes); the wheel sizes the
-// brush; A/D orbit, W/S zoom, R/F tilt; Space pauses the sea; N switches smooth normals; Esc quits.
+// brush; A/D orbit, W/S zoom, R/F tilt; Space pauses the sea; N switches smooth normals; T draws the water see-through
+// (the basic renderer's transparency: one clear slot, tinted and absorbing with depth, refracting); Esc quits.
 //   --sea N            sea chunks a side (1 to 3; 2: 2048 x 2048 voxels, 128 units)
 //   --layer N          voxels of graded water under the surface, decided one by one (6 to 200; 24)
 //   --flow F           how fast the depths' convection moves (16)
 //   --headless-check   no window: two frames' tables read back and compared voxel by voxel, against the counts; the
-//                      voxels against the surface read back, on the CPU; a splash; a brush stroke written back
+//                      voxels against the surface read back, on the CPU; the swell; a splash; a brush stroke written back;
+//                      a beach carved away and the sea running in
+//   --sim-check        no window: the simulation alone (sea_sim.cpp: still water, its volume, a standing wave's period)
 //   --bench            no window, 2560x1440: the GPU's ms for the edits and for drawing, and the voxels changed a frame
+//                      SCALE_CAPTURE=file.png: and the last frame saved; SCALE_CLEAR=1 the water see-through;
+//                      SCALE_LOOK=yaw,pitch,distance the camera; SCALE_FRAMES=N the frames before it (330)
 //
 // Each second it logs the voxels changed a frame and a second, of each kind, and the GPU's ms.
 
@@ -62,8 +68,14 @@
 
 #include "sea_sim.h"
 
+// stb_image_write: --bench's capture, its code compiled here, static.
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#include <stb_image_write.h>
+
 namespace {
     using projv::core::ivec3;
+    using projv::core::ivec2;
     using projv::core::vec2;
     using projv::core::vec3;
     namespace graphics = projv::graphics;
@@ -77,6 +89,9 @@ namespace {
     constexpr int ISLAND_CHUNK = 256;             // an island chunk's voxels a side
     constexpr int ISLAND_FLOOR = 128;             // voxels below the sea level an island chunk starts
     int g_sea = 1;                                // sea chunks a side (--sea)
+    constexpr int SIM_VOXELS = 8;                 // voxels a side of the simulation's cells (sea_sim.h: 1/2 m)
+    constexpr float SWELL_AMPLITUDE = 0.3f;       // metres (tall-cell-sea.md, T7); [ and ] change it
+    float g_clearDepth = 2.0f;                      // metres of see-through water (T); the depths' blocks below, opaque
     constexpr int BRUSH_MIN = 8, BRUSH_MAX = 128;
     int seaVoxels() { return g_sea * SEA_CHUNK; }
     int islandsAside() { return seaVoxels() / ISLAND_CHUNK; }
@@ -116,12 +131,14 @@ namespace {
         return uint32_t(std::clamp((n - 0.5f) * 2.4f + 0.5f, 0.0f, 0.999f) * 6.0f);
     }
     float seaDither(ivec3 v) { return float(seaHashU(uint32_t(v.x + 65536), uint32_t(v.y + 65536), uint32_t(v.z + 65536)) & 0xFFFFu) / 65536.0f; }
-    constexpr int SEA_SLOTS = 14;   // foam, bubbles, crest, surface, four shades, six deep (sea.sc)
+    constexpr int SEA_SLOTS = 15;   // foam, bubbles, crest, surface, four shades, six deep, clear (sea.sc)
     // A sea voxel's value under a surface at h with foam and crest: 0 empty, else its offset from the sea's first slot + 1.
-    uint32_t seaVoxel(ivec3 v, float h, float foam, float crest, float t) {
+    constexpr uint32_t SEA_CLEAR = 14;   // the see-through slot (sea.sc)
+    uint32_t seaVoxel(ivec3 v, float h, float foam, float crest, float t, bool clear = false) {
         const float depth = h - (float(v.y) + 0.5f);
         if (depth < 0.0f) return 0;
         const float d = seaDither(v);
+        if (clear) return (depth < 1.5f && d < foam ? 0u : SEA_CLEAR) + 1u;
         if (depth < 1.5f) {
             if (d < foam) return 1;
             return (crest > 0.55f + 0.3f * d ? 2u : 3u) + 1u;
@@ -135,10 +152,13 @@ namespace {
         return 8u + seaDeepSlot(ivec3(v.x >> 4, v.y >> 4, v.z >> 4), t) + 1u;
     }
     const char* const SEA_NAMES[SEA_SLOTS] = {"foam",   "bubbles", "crest",  "surface", "shade 0", "shade 1", "shade 2",
-                                              "shade 3", "deep 0", "deep 1", "deep 2",  "deep 3",  "deep 4",  "deep 5"};
+                                              "shade 3", "deep 0", "deep 1", "deep 2",  "deep 3",  "deep 4",  "deep 5", "clear"};
     const projv::Color SEA_COLOURS[SEA_SLOTS] = {{238, 243, 240}, {168, 206, 212}, {62, 168, 168}, {32, 118, 146}, {26, 98, 132},
                                                  {20, 80, 116},   {15, 63, 100},   {11, 49, 84},   {10, 40, 72},   {8, 34, 64},
-                                                 {12, 44, 78},    {6, 28, 56},     {14, 50, 86},   {9, 36, 68}};
+                                                 {12, 44, 78},    {6, 28, 56},     {14, 50, 86},   {9, 36, 68},
+                                                 // The clear water's colour: what it scatters back, and (one less it) how
+                                                 // fast it takes each channel (the basic renderer's transparency)
+                                                 {40, 132, 150}};
 
     // ---- The islands (written back) -------------------------------------------------------------------------------
 
@@ -268,6 +288,7 @@ namespace {
         uint8_t ground[GROUND_COUNT] = {};   // the islands' slots
         vec3 seaOrigin{0.0f};                // world position of sea voxel (0, sea level, 0)
         std::vector<float> shore;            // a sea column: -1 land, else 0 (shallowest) .. 1 (open sea), by the land under it
+        std::vector<float> land;             // the land's top a simulation column (voxels from the sea level; -1e9: none)
     };
 
     uint32_t addChunk(projv::Scene& scene, vec3 position, int resolution, const std::string& name) {
@@ -307,6 +328,11 @@ namespace {
                     if (i == 0) w.seaSlot0 = slot;
                     else if (slot != uint8_t(w.seaSlot0 + i)) projv::core::error("gpu_edit_scale: the sea's slots are not in order");
                 }
+                // The clear slot: see-through (water's IOR, glossy), and dimming about 6% a metre on top of its tint.
+                // Wholly transparent (the renderer adds the surface's reflection, by Fresnel); taking light at about 0.4 a
+                // metre, scaled by one less its colour: red first.
+                utils::setMaterialProperties(scene, scene.chunks[c].componentHandle, uint8_t(w.seaSlot0 + SEA_CLEAR), 0u,
+                                             projv::packSurfaceWord(0.95f, 0.0f, 1.0f, 1.33f), projv::packExtraWord(0.0f, 0.42f, 0u));
                 utils::setBlobTiles(blobOf(scene, c), generateSea(x, z, 0.0f, w.seaSlot0));
                 w.sea.push_back(c);
             }
@@ -361,6 +387,12 @@ namespace {
                     }
             });
         for (std::thread& t : shoreWorkers) t.join();
+        const int simColumns = columns / SIM_VOXELS;
+        w.land.resize(size_t(simColumns) * size_t(simColumns));
+        for (int z = 0; z < simColumns; z++)
+            for (int x = 0; x < simColumns; x++)
+                w.land[size_t(x + simColumns * z)] =
+                    landHeight(list, (float(x) + 0.5f) * float(SIM_VOXELS), (float(z) + 0.5f) * float(SIM_VOXELS));
         size_t made = 0;
         for (int32_t c : w.island) made += c >= 0 ? 1 : 0;
         projv::core::info("gpu_edit_scale: {}x{} sea chunks of {}^3; {} island chunks of {}^3 generated in {:.0f} ms", g_sea, g_sea, SEA_CHUNK,
@@ -375,13 +407,16 @@ namespace {
         std::vector<bool> refresh;                  // name every block at its next stage
         graphics::ComputeJob classify, cells;
         gpu::StorageBuffer counts;                  // this frame's: voxels changed per voxel, decided, blocks changed whole, cells blocks
-        // The surface (sea.sc): the ripples' simulation (two buffers, a step reads one and writes the other), the
-        // shore, the surface a column, and a block column's surface range (now and a frame ago).
-        graphics::ComputeJob sim, surface;
-        gpu::StorageBuffer waves[2], shore, columns, ranges[2];
-        int wave = 0, range = 0;
-        double simTime = 0.0;                       // the time the ripples have been stepped to
-        vec3 splash{0.0f};                          // the next step's splash: centre (columns), depth; 0: none
+        // The surface (sea.sc): the water's simulation, the shore, the surface a column, and a block column's surface
+        // range (now and a frame ago).
+        SeaSim water;
+        graphics::ComputeJob surface;
+        gpu::StorageBuffer shore, columns, ranges[2];
+        int range = 0;
+        double simTime = 0.0;                       // the time the water has been stepped to
+        bool clear = false;                         // the water see-through (T)
+        float swell = SWELL_AMPLITUDE;              // metres ([ and ])
+        std::vector<uint8_t> solid;                 // the water's solid cells (SeaSim::setSolid), from the islands' tables
         std::deque<gpu::Pending<std::vector<uint8_t>>> pending;
         float time = 0.0f, staged = 0.0f;           // now; the time the chunks hold
         bool paused = false;
@@ -390,6 +425,31 @@ namespace {
         uint64_t perVoxel = 0, decided = 0, wholeBlocks = 0, cellsBlocks = 0;
         uint64_t total() const { return perVoxel + 4096ull * wholeBlocks; }
     };
+
+    // The water's cells the land fills, in the simulation's columns [low, high], read from the islands' tables as they
+    // are on the CPU (the brush's strokes written back): a band cell is solid when the voxel at its centre is, the tall
+    // cell when the voxel just above the band's bottom is.
+    void landSolids(Sea& sea, projv::Scene& scene, const World& w, ivec2 low, ivec2 high) {
+        const SeaSim::Settings& ss = sea.water.settings();
+        const int rows = ss.band + 1, n = islandsAside();
+        low = glm::max(low, ivec2(0));
+        high = glm::min(high, ivec2(ss.nx - 1, ss.nz - 1));
+        for (int z = low.y; z <= high.y; z++)
+            for (int x = low.x; x <= high.x; x++) {
+                const int vx = x * SIM_VOXELS + SIM_VOXELS / 2, vz = z * SIM_VOXELS + SIM_VOXELS / 2;
+                const int32_t chunk = w.island[size_t(vx / ISLAND_CHUNK + n * (vz / ISLAND_CHUNK))];
+                const utils::TileTable* table = chunk >= 0 ? &utils::blobTiles(blobOf(scene, uint32_t(chunk))) : nullptr;
+                auto land = [&](float metres) {   // from the sea level
+                    const int vy = int(std::floor(metres / VOXEL_SCALE)) + ISLAND_FLOOR;
+                    if (!table || vy < 0 || vy >= ISLAND_CHUNK) return false;
+                    return utils::tileTableVoxel(*table, ivec3(vx % ISLAND_CHUNK, vy, vz % ISLAND_CHUNK), nullptr);
+                };
+                sea.solid[size_t(x + ss.nx * rows * z)] = land(ss.bandBottom + 0.25f) ? 1 : 0;
+                for (int y = 0; y < ss.band; y++)
+                    sea.solid[size_t(x + ss.nx * (y + 1 + rows * z))] = land(ss.bandBottom + (float(y) + 0.5f) * ss.h) ? 1 : 0;
+            }
+        sea.water.setSolid(sea.solid);
+    }
 
     graphics::GpuEditSettings seaSettings() {
         graphics::GpuEditSettings s;
@@ -413,50 +473,56 @@ namespace {
         sea.classify = graphics::ComputeJob((here / "shaders" / "sea_classify.spv").string());
         sea.cells = graphics::ComputeJob((here / "shaders" / "sea_cells.spv").string());
         sea.counts = gpu::createStorageBuffer(16, "sea counts");
-        sea.sim = graphics::ComputeJob((here / "shaders" / "wave_sim.spv").string());
         sea.surface = graphics::ComputeJob((here / "shaders" / "surface.spv").string());
         const size_t columns = size_t(seaVoxels()) * size_t(seaVoxels()), blockColumns = columns / 256;
         const std::vector<uint8_t> zeros(columns * 16, 0);
         for (int i = 0; i < 2; i++) {
-            sea.waves[i] = gpu::createStorageBuffer(columns * 8, "sea ripples");
             sea.ranges[i] = gpu::createStorageBuffer(blockColumns * 8, "sea ranges");
-            gpu::updateStorageBuffer(sea.waves[i], 0, std::span<const uint8_t>(zeros.data(), columns * 8));
             gpu::updateStorageBuffer(sea.ranges[i], 0, std::span<const uint8_t>(zeros.data(), blockColumns * 8));
         }
         sea.shore = gpu::createStorageBuffer(columns * 4, "sea shore");
         sea.columns = gpu::createStorageBuffer(columns * 16, "sea surface");
-        if (!sea.classify.valid() || !sea.cells.valid() || !sea.counts.valid() || !sea.sim.valid() || !sea.surface.valid() ||
-            !sea.shore.valid() || !sea.columns.valid())
+        if (!sea.classify.valid() || !sea.cells.valid() || !sea.counts.valid() || !sea.surface.valid() || !sea.shore.valid() ||
+            !sea.columns.valid())
             return false;
+
+        // The water: a cell every SIM_VOXELS, the swell made at the sea's -x side; still at the sea level; the islands
+        // solid where their land stands in a cell's centre (the tall cell: where the land reaches the band).
+        SeaSim::Settings ss;
+        ss.nx = ss.nz = seaVoxels() / SIM_VOXELS;
+        ss.h = float(SIM_VOXELS) * VOXEL_SCALE;
+        ss.swell = true;
+        ss.swellAmplitude = SWELL_AMPLITUDE;
+        if (!sea.water.create(here / "shaders", ss)) return false;
+        sea.water.setSurface([](float, float) { return 0.0f; });
+        sea.water.fillWithSwell();
+        sea.solid.assign(size_t(ss.nx) * size_t(ss.band + 1) * size_t(ss.nz), 0);
+        landSolids(sea, scene, w, ivec2(0), ivec2(ss.nx - 1, ss.nz - 1));
         gpu::updateStorageBuffer(sea.shore, 0, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(w.shore.data()), columns * 4));
         gpu::updateStorageBuffer(sea.columns, 0, zeros);
         for (graphics::ComputeJob* j : {&sea.classify, &sea.cells}) j->buffer(0, sea.counts).buffer(1, sea.columns);
         return true;
     }
 
-    // The ocean: the wind and the swell (sea.sc). A choppy sea on a 64-unit square: waves of 30 to 2 units.
-    constexpr float WIND = 0.6f, WIND_SPREAD = 1.7f, STEEPNESS = 0.12f, CHOP = 0.85f, LONGEST = 480.0f;
     constexpr double SIM_STEP = 1.0 / 60.0;
 
-    // The surface, now: the ripples stepped to it (a fixed 60 Hz), then the swell, foam and ranges.
+    // The surface, now: the water stepped to it (a fixed 60 Hz), its heights, then the surface between its columns, the
+    // foam and the ranges.
     void stageSurface(Sea& sea) {
         const float n = float(seaVoxels());
         int steps = 0;
-        while (sea.simTime + SIM_STEP <= double(sea.time) && steps < 4) {
-            sea.sim.buffer(0, sea.waves[sea.wave]).buffer(1, sea.waves[1 - sea.wave]).buffer(2, sea.shore).buffer(3, sea.columns)
-                .uniform("simParams", {n, 0.24f, 0.993f, 0.04f})
-                .uniform("simSplash", {sea.splash.x, sea.splash.y, 28.0f, sea.splash.z})
-                .run(ivec3(int(n), int(n), 1));
-            sea.splash = vec3(0.0f);
-            sea.wave = 1 - sea.wave;
+        while (sea.simTime + SIM_STEP <= double(sea.time) && steps < 2) {
+            sea.water.step(float(SIM_STEP));
             sea.simTime += SIM_STEP;
             steps++;
         }
-        if (steps == 4) sea.simTime = double(sea.time);   // fell behind (a long frame): the ripples skip ahead
+        if (steps == 2) sea.simTime = std::max(sea.simTime, double(sea.time) - SIM_STEP);   // behind (a long frame): slows rather than skips
+        sea.water.measureHeights();
         sea.range = 1 - sea.range;
-        sea.surface.buffer(0, sea.waves[sea.wave]).buffer(1, sea.shore).buffer(2, sea.columns).buffer(3, sea.ranges[sea.range])
-            .uniform("ocean", {WIND, WIND_SPREAD, STEEPNESS, CHOP})
-            .uniform("ocean2", {LONGEST, sea.time, n, 0.975f})
+        const SeaSim::Settings& ss = sea.water.settings();
+        sea.surface.buffer(0, sea.water.heights()).buffer(1, sea.shore).buffer(2, sea.columns).buffer(3, sea.ranges[sea.range])
+            .uniform("surfaceGrid", {float(ss.nx), float(ss.nz), float(SIM_VOXELS), 1.0f / VOXEL_SCALE})
+            .uniform("surfaceLook", {SWELL_AMPLITUDE, 0.975f, n, 0.0f})
             .run(ivec3(int(n), int(n), 1));
     }
 
@@ -472,8 +538,8 @@ namespace {
             const int x = int(i) % g_sea, z = int(i) / g_sea;
             for (graphics::ComputeJob* j : {&sea.classify, &sea.cells}) {
                 j->uniform("seaChunk", {float(x * SEA_CHUNK), float(SEA_LEVEL), float(z * SEA_CHUNK), float(w.seaSlot0)});
-                j->uniform("seaTime", {sea.time, sea.staged, sea.refresh[i] ? 1.0f : 0.0f, 0.0f});
-                j->uniform("seaShape", {g_layer, g_flow, float(seaVoxels()), 0.0f});
+                j->uniform("seaTime", {sea.time, sea.staged, sea.refresh[i] ? 1.0f : 0.0f, -g_clearDepth / VOXEL_SCALE});
+                j->uniform("seaShape", {g_layer, g_flow, float(seaVoxels()), sea.clear ? 1.0f : 0.0f});
             }
             sea.edits[i].editBlocks(sea.classify, ivec3(0), ivec3(SEA_CHUNK / 16, seaRows(), SEA_CHUNK / 16), sea.cells, false);
             sea.refresh[i] = false;
@@ -497,8 +563,9 @@ namespace {
 
     void destroySea(Sea& sea) {
         for (graphics::GpuEditable& e : sea.edits) e.destroy();
-        for (graphics::ComputeJob* j : {&sea.classify, &sea.cells, &sea.sim, &sea.surface}) j->destroy();
-        for (gpu::StorageBuffer* b : {&sea.counts, &sea.waves[0], &sea.waves[1], &sea.shore, &sea.columns, &sea.ranges[0], &sea.ranges[1]})
+        sea.water.destroy();
+        for (graphics::ComputeJob* j : {&sea.classify, &sea.cells, &sea.surface}) j->destroy();
+        for (gpu::StorageBuffer* b : {&sea.counts, &sea.shore, &sea.columns, &sea.ranges[0], &sea.ranges[1]})
             if (b->valid()) gpu::destroy(*b);
     }
 
@@ -596,6 +663,8 @@ namespace {
         Counts counted;
         int countedFrames = 0;
         float splashCooldown = 0.0f;
+        ivec2 landLow{0}, landHigh{0};   // the water's columns the brush changed the land in
+        float landUntil = 0.0f, landAge = 0.0f;
     };
 
     void gpuTimes(double& compute, double& render) {
@@ -661,6 +730,17 @@ namespace {
             bool& smooth = app.world.ctx().get<graphics::BasicRenderer>().options.smoothNormals;
             smooth = !smooth;
         }
+        if (input.pressed(projv::Key::T)) {   // the water see-through: the renderer's transparency, and every water voxel clear
+            demo.sea.clear = !demo.sea.clear;
+            app.world.ctx().get<graphics::BasicRenderer>().options.transparency = demo.sea.clear;
+            demo.sea.refresh.assign(demo.sea.refresh.size(), true);
+        }
+        if (input.pressed(projv::Key::LeftBracket) || input.pressed(projv::Key::RightBracket)) {
+            demo.sea.swell = std::clamp(demo.sea.swell * (input.pressed(projv::Key::RightBracket) ? 1.4f : 1.0f / 1.4f), 0.05f, 2.0f);
+            demo.sea.water.setSwell(demo.sea.swell);
+            projv::core::info("gpu_edit_scale: the swell {:.2f} m high (its amplitude), {:.0f} m long", demo.sea.swell,
+                              demo.sea.water.settings().swellLength);
+        }
         const float dt = app.time().unscaledDelta;
         demo.splashCooldown -= dt;
         if (!demo.sea.paused) demo.sea.time += std::min(dt, 0.1f);
@@ -683,14 +763,28 @@ namespace {
             const vec3 dir = utils::rayDirectionThroughImage(input.cursor / size, size, view.forward, view.verticalFovDegrees);
             const utils::VoxelPick pick = utils::pickVoxel(scene, view.position, dir);
             const bool onSea = pick.hit && std::find(demo.world.sea.begin(), demo.world.sea.end(), uint32_t(pick.chunk)) != demo.world.sea.end();
-            if (onSea && demo.splashCooldown <= 0.0f) {   // the sea is shown only: a stroke on it splashes its ripples
-                const vec3 at = (pick.worldPosition - demo.world.seaOrigin) / VOXEL_SCALE;
-                demo.sea.splash = vec3(at.x, at.z, 8.0f + 0.08f * float(demo.brush.radius));
+            if (onSea && demo.splashCooldown <= 0.0f) {   // the sea is shown only: a stroke on it splashes the water
+                const vec3 at = pick.worldPosition - demo.world.seaOrigin;   // metres from the sea's corner, at its level
+                demo.sea.water.splash(vec3(at.x, 0.0f, at.z), 0.75f + float(demo.brush.radius) * VOXEL_SCALE * 0.5f, 2.5f);
                 demo.splashCooldown = 0.12f;
             }
             if (pick.hit && !onSea) {
                 const vec3 local = (pick.worldPosition - demo.world.seaOrigin) / VOXEL_SCALE + vec3(0.0f, float(ISLAND_FLOOR), 0.0f);
                 stroke(demo.brush, scene, demo.world, ivec3(glm::floor(local)), demo.brush.radius, fill && !carve);
+                // The water's solids there, again once the stroke is written back (for a second after the last).
+                const ivec2 a = ivec2(int(local.x) - demo.brush.radius, int(local.z) - demo.brush.radius) / SIM_VOXELS;
+                const ivec2 b = ivec2(int(local.x) + demo.brush.radius, int(local.z) + demo.brush.radius) / SIM_VOXELS;
+                demo.landLow = demo.landUntil > 0.0f ? glm::min(demo.landLow, a) : a;
+                demo.landHigh = demo.landUntil > 0.0f ? glm::max(demo.landHigh, b) : b;
+                demo.landUntil = 1.0f;
+            }
+        }
+        if (demo.landUntil > 0.0f) {
+            demo.landUntil -= dt;
+            demo.landAge += dt;
+            if (demo.landAge >= 0.1f || demo.landUntil <= 0.0f) {
+                landSolids(demo.sea, scene, demo.world, demo.landLow, demo.landHigh);
+                demo.landAge = 0.0f;
             }
         }
 
@@ -748,6 +842,12 @@ namespace {
         std::vector<double> edit, draw;
         std::vector<Counts> counts;
         std::map<std::string, std::vector<double>> passes;
+        int frames = BENCH_WARM + BENCH_FRAMES;
+        const char* capture = nullptr;
+        gpu::Texture copy;
+        gpu::Target target;
+        gpu::Pending<gpu::Image> image;
+        gpu::Pending<std::vector<uint8_t>> heights;
     };
     double median(std::vector<double> v) {
         if (v.empty()) return 0.0;
@@ -766,6 +866,20 @@ namespace {
         graphics::installBasicRenderer(app, window);
         app.world.ctx().get<graphics::BasicRenderer>().options.smoothNormals = true;
         graphics::installSceneGpu(app);
+        Bench& b = app.world.ctx().get<Bench>();
+        b.capture = std::getenv("SCALE_CAPTURE");
+        if (const char* f = std::getenv("SCALE_FRAMES")) b.frames = std::max(BENCH_WARM + 1, std::atoi(f));
+        if (const char* look = std::getenv("SCALE_LOOK")) std::sscanf(look, "%f,%f,%f", &demo.yaw, &demo.pitch, &demo.distance);
+        if (const char* c = std::getenv("SCALE_CLEAR"); c && std::atoi(c) != 0) {
+            demo.sea.clear = true;
+            app.world.ctx().get<graphics::BasicRenderer>().options.transparency = true;
+        }
+        if (const char* a = std::getenv("SCALE_SWELL")) {
+            demo.sea.swell = float(std::atof(a));
+            demo.sea.water.setSwell(demo.sea.swell);
+        }
+        if (const char* d = std::getenv("SCALE_CLEAR_DEPTH")) g_clearDepth = float(std::atof(d));
+        if (const char* r = std::getenv("SCALE_REFRACTION")) app.world.ctx().get<graphics::BasicRenderer>().options.refraction = std::atoi(r) != 0;
     }
 
     void benchUpdate(projv::Application& app) {
@@ -784,7 +898,53 @@ namespace {
             for (const gpu::PassTime& p : gpu::frameStats().passes) frame[p.name] += p.gpuMs;
             for (const auto& [name, ms] : frame) b.passes[name].push_back(ms);
         }
-        if (++b.frame < BENCH_WARM + BENCH_FRAMES) return;
+        if (++b.frame < b.frames) return;
+        if (b.capture) {   // the next frame drawn into a texture of ours (the window's output), then read back
+            auto& window = app.world.ctx().get<graphics::RenderInstance>();
+            if (!b.copy.valid()) {
+                const vec2 size(window.getWindowResolution());
+                b.copy = gpu::createTexture({.width = int(size.x), .height = int(size.y), .format = gpu::Format::RGBA8,
+                                             .flags = gpu::RenderTarget | gpu::ReadBack});
+                b.target = gpu::createTarget(std::span(&b.copy, 1));
+                window.setFrameOutput(b.target, {});
+                return;
+            }
+            if (!b.image.valid()) {
+                window.clearFrameOutput();
+                b.image = gpu::readback(b.copy);
+                const SeaSim::Settings& ss = demo.sea.water.settings();
+                b.heights = gpu::readback(demo.sea.water.heights(), 0, size_t(ss.nx) * size_t(ss.nz) * 4);
+                return;
+            }
+            if (!b.image.ready() && !b.image.failed() && b.frame < b.frames + 20) return;
+            if (const gpu::Image* im = b.image.get()) {
+                std::vector<uint8_t> texels = im->texels;
+                for (size_t i = 3; i < texels.size(); i += 4) texels[i] = 255;
+                const bool ok = stbi_write_png(b.capture, im->width, im->height, 4, texels.data(), im->width * 4) != 0;
+                std::printf("capture: %s %s\n", b.capture, ok ? "written" : "NOT written");
+                // And the water's heights from above, -1 m black to +1 m white, land red (beside it, _heights.png).
+                if (const std::vector<uint8_t>* hb = b.heights.get()) {
+                    const SeaSim::Settings& ss = demo.sea.water.settings();
+                    const float* h = reinterpret_cast<const float*>(hb->data());
+                    std::vector<uint8_t> px(size_t(ss.nx) * size_t(ss.nz) * 3);
+                    for (int z = 0; z < ss.nz; z++)
+                        for (int x = 0; x < ss.nx; x++) {
+                            const size_t i = size_t(x + ss.nx * z);
+                            const bool land = demo.sea.solid[size_t(x + ss.nx * (ss.band + 1) * z) + size_t(ss.nx) * size_t(ss.band * 4 / 5 + 1)] != 0;
+                            const uint8_t g = uint8_t(std::clamp((h[i] + 1.0f) * 127.5f, 0.0f, 255.0f));
+                            px[i * 3] = land ? 200 : g;
+                            px[i * 3 + 1] = land ? 40 : g;
+                            px[i * 3 + 2] = land ? 40 : g;
+                        }
+                    const std::string path = std::string(b.capture) + "_heights.png";
+                    stbi_write_png(path.c_str(), ss.nx, ss.nz, 3, px.data(), ss.nx * 3);
+                }
+            } else {
+                std::printf("capture: the frame did not read back\n");
+            }
+            gpu::destroy(b.target);
+            gpu::destroy(b.copy);
+        }
         Counts sum;
         for (const Counts& c : b.counts) {
             sum.perVoxel += c.perVoxel;
@@ -875,15 +1035,15 @@ namespace {
         auto settle = [&] {   // no stage until the last encode's sizes are back
             for (int i = 0; i < 8; i++) frame(false);
         };
-        // A second and a half of sea, a frame at a time.
-        for (int i = 0; i < 90; i++) {
+        // Six seconds of sea, a frame at a time: the swell made, rolling in.
+        for (int i = 0; i < 360; i++) {
             demo.sea.time += 1.0f / 60.0f;
             frame(true);
         }
         settle();
         landedCounts(demo.sea);
         utils::TileTable before, after;
-        check(!sea.status().outOfCells && readTable(sea.table(), sea.status(), before), "the sea's table read back after 90 frames");
+        check(!sea.status().outOfCells && readTable(sea.table(), sea.status(), before), "the sea's table read back after 360 frames");
         std::printf("the sea's table: %u leaves, %u bytes\n", sea.status().sizes.leaves, sea.status().sizes.bytes);
         // One frame more: the voxels it changed, counted on the GPU, against the two tables compared.
         demo.sea.time += 1.0f / 60.0f;
@@ -930,37 +1090,58 @@ namespace {
             }
             check(wrong * 1000 <= sampled, "the sea's voxels are its surface's, on the CPU: " + std::to_string(wrong) + " of " +
                                                std::to_string(sampled) + " sampled near the surface differ");
-            check(highest - lowest > 20.0f && foamy > 0, "the swell is there: the surface spans " + std::to_string(int(lowest)) + " to " +
-                                                            std::to_string(int(highest)) + " voxels, foam on " + std::to_string(foamy) +
-                                                            " of the columns sampled");
+            check(highest - lowest > 4.0f && highest - lowest < 40.0f,
+                  "the swell is there: the surface spans " + std::to_string(lowest) + " to " + std::to_string(highest) + " voxels, foam on " +
+                      std::to_string(foamy) + " of the columns sampled");
         }
-        // A splash: ripples that spread and stay bounded.
+        // A splash, in open water: the water there moves more than at a place the swell moves alike (as far along it,
+        // 12 m aside), and stays bounded.
         {
-            vec2 at(0.0f);   // open water, well inside the sea
+            const SeaSim::Settings& ss = demo.sea.water.settings();
+            auto heights = [&](std::vector<float>& out) {
+                const auto back = gpu::readback(demo.sea.water.heights(), 0, size_t(ss.nx) * size_t(ss.nz) * 4);
+                for (int i = 0; i < 10 && !back.ready(); i++) frame(false);
+                if (!back.ready()) return false;
+                out.resize(size_t(ss.nx) * size_t(ss.nz));
+                std::memcpy(out.data(), back.get()->data(), out.size() * 4);
+                return true;
+            };
+            vec2 at(0.0f), alike(0.0f);   // metres
+            const int aside = 12 * int(1.0f / VOXEL_SCALE);
             for (int k = 0; k < 4096 && at.x == 0.0f; k++) {
-                const int x = 80 + int(seaHashU(uint32_t(k), 1u, 2u) % uint32_t(SEA_CHUNK - 160)), z = 80 + int(seaHashU(uint32_t(k), 3u, 4u) % uint32_t(SEA_CHUNK - 160));
-                if (demo.world.shore[size_t(x) + size_t(SEA_CHUNK) * size_t(z)] >= 1.0f) at = vec2(float(x), float(z));
+                const int x = SEA_CHUNK / 4 + int(seaHashU(uint32_t(k), 1u, 2u) % uint32_t(SEA_CHUNK / 2));
+                const int z = SEA_CHUNK / 5 + int(seaHashU(uint32_t(k), 3u, 4u) % uint32_t(SEA_CHUNK * 3 / 5 - aside));
+                auto open = [&](int cx, int cz) {   // no land within 6 m
+                    for (int dz = -96; dz <= 96; dz += 16)
+                        for (int dx = -96; dx <= 96; dx += 16)
+                            if (demo.world.shore[size_t(std::clamp(cx + dx, 0, SEA_CHUNK - 1)) + size_t(SEA_CHUNK) * size_t(std::clamp(cz + dz, 0, SEA_CHUNK - 1))] < 1.0f) return false;
+                    return true;
+                };
+                if (open(x, z) && open(x, z + aside)) {
+                    at = vec2(float(x), float(z)) * VOXEL_SCALE;
+                    alike = vec2(float(x), float(z + aside)) * VOXEL_SCALE;
+                }
             }
-            demo.sea.splash = vec3(at.x, at.y, 12.0f);
-            for (int i = 0; i < 40; i++) {
+            std::vector<float> was, now;
+            const bool read = heights(was);
+            demo.sea.water.splash(vec3(at.x, 0.0f, at.y), 2.0f, 2.5f);
+            for (int i = 0; i < 30; i++) {
                 demo.sea.time += 1.0f / 60.0f;
                 frame(true);
             }
-            const auto back = gpu::readback(demo.sea.waves[demo.sea.wave], 0, size_t(SEA_CHUNK) * SEA_CHUNK * 8);
-            for (int i = 0; i < 10 && !back.ready(); i++) frame(false);
-            float most = 0.0f, ring = 0.0f;
-            if (back.ready()) {
-                const float* w = reinterpret_cast<const float*>(back.get()->data());
-                for (int z = 0; z < SEA_CHUNK; z++)
-                    for (int x = 0; x < SEA_CHUNK; x++) {
-                        const float p = std::abs(w[(size_t(x) + size_t(SEA_CHUNK) * size_t(z)) * 2]);
-                        most = std::max(most, p);
-                        const float d = glm::length(vec2(float(x), float(z)) - at);
-                        if (d > 40.0f) ring = std::max(ring, p);
+            float moved = 0.0f, swell = 0.0f, most = 0.0f;
+            if (read && heights(now))
+                for (int z = 0; z < ss.nz; z++)
+                    for (int x = 0; x < ss.nx; x++) {
+                        const size_t i = size_t(x + ss.nx * z);
+                        const vec2 p = (vec2(float(x), float(z)) + 0.5f) * ss.h;
+                        most = std::max(most, std::abs(now[i]));
+                        if (glm::length(p - at) < 3.0f) moved = std::max(moved, std::abs(now[i] - was[i]));
+                        if (glm::length(p - alike) < 3.0f) swell = std::max(swell, std::abs(now[i] - was[i]));
                     }
-            }
-            check(back.ready() && ring > 0.3f && most < 40.0f, "a splash's ripples spread (" + std::to_string(ring) +
-                                                                  " voxels high past 40 from it) and stay bounded (" + std::to_string(most) + ")");
+            check(at.x > 0.0f && moved > swell + 0.05f && most < 2.0f,
+                  "a splash moves the water: " + std::to_string(moved) + " m within 3 m of it in half a second, " + std::to_string(swell) +
+                      " m where only the swell moves it; the highest water anywhere " + std::to_string(most) + " m");
         }
         // A brush stroke on an island, written back.
         {
@@ -979,6 +1160,39 @@ namespace {
             const bool set = utils::tileTableVoxel(blob, centre - corner, &slot);
             check(demo.brush.held.size() == 1 && demo.brush.held.begin()->second.edit.writeBacks() > 0 && set && slot == demo.world.ground[Clay],
                   "a brush stroke on an island is written back to the CPU");
+        }
+        // A beach carved away: the water's cells there open, start dry, and the sea runs in.
+        {
+            const SeaSim::Settings& ss = demo.sea.water.settings();
+            const int rows = ss.band + 1, row = int((-1.0f - ss.bandBottom) / ss.h);   // the band row 1 m under the sea level
+            ivec2 beach(-1);
+            for (int z = 8; z < ss.nz - 8 && beach.x < 0; z++)
+                for (int x = 8; x < ss.nx - 8 && beach.x < 0; x++) {
+                    const float top = demo.world.land[size_t(x + ss.nx * z)];
+                    if (top > 4.0f && top < 12.0f && demo.sea.solid[size_t(x + ss.nx * (row + 1 + rows * z))]) beach = ivec2(x, z);
+                }
+            const ivec3 centre(beach.x * SIM_VOXELS + SIM_VOXELS / 2, ISLAND_FLOOR, beach.y * SIM_VOXELS + SIM_VOXELS / 2);
+            stroke(demo.brush, scene, demo.world, centre, 56, false);
+            for (int i = 0; i < 20; i++) frame(false);
+            landSolids(demo.sea, scene, demo.world, beach - 8, beach + 8);
+            const bool opened = beach.x >= 0 && demo.sea.solid[size_t(beach.x + ss.nx * (row + 1 + rows * beach.y))] == 0;
+            auto phiThere = [&] {
+                const size_t i = size_t(beach.x + ss.nx * (row + ss.band * beach.y));
+                const auto back = gpu::readback(demo.sea.water.phi(), i * 4, 4);
+                for (int k = 0; k < 10 && !back.ready(); k++) frame(false);
+                float v = 0.0f;
+                if (back.ready()) std::memcpy(&v, back.get()->data(), 4);
+                return v;
+            };
+            const float dry = phiThere();
+            for (int i = 0; i < 180; i++) {
+                demo.sea.time += 1.0f / 60.0f;
+                frame(true);
+            }
+            const float wet = phiThere();
+            check(opened && dry > 0.0f && wet < 0.0f, "a beach carved away lets the sea in: the cell 1 m under the sea level there " +
+                                                          std::string(opened ? "opened" : "did NOT open") + ", its level set " +
+                                                          std::to_string(dry) + " m at once, " + std::to_string(wet) + " m 3 s later");
         }
         destroySea(demo.sea);
         demo.brush.held.clear();
