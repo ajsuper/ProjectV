@@ -1,0 +1,42 @@
+// sea_classify.comp -- the sea's block stage, its classify job (graphics::GpuEditable::editBlocks over a sea chunk's
+// blocks up to the highest wave; shown only): each block as it is now and as it was a frame ago, by its column's
+// surface range (surface.comp) -- empty, the surface's (cells), or a depth block of one slot. A block that was and is
+// one slot or empty is named only when that changed (a block word: 4096 voxels changed at once); one the graded
+// layer crosses, now or a frame ago, goes to sea_cells.comp, voxel by voxel. One left as it was costs nothing.
+#define PJV_GROUP_SIZE_X 64
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+#include "sea.sc"
+#include "sea_common.sc"
+
+// 0 empty, 1 the surface's (cells), 2 + s: a depth block of deep slot s.
+uint blockState(ivec3 block, ivec2 range, float t) {
+    ivec3 v = seaVoxelAt(block * 16);   // its low corner in the sea's voxels
+    float bottom = float(v.y) + 0.5, top = float(v.y) + 15.5;   // its voxels' centres
+    if (float(range.y) < bottom) return 0u;
+    if (float(range.x) - top >= seaShape.x) return 2u + seaDeepSlot(v >> 4, t, seaShape.y);
+    return 1u;
+}
+
+void main() {
+    ivec3 block;
+    bool candidate = pjvEditCandidate(block);
+    uint changed = 0u, cells = 0u;
+    if (candidate) {
+        bool refresh = seaTime.z > 0.5;
+        ivec3 v = seaVoxelAt(block * 16);
+        uint column = uint(v.x / 16) + uint(seaShape.z / 16.0) * uint(v.z / 16);
+        uint now = blockState(block, seaRangeNow[column], seaTime.x);
+        uint before = refresh ? 0xFFFFFFFFu : blockState(block, seaRangeBefore[column], seaTime.y);
+        if (now == 1u || before == 1u) {
+            pjvEditBlockCells(block);
+            cells = 1u;
+        } else if (now != before) {
+            if (now == 0u) pjvEditBlockClear(block);
+            else pjvEditBlockSolid(block, uint(seaChunk.w) + SEA_DEEP0 + now - 2u);
+            changed = refresh ? 0u : 1u;
+        }
+    }
+    seaCount(2u, changed);
+    seaCount(3u, cells);
+}

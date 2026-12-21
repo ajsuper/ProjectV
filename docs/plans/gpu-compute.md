@@ -1,6 +1,6 @@
 # GPU compute outside drawing
 
-Status: **in progress** (2026-12-20). Agreed with the user 2026-12-19; C1, C2 and E1-E5 (GPU editing) built, and
+Status: **in progress** (2026-12-20). Agreed with the user 2026-12-19; C1, C2, E1-E5 (GPU editing) and E6 (example 36) built, and
 editing parity with the CPU finished 2026-12-20 (FillEmpty, physics on a written-back chunk, carried blocks, shared
 blobs, RT-core queries, the scene's CPU edits handed over; left: held edits past `cellBlocks` are lost, and a
 GPU-edited chunk draws at LOD 0); C3 next.
@@ -249,6 +249,33 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   outside its cube are dropped and logged, never turning it into a grid. `projv_gpu_edit_physics` clears a block
   under a crate with `queueVoxelRemove`; the crate falls and the written-back blob holds the edit.
 * Next, if it matters: splicing touched blocks in place for big chunks (the 1024³ encode is bandwidth, above).
+
+## E6: the most voxels changed in real time (built, 2026-12-20)
+
+Asked for by the user: "an example that has the absolute largest number of voxels we can have modified in real time".
+Feature example `36-gpu-edit-scale` (`gpu_edit_scale`).
+
+| # | Decision | Why |
+|---|---|---|
+| S1 | **Counted on the GPU against what the chunk held**: the cells job compares each voxel it decides with the cell it read; the classify job names a block only when its state (empty, cells, one slot) differs from a frame ago, and counts it. Both reduced a subgroup at a time, read back without waiting | A number of voxels *changed*, not decided or rewritten; `--headless-check` proves it, two tables read back and compared voxel by voxel |
+| S2 | **Per voxel and whole block reported apart** (the user's choice) | A block word changes 4,096 voxels for one write; adding the two silently would flatter the per-voxel work |
+| S3 | **A shown-only mass effect, and a brush that writes back** (the user's choice) | Write-back costs a read a frame; the count is the GPU's, the brush shows parity still holds |
+| S4 | **60 fps at 1440p with the basic renderer**, edits and drawing together, on the RTX 3070 (the user's choice) | "Real time" has to name a budget |
+| S5 | **The sea's first table built on the CPU**, the same field mirrored | Started empty, its first frame read as growth and the room outgrew a pool page (now bounded, `mostRoom`) |
+
+As built: one 1024^3 sea chunk (`--sea 1..3`), 864 voxels of it reachable by water, with nine 256^3 island chunks. On
+the 3070, `--bench` (2560x1440, headless): 7.35 ms of edits, 2.95 ms of drawing, **141.8 M voxels changed a frame**:
+3.2 M per voxel (of 46.8 M decided, in 11,434 blocks) and 138.6 M in whole blocks (33,833). In a window, 95 fps
+and about 8.7 G voxels changed a second. What a frame costs, measured by ablation on one chunk: 1.6 ms fixed (the
+encode of a table that did not change, after `tile_triage`), then the cells blocks -- decoding, the job, encoding
+their bytes -- at about 0.4 us a block; a job's arithmetic (the sea's field) was never the cost, the bytes were.
+Whole blocks cost almost nothing past the classify job: the depths' convection at 16 times its speed changes 139 M
+voxels a frame at the cost of 2 M.
+
+The sea, as built: twelve Gerstner waves (deep-water dispersion) with a wave-equation ripple layer the islands
+reflect and the brush splashes, foam where the swell folds, breaks or the ripples steepen. The user found it too
+chaotic and the simulation too weak to matter, and asked for a real tall-cell Eulerian sea (plan:
+[tall-cell-sea.md](tall-cell-sea.md)).
 
 ## Open questions
 

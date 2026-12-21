@@ -1,0 +1,83 @@
+// surface.comp -- the sea's surface, a column an invocation and a 16 x 16 block column a group: the swell (twelve
+// Gerstner waves, faded over the shallows) plus the ripples (wave_sim.comp), the foam on it, and the block column's
+// lowest and highest surface voxel, for sea_classify.comp.
+#define PJV_GROUP_SIZE_X 16
+#define PJV_GROUP_SIZE_Y 16
+#include <pjv_compat.glsl>
+#include "sea.sc"
+
+PJV_BUFFER(0) Waves { vec2 waves[]; };       // wave_sim.comp's, now
+PJV_BUFFER(1) Shore { float shore[]; };      // -1 land, else 0 (shallowest) .. 1 (open sea)
+PJV_BUFFER(2) Surface { vec4 surface[]; };   // height, foam, crest (the swell over its amplitude), the swell
+PJV_BUFFER(3) Range { ivec2 range[]; };      // a block column: its lowest and highest surface voxel
+
+uniform vec4 ocean;    // x: the wind's angle; y: the spread of directions about it; z: steepness (k a); w: chop (0..1)
+uniform vec4 ocean2;   // x: the longest wavelength (voxels); y: time; z: columns a side; w: foam kept a frame
+
+#define WAVES 12
+#define GRAVITY 156.8   // 9.8 m/s^2 in voxels (1/16 m)
+
+float waveHash(int i, uint salt) { return float(seaHashU(uvec3(uint(i), salt, 977u)) & 0xFFFFu) / 65536.0; }
+
+shared int sLow, sHigh;
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) {
+        sLow = 1 << 30;
+        sHigh = -(1 << 30);
+    }
+    barrier();
+    uint n = uint(ocean2.z);
+    uvec2 p = gl_GlobalInvocationID.xy;
+    uint i = p.x + n * p.y;
+    float s = shore[i];
+    float open = max(s, 0.0);
+    float t = ocean2.y;
+
+    // The waves: wavelengths falling by a quarter each, directions spread about the wind (the short ones wider).
+    vec2 dirs[WAVES];
+    float ks[WAVES], amps[WAVES], omegas[WAVES], phases[WAVES], qs[WAVES];
+    float total = 0.0;
+    for (int w = 0; w < WAVES; w++) {
+        float lambda = ocean2.x * pow(0.76, float(w));
+        float a = ocean.x + ocean.y * (waveHash(w, 1u) - 0.5) * (0.6 + 0.8 * float(w) / float(WAVES));
+        dirs[w] = vec2(cos(a), sin(a));
+        ks[w] = 6.2831853 / lambda;
+        amps[w] = ocean.z * (0.55 + 0.45 * waveHash(w, 2u)) / ks[w];
+        omegas[w] = sqrt(GRAVITY * ks[w]);
+        phases[w] = 6.2831853 * waveHash(w, 3u);
+        qs[w] = ocean.w / (ks[w] * amps[w] * float(WAVES));
+        total += amps[w];
+    }
+    // Gerstner moves water toward the crests: find the point q that lands on this column, then its height there.
+    vec2 x = vec2(p) + 0.5, q = x;
+    for (int it = 0; it < 3; it++) {
+        vec2 shift = vec2(0.0);
+        for (int w = 0; w < WAVES; w++) shift += qs[w] * amps[w] * dirs[w] * sin(ks[w] * dot(dirs[w], q) - omegas[w] * t + phases[w]);
+        q = x + shift * open;
+    }
+    float swell = 0.0, fold = 1.0;
+    for (int w = 0; w < WAVES; w++) {
+        float c = cos(ks[w] * dot(dirs[w], q) - omegas[w] * t + phases[w]);
+        swell += amps[w] * c;
+        fold -= qs[w] * amps[w] * ks[w] * c * open;
+    }
+    float crest = clamp(swell / (0.45 * total), -1.0, 1.0);
+    swell *= open;
+    float ripple = waves[i].x;
+    float h = s < 0.0 ? 0.0 : swell + ripple;
+
+    // Foam: where the swell folds over, where it breaks in the shallows, where the ripples are steep; it lingers.
+    float rx = (p.x + 1u < n ? waves[i + 1u].x : ripple) - (p.x > 0u ? waves[i - 1u].x : ripple);
+    float rz = (p.y + 1u < n ? waves[i + n].x : ripple) - (p.y > 0u ? waves[i - n].x : ripple);
+    float made = smoothstep(0.42, 0.12, fold);
+    if (s >= 0.0 && s < 0.7) made = max(made, smoothstep(0.15, 0.7, crest) * (1.0 - s / 0.7));
+    made = max(made, smoothstep(1.2, 3.0, 0.5 * length(vec2(rx, rz))));
+    float foam = s < 0.0 ? 0.0 : max(made, surface[i].y * ocean2.w);
+    surface[i] = vec4(h, foam, crest, swell);
+
+    atomicMin(sLow, int(floor(h - 0.5)));
+    atomicMax(sHigh, int(ceil(h)));
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) range[gl_WorkGroupID.x + (n / 16u) * gl_WorkGroupID.y] = ivec2(sLow, sHigh);
+}

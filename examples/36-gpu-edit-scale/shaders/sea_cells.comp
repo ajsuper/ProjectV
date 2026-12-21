@@ -1,0 +1,25 @@
+// sea_cells.comp -- the sea's block stage, its cells job: every voxel of the blocks the graded layer crosses (now or a
+// frame ago), by its depth under its column's surface (surface.comp); counted when it differs from what the chunk held.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 8
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include <pjv_gpu_edit.sc>
+#include "sea.sc"
+#include "sea_common.sc"
+
+void main() {
+    PjvEditCell cell;
+    bool ok = pjvEditCellAt(cell);
+    uint changed = 0u;
+    if (ok) {
+        ivec3 v = seaVoxelAt(cell.voxel);
+        vec4 s = seaSurface[uint(v.x) + uint(seaShape.z) * uint(v.z)];
+        uint value = seaVoxel(v, s.x, s.y, s.z, seaShape.x, seaTime.x, seaShape.y);
+        uint slotted = value == 0u ? 0u : uint(seaChunk.w) + value;
+        changed = pjvEditCellGet(cell) != slotted ? 1u : 0u;
+        pjvEditCellSet(cell, slotted);
+    }
+    seaCount(0u, changed);
+    seaCount(1u, ok ? 1u : 0u);
+}

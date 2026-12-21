@@ -36,6 +36,7 @@ cd build/examples/world_loading     && ./world_loading      # --headless-check: 
 cd build/examples/lifecycle         && ./lifecycle          # worlds left and entered; LIFECYCLE_SELFTEST=1 checks it; --headless-check: no window
 cd build/examples/renderer_gallery  && ./renderer_gallery --renderer fast
 cd build/examples/gpu_compute       && ./gpu_compute        # a terrain edited on the GPU: a brush written back, an animation shown; --headless-check: against the CPU; --bench
+cd build/examples/gpu_edit_scale    && ./gpu_edit_scale     # a 1024^3 sea changed every frame, ~140 M voxels a frame at 60 fps; --headless-check; --bench
 cd build/examples/advanced_renderer && ./advanced_renderer
 cd build/examples/terrain_generator && ./terrain_generator
 cd build/examples/mountains         && ./mountains          # Santa Fe's mountains to 130 km; --bench: generation alone; ./mountains_lab: the landform in 2D
@@ -257,7 +258,7 @@ Full version: `CONTRIBUTING.md`.
 | `include/` `src/` | The framework. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`, `xr/` (`PROJV_XR`; only `src/xr/xr.cpp` includes OpenXR and Vulkan). |
 | `shaders/` | The framework's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
 | `cmake/` | `ProjectVConfig.cmake.in`, plus the `projv_compile_shaders()` and `projv_add_example()` helpers. |
-| `examples/` | Eighteen feature examples and nine `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
+| `examples/` | Twenty feature examples and nine `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
 | `tests/unit/` | The automated suite (doctest, ctest). CPU only. |
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |
