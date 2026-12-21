@@ -154,6 +154,7 @@ namespace projv::graphics {
         void grow();
         struct Room { uint64_t leaves = 0, bytes = 0; };
         Room expected(const Target& t) const;
+        static Room mostRoom(uint32_t leafStart);
         bool shortOfRoom(const Target& t) const;
         // Where a stage goes, by whether it is written back (G12), the kept target made when the two first differ.
         void route(bool writeBack, bool& toShown, bool& toKept);
@@ -190,6 +191,7 @@ namespace projv::graphics {
             bool operator==(const Published&) const = default;
         } published_;
         uint32_t writeBacks_ = 0, grown_ = 0;
+        bool atMost_ = false;   // the room is at mostRoom: said once
         std::vector<GpuTileTable> retired_;   // grown out of, freed at the next finish
     };
 }

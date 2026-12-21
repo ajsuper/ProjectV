@@ -196,7 +196,8 @@ physics and saves see exactly those edits. The two are one until stages of both 
 written back (a brush) or only shown (an animation) keeps one table and runs each stage once. **Room grows**: an encode that would not fit
 its table leaves the table as it was and holds its edits (staged, encoded again with the next frame's); the tables
 grow to twice what they are expected to hold (the sizes read back, and how fast they have grown since), re-encoded
-on the GPU, past three quarters of their room. An edit is a few frames late at worst, never lost -- unless the frames
+on the GPU, past three quarters of their room, never past what one voxel-pool page can place (three quarters of a page
+for the geometry and for the bytes: past that an encode that does not fit stays held, and a warning says so). An edit is a few frames late at worst, never lost -- unless the frames
 held fill `cellBlocks`, which `status()` reports -- and a chunk no stage touches keeps no spare room. The pool never sends a GPU-edited blob's voxels
 from the CPU: the chunk copies its table into whatever range the pool gives it, after any move. **`release`** ends
 it, so a program editing a large world makes chunks GPU-edited as its edits reach them and releases them after.

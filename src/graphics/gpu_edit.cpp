@@ -10,6 +10,13 @@
 #include "utils/blob_voxels.h"
 
 namespace projv::graphics {
+    // The most room a GPU-edited chunk's tables take: a blob's geometry and its bytes must each fit in one voxel-pool
+    // page (gpuData.h) with the pool's padding (a quarter, gpu_interface.cpp), so three quarters of a page each.
+    GpuEditable::Room GpuEditable::mostRoom(uint32_t leafStart) {
+        const uint64_t page = uint64_t(GPU_POOL_PAGE_TEXELS) * 3 / 4;
+        return {page > leafStart ? page - leafStart : 0, page * 16};
+    }
+
     namespace {
         // `texels` texels of `buffer` from byte `srcOffset` into a pool bank from index `index` (page << 24 | offset),
         // a row piece or a band of whole rows a copy.
@@ -65,9 +72,11 @@ namespace projv::graphics {
         settings_.cellBlocks = std::max(settings_.cellBlocks, 1u);
         const utils::TileTable cube = utils::tileTableOverCube(utils::blobTiles(b), resolution);
         const uint32_t leaves = uint32_t(cube.texels.size() / 4 - cube.leafStart), bytes = uint32_t(cube.materials.size());
-        // Room for what there is, and what was asked for past it; it grows as the chunk does (G11).
-        leafCapacity_ = uint32_t(std::min<uint64_t>(uint64_t(leaves) + std::max(settings_.leafCapacity, 64u), 1ull << 26));
-        byteCapacity_ = uint32_t(std::min<uint64_t>((uint64_t(bytes) + std::max(settings_.byteCapacity, 64u) + 15) / 16 * 16, 1ull << 30));
+        // Room for what there is, and what was asked for past it; it grows as the chunk does (G11), never past what the
+        // voxel pool can place.
+        const Room most = mostRoom(uint32_t(cube.leafStart));
+        leafCapacity_ = uint32_t(std::min<uint64_t>(uint64_t(leaves) + std::max(settings_.leafCapacity, 64u), most.leaves));
+        byteCapacity_ = uint32_t(std::min<uint64_t>((uint64_t(bytes) + std::max(settings_.byteCapacity, 64u) + 15) / 16 * 16, most.bytes));
         reset_ = ComputeJob(loadEngineShader("edit_reset"));
         stage_ = ComputeJob(loadEngineShader("edit_stage"));
         args_ = ComputeJob(loadEngineShader("edit_args"));
@@ -201,6 +210,7 @@ namespace projv::graphics {
         published_ = other.published_;
         writeBacks_ = other.writeBacks_;
         grown_ = other.grown_;
+        atMost_ = other.atMost_;
         retired_ = std::move(other.retired_);
         mode_ = other.mode_;
         everWrittenBack_ = other.everWrittenBack_;
@@ -518,8 +528,16 @@ namespace projv::graphics {
             e = {std::max(e.leaves, k.leaves), std::max(e.bytes, k.bytes)};
         }
         const uint64_t leaves = e.leaves, bytes = e.bytes;
-        leafCapacity_ = uint32_t(std::min<uint64_t>(std::max<uint64_t>(leafCapacity_, 2 * leaves), 1ull << 26));
-        byteCapacity_ = uint32_t(std::min<uint64_t>((std::max<uint64_t>(byteCapacity_, 2 * bytes) + 15) / 16 * 16, 1ull << 30));
+        const Room most = mostRoom(uint32_t(shown_.tables[0].layout.leafStart));
+        const uint32_t leafWas = leafCapacity_, byteWas = byteCapacity_;
+        leafCapacity_ = uint32_t(std::min<uint64_t>(std::max<uint64_t>(leafCapacity_, 2 * leaves), most.leaves));
+        byteCapacity_ = uint32_t(std::min<uint64_t>((std::max<uint64_t>(byteCapacity_, 2 * bytes) + 15) / 16 * 16, most.bytes));
+        if (leafCapacity_ == leafWas && byteCapacity_ == byteWas) {   // at the pool's limit: what does not fit is held (G11)
+            if (!atMost_) core::warn("GpuEditable: chunk {} is at the most room the voxel pool can place ({} leaves, {} bytes)", chunk_,
+                                     leafCapacity_, byteCapacity_);
+            atMost_ = true;
+            return;
+        }
         for (Target* t : {&shown_, &kept_}) {
             if (t == &kept_ && mode_ != Mode::Two) continue;
             GpuTileTable next[2] = {createGpuTileTable({}, t->tables[0].resolution, leafCapacity_, byteCapacity_),

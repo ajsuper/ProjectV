@@ -113,7 +113,7 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
 * Engine compute shaders: `cmake/ProjectVEngineShaders.cmake` embeds `shaders/engine/*.comp` too;
   `ComputeJob(gpu::Shader)` runs one.
 * `graphics/gpu_tiles.h`: `GpuTileTable`, `GpuTileEncoder`, six passes (`tile_stats`, `tile_regions`, `tile_scan`,
-  `tile_clear`, `tile_write`, `tile_regions_write`; `tile_encode.sc`). Every block is re-encoded from its voxels,
+  `tile_clear`, `tile_write`, `tile_regions_write`; `tile_encode.sc`; a seventh, `tile_triage`, since 2026-12-20). Every block is re-encoded from its voxels,
   so the output is canonical whatever the source held. The clear strides (llvmpipe caught a 1024^3 clear at 89,716
   groups, past Vulkan's 65,535).
 * `projv_gpu_tile_encode` (gpu label): a 256^3 table of every kind of block re-encoded, then 39 blocks edited from
@@ -220,6 +220,17 @@ What the CPU can do, and what the GPU will (`utils/tile_table.h`):
   sphere a frame, not written back) gives 0.28 ms at 256^3 (96k leaves, 3.8 MB of bytes) and 6.7 ms at 1024^3 (3.4M
   leaves, 110 MB), was 0.29 and 6.95. Splicing touched blocks in place (the CPU's `applyTileEdits` does when they
   fit) is the next step for big chunks; it is speed, not parity.
+* Whole blocks triaged, as built (2026-12-20): `tile_triage` (a block an invocation) gives a block known whole without
+  its bricks -- an edit's cleared or solid one, a carried one its source holds empty or solid -- its record, entry
+  and start at once, and lists the rest; `tile_stats` and `tile_write` run indirect over that list (groups 256 a row,
+  under Vulkan's 65,535 in x). `tile_clear` zeroes the bytes the new table holds, not its whole room. A 1024^3 chunk
+  that is mostly air and solid (example 36's sea) re-encodes in 1.57 ms with nothing touched, was about 2.2; a
+  random-dense 1024^3 table, every block mixed, gains little (6.25 ms).
+* Room bounded by the pool, as built (2026-12-20): a blob's geometry and bytes must each fit one pool page with the
+  pool's padding, and `grow()` could pass that -- example 36's sea, started empty, read its first frame as growth of
+  464k leaves a frame, grew to 3.7M leaves and 221 MB, and the pool left it out ("fits nowhere"): never drawn.
+  `GpuEditable` now never takes more room than three quarters of a page each (`mostRoom`); past it an encode that
+  does not fit is held (G11), and it says so once.
 * Shared blobs, as built (2026-12-20): `GpuEditable` forks a blob other chunks share (`forkBlob`, then
   `releaseBlob` on the old one), as a CPU edit does, instead of refusing it; the others keep it as it was.
 * RT-core queries, as built (2026-12-20): while a program reads the ray scene, a `GpuEditable` writes its shown
