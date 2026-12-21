@@ -108,7 +108,7 @@ void main() {
             float tMin = 0.0;
             PjvSceneIntersectData behind;
             behind.rayT = -1.0;
-            for (int ask = 0; ask < 4; ask++) {
+            for (int ask = 0; ask < 8; ask++) {
                 PjvSceneIntersectData found = pjvRaySceneIntersectFrom(through, query, tMin, peel);
                 behind = found;
                 if (!hit(found) || found.rayT >= query.maxDistance) { behind.rayT = -1.0; break; }

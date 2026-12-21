@@ -794,3 +794,19 @@ the software walk finds (1,317 of 9,216 rays in `projv_gpu_edit`'s check, with t
 level mostly of NaN boxes misses everything). NVIDIA is right. The GPU-written levels already avoid it (an empty
 block's box is a point at the cube's origin). Fix: the same for the CPU's empty bricks, a point the march finds
 nothing in, measured on NVIDIA first (they are many: a box each, where NaN boxes cost the build nothing).
+
+---
+
+## 52. Film draws a black line along every step of a stepped water surface (fixed)
+
+**Fixed** (b3691c9, from the transparency lab): the step's riser voxels cast their sun ray from just under the next
+voxel's water and were shadowed by it. Water is now lit per voxel, its sun ray from the voxel's centre across
+water (`FILM_KIND_SHADOW_WATER`), and film draws from inside water (`filmPointInWater`). The original report:
+
+
+Film's see-through water (`docs/plans/film-water.md`) on water whose surface is not flat -- the transparency
+lab's ocean, waves a voxel or more high -- draws the side faces of the steps black, a contour line along
+every terrace. The same with the old peel and the new (`PJV_PEEL_CLASSIC`), so it is film's water, not the
+peel; flat water (the island's sea) never shows it. Seen with `transparency_lab --map ocean --renderer
+film-fast`. Film's water also cannot start a camera ray inside water: underwater the view is the water's
+colour and nothing else.

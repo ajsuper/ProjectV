@@ -3,4 +3,5 @@
 #define PJV_BASIC_TRANSPARENT
 #define PJV_SCENE_TRANSPARENCY
 #define PJV_SCENE_REFRACTION
+#define PJV_PEEL_TIE_OPAQUE
 #include "basic.sc"

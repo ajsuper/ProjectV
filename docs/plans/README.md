@@ -144,6 +144,7 @@ The twelve shader experiments:
 | [island-demo.md](island-demo.md) | delivered (wind deferred) | A generated island to break, gather and build with: tools, rubble into a hotbar, blocks placed back, a compass, saved worlds |
 | [terraformer.md](terraformer.md) | approved | A demo of huge edits in real time: a 512 m landscape at 5 cm, brushes that raise mountains and cut canyons by millions of voxels, film's light following, undercuts collapsing, soil slumping, scripted strokes recorded as GIFs (`99-terraformer-demo`) |
 | [falling-sand.md](falling-sand.md) | done (F1-F12; the world-scale work left out, listed under Closed) | A 3D falling-sand sandbox: sand, water, oil, lava, steam and fire as cells with velocity, only moving 16^3 blocks decoded from the tile table and run in parallel phases, written back and drawn with film (`92-falling-sand-demo`) |
+| [transparency-lab.md](transparency-lab.md) | done (merged 2026-12-21) | The see-through march measured against a CPU reference (example 39); its peel is the library's: layers are surfaces, uniform tiles one step, a body summed once, the grant across components |
 | [film-water.md](film-water.md) | in progress (W1, W2; W3 begun) | Film's water: waves on a switch, and depth-faded transparency by peeling the camera's ray through water |
 
 ## Infrastructure
