@@ -1,6 +1,6 @@
 # A tall-cell sea for example 36
 
-Status: **proposed** (2026-12-21). Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
+Status: **in progress** (2026-12-21). Agreed with the user 2026-12-21; W1 built, W2 next. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
 chaotic, and the simulation barely matters"; wanted: "a more physically based and accurate simulation", a real
 tall-cell grid, a calm swell rolling in, no wind, and the sea flooding the islands where they are carved.
 
@@ -28,6 +28,7 @@ water barely moves. It fits the voxels: the band is decided voxel by voxel, the 
 | T10 | **Foam where the water breaks or rushes**: made where the surface falls fast or the flow converges (run-up, a flood pouring in), carried along the surface, fading | Real foam marks real motion, not a formula's fold |
 | T11 | **A fixed 60 Hz step, at most 4 ms on the RTX 3070**; the edits and drawing as in E6 | The example's budget is 16.6 ms at 1440p (E6, S4) |
 | T12 | **The sim lives in the example**, not the framework | A sea is policy (`architecture.md`); promoting a water sim is the user's call later |
+| T13 | **A toggle draws the water with real transparency** (asked for by the user, 2026-12-21): the sea through a renderer that refracts and sees through water, the basic renderer's opaque voxels the default | The basic renderer draws albedo only; transparency is a renderer's, so the toggle switches the sea's look, not the sim |
 
 ## Milestones
 
@@ -37,6 +38,22 @@ water barely moves. It fits the voxels: the band is decided voxel by voxel, the 
 | **W2** | The sea drawn from it: the swell's maker and sponge, the islands as solids (T6), the classify and cells jobs reading the level set | A swell rolls in and bends and reflects around the islands; the counts still equal the tables' difference; the user judges the look |
 | **W3** | Flooding: the land bits follow the brush (T9) | Headless: a channel carved from the sea into an island fills within a few seconds, and the volume holds |
 | **W4** | Foam (T10), the budget tuned, the docs | `--bench` within 16.6 ms; the user judges it |
+
+## W1 as built (2026-12-21)
+
+* `sea_sim.h`/`.cpp` (`SeaSim`) and `shaders/sim_*.comp` (fourteen passes): velocities carried semi-Lagrangian (RK2)
+  with gravity, extrapolated up into the air a column at a time, the divergence, warm-started multigrid V-cycles
+  (red-black Gauss-Seidel, 2 + 2 sweeps, coarse types restricted each cycle, the coarsest level solved in one group),
+  the gradient with the ghost-fluid surface, the level set carried, redistanced twice (cells beside the surface
+  frozen), and its volume held on the GPU (a fixed-point sum and a shift, no readback). Every array holds the tall
+  cell as row 0, so one index serves both kinds of cell.
+* **T1 changed: cells of 8 voxels (1/2 m), 128 x 128 columns and a band of 20 for a 1024^3 chunk** -- the risk named
+  below. At 1/4 m a V-cycle cost 1.9 ms on the RTX 3070 (2.7M cells) and the rest of a step 2.2 ms: 6.1 ms with two
+  cycles, still water at 0.7 mm/s. At 1/2 m a step is **1.28 ms**. The surface is still drawn at the voxels (T8).
+* `gpu_edit_scale --sim-check`, on the 3070 at 1/2 m: still water moves 0.05 mm/s after 60 s (one cycle: 1.3 mm/s
+  at 1/4 m, so two); the volume is within 0.019% after 60 s; a standing wave 16 m long in a closed basin has a
+  period of 3.30 s against deep water's 3.20 (3%, the grid's: four cycles give the same) and keeps its height over
+  10 s.
 
 ## Risks
 

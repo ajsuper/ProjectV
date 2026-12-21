@@ -1,0 +1,38 @@
+// sim_redistance.comp -- a step of the level set back toward a distance (|grad phi| = 1), buffer 3 into buffer 4: the
+// cells beside the surface are kept as they are, so the surface does not move.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(3) PhiIn { float phiIn[]; };
+PJV_BUFFER(4) PhiOut { float phiOut[]; };
+
+int band() { return simRows() - 1; }
+float at(ivec3 c) { return phiIn[uint(c.x + simNX() * (c.y + band() * c.z))]; }
+// A neighbour, or past the band's top and bottom a cell's height on, past a wall the cell itself.
+float nb(ivec3 c, ivec3 d, float self) {
+    ivec3 n = c + d;
+    if (n.y < 0) return self - simH();
+    if (n.y >= band()) return self + simH();
+    if (n.x < 0 || n.x >= simNX() || n.z < 0 || n.z >= simNZ()) return self;
+    return at(n);
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (c.x >= simNX() || c.y >= band() || c.z >= simNZ()) return;
+    uint i = uint(c.x + simNX() * (c.y + band() * c.z));
+    float p = at(c), h = simH();
+    float xm = nb(c, ivec3(-1, 0, 0), p), xp = nb(c, ivec3(1, 0, 0), p);
+    float ym = nb(c, ivec3(0, -1, 0), p), yp = nb(c, ivec3(0, 1, 0), p);
+    float zm = nb(c, ivec3(0, 0, -1), p), zp = nb(c, ivec3(0, 0, 1), p);
+    bool edge = p * xm <= 0.0 || p * xp <= 0.0 || p * ym <= 0.0 || p * yp <= 0.0 || p * zm <= 0.0 || p * zp <= 0.0;
+    if (edge) { phiOut[i] = p; return; }
+    vec3 a = vec3(p - xm, p - ym, p - zm) / h, b = vec3(xp - p, yp - p, zp - p) / h;
+    vec3 g2 = p > 0.0 ? max(max(a, 0.0) * max(a, 0.0), min(b, 0.0) * min(b, 0.0))
+                      : max(min(a, 0.0) * min(a, 0.0), max(b, 0.0) * max(b, 0.0));
+    float s = p / sqrt(p * p + h * h);
+    phiOut[i] = p - 0.5 * h * s * (sqrt(g2.x + g2.y + g2.z) - 1.0);
+}

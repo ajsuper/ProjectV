@@ -1,0 +1,38 @@
+// sim_advect_phi.comp -- the level set carried by the water (semi-Lagrangian), buffer 3 into buffer 4. Below the band
+// it reads as water, deepening a metre a metre; above as air.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_sample.sc"
+
+PJV_BUFFER(3) PhiIn { float phiIn[]; };
+PJV_BUFFER(4) PhiOut { float phiOut[]; };
+
+float phiAt(ivec3 c) { return phiIn[uint(c.x + simNX() * (c.y + (simRows() - 1) * c.z))]; }   // c.y a band row from 0
+
+float phiSample(vec3 p) {
+    float h = simH();
+    int band = simRows() - 1;
+    vec3 g = vec3(p.x / h - 0.5, (p.y - simGeom.y) / h - 0.5, p.z / h - 0.5);
+    float below = min(g.y, 0.0), above = max(g.y - float(band - 1), 0.0);
+    g = clamp(g, vec3(0.0), vec3(simNX() - 1, band - 1, simNZ() - 1));
+    ivec3 hi = ivec3(simNX() - 1, band - 1, simNZ() - 1);
+    ivec3 a = min(ivec3(floor(g)), hi), b = min(a + 1, hi);
+    vec3 f = g - vec3(a);
+    float c00 = mix(phiAt(ivec3(a.x, a.y, a.z)), phiAt(ivec3(b.x, a.y, a.z)), f.x);
+    float c10 = mix(phiAt(ivec3(a.x, b.y, a.z)), phiAt(ivec3(b.x, b.y, a.z)), f.x);
+    float c01 = mix(phiAt(ivec3(a.x, a.y, b.z)), phiAt(ivec3(b.x, a.y, b.z)), f.x);
+    float c11 = mix(phiAt(ivec3(a.x, b.y, b.z)), phiAt(ivec3(b.x, b.y, b.z)), f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z) + (below + above) * h;
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int band = simRows() - 1;
+    if (c.x >= simNX() || c.y >= band || c.z >= simNZ()) return;
+    float h = simH();
+    vec3 p = vec3((float(c.x) + 0.5) * h, simGeom.y + (float(c.y) + 0.5) * h, (float(c.z) + 0.5) * h);
+    phiOut[uint(c.x + simNX() * (c.y + band * c.z))] = phiSample(simBacktrace(p, simGeom.z));
+}

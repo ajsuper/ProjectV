@@ -1,0 +1,33 @@
+// sim_project.comp -- the pressure's gradient taken from velocity component simParams.x (in buffer 4): each face
+// between water and water, or water and air (the surface held at 0 where the level set crosses, sim_relax.sc), by
+// the pressure difference over the distance. Faces at walls, the floor or solids hold none; faces in the air keep
+// theirs (sim_extrapolate.comp fills them).
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_relax.sc"
+
+PJV_BUFFER(4) SimVel { float vel[]; };
+
+void main() {
+    int axis = int(simParams.x);
+    ivec3 f = ivec3(gl_GlobalInvocationID);
+    ivec3 step_ = axis == 0 ? ivec3(1, 0, 0) : (axis == 1 ? ivec3(0, 1, 0) : ivec3(0, 0, 1));
+    ivec3 dims = ivec3(simNX(), simRows(), simNZ()) + step_;
+    if (any(greaterThanEqual(f, dims))) return;
+    uint i = axis == 0 ? simU(f) : (axis == 1 ? simV(f) : simW(f));
+    ivec3 l = f - step_, r = f;
+    bool lOut = any(lessThan(l, ivec3(0))), rOut = any(greaterThanEqual(r, ivec3(simNX(), simRows(), simNZ())));
+    bool top = axis == 1 && f.y == simRows();
+    if (lOut || (rOut && !top)) { vel[i] = 0.0; return; }   // a wall, the floor
+    uint tl = type[simCell(l)], tr = top ? SIM_AIR : type[simCell(r)];
+    if (tl == SIM_SOLID || tr == SIM_SOLID) { vel[i] = 0.0; return; }
+    if (tl != SIM_FLUID && tr != SIM_FLUID) return;
+    float d = axis == 1 ? 0.5 * (simRowHeight(l.y) + (top ? simH() : simRowHeight(r.y))) : simH();
+    float pl = tl == SIM_FLUID ? P[simCell(l)] : 0.0, pr = tr == SIM_FLUID ? P[simCell(r)] : 0.0;
+    if (tl != SIM_FLUID) d *= simTheta(r, l);
+    else if (tr != SIM_FLUID) d *= simTheta(l, r);
+    vel[i] -= (pr - pl) / d;
+}

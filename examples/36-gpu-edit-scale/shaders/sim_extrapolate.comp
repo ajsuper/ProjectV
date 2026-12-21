@@ -1,0 +1,32 @@
+// sim_extrapolate.comp -- velocity component simParams.x carried up into the air, column by column: a face no water
+// cell touches takes the value of the face below it, so the surface is carried by the water under it.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(2) SimType { uint type[]; };
+PJV_BUFFER(4) SimVel { float vel[]; };
+
+bool fluidAt(ivec3 c) { return simInside(c) && type[simCell(c)] == SIM_FLUID; }
+
+void main() {
+    int axis = int(simParams.x);
+    ivec2 col = ivec2(gl_GlobalInvocationID.xz);
+    int nx = simNX() + (axis == 0 ? 1 : 0), nz = simNZ() + (axis == 2 ? 1 : 0);
+    if (col.x >= nx || col.y >= nz) return;
+    int rows = simRows() + (axis == 1 ? 1 : 0);
+    float last = 0.0;
+    for (int j = 1; j < rows; j++) {
+        ivec3 f = ivec3(col.x, j, col.y);
+        bool wet;
+        uint i;
+        if (axis == 0) { wet = fluidAt(f - ivec3(1, 0, 0)) || fluidAt(f); i = simU(f); }
+        else if (axis == 1) { wet = fluidAt(f - ivec3(0, 1, 0)) || fluidAt(f); i = simV(f); }
+        else { wet = fluidAt(f - ivec3(0, 0, 1)) || fluidAt(f); i = simW(f); }
+        bool wall = (axis == 0 && (col.x == 0 || col.x == simNX())) || (axis == 2 && (col.y == 0 || col.y == simNZ()));
+        if (wall) continue;
+        if (wet) last = vel[i];
+        else vel[i] = last;
+    }
+}

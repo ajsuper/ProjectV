@@ -1,0 +1,38 @@
+// sim_restrict.comp -- a coarser level from a finer one (simParams.xyz: the finer level's columns, rows, columns): each
+// coarse cell's type (fluid when any of its cells is, solid when all are, else air; a tall cell always fluid), its
+// right-hand side the sum of its cells' residuals, and its pressure zero. A coarse cell takes 2 x 2 columns, and
+// rows 2J - 1 and 2J of the band (row 0, the tall cell, from row 0).
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(0) FineType { uint fineType[]; };
+PJV_BUFFER(1) FineR { float fineR[]; };
+PJV_BUFFER(2) CoarseType { uint coarseType[]; };
+PJV_BUFFER(3) CoarseB { float coarseB[]; };
+PJV_BUFFER(4) CoarseP { float coarseP[]; };
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (!simInside(c)) return;
+    int fnx = int(simParams.x), frows = int(simParams.y);
+    int rowLow = c.y == 0 ? 0 : 2 * c.y - 1, rowHigh = c.y == 0 ? 0 : 2 * c.y;
+    bool fluid = false, allSolid = true;
+    float sum = 0.0;
+    for (int z = 0; z < 2; z++)
+        for (int row = rowLow; row <= rowHigh; row++)
+            for (int x = 0; x < 2; x++) {
+                if (row >= frows) { allSolid = false; continue; }
+                uint f = uint((2 * c.x + x) + fnx * (row + frows * (2 * c.z + z)));
+                uint t = fineType[f];
+                fluid = fluid || t == SIM_FLUID;
+                allSolid = allSolid && t == SIM_SOLID;
+                if (t == SIM_FLUID) sum += fineR[f];
+            }
+    uint i = simCell(c);
+    coarseType[i] = (fluid || c.y == 0) ? SIM_FLUID : (allSolid ? SIM_SOLID : SIM_AIR);
+    coarseB[i] = sum;
+    coarseP[i] = 0.0;
+}

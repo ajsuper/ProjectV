@@ -1,0 +1,21 @@
+// sim_coarsest.comp -- the coarsest level solved in one group: simParams.z red-black sweeps, the group in step.
+#define PJV_GROUP_SIZE_X 1024
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_relax.sc"
+
+void main() {
+    int count = simNX() * simRows() * simNZ();
+    for (int it = 0; it < int(simParams.z); it++)
+        for (int colour = 0; colour < 2; colour++) {
+            for (int i = int(gl_LocalInvocationIndex); i < count; i += 1024) {
+                ivec3 c = ivec3(i % simNX(), (i / simNX()) % simRows(), i / (simNX() * simRows()));
+                if (((c.x + c.y + c.z) & 1) != colour || type[uint(i)] != SIM_FLUID) continue;
+                float D, S;
+                simStencil(c, D, S);
+                if (D > 0.0) P[uint(i)] = (b[uint(i)] + S) / D;
+            }
+            memoryBarrierBuffer();
+            barrier();
+        }
+}

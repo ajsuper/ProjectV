@@ -60,6 +60,8 @@
 #include "utils/tile_table.h"
 #include "utils/voxel_management.h"
 
+#include "sea_sim.h"
+
 namespace {
     using projv::core::ivec3;
     using projv::core::vec2;
@@ -1001,6 +1003,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "gpu_edit_scale: --sea takes 1 to 3 chunks a side, --layer 6 to 200 voxels\n");
         return 2;
     }
+    for (int i = 1; i < argc; i++)
+        if (std::strcmp(argv[i], "--sim-check") == 0) return seaSimCheck(projv::core::executableDirectory() / "shaders");
     if (headless) return headlessCheck();
     projv::Application app;
     if (bench) {

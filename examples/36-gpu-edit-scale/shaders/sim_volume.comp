@@ -1,0 +1,22 @@
+// sim_volume.comp -- the water in the band, in cells (a cell's share from its level set), summed into word
+// simParams.x of buffer 5 in 1/256ths.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(3) Phi { float phi[]; };
+PJV_BUFFER(5) Volume { uint volume[]; };
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int band = simRows() - 1;
+    float share = 0.0;
+    if (c.x < simNX() && c.y < band && c.z < simNZ())
+        share = clamp(0.5 - phi[uint(c.x + simNX() * (c.y + band * c.z))] / simH(), 0.0, 1.0);
+    float sum = subgroupAdd(share);
+    if (subgroupElect() && sum > 0.0) atomicAdd(volume[uint(simParams.x)], uint(sum * 256.0 + 0.5));
+}

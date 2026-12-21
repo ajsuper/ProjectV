@@ -1,0 +1,35 @@
+// sim_advect_vel.comp -- the band's velocities carried along themselves (semi-Lagrangian), component simParams.x, into
+// buffer 3, gravity added to v. Walls and the floor hold none; the tall cells' sideways velocities are copied (their
+// water barely moves: the plan's T3).
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_sample.sc"
+
+PJV_BUFFER(3) SimVelOut { float outVel[]; };
+
+void main() {
+    int axis = int(simParams.x);
+    ivec3 f = ivec3(gl_GlobalInvocationID);
+    ivec3 dims = ivec3(simNX(), simRows(), simNZ()) + (axis == 0 ? ivec3(1, 0, 0) : (axis == 1 ? ivec3(0, 1, 0) : ivec3(0, 0, 1)));
+    if (any(greaterThanEqual(f, dims))) return;
+    float h = simH(), dt = simGeom.z;
+    uint i = axis == 0 ? simU(f) : (axis == 1 ? simV(f) : simW(f));
+    if ((axis == 0 && (f.x == 0 || f.x == simNX())) || (axis == 2 && (f.z == 0 || f.z == simNZ())) || (axis == 1 && f.y == 0)) {
+        outVel[i] = 0.0;
+        return;
+    }
+    if (axis != 1 && f.y == 0) {   // a tall cell's
+        outVel[i] = simFetch(axis, f);
+        return;
+    }
+    vec3 p;
+    if (axis == 0) p = vec3(float(f.x) * h, simRowCentre(f.y), (float(f.z) + 0.5) * h);
+    else if (axis == 1) p = vec3((float(f.x) + 0.5) * h, simGeom.y + float(f.y - 1) * h, (float(f.z) + 0.5) * h);
+    else p = vec3((float(f.x) + 0.5) * h, simRowCentre(f.y), float(f.z) * h);
+    float value = simSample(axis, simBacktrace(p, dt));
+    if (axis == 1) value -= simGeom.w * dt;
+    outVel[i] = value;
+}
