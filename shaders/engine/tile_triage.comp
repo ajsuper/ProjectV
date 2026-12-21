@@ -1,0 +1,58 @@
+// tile_triage.comp -- the tile encoder's first pass (tile_encode.sc): a block an invocation. A block known whole
+// without reading its bricks -- an edit's cleared or solid one, or one carried over that its source holds empty or
+// solid -- gets what tile_stats and tile_write would give it: its record, and its entry and start (zero, as the
+// CPU's emitTable leaves them). Every other block is listed for those two, which run over the list alone: a chunk
+// whose edits touch a thin shell of its blocks costs that shell, not its whole cube.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "tile_encode.sc"
+
+void main() {
+    int n = pjvTileBlocks();
+    uint bi = gl_GlobalInvocationID.x;
+    if (bi >= uint(n * n * n)) return;
+    ivec3 block = pjvTileBlockAt(bi);
+    uint touched = work[pjvTileTouched() + bi];
+    uint kind = touched >> 30u;
+    bool whole = false, solid = false;
+    uint slot = 0u;
+    if (kind == PJV_EDIT_KIND_CLEAR || kind == PJV_EDIT_KIND_SOLID) {
+        whole = true;
+        solid = kind == PJV_EDIT_KIND_SOLID;
+        slot = touched & 0xFFu;
+    } else if (touched == 0u) {
+        ivec3 region = block / 4;
+        uint rt = (PJV_TILE_REGION_MASKS + uint(pjvTileRegionIndex(region))) * 4u;
+        bool occupied = pjvTileBit(uvec2(src[rt], src[rt + 1u]), pjvTileZ(block - region * 4));
+        solid = occupied && pjvTileSourceSolid(block);
+        whole = !occupied || solid;
+        if (solid) slot = pjvTileReadTableBrick(block, 0u).slot;
+    }
+    if (!whole) {
+        uint t = pjvTileTriage();
+        uint i = atomicAdd(work[t], 1u);
+        if ((i & 255u) == 0u) atomicMax(work[t + 2u], i / 256u + 1u);
+        work[t + 4u + i] = bi;
+        return;
+    }
+    // The record tile_stats makes of it: its masks, and flags 1 occupied, 2 solid, its slot; no run.
+    uint r = pjvTileBlockRec() + bi * 8u;
+    uint m = solid ? 0xFFFFFFFFu : 0u;
+    work[r + 0u] = m;
+    work[r + 1u] = m;
+    work[r + 2u] = m;
+    work[r + 3u] = m;
+    work[r + 4u] = solid ? 3u | (slot << 8u) : 0u;
+    work[r + 5u] = 0u;
+    work[r + 6u] = 0u;
+    work[r + 7u] = 0u;
+    // Its entry and start in the destination, as tile_write gives a block with no run.
+    uint e = (pjvTileBlockMasks() + bi) * 4u;
+    dst[e] = 0u;
+    dst[e + 1u] = 0u;
+    dst[e + 2u] = 0u;
+    dst[e + 3u] = 0u;
+    uint s = pjvTileBlockStarts() * 4u + bi * 2u;
+    dst[s] = 0u;
+    dst[s + 1u] = 0u;
+}

@@ -1,4 +1,5 @@
-// tile_write.comp -- the tile encoder's fourth pass (tile_encode.sc): a block a group, a brick an invocation.
+// tile_write.comp -- the tile encoder's fifth pass (tile_encode.sc): a block tile_triage listed a group, a brick an
+// invocation.
 // Writes the block's entry and start (zero for an empty or solid block, as the CPU's emitTable leaves them), its full
 // bricks' bytes, and its leaves, each with its run of bytes after the full ones.
 #define PJV_GROUP_SIZE_X 64
@@ -9,7 +10,8 @@ shared uint sBytes[64];
 
 void main() {
     if (work[2] != 0u) return;   // the table does not fit: tile_clear copied the source through
-    ivec3 block = ivec3(gl_WorkGroupID);
+    ivec3 block;
+    if (!pjvTileListedBlock(block)) return;
     uint zr = gl_LocalInvocationIndex;
     uint bi = uint(pjvTileBlockIndex(block));
     uint r = pjvTileBlockRec() + bi * 8u;
@@ -22,6 +24,14 @@ void main() {
         dst[e + 1u] = run ? occ.y : 0u;
         dst[e + 2u] = run ? full.x : 0u;
         dst[e + 3u] = run ? full.y : 0u;
+    }
+    if (!run) {   // empty or solid after all: no run, its start zero (the group's branch, before the barrier)
+        if (zr == 0u) {
+            uint s = pjvTileBlockStarts() * 4u + bi * 2u;
+            dst[s] = 0u;
+            dst[s + 1u] = 0u;
+        }
+        return;
     }
     PjvTileBrick b = pjvTileReadBrick(block, zr);
     PjvTileBrickCode c = pjvTileEncodeBrick(b);

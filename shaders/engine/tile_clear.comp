@@ -1,5 +1,5 @@
 // tile_clear.comp -- zeroes the destination's material words before the encoder ors bytes into them
-// (tile_encode.sc): tileDims.w bytes, a stride of the whole dispatch at a time (it stays under the 65,535 groups
+// (tile_encode.sc): as many as the new table holds, a stride of the whole dispatch at a time (it stays under the 65,535 groups
 // Vulkan promises). When the new table does not fit (tile_scan: work[2]), the source is copied through instead, words
 // and bytes, and the writing passes write nothing: the destination is the table as it was, and a GPU-edited chunk's
 // edits stay staged to be encoded again once the room has grown (edit_reset.comp; graphics/gpu_edit.h, G11).
@@ -10,8 +10,9 @@
 void main() {
     uint stride = gl_NumWorkGroups.x * 256u;
     bool held = work[2] != 0u;
-    uint words = (uint(tileDims.w) + 3u) / 4u;
-    if (held) words = min(words, uint(srcBytes.length()));
+    // The bytes the new table holds (tile_scan), not its whole room: the rest is never read.
+    uint words = (min(work[1], uint(tileDims.w)) + 3u) / 4u;
+    if (held) words = min((uint(tileDims.w) + 3u) / 4u, uint(srcBytes.length()));
     for (uint i = gl_GlobalInvocationID.x; i < words; i += stride) dstBytes[i] = held ? srcBytes[i] : 0u;
     if (!held) return;
     uint texelWords = min(uint(dst.length()), uint(src.length()));

@@ -1,4 +1,5 @@
-// tile_stats.comp -- the tile encoder's first pass (tile_encode.sc): a block a group, a brick an invocation.
+// tile_stats.comp -- the tile encoder's second pass (tile_encode.sc): a block tile_triage listed a group, a brick an
+// invocation.
 // Writes the block's record: its masks, whether it is solid, and how many leaves and bytes its run takes.
 #define PJV_GROUP_SIZE_X 64
 #include <pjv_compat.glsl>
@@ -7,7 +8,8 @@
 shared uint sOcc[2], sFull[2], sFullCount, sSlotMin, sSlotMax, sLeaves, sFullBytes, sLeafBytes;
 
 void main() {
-    ivec3 block = ivec3(gl_WorkGroupID);
+    ivec3 block;
+    if (!pjvTileListedBlock(block)) return;
     uint zr = gl_LocalInvocationIndex;
     if (zr == 0u) {
         sOcc[0] = 0u; sOcc[1] = 0u; sFull[0] = 0u; sFull[1] = 0u;

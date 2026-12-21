@@ -76,10 +76,10 @@ namespace projv::graphics {
     private:
         uint32_t resolution_ = 0, maxEdited_ = 0;
         utils::TileLayout layout_;
-        uint32_t workTouched_ = 0, workBlockRec_ = 0, workBlockLocal_ = 0, workRegionRec_ = 0, workRegionBase_ = 0;
+        uint32_t workTouched_ = 0, workBlockRec_ = 0, workBlockLocal_ = 0, workRegionRec_ = 0, workRegionBase_ = 0, workTriage_ = 0;
         gpu::StorageBuffer work_, cells_;
         std::vector<int> touched_;   // block indices the last setEditedBlocks marked
-        ComputeJob stats_, regions_, scan_, clear_, write_, regionsWrite_;
+        ComputeJob triage_, stats_, regions_, scan_, clear_, write_, regionsWrite_;
     };
 }
 

@@ -73,7 +73,8 @@ namespace projv::graphics {
         workBlockLocal_ = workBlockRec_ + 8 * blocks;
         workRegionRec_ = workBlockLocal_ + 2 * blocks;
         workRegionBase_ = workRegionRec_ + 4 * regions;
-        const uint32_t stageList = workRegionBase_ + 2 * regions, slotBlock = stageList + maxEdited_,
+        workTriage_ = workRegionBase_ + 2 * regions;
+        const uint32_t stageList = workTriage_ + 4 + blocks, slotBlock = stageList + maxEdited_,
                        slotPrior = slotBlock + maxEdited_, slotMap = slotPrior + maxEdited_;
         const size_t words = size_t(slotMap) + maxEdited_;
         work_ = gpu::createStorageBuffer(words * 4, "gpu tile encoder");
@@ -87,7 +88,10 @@ namespace projv::graphics {
         init[13] = slotBlock;                  // PJV_EDIT_SLOT_BLOCK
         init[14] = slotPrior;                  // PJV_EDIT_SLOT_PRIOR
         init[17] = slotMap;                    // PJV_EDIT_SLOT_MAP
+        init[workTriage_ + 1] = 256;           // the brick passes' groups: 256 a row (tile_triage.comp)
+        init[workTriage_ + 3] = 1;
         gpu::updateStorageBuffer(work_, 0, bytesOf(init.data(), words * 4));
+        triage_ = ComputeJob(loadEngineShader("tile_triage"));
         stats_ = ComputeJob(loadEngineShader("tile_stats"));
         regions_ = ComputeJob(loadEngineShader("tile_regions"));
         scan_ = ComputeJob(loadEngineShader("tile_scan"));
@@ -109,9 +113,11 @@ namespace projv::graphics {
         workBlockLocal_ = other.workBlockLocal_;
         workRegionRec_ = other.workRegionRec_;
         workRegionBase_ = other.workRegionBase_;
+        workTriage_ = other.workTriage_;
         work_ = other.work_;
         cells_ = other.cells_;
         touched_ = std::move(other.touched_);
+        triage_ = std::move(other.triage_);
         stats_ = std::move(other.stats_);
         regions_ = std::move(other.regions_);
         scan_ = std::move(other.scan_);
@@ -127,7 +133,7 @@ namespace projv::graphics {
     GpuTileEncoder::~GpuTileEncoder() { destroy(); }
 
     bool GpuTileEncoder::valid() const {
-        return work_.valid() && cells_.valid() && stats_.valid() && regions_.valid() && scan_.valid() && clear_.valid() &&
+        return work_.valid() && cells_.valid() && triage_.valid() && stats_.valid() && regions_.valid() && scan_.valid() && clear_.valid() &&
                write_.valid() && regionsWrite_.valid();
     }
 
@@ -136,7 +142,7 @@ namespace projv::graphics {
         if (cells_.valid()) gpu::destroy(cells_);
         work_ = {};
         cells_ = {};
-        for (ComputeJob* j : {&stats_, &regions_, &scan_, &clear_, &write_, &regionsWrite_}) j->destroy();
+        for (ComputeJob* j : {&triage_, &stats_, &regions_, &scan_, &clear_, &write_, &regionsWrite_}) j->destroy();
         touched_.clear();
         resolution_ = 0;
     }
@@ -173,18 +179,21 @@ namespace projv::graphics {
         const core::vec4 layout = layoutUniform(layout_);
         const core::vec4 dims{float(blocks), float(regions), float(to.leafCapacity), float(to.byteCapacity)};
         const core::vec4 work{float(workTouched_), float(workBlockRec_), float(workBlockLocal_), float(workRegionRec_)};
-        const core::vec4 work2{float(workRegionBase_), 0.0f, 0.0f, 0.0f};
+        const core::vec4 work2{float(workRegionBase_), float(workTriage_), 0.0f, 0.0f};
         auto bind = [&](ComputeJob& j) -> ComputeJob& {
             return j.buffer(0, from.table).buffer(1, from.bytes).buffer(2, to.table).buffer(3, to.bytes).buffer(4, work_)
                 .buffer(5, cells_).buffer(6, cells_)   // 6: the edit list (pjv_gpu_edit.sc), unused here, bound so it is
                 .uniform("tileLayout", layout).uniform("tileDims", dims).uniform("tileWork", work)
                 .uniform("tileWork2", work2);
         };
-        bind(stats_).runGroups(core::ivec3(blocks), when);
+        // The whole blocks done at once, the rest listed: the brick passes run over the list (its groups in work).
+        const size_t listArgs = (size_t(workTriage_) + 1) * 4;
+        bind(triage_).runGroups(core::ivec3((blocks * blocks * blocks + 255) / 256, 1, 1), when);
+        bind(stats_).runIndirect(work_, listArgs, when);
         bind(regions_).runGroups(core::ivec3(regions), when);
         bind(scan_).runGroups(core::ivec3(1), when);
         bind(clear_).runGroups(core::ivec3(int(std::min<uint32_t>(((to.byteCapacity + 3) / 4 + 255) / 256, 4096u)), 1, 1), when);
-        bind(write_).runGroups(core::ivec3(blocks), when);
+        bind(write_).runIndirect(work_, listArgs, when);
         bind(regionsWrite_).runGroups(core::ivec3(regions), when);
     }
 

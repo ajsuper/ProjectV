@@ -6,12 +6,14 @@
 // their cells), giving the bytes utils::tileTableOverCube gives for the same voxels. Both tables use the cube's
 // layout (utils::tileCubeLayout): region and block boxes the whole cube, from the origin, x fastest.
 //
-// Five passes, each over what it names:
-//   tile_stats       a block a group (64: a brick an invocation): its masks, and its leaves and bytes, counted
+// Seven passes, each over what it names:
+//   tile_triage      a block an invocation: a block known whole without its bricks (empty, or solid of one slot) gets
+//                    its record, entry and start; the rest are listed for the two brick passes
+//   tile_stats       a listed block a group (64: a brick an invocation): its masks, and its leaves and bytes, counted
 //   tile_regions     a region a group (64: a block an invocation): its masks; its blocks' runs placed in it
 //   tile_scan        one group: each region's run of leaves and bytes placed in the table
 //   tile_clear       the destination's material words zeroed (bytes are or-ed in)
-//   tile_write       a block a group: its entry, its full bricks' bytes, its leaves and theirs
+//   tile_write       a listed block a group: its entry, its full bricks' bytes, its leaves and theirs
 //   tile_regions_write  a region a group: its entry, its start, its solid blocks' bytes
 // A block an edit touched is re-encoded from its voxels, canonical as the CPU's encodeLeaves makes it: a brick of
 // 64 voxels of one slot is full, a leaf is uniform when its slots are all one, and a block of 64 full bricks of one
@@ -30,6 +32,9 @@ PJV_BUFFER(3) TileDstBytes { uint dstBytes[]; };
 //   blockLocal 2 words a block: its first leaf and its first byte, from its region's
 //   regionRec  4 words a region: full blocks, leaves, bytes, 0
 //   regionBase 2 words a region: its first leaf and its first byte in the table
+//   triage     4 words, then a word a block: how many blocks are listed, the brick passes' groups (256, rows, 1:
+//              their indirect arguments), then the listed blocks' indices (in no order: what each writes is placed
+//              by the scan). tile_regions_write empties it for the next encode.
 #include <pjv_gpu_edit.sc>
 #define work pjvEditWork
 // An edited block's voxels (pjv_gpu_edit.sc's cells slots): 4096 cells, 16 bits each (0 empty, slot + 1), two to a
@@ -39,7 +44,7 @@ PJV_BUFFER(3) TileDstBytes { uint dstBytes[]; };
 uniform vec4 tileLayout;    // the cube layout: region starts, block masks, block starts, leaf start (texels)
 uniform vec4 tileDims;      // blocks an axis, regions an axis, the destination's leaf and byte capacity
 uniform vec4 tileWork;      // where touched, blockRec, blockLocal, regionRec start in `work`
-uniform vec4 tileWork2;     // where regionBase starts in `work`; x of this, yzw unused
+uniform vec4 tileWork2;     // where regionBase and triage start in `work`; zw unused
 
 #define PJV_TILE_REGION_MASKS 1u
 uint pjvTileRegionStarts() { return uint(tileLayout.x); }
@@ -53,6 +58,7 @@ uint pjvTileBlockRec()     { return uint(tileWork.y); }
 uint pjvTileBlockLocal()   { return uint(tileWork.z); }
 uint pjvTileRegionRec()    { return uint(tileWork.w); }
 uint pjvTileRegionBase()   { return uint(tileWork2.x); }
+uint pjvTileTriage()       { return uint(tileWork2.y); }
 
 // A child's Z-order at `l` (0..3 an axis) in its 4^3 parent, and back.
 uint pjvTileZ(ivec3 l) {
@@ -77,6 +83,17 @@ uint pjvTileCount(uvec2 m) { return uint(bitCount(m.x) + bitCount(m.y)); }
 
 int pjvTileBlockIndex(ivec3 b) { int n = pjvTileBlocks(); return b.x + n * (b.y + n * b.z); }
 int pjvTileRegionIndex(ivec3 r) { int n = pjvTileRegions(); return r.x + n * (r.y + n * r.z); }
+ivec3 pjvTileBlockAt(uint i) { int n = pjvTileBlocks(); return ivec3(int(i) % n, (int(i) / n) % n, int(i) / (n * n)); }
+
+// The block a brick pass's group takes from the triage's list (groups 256 a row); false past its end. The group's
+// branch: take it before any barrier.
+bool pjvTileListedBlock(out ivec3 block) {
+    uint i = gl_WorkGroupID.x + 256u * gl_WorkGroupID.y;
+    block = ivec3(0);
+    if (i >= work[pjvTileTriage()]) return false;
+    block = pjvTileBlockAt(work[pjvTileTriage() + 4u + i]);
+    return true;
+}
 
 uint pjvTileSrcByte(uint i) { return (srcBytes[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu; }
 void pjvTileDstByte(uint i, uint value) {

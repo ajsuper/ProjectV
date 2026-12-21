@@ -7,6 +7,10 @@
 shared uint sOcc[2], sFull[2];
 
 void main() {
+    if (gl_GlobalInvocationID.x == 0u && gl_WorkGroupID.y == 0u && gl_WorkGroupID.z == 0u) {
+        work[pjvTileTriage()] = 0u;        // the triage's list emptied for the next encode (tile_write has read
+        work[pjvTileTriage() + 2u] = 0u;   // its groups)
+    }
     if (work[2] != 0u) return;   // the table does not fit: tile_clear copied the source through
     ivec3 region = ivec3(gl_WorkGroupID);
     uint zb = gl_LocalInvocationIndex;
