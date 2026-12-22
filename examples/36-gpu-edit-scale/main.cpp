@@ -18,10 +18,14 @@
 // Controls: left button carves the islands, right fills with clay (on the sea, either splashes); the wheel sizes the
 // brush; A/D orbit, W/S zoom, R/F tilt; Space pauses the sea; N switches smooth normals; T draws the water see-through
 // (the basic renderer's transparency: one clear slot, tinted and absorbing with depth, refracting); [ and ] the swell's
-// height; M the smoothed normals' sharpness; B puts the boat (a dinghy floating on the simulation) back; Backspace restarts the water; , and . vorticity confinement's strength; Esc quits.
+// height; M the smoothed normals' sharpness; B puts the boat (a dinghy floating on the simulation) back; Backspace restarts the water; Delete restarts everything,
+// the land as generated; C first person (a walker on the land, pushed by the water: the mouse looks, WASD walks, Shift
+// runs, Space jumps); , and . vorticity confinement's strength; Esc quits.
 //   --world W          bay (the default: an island with a valley to flood), coast (cliffs, arches, stacks, a sea cave)
-//                      atoll (a ring reef round a lagoon) or whirlpool (a basin draining through a hole in its floor,
-//                      water poured in along its wall; [ and ] its speed, 0 to 18 m/s)
+//                      atoll (a ring reef round a lagoon), whirlpool (a basin draining through a hole in its floor,
+//                      water poured in along its wall; [ and ] its speed, 1 to 18 m/s) or gorge (a river fills a
+//                      reservoir that leaves by a pipe through its dam and a waterfall over it, down a gorge to the
+//                      sea; [ and ] the river's speed)
 //   --sea N            sea chunks a side (1 to 3; 2: 2048 x 2048 voxels, 128 units)
 //   --layer N          voxels of graded water under the surface, decided one by one (6 to 200; 24)
 //   --flow F           how fast the depths' convection moves (16)
@@ -225,8 +229,9 @@ namespace {
     //
     // All in voxels: x and z the sea chunk's (0..1024; the swell comes from -x), heights from the sea level. A world's
     // land is a height a column, less what its carve function cuts out (arches, caves), so land overhangs water.
-    enum class WorldKind { Bay, Coast, Atoll, Whirlpool };
+    enum class WorldKind { Bay, Coast, Atoll, Whirlpool, Gorge };
     WorldKind g_world = WorldKind::Bay;
+    float g_inflow = 5.0f;   // a world's source's speed at the start (m/s)
 
     float ridgeOf(float d, float halfWidth) { return std::exp(-(d * d) / (2.0f * halfWidth * halfWidth)); }
 
@@ -309,6 +314,49 @@ namespace {
         return 24.0f + 6.0f * (seaNoise(vec3(x / 50.0f, 2.0f, z / 50.0f)) - 0.5f) * smooth01(WHIRL_RADIUS + 12.0f, WHIRL_RADIUS + 60.0f, r);
     }
 
+    // The gorge: a river (the source) fills a reservoir behind a dam; it leaves by a pipe through the dam's foot -- a
+    // jet out of its face -- and, when the pipe cannot take it all, over a spillway notch in the dam's crest: a
+    // waterfall of 7 m into a plunge pool. The gorge winds from there to the sea, the swell coming up it. All within
+    // the edges' zones (8 m), which hold the water at the sea level. Voxels from the sea level.
+    constexpr float GORGE_MOUTH = 330.0f, GORGE_DAM = 700.0f, GORGE_DAM_BACK = 730.0f, GORGE_BACK = 880.0f;
+    constexpr float GORGE_CREST = 88.0f, GORGE_SPILL = 64.0f, GORGE_PLATEAU = 84.0f;   // the dam's top, the spillway's, the land's
+    constexpr float GORGE_PIPE_Y = 20.0f, GORGE_PIPE_Z = 588.0f, GORGE_PIPE_R = 8.0f;   // on a cell's centre: the grid sees it open
+    const vec2 GORGE_RESERVOIR(805.0f, 512.0f), GORGE_RESERVOIR_HALF(75.0f, 150.0f);
+    float gorgeCentre(float x) { return 512.0f + 40.0f * std::sin((x - GORGE_MOUTH) / 90.0f) * smooth01(GORGE_MOUTH, GORGE_MOUTH + 80.0f, x) * (1.0f - smooth01(GORGE_DAM - 120.0f, GORGE_DAM - 40.0f, x)); }
+    float gorgeHeight(float x, float z) {
+        const float n1 = seaNoise(vec3(x / 40.0f, 5.0f, z / 40.0f)) - 0.5f, n2 = seaNoise(vec3(x / 12.0f, 8.0f, z / 12.0f)) - 0.5f;
+        // The sea floor, rising to a beach either side of the gorge's mouth, then the plateau's cliff.
+        float h = -112.0f + 100.0f * smooth01(60.0f, GORGE_MOUTH, x) + 8.0f * n1;
+        h = std::max(h, (GORGE_PLATEAU + 10.0f * n1 + 3.0f * n2) * smooth01(GORGE_MOUTH - 10.0f, GORGE_MOUTH + 30.0f, x) + h * (1.0f - smooth01(GORGE_MOUTH - 10.0f, GORGE_MOUTH + 30.0f, x)));
+        // The gorge: steep walls, a floor rising from the mouth to the plunge pool, which is deeper.
+        if (x > GORGE_MOUTH - 40.0f && x < GORGE_DAM) {
+            const float d = std::abs(z - gorgeCentre(x)) / (40.0f + 8.0f * n1 + 10.0f * smooth01(GORGE_DAM - 90.0f, GORGE_DAM, x));
+            const float pool = smooth01(GORGE_DAM - 80.0f, GORGE_DAM - 30.0f, x);
+            const float floor = -40.0f + 32.0f * smooth01(GORGE_MOUTH, GORGE_DAM - 80.0f, x) - 40.0f * pool + 4.0f * n2;
+            const float cut = smooth01(1.25f, 0.9f, d) * smooth01(GORGE_MOUTH - 40.0f, GORGE_MOUTH, x);
+            h = h * (1.0f - cut) + floor * cut;
+        }
+        // The dam: a wall across the valley, the spillway notched in its crest over the gorge.
+        if (x >= GORGE_DAM && x < GORGE_DAM_BACK && std::abs(z - 512.0f) < 200.0f)
+            h = std::abs(z - 520.0f) < 20.0f ? GORGE_SPILL : GORGE_CREST;
+        // The reservoir: a basin behind the dam, its floor a little over the sea level.
+        const vec2 r = (vec2(x, z) - GORGE_RESERVOIR) / GORGE_RESERVOIR_HALF;
+        if (x >= GORGE_DAM_BACK && std::max(std::abs(r.x), std::abs(r.y)) < 1.0f)
+            h = 8.0f + 6.0f * n1 + 20.0f * smooth01(0.75f, 1.0f, std::max(std::abs(r.x), std::abs(r.y)));
+        return std::min(h, 120.0f);
+    }
+    // The pipe through the dam's foot, along x, from the reservoir to the dam's face.
+    bool gorgeCarved(float x, float y, float z) {
+        if (x < GORGE_DAM - 2.0f || x > GORGE_DAM_BACK + 4.0f) return false;
+        const float a = (z - GORGE_PIPE_Z) / GORGE_PIPE_R, b = (y - GORGE_PIPE_Y) / GORGE_PIPE_R;
+        return a * a + b * b < 1.0f;
+    }
+    // Whether the water starts in a column (in voxels): the reservoir full to the spillway.
+    bool gorgeReservoir(float x, float z) {
+        const vec2 r = (vec2(x, z) - GORGE_RESERVOIR) / GORGE_RESERVOIR_HALF;
+        return x >= GORGE_DAM_BACK && std::max(std::abs(r.x), std::abs(r.y)) < 1.0f;
+    }
+
     float bayHeight(float x, float z);
     float worldHeight(float x, float z) {
         x = std::fmod(x, float(SEA_CHUNK));
@@ -317,20 +365,23 @@ namespace {
             case WorldKind::Coast: return coastHeight(x, z);
             case WorldKind::Atoll: return atollHeight(x, z);
             case WorldKind::Whirlpool: return whirlpoolHeight(x, z);
+            case WorldKind::Gorge: return gorgeHeight(x, z);
             default: return bayHeight(x, z);
         }
     }
     // Whether voxel (x, y, z) under its column's height is cut away; and the lowest y any can be.
     bool worldCarved(float x, float y, float z) {
-        return g_world == WorldKind::Coast && coastCarved(std::fmod(x, float(SEA_CHUNK)), y, std::fmod(z, float(SEA_CHUNK)));
+        x = std::fmod(x, float(SEA_CHUNK)), z = std::fmod(z, float(SEA_CHUNK));
+        return (g_world == WorldKind::Coast && coastCarved(x, y, z)) || (g_world == WorldKind::Gorge && gorgeCarved(x, y, z));
     }
-    float worldCarvedFrom() { return g_world == WorldKind::Coast ? -72.0f : 1e9f; }
+    float worldCarvedFrom() { return g_world == WorldKind::Coast ? -72.0f : g_world == WorldKind::Gorge ? GORGE_PIPE_Y - GORGE_PIPE_R - 1.0f : 1e9f; }
     // The boat's start, in voxels; the swell's start (the water filled with it up to x, voxels).
     vec2 worldBoatHome() {
         switch (g_world) {
             case WorldKind::Coast: return vec2(160.0f, 380.0f);
             case WorldKind::Atoll: return vec2(500.0f, 560.0f);
             case WorldKind::Whirlpool: return WHIRL_CENTRE + vec2(-90.0f, 0.0f);
+            case WorldKind::Gorge: return vec2(110.0f, 470.0f);
             default: return vec2(224.0f, 512.0f);
         }
     }
@@ -338,6 +389,7 @@ namespace {
         switch (g_world) {
             case WorldKind::Coast: return 170.0f;
             case WorldKind::Atoll: return 180.0f;
+            case WorldKind::Gorge: return 200.0f;
             default: return 0.5f * float(SEA_CHUNK) - 40.0f;
         }
     }
@@ -473,6 +525,60 @@ namespace {
     }
     projv::GeometryBlob& blobOf(projv::Scene& scene, uint32_t chunk) { return scene.geometryPool[size_t(scene.chunks[chunk].geometryPoolIndex)]; }
 
+    // The islands' voxels as generated, a chunk each (islandsAside()^2), on every core; anyLand: whether each has any.
+    std::vector<utils::TileTable> islandTables(const uint8_t ground[GROUND_COUNT], std::vector<char>& anyLand) {
+        const std::vector<Island> list = islands();
+        const int n = islandsAside();
+        std::vector<utils::TileTable> tables(size_t(n * n));
+        anyLand.assign(size_t(n * n), 0);
+        std::vector<std::thread> workers;
+        std::atomic<size_t> next{0};
+        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++)
+            workers.emplace_back([&] {
+                for (size_t i; (i = next++) < tables.size();) {
+                    bool any = false;
+                    tables[i] = generateIsland(list, int(i) % n, int(i) / n, ground, any);
+                    anyLand[i] = any ? 1 : 0;
+                }
+            });
+        for (std::thread& t : workers) t.join();
+        return tables;
+    }
+    // The tables the water reads the land by, from the world as generated: the shore, the land's top and its bits in
+    // the band a sea column, the land's top a simulation column.
+    void worldTables(World& w) {
+        // The shore: what the sea's columns stand over, as generated (the brush's carving does not move it).
+        const int columns = seaVoxels();
+        w.shore.assign(size_t(columns) * size_t(columns), 1.0f);
+        w.landTop.assign(size_t(columns) * size_t(columns), -1e9f);
+        w.landBits.assign(size_t(columns) * size_t(columns) * LAND_WORDS, 0u);
+        std::atomic<int> row{0};
+        std::vector<std::thread> shoreWorkers;
+        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++)
+            shoreWorkers.emplace_back([&] {
+                for (int z; (z = row++) < columns;)
+                    for (int x = 0; x < columns; x++) {
+                        const float top = worldHeight(float(x) + 0.5f, float(z) + 0.5f);
+                        w.shore[size_t(x) + size_t(columns) * size_t(z)] = top > -0.5f ? -1.0f : std::clamp(-top / 56.0f, 0.0f, 1.0f);
+                        // As generateIsland fills it: the voxels whose centres are under the height.
+                        const float landTop = top < -float(ISLAND_FLOOR) ? -1e9f : std::floor(top + float(ISLAND_FLOOR) + 0.5f) - float(ISLAND_FLOOR);
+                        w.landTop[size_t(x) + size_t(columns) * size_t(z)] = landTop;
+                        uint32_t* bits = &w.landBits[(size_t(x) + size_t(columns) * size_t(z)) * LAND_WORDS];
+                        for (int b = 0; b < LAND_VOXELS; b++) {   // every voxel under the top, less what the world cuts away
+                            const float y = float(b + LAND_FROM - ISLAND_FLOOR);
+                            if (y < landTop && !worldCarved(float(x) + 0.5f, y + 0.5f, float(z) + 0.5f)) bits[b / 32] |= 1u << (b % 32);
+                        }
+                    }
+            });
+        for (std::thread& t : shoreWorkers) t.join();
+        const int simColumns = columns / SIM_VOXELS;
+        w.land.resize(size_t(simColumns) * size_t(simColumns));
+        for (int z = 0; z < simColumns; z++)
+            for (int x = 0; x < simColumns; x++)
+                w.land[size_t(x + simColumns * z)] =
+                    worldHeight((float(x) + 0.5f) * float(SIM_VOXELS), (float(z) + 0.5f) * float(SIM_VOXELS));
+    }
+
     World buildScene(projv::Scene& scene) {
         World w;
         const float half = 0.5f * float(seaVoxels());
@@ -505,10 +611,7 @@ namespace {
 
         // The islands, generated on every core; a chunk only where there is land.
         const auto t0 = std::chrono::steady_clock::now();
-        const std::vector<Island> list = islands();
-        const int n = islandsAside();
-        std::vector<utils::TileTable> tables(size_t(n * n));
-        std::vector<char> anyLand(size_t(n * n), 0);
+        std::vector<char> anyLand;
         uint8_t ground[GROUND_COUNT] = {};
         {   // the slots: interned the same way on each component, so the same numbers
             projv::Scene probe;
@@ -516,17 +619,8 @@ namespace {
             for (int g = 0; g < GROUND_COUNT; g++)
                 ground[g] = utils::internMaterial(probe, probe.components[probe.chunks[c].componentHandle], GROUND_NAMES[g], projv::packColor(GROUND_COLOURS[g]));
         }
-        std::vector<std::thread> workers;
-        std::atomic<size_t> next{0};
-        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++)
-            workers.emplace_back([&] {
-                for (size_t i; (i = next++) < tables.size();) {
-                    bool any = false;
-                    tables[i] = generateIsland(list, int(i) % n, int(i) / n, ground, any);
-                    anyLand[i] = any ? 1 : 0;
-                }
-            });
-        for (std::thread& t : workers) t.join();
+        std::vector<utils::TileTable> tables = islandTables(ground, anyLand);
+        const int n = islandsAside();
         w.island.assign(size_t(n * n), -1);
         for (size_t i = 0; i < tables.size(); i++) {
             if (!anyLand[i]) continue;
@@ -539,36 +633,7 @@ namespace {
             utils::setBlobTiles(blobOf(scene, c), std::move(tables[i]));
             w.island[i] = int32_t(c);
         }
-        // The shore: what the sea's columns stand over, as generated (the brush's carving does not move it).
-        const int columns = seaVoxels();
-        w.shore.assign(size_t(columns) * size_t(columns), 1.0f);
-        w.landTop.assign(size_t(columns) * size_t(columns), -1e9f);
-        w.landBits.assign(size_t(columns) * size_t(columns) * LAND_WORDS, 0u);
-        std::atomic<int> row{0};
-        std::vector<std::thread> shoreWorkers;
-        for (unsigned t = 0; t < std::max(1u, std::thread::hardware_concurrency()); t++)
-            shoreWorkers.emplace_back([&] {
-                for (int z; (z = row++) < columns;)
-                    for (int x = 0; x < columns; x++) {
-                        const float top = landHeight(list, float(x) + 0.5f, float(z) + 0.5f);
-                        w.shore[size_t(x) + size_t(columns) * size_t(z)] = top > -0.5f ? -1.0f : std::clamp(-top / 56.0f, 0.0f, 1.0f);
-                        // As generateIsland fills it: the voxels whose centres are under the height.
-                        const float landTop = top < -float(ISLAND_FLOOR) ? -1e9f : std::floor(top + float(ISLAND_FLOOR) + 0.5f) - float(ISLAND_FLOOR);
-                        w.landTop[size_t(x) + size_t(columns) * size_t(z)] = landTop;
-                        uint32_t* bits = &w.landBits[(size_t(x) + size_t(columns) * size_t(z)) * LAND_WORDS];
-                        for (int b = 0; b < LAND_VOXELS; b++) {   // every voxel under the top, less what the world cuts away
-                            const float y = float(b + LAND_FROM - ISLAND_FLOOR);
-                            if (y < landTop && !worldCarved(float(x) + 0.5f, y + 0.5f, float(z) + 0.5f)) bits[b / 32] |= 1u << (b % 32);
-                        }
-                    }
-            });
-        for (std::thread& t : shoreWorkers) t.join();
-        const int simColumns = columns / SIM_VOXELS;
-        w.land.resize(size_t(simColumns) * size_t(simColumns));
-        for (int z = 0; z < simColumns; z++)
-            for (int x = 0; x < simColumns; x++)
-                w.land[size_t(x + simColumns * z)] =
-                    landHeight(list, (float(x) + 0.5f) * float(SIM_VOXELS), (float(z) + 0.5f) * float(SIM_VOXELS));
+        worldTables(w);
         size_t made = 0;
         for (int32_t c : w.island) made += c >= 0 ? 1 : 0;
         projv::core::info("gpu_edit_scale: {}x{} sea chunks of {}^3; {} island chunks of {}^3 generated in {:.0f} ms", g_sea, g_sea, SEA_CHUNK,
@@ -595,7 +660,7 @@ namespace {
         double simTime = 0.0;                       // the time the water has been stepped to
         bool clear = false;                         // the water see-through (T)
         float swell = SWELL_AMPLITUDE;              // metres ([ and ])
-        float inflow = 5.0f;                        // the whirlpool's source's speed, m/s ([ and ] there)
+        float inflow = g_inflow;                    // the source's speed, m/s (the whirlpool's, the gorge's river; [ and ] there)
         float vorticity = 1.0f;                     // confinement's strength (, and .; the user's pick, 2026-12-22)
         std::vector<uint8_t> solid;                 // the water's solid cells (SeaSim::setSolid), from the islands' tables
         std::deque<gpu::Pending<std::vector<uint8_t>>> pending;
@@ -728,12 +793,24 @@ namespace {
             ss.sourceAt = projv::core::vec4(c.x + 8.5f, -1.2f, c.y, 0.8f);
             ss.sourceVelocity = projv::core::vec4(0.0f, 0.0f, sea.inflow, 3.14159f * 0.8f * 0.8f * sea.inflow);
         }
+        if (g_world == WorldKind::Gorge) {   // the river: a disc 2 m across at the reservoir's back, flowing toward the dam
+            const float r = 1.0f;
+            ss.sourceAt = projv::core::vec4(GORGE_BACK * VOXEL_SCALE - 2.0f, 3.0f, 512.0f * VOXEL_SCALE, r);
+            ss.sourceVelocity = projv::core::vec4(-sea.inflow, 0.0f, 0.0f, 3.14159f * r * r * sea.inflow);
+        }
         ss.vorticity = sea.vorticity;
         if (!sea.water.create(sea.shaders, ss)) return false;
         sea.water.setLand(sea.landBits, seaVoxels(), 1.0f / VOXEL_SCALE);   // the particles meet the land at the voxel
         // Still at the sea level, but dry behind the beach (the valley); full of the swell up to the coast.
         const SeaSim::Settings& start = sea.water.settings();
-        sea.water.setSurface([&](float x, float z) { return startsDry(x, z) ? start.bandBottom - 1.0f : 0.0f; });
+        sea.water.setSurface([&](float x, float z) {
+            if (g_world == WorldKind::Gorge) {   // the sea and the gorge under the sea level; the reservoir full to the spillway
+                const float vx = std::fmod(x / VOXEL_SCALE, float(SEA_CHUNK)), vz = std::fmod(z / VOXEL_SCALE, float(SEA_CHUNK));
+                if (gorgeReservoir(vx, vz)) return (GORGE_SPILL - 2.0f) * VOXEL_SCALE;
+                return vx < GORGE_DAM ? 0.0f : start.bandBottom - 1.0f;
+            }
+            return startsDry(x, z) ? start.bandBottom - 1.0f : 0.0f;
+        });
         if (ss.swell) sea.water.fillWithSwell(worldSwellTo() * VOXEL_SCALE);   // to the land's nearest
         sea.solid.assign(size_t(ss.nx) * size_t(ss.band + 1) * size_t(ss.nz), 0);
         landSolids(sea, scene, w, ivec2(0), ivec2(ss.nx - 1, ss.nz - 1));
@@ -1179,6 +1256,119 @@ namespace {
         }
     }
 
+    // ---- A walker: the first-person camera's body, on the land, in the water ------------------------------------
+    //
+    // A capsule 1.75 m tall and 0.3 m round, on the CPU: it stands on the islands' voxels (stepping up 0.4 m), slides
+    // along their walls, and is pushed by the water -- buoyed by how much of it is under the surface, dragged toward
+    // the surface's flow (the boat's readbacks: the simulation's heights and flow). The water does not feel it.
+    namespace walker {
+        constexpr float HEIGHT = 1.75f, RADIUS = 0.3f, EYE = 1.6f, STEP = 0.4f;
+        constexpr float WALK = 3.5f, RUN = 7.0f, SWIM = 1.6f, JUMP = 4.2f, GRAVITY = 9.81f;
+        struct Body {
+            vec3 feet{0.0f}, velocity{0.0f};
+            float yaw = 0.0f, pitch = 0.0f;
+            bool grounded = false;
+            float submerged = 0.0f;   // its share under the water, 0-1
+        };
+        // Whether world point p is in the land (its voxel solid).
+        bool solid(projv::Scene& scene, const World& w, vec3 p) {
+            const vec3 v = (p - w.seaOrigin) / VOXEL_SCALE + vec3(0.0f, float(ISLAND_FLOOR), 0.0f);
+            return landVoxel(scene, w, ivec3(glm::floor(v)));
+        }
+        // The ground under a point: the top of the highest solid voxel from `from` down `depth` metres (-1e9: none).
+        float groundUnder(projv::Scene& scene, const World& w, vec3 from, float depth) {
+            for (float d = 0.0f; d <= depth; d += VOXEL_SCALE) {
+                const vec3 p = from - vec3(0.0f, d, 0.0f);
+                if (solid(scene, w, p)) return w.seaOrigin.y + (std::floor((p.y - w.seaOrigin.y) / VOXEL_SCALE) + 1.0f) * VOXEL_SCALE;
+            }
+            return -1e9f;
+        }
+        // Whether the body at feet would be in a wall: its ring of eight, from a step over its feet to its head.
+        bool blocked(projv::Scene& scene, const World& w, vec3 feet) {
+            for (float y = STEP + 0.05f; y <= HEIGHT; y += 0.25f)
+                for (int k = 0; k < 8; k++) {
+                    const float a = float(k) * 0.785398f;
+                    if (solid(scene, w, feet + vec3(RADIUS * std::cos(a), y, RADIUS * std::sin(a)))) return true;
+                }
+            return false;
+        }
+        // The ground the body stands on: the highest under its centre and ring, from a step over its feet.
+        float ground(projv::Scene& scene, const World& w, vec3 feet, float depth) {
+            float g = groundUnder(scene, w, feet + vec3(0.0f, STEP, 0.0f), STEP + depth);
+            for (int k = 0; k < 4; k++) {
+                const float a = float(k) * 1.570796f + 0.785398f;
+                g = std::max(g, groundUnder(scene, w, feet + vec3(0.7f * RADIUS * std::cos(a), STEP, 0.7f * RADIUS * std::sin(a)), STEP + depth));
+            }
+            return g;
+        }
+        // Put down on the shore nearest the boat's start, along +x: the first column whose land is above the water.
+        void place(Body& b, projv::Scene& scene, const World& w) {
+            const vec2 home = worldBoatHome();
+            for (float x = home.x; x < float(seaVoxels()); x += 4.0f) {
+                const vec3 at = w.seaOrigin + vec3(x, 0.0f, home.y) * VOXEL_SCALE;
+                const float g = groundUnder(scene, w, at + vec3(0.0f, 8.0f, 0.0f), 16.0f);
+                if (g > w.seaOrigin.y + 0.3f) {
+                    b.feet = vec3(at.x, g, at.z);
+                    break;
+                }
+            }
+            b.velocity = vec3(0.0f);
+            b.yaw = 3.14159f;   // facing the sea (-x)
+            b.pitch = -0.1f;
+        }
+        // A step of dt: wish -- the walking direction in its frame (x right, y forward), run, jump.
+        void step(Body& b, projv::Scene& scene, const World& w, const boat::Body& readback, const SeaSim::Settings& ss, vec2 wish,
+                  bool run, bool jump, float dt) {
+            dt = std::min(dt, 1.0f / 20.0f);
+            // The water here: how much of the body is under it, and the surface's flow.
+            float water = -1e9f;
+            const bool wet = !readback.heights.empty() && boat::waterAt(readback, w, ss, b.feet.x, b.feet.z, water);
+            b.submerged = wet ? std::clamp((w.seaOrigin.y + water - b.feet.y) / HEIGHT, 0.0f, 1.0f) : 0.0f;
+            const vec2 flow = wet && !readback.flow.empty() ? boat::flowAt(readback, ss, w, b.feet.x, b.feet.z) : vec2(0.0f);
+            // Walking (or swimming) toward the wished velocity: quickly on the ground, slowly afloat or in the air.
+            const vec3 forward(std::cos(b.yaw), 0.0f, std::sin(b.yaw)), right(-std::sin(b.yaw), 0.0f, std::cos(b.yaw));
+            const float deep = smooth01(0.35f, 0.7f, b.submerged);
+            const float speed = (run ? RUN : WALK) * (1.0f - deep) + SWIM * deep;
+            vec3 want = (right * wish.x + forward * wish.y) * speed;
+            if (glm::length(wish) > 1.0f) want /= glm::length(wish);
+            const float grip = b.grounded ? 12.0f * (1.0f - 0.7f * deep) : 2.0f * deep + 0.5f;
+            const vec2 h(b.velocity.x, b.velocity.z);
+            vec2 next = h + (vec2(want.x, want.z) - h) * std::min(1.0f, grip * dt);
+            // The water's push: dragged toward its flow by the share under it (a wave's run-up carries the body up the
+            // beach, the backwash out); buoyed by it, and its motion damped.
+            next += (flow - next) * std::min(1.0f, 3.5f * b.submerged * dt);
+            b.velocity.x = next.x, b.velocity.z = next.y;
+            b.velocity.y -= GRAVITY * dt;
+            b.velocity.y += GRAVITY * 1.15f * std::min(b.submerged / 0.75f, 1.0f) * dt;   // afloat with its head out
+            b.velocity.y *= 1.0f - std::min(1.0f, 2.5f * b.submerged * dt);
+            if (jump && (b.grounded || deep > 0.5f)) b.velocity.y = deep > 0.5f ? 2.0f : JUMP;
+            // Moved along each axis apart, a blocked one stopped (so it slides along walls); up a step onto ground.
+            for (int axis : {0, 2}) {
+                vec3 to = b.feet;
+                to[axis] += b.velocity[axis] * dt;
+                if (!blocked(scene, w, to)) b.feet = to;
+                else b.velocity[axis] = 0.0f;
+            }
+            b.feet.y += b.velocity.y * dt;
+            const float g = ground(scene, w, b.feet, std::max(0.0f, -b.velocity.y * dt) + 0.05f);
+            b.grounded = false;
+            if (g > -1e8f && b.feet.y <= g + 0.02f && b.velocity.y <= 0.5f) {
+                b.feet.y = g;
+                b.velocity.y = std::max(b.velocity.y, 0.0f);
+                b.grounded = true;
+            }
+            // Kept in the world: within the sea's columns, over its floor.
+            const float lo = 0.5f, hi = float(seaVoxels()) * VOXEL_SCALE - 0.5f;
+            b.feet.x = std::clamp(b.feet.x, w.seaOrigin.x + lo, w.seaOrigin.x + hi);
+            b.feet.z = std::clamp(b.feet.z, w.seaOrigin.z + lo, w.seaOrigin.z + hi);
+            if (b.feet.y < w.seaOrigin.y - 9.0f) place(b, scene, w);
+        }
+        vec3 eye(const Body& b) { return b.feet + vec3(0.0f, EYE, 0.0f); }
+        vec3 look(const Body& b) {
+            return vec3(std::cos(b.pitch) * std::cos(b.yaw), std::sin(b.pitch), std::cos(b.pitch) * std::sin(b.yaw));
+        }
+    }
+
     struct Demo {
         World world;
         Sea sea;
@@ -1199,7 +1389,24 @@ namespace {
         };
         std::vector<Changed> landChanged;
         uint64_t landSeen = 0;
+        bool resetting = false;   // Delete: the land as generated again, once the brush has let go of every chunk
+        walker::Body walker;
+        bool firstPerson = false;  // C: the walker's eyes, the mouse looking, WASD walking
     };
+
+    // The land as generated again, in place (the brush holding no chunk: its strokes written back first), and the
+    // tables the water reads it by, uploaded. The water's solids are read again when it restarts (startWater).
+    void resetLand(Demo& demo, projv::Scene& scene) {
+        std::vector<char> anyLand;
+        std::vector<utils::TileTable> tables = islandTables(demo.world.ground, anyLand);
+        for (size_t i = 0; i < tables.size(); i++)
+            if (demo.world.island[i] >= 0) utils::replaceChunkTiles(scene, projv::ChunkHandle(demo.world.island[i]), std::move(tables[i]));
+        worldTables(demo.world);
+        const std::vector<uint32_t>& bits = demo.world.landBits;
+        gpu::updateStorageBuffer(demo.sea.landBits, 0, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(bits.data()), bits.size() * 4));
+        demo.landChanged.clear();
+        demo.resetting = false;
+    }
 
     void gpuTimes(double& compute, double& render) {
         compute = render = 0.0;
@@ -1262,7 +1469,13 @@ namespace {
         auto& window = app.world.ctx().get<graphics::RenderInstance>();
         auto& scene = app.world.ctx().get<projv::Scene>();
         if (input.pressed(projv::Key::Escape)) app.closeRequested = true;
-        if (input.pressed(projv::Key::Space)) {
+        if (input.pressed(projv::Key::C)) {
+            demo.firstPerson = !demo.firstPerson;
+            if (demo.firstPerson) walker::place(demo.walker, scene, demo.world);
+            graphics::setCursorCaptured(app, window, demo.firstPerson);
+            projv::core::info("gpu_edit_scale: {}", demo.firstPerson ? "first person (C: back to the orbit)" : "the orbit camera");
+        }
+        if (input.pressed(projv::Key::Space) && !demo.firstPerson) {
             demo.sea.paused = !demo.sea.paused;
             projv::core::info("gpu_edit_scale: the sea {}", demo.sea.paused ? "paused (Space)" : "running");
         }
@@ -1280,11 +1493,13 @@ namespace {
             app.world.ctx().get<graphics::BasicRenderer>().options.transparency = demo.sea.clear;
             demo.sea.refresh.assign(demo.sea.refresh.size(), true);
         }
-        if (g_world == WorldKind::Whirlpool && (input.pressed(projv::Key::LeftBracket) || input.pressed(projv::Key::RightBracket))) {
-            // 1 m/s steps to 18 (the particles' speed is held under 20); 0 stops it.
-            demo.sea.inflow = std::clamp(demo.sea.inflow + (input.pressed(projv::Key::RightBracket) ? 1.0f : -1.0f), 0.0f, 18.0f);
+        if ((g_world == WorldKind::Whirlpool || g_world == WorldKind::Gorge) &&
+            (input.pressed(projv::Key::LeftBracket) || input.pressed(projv::Key::RightBracket))) {
+            // 1 m/s steps from 1 (none would lose its direction) to 18 (the particles' speed is held under 20).
+            demo.sea.inflow = std::clamp(demo.sea.inflow + (input.pressed(projv::Key::RightBracket) ? 1.0f : -1.0f), 1.0f, 18.0f);
             demo.sea.water.setSourceSpeed(demo.sea.inflow);
-            projv::core::info("gpu_edit_scale: the inflow {:.0f} m/s, {:.1f} m^3/s", demo.sea.inflow, 3.14159f * 0.8f * 0.8f * demo.sea.inflow);
+            const float r = demo.sea.water.settings().sourceAt.w;
+            projv::core::info("gpu_edit_scale: the inflow {:.0f} m/s, {:.1f} m^3/s", demo.sea.inflow, 3.14159f * r * r * demo.sea.inflow);
         } else if (input.pressed(projv::Key::LeftBracket) || input.pressed(projv::Key::RightBracket)) {
             demo.sea.swell = std::clamp(demo.sea.swell * (input.pressed(projv::Key::RightBracket) ? 1.4f : 1.0f / 1.4f), 0.05f, 4.0f);
             demo.sea.water.setSwell(demo.sea.swell);
@@ -1301,7 +1516,7 @@ namespace {
             demo.sea.water.setVorticity(demo.sea.vorticity);
             projv::core::info("gpu_edit_scale: vorticity confinement {:.1f} (, and .)", demo.sea.vorticity);
         }
-        if (input.pressed(projv::Key::Backspace)) {   // the water from the start, the land as it is
+        auto restartWater = [&] {   // the water from the start, the land as it is
             demo.sea.water.destroy();
             if (startWater(demo.sea, scene, demo.world)) {
                 demo.sea.water.setSwell(demo.sea.swell);
@@ -1310,30 +1525,52 @@ namespace {
                 static const std::vector<uint8_t> none(size_t(seaVoxels()) * size_t(seaVoxels()) * 4, 0);
                 for (gpu::StorageBuffer& f : demo.sea.foam) gpu::updateStorageBuffer(f, 0, none);
                 boat::reset(demo.boat, scene);
-                projv::core::info("gpu_edit_scale: the water restarted (Backspace)");
-            } else {
-                projv::core::error("gpu_edit_scale: the water did not restart");
-                app.closeRequested = true;
+                return true;
             }
+            projv::core::error("gpu_edit_scale: the water did not restart");
+            app.closeRequested = true;
+            return false;
+        };
+        if (input.pressed(projv::Key::Backspace) && restartWater()) projv::core::info("gpu_edit_scale: the water restarted (Backspace)");
+        // Delete: everything from the start -- the land as generated (the brush's strokes gone), the tables the water
+        // reads it by, the water and the boat. The brush lets go of its chunks first (render: written back), then the
+        // islands are generated again in place.
+        if (input.pressed(projv::Key::Delete)) demo.resetting = true;
+        if (demo.resetting && demo.brush.held.empty()) {
+            resetLand(demo, scene);
+            if (restartWater()) projv::core::info("gpu_edit_scale: everything restarted, the land included (Delete)");
         }
         if (demo.boat.made) boat::step(demo.boat, scene, demo.world, demo.sea.water, demo.sea.paused ? 0.0f : dt);
         const float extent = float(seaVoxels()) * VOXEL_SCALE;
+        auto& view = app.world.ctx().get<projv::CameraView>();
+        if (demo.firstPerson) {   // the walker: the mouse looks, WASD walks, Shift runs, Space jumps
+            walker::Body& b = demo.walker;
+            b.yaw += 0.0025f * input.cursorDelta.x;
+            b.pitch = std::clamp(b.pitch - 0.0025f * input.cursorDelta.y, -1.5f, 1.5f);
+            const vec2 wish(float(input.down(projv::Key::D)) - float(input.down(projv::Key::A)),
+                            float(input.down(projv::Key::W)) - float(input.down(projv::Key::S)));
+            walker::step(b, scene, demo.world, demo.boat, demo.sea.water.settings(), wish, input.down(projv::Key::LeftShift),
+                         input.pressed(projv::Key::Space), dt);
+            view.position = walker::eye(b);
+            view.forward = walker::look(b);
+        } else {
         if (input.down(projv::Key::A)) demo.yaw -= 0.8f * dt;
         if (input.down(projv::Key::D)) demo.yaw += 0.8f * dt;
         if (input.down(projv::Key::W)) demo.distance = std::max(0.05f * extent, demo.distance - 0.5f * extent * dt);
         if (input.down(projv::Key::S)) demo.distance = std::min(2.0f * extent, demo.distance + 0.5f * extent * dt);
         if (input.down(projv::Key::R)) demo.pitch = std::min(1.45f, demo.pitch + 0.6f * dt);
         if (input.down(projv::Key::F)) demo.pitch = std::max(-0.6f, demo.pitch - 0.6f * dt);
+        placeCamera(view, demo);
+        }
         if (input.scroll.y != 0.0f)
             demo.brush.radius = std::clamp(int(float(demo.brush.radius) * std::pow(1.15f, input.scroll.y)), BRUSH_MIN, BRUSH_MAX);
-        auto& view = app.world.ctx().get<projv::CameraView>();
-        placeCamera(view, demo);
 
         // The brush, aimed through the CPU's tables (the islands, every stroke written back; the sea is not).
         const bool carve = input.down(projv::MouseButton::Left), fill = input.down(projv::MouseButton::Right);
         if ((carve || fill) && !input.wantCaptureMouse) {
             const vec2 size(window.getWindowResolution());
-            const vec3 dir = utils::rayDirectionThroughImage(input.cursor / size, size, view.forward, view.verticalFovDegrees);
+            const vec2 at = demo.firstPerson ? vec2(0.5f) : input.cursor / size;   // first person: the screen's centre
+            const vec3 dir = utils::rayDirectionThroughImage(at, size, view.forward, view.verticalFovDegrees);
             utils::VoxelPick pick = utils::pickVoxel(scene, view.position, dir);
             bool onSea = pick.hit && std::find(demo.world.sea.begin(), demo.world.sea.end(), uint32_t(pick.chunk)) != demo.world.sea.end();
             if (onSea) {
@@ -1354,7 +1591,7 @@ namespace {
                 demo.sea.water.splash(vec3(at.x, 0.0f, at.z), 0.75f + float(demo.brush.radius) * VOXEL_SCALE * 0.5f, 2.5f);
                 demo.splashCooldown = 0.12f;
             }
-            if (pick.hit && !onSea) {
+            if (pick.hit && !onSea && !demo.resetting) {
                 const vec3 local = (pick.worldPosition - demo.world.seaOrigin) / VOXEL_SCALE + vec3(0.0f, float(ISLAND_FLOOR), 0.0f);
                 stroke(demo.brush, scene, demo.world, ivec3(glm::floor(local)), demo.brush.radius, fill && !carve);
                 demo.landChanged.push_back({ivec2(int(local.x), int(local.z)) - demo.brush.radius - 1,
@@ -1412,7 +1649,7 @@ namespace {
         if (gpuData == nullptr) return;
         if (demo.sea.time != demo.sea.staged || demo.sea.refresh[0]) stageSea(demo.sea, demo.world);
         for (graphics::GpuEditable& e : demo.sea.edits) e.finish(scene, *gpuData);
-        finishBrush(demo.brush, scene, *gpuData, 120);
+        finishBrush(demo.brush, scene, *gpuData, demo.resetting ? 0 : 120);   // a reset lets every chunk go at once
     }
 
     void shutdown(projv::Application& app) {
@@ -1744,10 +1981,38 @@ namespace {
                   "the boat floats: its keel " + std::to_string(lowKeel) + " to " + std::to_string(highKeel) + " m under the water, tilting at most " +
                       std::to_string(tilt) + " degrees, at (" + std::to_string(b.position.x) + ", " + std::to_string(b.position.z) + ")");
         }
+        // The walker: put on the shore it stands; walked into the sea, the water takes it -- buoyed, not sunk to the
+        // floor, not thrown out of the world.
+        {
+            walker::Body& w = demo.walker;
+            walker::place(w, scene, demo.world);
+            const vec3 start = w.feet;
+            const SeaSim::Settings& ws = demo.sea.water.settings();
+            auto walk = [&](vec2 wish, int frames) {
+                for (int i = 0; i < frames; i++) {
+                    demo.sea.time += 1.0f / 60.0f;
+                    frame(true);
+                    boat::step(demo.boat, scene, demo.world, demo.sea.water, 1.0f / 60.0f);
+                    walker::step(w, scene, demo.world, demo.boat, ws, wish, false, false, 1.0f / 60.0f);
+                }
+            };
+            walk(vec2(0.0f), 60);
+            const bool stands = w.grounded && std::abs(w.feet.y - start.y) < 0.3f;
+            float deepest = 0.0f, lowest = 1e9f;
+            for (int k = 0; k < 6; k++) {
+                walk(vec2(0.0f, 1.0f), 60);   // facing the sea (place: -x)
+                deepest = std::max(deepest, w.submerged);
+                lowest = std::min(lowest, w.feet.y - demo.world.seaOrigin.y);
+            }
+            check(stands && deepest > 0.3f && lowest > -8.5f && std::isfinite(w.feet.x + w.feet.y + w.feet.z),
+                  "the walker stands on the shore and the sea takes it: " + std::string(stands ? "standing" : "not standing") +
+                      ", at most " + std::to_string(deepest) + " of it under the water, its feet down to " + std::to_string(lowest) +
+                      " m, " + std::to_string(glm::length(vec2(w.feet.x - start.x, w.feet.z - start.z))) + " m from where it was put");
+        }
         // The other worlds: 20 s, the sea staying a sea (no water made, none far above the swell) and finite.
         if (g_world != WorldKind::Bay) {
             const SeaSim::Settings& ws = demo.sea.water.settings();
-            float worst = -1e9f;
+            float worst = -1e9f, reservoirLow = 1e9f, reservoirHigh = -1e9f, seaward = 0.0f;
             bool finite = true;
             for (int second = 0; second < 20; second++) {
                 for (int i = 0; i < 60; i++) {
@@ -1760,10 +2025,38 @@ namespace {
                 const float* hs = reinterpret_cast<const float*>(back.get()->data());
                 for (size_t k = 0; k < size_t(ws.nx) * ws.nz; k++) {
                     finite = finite && std::isfinite(hs[k]);
+                    // The gorge's reservoir (behind the dam) is meant to be high: held apart, its middle's level.
+                    const float vx = (float(k % size_t(ws.nx)) + 0.5f) * ws.h / VOXEL_SCALE, vz = (float(k / size_t(ws.nx)) + 0.5f) * ws.h / VOXEL_SCALE;
+                    if (g_world == WorldKind::Gorge && vx >= GORGE_DAM) {
+                        if (glm::length(vec2(vx, vz) - GORGE_RESERVOIR) < 40.0f && second >= 10)
+                            reservoirLow = std::min(reservoirLow, hs[k]), reservoirHigh = std::max(reservoirHigh, hs[k]);
+                        continue;
+                    }
                     worst = std::max(worst, hs[k]);
                 }
+                if (g_world == WorldKind::Gorge && second == 19) {   // the gorge's water going to the sea, below the plunge pool
+                    const auto fb = gpu::readback(demo.sea.water.flow(), 0, size_t(ws.nx) * ws.nz * 8);
+                    for (int k = 0; k < 20 && !fb.ready(); k++) frame(false);
+                    if (fb.ready()) {
+                        const float* f = reinterpret_cast<const float*>(fb.get()->data());
+                        int n = 0;
+                        for (int x = 0; x < ws.nx; x++) {
+                            const float vx = (float(x) + 0.5f) * ws.h / VOXEL_SCALE;
+                            if (vx < GORGE_MOUTH + 60.0f || vx > GORGE_DAM - 100.0f) continue;
+                            const int z = int(gorgeCentre(vx) * VOXEL_SCALE / ws.h);
+                            seaward += -f[size_t(x + ws.nx * z) * 2], n++;
+                        }
+                        seaward /= float(std::max(n, 1));
+                    }
+                }
             }
-            check(finite && worst < 1.5f, "the sea stays a sea for 20 s: the highest water " + std::to_string(worst) + " m");
+            check(finite && worst < 1.5f, "the sea stays a sea for 20 s: the highest water " + std::to_string(worst) + " m" +
+                                               (g_world == WorldKind::Gorge ? " (the reservoir apart)" : ""));
+            if (g_world == WorldKind::Gorge) {
+                check(reservoirLow > 3.0f && reservoirHigh < 5.8f, "the reservoir is kept full by the river, under the band's top: " +
+                                                                      std::to_string(reservoirLow) + " to " + std::to_string(reservoirHigh) + " m");
+                check(seaward > 0.2f, "the gorge's water runs to the sea: " + std::to_string(seaward) + " m/s down it, on average");
+            }
             if (g_world == WorldKind::Whirlpool) {   // the water's turning about the hole, and its surface there
                 const size_t cols = size_t(ws.nx) * ws.nz;
                 const auto fb = gpu::readback(demo.sea.water.flow(), 0, cols * 8);
@@ -1864,6 +2157,18 @@ namespace {
             const bool set = utils::tileTableVoxel(blob, centre - corner, &slot);
             check(demo.brush.held.size() == 1 && demo.brush.held.begin()->second.edit.writeBacks() > 0 && set && slot == demo.world.ground[Clay],
                   "a brush stroke on an island is written back to the CPU");
+            // Delete's reset: the brush lets go, the land is as generated again -- the clay gone.
+            for (int i = 0; i < 120 && !demo.brush.held.empty(); i++) {
+                finishBrush(demo.brush, scene, gpuData, 0);
+                gpu::frame();
+            }
+            const bool letGo = demo.brush.held.empty();
+            if (letGo) resetLand(demo, scene);
+            frame(false);
+            const utils::TileTable& fresh = utils::blobTiles(blobOf(scene, uint32_t(demo.world.island[size_t(index)])));
+            uint8_t freshSlot = 0;
+            const bool freshSet = utils::tileTableVoxel(fresh, centre - corner, &freshSlot);
+            check(letGo && (!freshSet || freshSlot != demo.world.ground[Clay]), "Delete's reset puts the land back as generated: the stroke's clay gone");
         }
         // A beach carved away: the water's cells there open, start dry, and the sea runs in.
         {
@@ -2017,8 +2322,9 @@ int main(int argc, char** argv) {
             else if (name == "coast") g_world = WorldKind::Coast;
             else if (name == "atoll") g_world = WorldKind::Atoll;
             else if (name == "whirlpool") g_world = WorldKind::Whirlpool;
+            else if (name == "gorge") g_world = WorldKind::Gorge, g_inflow = 2.5f;
             else {
-                std::fprintf(stderr, "gpu_edit_scale: --world is bay, coast, atoll or whirlpool (the gorge comes with falling water)\n");
+                std::fprintf(stderr, "gpu_edit_scale: --world is bay, coast, atoll, whirlpool or gorge\n");
                 return 2;
             }
         }

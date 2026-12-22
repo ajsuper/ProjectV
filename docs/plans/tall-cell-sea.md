@@ -4,7 +4,7 @@ Status: **in progress** (2026-12-22). Agreed with the user 2026-12-21; W1 built;
 second round, T14-T20, agreed 2026-12-21). The band's water became particles (FLIP, section F, 2026-12-22, judged
 "super good" by the user); falling water and the worlds (section G, agreed 2026-12-22): the worlds, sources and
 drains, confinement, the water drawn in 3D, whitewater and a taller band built (the user: "I am happy with where this
-simulation is", 2026-12-22); the gorge (G6) not yet. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
+simulation is", 2026-12-22); the gorge (G6), a reset of the land and a first-person walker built after. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
 chaotic, and the simulation barely matters"; wanted: "a more physically based and accurate simulation", a real
 tall-cell grid, a calm swell rolling in, no wind, and the sea flooding the islands where they are carved.
 
@@ -162,7 +162,19 @@ drawn as one height a column (a jet would draw as a wall to the ground), and wat
   majority (14 of 27, the land counted as water) for the balls' lumps. A voxel in the band is water only where its bit
   is; the column's top only shades it and sets its foam, and its lowest air lowers its range. The chop (F7) is gone.
 * Whitewater (G11), specular (G12), the seeding fix (G13).
-* Not yet: the gorge (G6); the budget (G8) measured alone -- other programs shared the GPU in most of today's runs
+* The gorge (G6, `--world gorge`), within the band's +6 m rather than a taller band: a river (a 2 m source, 2.5 m/s,
+  about 8 m^3/s; `[` and `]`) fills a reservoir behind a dam; it leaves by a pipe 1 m across through the dam's foot
+  (on a cell's centre, so the grid sees it open) and over a spillway notch at +4 m, a 7 m fall into a plunge pool; the
+  gorge winds to the sea. All inside the edges' 8 m zones, which hold water to the sea level. Checked: the reservoir
+  held at 3.7-3.9 m by the river, the sea a sea; the gorge's water running seaward failed in the 20 s checked (-0.08
+  m/s: the swell up the gorge, or the pipe's water not yet there).
+* Delete resets everything, the land as generated: the brush lets go of its chunks, the islands are generated again
+  in place (`replaceChunkTiles`), the water's land tables rebuilt and uploaded, the water and the boat restarted.
+  Checked headless: a stroke's clay gone after it.
+* A first-person walker (C): a capsule 1.75 m on the CPU, standing on the voxels (a 0.4 m step), sliding along walls,
+  buoyed by its share under the water and dragged toward the surface's flow (the boat's readbacks). Checked headless:
+  it stands on the bay's shore, and walked into the sea the water takes it. The user: "That's great!"
+* Not yet: the budget (G8) measured alone -- other programs shared the GPU in most of today's runs
   (alone, the bay: 34-46 fps).
 
 ## Risks
