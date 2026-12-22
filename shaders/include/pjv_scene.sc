@@ -3370,8 +3370,9 @@ int pjvLooseChunkAt(vec3 world) {
 // 124 voxel reads. A brick past the chunk's faces is read from the loose chunk there (pjvLooseChunkAt) when its
 // voxels line up with this one's -- the same voxel size and rotation, offset by whole bricks -- so the normal is
 // as smooth across chunks as within one; otherwise its voxels do not count. Returns `faceNormal` where the
-// neighbourhood gives no direction, or one facing away from it (a voxel alone, a thin wall).
-vec3 pjvSmoothVoxelNormal(ivec3 voxel, uint headerIndex, vec3 faceNormal) {
+// neighbourhood gives no direction, or one facing away from it (a voxel alone, a thin wall). `falloff`: how fast a
+// voxel's weight falls with its distance d (exp(-falloff d^2)); larger keeps edges and peaks sharper.
+vec3 pjvSmoothVoxelNormal(ivec3 voxel, uint headerIndex, vec3 faceNormal, float falloff) {
     PjvChunkHeader h = pjvHeader(int(headerIndex));
     int res = int(h.resolution);
     float voxelSize = h.scale / float(res);
@@ -3415,13 +3416,16 @@ vec3 pjvSmoothVoxelNormal(ivec3 voxel, uint headerIndex, vec3 faceNormal) {
                 ivec3 l = p & 3;
                 bool solid = pjvCheckZOrderInValidMasks(m.x, m.y, pjvCalculateZOrderIndex4(uint(l.x), uint(l.y), uint(l.z)));
                 float d2 = float(x * x + y * y + z * z);
-                g += (solid ? -1.0 : 1.0) * exp(-0.35 * d2) * vec3(o);
+                g += (solid ? -1.0 : 1.0) * exp(-falloff * d2) * vec3(o);
             }
     vec3 nrm = R * g;
     float len = length(nrm);
     if (len < 1e-3) return faceNormal;
     nrm /= len;
     return dot(nrm, faceNormal) > 0.1 ? nrm : faceNormal;
+}
+vec3 pjvSmoothVoxelNormal(ivec3 voxel, uint headerIndex, vec3 faceNormal) {
+    return pjvSmoothVoxelNormal(voxel, headerIndex, faceNormal, 0.35);
 }
 
 // Walks one grid volume with a uniform-grid DDA, front-to-back, and returns the nearest hit

@@ -17,7 +17,7 @@ namespace projv::graphics {
         // The uniforms basic.frag declares, in its order.
         const char* const basicUniformNames[] = {"pjvBasicSun",          "pjvBasicSunColour", "pjvBasicAmbientAbove",
                                                  "pjvBasicAmbientBelow", "pjvBasicSkyAbove",  "pjvBasicSkyBelow",
-                                                 "pjvBasicShading"};
+                                                 "pjvBasicShading",      "pjvBasicSpecular"};
     }
 
     std::shared_ptr<ConstructedRenderer> createBasicRenderer(bool transparency) {
@@ -50,8 +50,9 @@ namespace projv::graphics {
             core::vec4(options.ambientBelow, 0.0f),
             core::vec4(options.skyAbove, 0.0f),
             core::vec4(options.skyBelow, 0.0f),
-            core::vec4(options.smoothNormals ? 1.0f : 0.0f, options.refraction ? 1.0f : 0.0f, 0.0f,
+            core::vec4(options.smoothNormals ? 1.0f : 0.0f, options.refraction ? 1.0f : 0.0f, options.normalFalloff,
                        options.transparentDistance),
+            core::vec4(options.specular ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f),
         };
         for (size_t i = 0; i < std::size(values); i++) {
             setUniformToValue(renderer, basicUniformNames[i], values[i]);

@@ -8,7 +8,7 @@ layout(location = 0) out vec4 pjv_FragColor;
 //
 // One primary ray per pixel, straight to the back buffer: the voxel's stored
 // colour, lit by one sun with plain N.L and light from the sky so faces turned
-// away still read; each face's own normal, or the voxels' smoothed when asked. No shadows, no AO, no anti-aliasing, no history. It is a way
+// away still read (with pjvBasicSpecular, a glossy material's reflection of the sun and the sky); each face's own normal, or the voxels' smoothed when asked. No shadows, no AO, no anti-aliasing, no history. It is a way
 // to see a scene without writing a renderer; the look is BasicRendererOptions',
 // uploaded as the pjvBasic* uniforms below.
 //
@@ -30,7 +30,9 @@ uniform vec4 pjvBasicAmbientBelow;  // xyz: ... and straight down
 uniform vec4 pjvBasicSkyAbove;      // xyz: the sky straight up, sRGB
 uniform vec4 pjvBasicSkyBelow;      // xyz: ... and straight down
 uniform vec4 pjvBasicShading;       // x: 1 smooth normals (pjvSmoothVoxelNormal), 0 each face's own; y: 1 refraction;
+                                    // z: the smooth normals' falloff;
                                     // w: the farthest a ray goes through a body
+uniform vec4 pjvBasicSpecular;      // x: 1 a material's glossiness reflects the sun and the sky
 
 vec3 sky(vec3 direction) {
     float height = clamp(direction.y * 0.5 + 0.5, 0.0, 1.0);
@@ -44,18 +46,53 @@ bool hit(PjvSceneIntersectData h) { return !(h.foundBox.size < 0.0 || h.rayT <= 
 
 vec3 surfaceNormal(PjvSceneIntersectData h) {
     vec3 normal = normalize(h.normal);
-    if (pjvBasicShading.x > 0.5) normal = pjvSmoothVoxelNormal(h.voxelCoord, h.headerIndex, normal);
+    if (pjvBasicShading.x > 0.5) normal = pjvSmoothVoxelNormal(h.voxelCoord, h.headerIndex, normal, pjvBasicShading.z);
     return normal;
 }
 
-// What a ray in `direction` sees at `h`: its voxel lit by the sun and the sky, or the sky.
+// A surface's reflectance straight on: a conductor's its albedo, a dielectric's by its IOR (0.04 where it has none).
+vec3 specularF0(PjvVoxelMaterial m) {
+    float f0 = m.ior > 1.0 ? (m.ior - 1.0) / (m.ior + 1.0) : 0.2;
+    return mix(vec3(f0 * f0), m.albedo, m.metallic);
+}
+
+// The sun's highlight off a glossy surface (GGX, Smith's visibility; its roughness one less the glossiness, no finer
+// than the sun's disc allows), seen along `direction`.
+vec3 sunGlint(PjvVoxelMaterial m, vec3 normal, vec3 direction) {
+    vec3 view = -direction, toSun = pjvBasicSun.xyz;
+    float nl = dot(normal, toSun), nv = dot(normal, view);
+    if (nl <= 0.0 || nv <= 0.0) return vec3(0.0);
+    vec3 halfway = normalize(toSun + view);
+    float rough = 1.0 - m.glossiness, alpha = max(rough * rough, 0.003), a2 = alpha * alpha;
+    float nh = max(dot(normal, halfway), 0.0), d = nh * nh * (a2 - 1.0) + 1.0;
+    float distribution = a2 / (3.14159265 * d * d);
+    float k = alpha * 0.5, visibility = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+    vec3 f0 = specularF0(m), fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(halfway, view), 0.0), 5.0);
+    return min(distribution * visibility * nl, 64.0) * fresnel * pjvBasicSunColour.xyz;
+}
+
+// What a ray in `direction` sees at `h`: its voxel lit by the sun and the sky, or the sky. With specular, a glossy
+// material reflects the sky by Fresnel (rougher, the sky's light about it more than the sky it faces, and less of it)
+// and the sun as a highlight; a conductor gives none of the diffuse.
 vec3 shade(PjvSceneIntersectData h, vec3 direction) {
     if (!hit(h)) return sky(direction);
     vec3 albedo = pjvFetchVoxelColor(h.foundBox, h.headerIndex);
     vec3 normal = surfaceNormal(h);
     float sun = max(dot(normal, pjvBasicSun.xyz), 0.0);
     vec3 skyLight = mix(pjvBasicAmbientBelow.xyz, pjvBasicAmbientAbove.xyz, normal.y * 0.5 + 0.5);
-    return albedo * (pjvBasicSunColour.xyz * sun + skyLight);
+    vec3 colour = albedo * (pjvBasicSunColour.xyz * sun + skyLight);
+    if (pjvBasicSpecular.x > 0.5) {
+        PjvVoxelMaterial m = pjvFetchVoxelMaterialFromHit(h);
+        if (m.glossiness > 0.0) {
+            float rough = 1.0 - m.glossiness, nv = clamp(-dot(direction, normal), 0.0, 1.0);
+            vec3 mirror = reflect(direction, normal);
+            vec3 seen = mix(sky(mirror), mix(pjvBasicAmbientBelow.xyz, pjvBasicAmbientAbove.xyz, mirror.y * 0.5 + 0.5), rough);
+            vec3 f0 = specularF0(m);
+            vec3 fresnel = (f0 + (max(vec3(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0)) * mix(1.0, 0.4, rough);
+            colour = colour * (1.0 - fresnel) * (1.0 - m.metallic) + seen * fresnel + sunGlint(m, normal, direction);
+        }
+    }
+    return colour;
 }
 
 void main() {
@@ -126,6 +163,7 @@ void main() {
             vec3 light = pjvBasicAmbientAbove.xyz + pjvBasicSunColour.xyz * max(pjvBasicSun.y, 0.0);
             vec3 transmitted = seen * transmittance + body.albedo * light * (1.0 - transmittance) + body.emission;
             colour = mix(transmitted, reflected, fresnel);
+            if (pjvBasicSpecular.x > 0.5) colour += sunGlint(body, normal, ray.direction);
         }
     }
 #endif

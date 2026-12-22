@@ -41,6 +41,13 @@ namespace projv::graphics {
         /// Shade by the voxels' smoothed normal (the occupancy's gradient over two voxels each way,
         /// pjvSmoothVoxelNormal) rather than each face's own: a staircase of voxels reads as a slope.
         bool smoothNormals = false;
+        /// With smoothNormals: how fast a voxel's say in the normal falls with its distance d, exp(-normalFalloff
+        /// d^2). Larger keeps edges and peaks sharper (1.5: about the next voxel only); smaller, rounder.
+        float normalFalloff = 0.35f;
+        /// A material's glossiness reflects: the sun as a highlight (GGX, roughness one less the glossiness) and
+        /// the sky by Fresnel at its IOR (a rougher surface the sky's light about it, and less of it; a metallic
+        /// one tinted by its albedo, with no diffuse). Off, every material is matte.
+        bool specular = false;
         /// See through transparent voxels (a material's transparency): the camera's ray goes on through a
         /// body to the first solid voxel, which the body dims and colours -- each channel taken at its
         /// `transmission` (extinction a world unit) times one less its albedo, and given back as the
