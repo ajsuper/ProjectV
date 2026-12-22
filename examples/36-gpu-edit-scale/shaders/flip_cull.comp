@@ -1,0 +1,24 @@
+// flip_cull.comp -- a particle an invocation: one in a cell the land fills (solid to the grid) is let go. The grid holds
+// such a cell's faces still, so a particle in it never moved again, and a heap of them stood frozen where an edit had
+// closed a cell over water, or where the land's top in a column is lower than in the cell's others.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(2) Solid { uint solid[]; };      // nx x (band + 1) x nz: row 0 the tall cell; nonzero: the land's
+PJV_BUFFER(3) Particles { vec4 part[]; };
+PJV_BUFFER(5) Free { int freeList[]; };
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(flipParams.x)) return;
+    vec4 a = part[id * 4u];
+    if (a.w < 0.5) return;
+    ivec3 c = flipCellOf(a.xyz);
+    if (any(lessThan(c, ivec3(0))) || c.x >= simNX() || c.y >= simRows() - 1 || c.z >= simNZ()) return;
+    if (solid[simCell(c + ivec3(0, 1, 0))] == 0u) return;
+    part[id * 4u] = vec4(0.0);
+    int t = atomicAdd(freeList[0], 1);
+    freeList[1 + t] = int(id);
+}

@@ -1,0 +1,26 @@
+// flip_resolve.comp -- the band's faces of component simParams.x given the particles' velocity where any reached them
+// (flip_p2g.comp's sums), gravity added to v; the rest keep the grid's own (carried, sim_advect_vel.comp: the tall
+// cells', and the air's). The walls hold none.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(3) Vel { float vel[]; };
+PJV_BUFFER(4) Acc { int acc[]; };
+
+void main() {
+    int axis = int(simParams.x);
+    ivec3 f = ivec3(gl_GlobalInvocationID);
+    ivec3 dims = ivec3(simNX(), simRows(), simNZ()) + (axis == 0 ? ivec3(1, 0, 0) : (axis == 1 ? ivec3(0, 1, 0) : ivec3(0, 0, 1)));
+    if (any(greaterThanEqual(f, dims)) || f.y < 1) return;
+    if ((axis == 0 && (f.x == 0 || f.x == simNX())) || (axis == 2 && (f.z == 0 || f.z == simNZ()))) return;
+    uint i = axis == 0 ? simU(f) : (axis == 1 ? simV(f) : simW(f));
+    int w = acc[2u * i + 1u];
+    if (w <= 0) return;
+    float value = clamp(float(acc[2u * i]) / float(w), -20.0, 20.0);
+    if (axis == 1) value -= simGeom.w * simGeom.z;
+    vel[i] = value;
+}

@@ -11,11 +11,13 @@ uniform vec4 seaShape;   // x: the graded layer's voxels; y: the depths' flow; z
 // Counts this frame (main.cpp zeroes them, reads them back): voxels the cells jobs changed, voxels they decided, blocks
 // the classify jobs changed whole, blocks they sent to cells.
 PJV_BUFFER(0) SeaCounts { uint seaCounts[]; };
-// A column's surface (surface.comp): height, foam, crest, unused.
+// A column's surface (surface.comp): height, foam, crest, the ground's top (voxels from the sea level; -1e9: none).
 PJV_BUFFER(1) SeaSurface { vec4 seaSurface[]; };
 // A block column's lowest and highest surface voxel (surface.comp), now and a frame ago.
+#ifndef SEA_NO_RANGES   // sea_cells.comp reads none, and takes slot 2 for the land
 PJV_BUFFER(2) SeaRangeNow { ivec2 seaRangeNow[]; };
 PJV_BUFFER(3) SeaRangeBefore { ivec2 seaRangeBefore[]; };
+#endif
 
 void seaCount(uint index, uint n) {
     uint total = subgroupAdd(n);

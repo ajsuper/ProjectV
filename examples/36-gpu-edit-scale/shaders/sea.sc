@@ -51,20 +51,36 @@ uint seaDeepSlot(ivec3 block, float t, float flow) {
 // A voxel's dither, fixed to the voxel (so a still surface does not shimmer): 0..1.
 float seaDither(ivec3 v) { return float(seaHashU(uvec3(v + 65536)) & 0xFFFFu) / 65536.0; }
 
+// The foam's lace at a column, 0..1: two scales of noise drifting with the time, so foam is patches, streaks and
+// holes, thick and thin, rather than one flat white.
+float seaLace(ivec3 v, float t) {
+    vec3 c = vec3(float(v.x), 0.0, float(v.z));
+    return 0.6 * seaNoise(c * vec3(1.0 / 9.0, 0.0, 1.0 / 9.0) + vec3(0.0, 0.5 * t, 0.0)) +
+           0.4 * seaNoise(c * vec3(1.0 / 3.5, 0.0, 1.0 / 3.5) + vec3(31.0, 0.9 * t + 17.0, 7.0));
+}
+// The foam a voxel shows for foam s (the field times its lace): 0 none, else its slot + 1. Thick: white, heaped a voxel
+// over the water; less: aerated, pale; thin, at its fraying edges: a light streak.
+uint seaFoamSlot(float s) { return s > 1.0 ? SEA_FOAM + 1u : s > 0.7 ? SEA_BUBBLES + 1u : s > 0.5 ? SEA_CREST + 1u : 0u; }
+
 // A voxel's value (0 empty, else its slot offset + 1) under a surface at `h`, with `foam` (0..1) on it and `crest`
 // (the swell's height there over its amplitude, -1..1); `layer` voxels of graded water above the depths' blocks;
 // `clear`: the see-through slot instead (foam stays).
 uint seaVoxel(ivec3 v, float h, float foam, float crest, float layer, float t, float flow, bool clear) {
     float depth = h - (float(v.y) + 0.5);
-    if (depth < 0.0) return 0u;
+    float s = foam > 0.2 ? foam * (0.3 + 1.2 * seaLace(v, t)) : 0.0;
+    if (depth < 0.0) return depth > -1.0 && s > 1.3 ? SEA_FOAM + 1u : 0u;
     float d = seaDither(v);
-    if (clear) return (depth < 1.5 && d < foam ? SEA_FOAM : SEA_CLEAR) + 1u;
-    if (depth < 1.5) {
-        if (d < foam) return SEA_FOAM + 1u;
-        return (crest > 0.55 + 0.3 * d ? SEA_CREST : SEA_SURFACE) + 1u;
+    // Foam and crest are thresholds, not dithered: a dithered foam was a salt-and-pepper of voxels that shuffled as
+    // the foam changed. The foam's shapes are its field's (detail.comp's streaks).
+    // Clear water's foam is solid, and thicker the more of it: white water is not see-through.
+    if (clear) return s > 0.7 && depth < 1.5 + 3.0 * min(s - 0.7, 1.0) ? seaFoamSlot(s) : SEA_CLEAR + 1u;
+    if (depth < 2.5) {
+        uint f = seaFoamSlot(s);
+        if (f != 0u) return f;
+        return (crest > 0.7 ? SEA_CREST : SEA_SURFACE) + 1u;
     }
     if (depth < layer) {
-        if (depth < 4.0 && d < foam * 0.6) return SEA_BUBBLES + 1u;
+        if (depth < 4.0 && d < s * 0.5) return SEA_BUBBLES + 1u;
         if (depth < 5.0 && crest > 0.7 + 0.2 * d) return SEA_CREST + 1u;   // light through a crest's thin water
         float shade = (depth - 2.0) / (layer - 2.0) * 4.0 + (d - 0.5) * 1.4 - max(crest, 0.0) * 0.8;
         return SEA_SHADE0 + uint(clamp(shade, 0.0, 3.999)) + 1u;

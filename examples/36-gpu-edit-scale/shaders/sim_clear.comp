@@ -1,0 +1,11 @@
+// sim_clear.comp -- simParams.x words of buffer 0 set to simParams.y's bits (as an int).
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+
+PJV_BUFFER(0) Data { uint data[]; };
+uniform vec4 simParams;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * 65536u * 256u;
+    if (i < uint(simParams.x)) data[i] = uint(int(simParams.y));
+}

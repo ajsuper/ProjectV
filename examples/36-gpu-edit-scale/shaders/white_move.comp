@@ -1,0 +1,59 @@
+// white_move.comp -- the whitewater a step, a particle an invocation (white_common.sc; Ihmsen et al. 2012, 3.2): its
+// kind by where it is -- over the water by more than whiteMove.x of a cell spray, under it by as much a bubble, else
+// foam -- and moved as that kind is: spray under gravity alone (and a little air's drag); a bubble risen (whiteMove.y
+// times gravity) and dragged toward the water's velocity (whiteMove.z a step); foam with the water's velocity, kept on
+// its surface. Foam's life runs out (a quarter as fast for the others); a particle in the land, out of the sea or down
+// a drain is gone.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_sample.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(4) Land { uint landBits[]; };   // the land at the voxel (flip_land.sc)
+PJV_BUFFER(5) White { vec4 white[]; };
+PJV_BUFFER(6) Phi { float phi[]; };
+PJV_BUFFER(7) WhiteFree { int whiteFree[]; };
+#include "flip_land.sc"
+#include "white_common.sc"
+
+uniform vec4 whiteMove;   // x the band over and under the surface that is foam (cells), y a bubble's buoyancy, z its drag, w the room
+
+void release(uint i) {
+    white[i * 2u] = vec4(0.0);
+    int t = atomicAdd(whiteFree[0], 1);
+    whiteFree[1 + t] = int(i);
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(whiteMove.w)) return;
+    vec4 a = white[i * 2u];
+    if (a.w < 0.5) return;
+    vec4 b = white[i * 2u + 1u];
+    vec3 p = a.xyz, v = b.xyz;
+    float dt = simGeom.z, g = simGeom.w, h = simH(), f = whitePhi(p);
+    float kind = f > whiteMove.x * h ? WHITE_SPRAY : f < -whiteMove.x * h ? WHITE_BUBBLE : WHITE_FOAM;
+    if (kind == WHITE_SPRAY) {
+        v.y -= g * dt;
+        v *= 1.0 - 0.2 * dt;
+        p += dt * v;
+    } else if (kind == WHITE_BUBBLE) {
+        vec3 water = simVelocity(p);
+        v.y += whiteMove.y * g * dt;
+        v += whiteMove.z * (water - v);
+        p += dt * v;
+    } else {
+        v = simVelocity(p);
+        p += dt * v;
+        p.y -= 0.5 * whitePhi(p);   // floats: drawn to the surface
+    }
+    float life = b.w - (kind == WHITE_FOAM ? dt : 0.25 * dt);
+    float lx = float(simNX()) * h, lz = float(simNZ()) * h;
+    if (life <= 0.0 || p.x < 0.0 || p.z < 0.0 || p.x >= lx || p.z >= lz || p.y < simGeom.y || flipLandAt(p) || flipInDrain(p, 0.0)) {
+        release(i);
+        return;
+    }
+    white[i * 2u] = vec4(p, kind);
+    white[i * 2u + 1u] = vec4(v, life);
+}

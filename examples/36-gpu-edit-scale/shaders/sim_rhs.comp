@@ -1,5 +1,7 @@
 // sim_rhs.comp -- the pressure equation's right-hand side at each water cell: the flux its faces carry out of it,
-// negated (sim_relax.sc). Walls and the floor carry none.
+// negated (sim_relax.sc). Walls and the floor carry none. With the particles' counts (buffer 5, simParams.x the
+// stiffness): a band cell holding more than its eight asks to give the extra out over a step -- FLIP's particles
+// bunch where the flow converges, and water counted eight a cell is lost in a bunch: so they are spread again.
 #define PJV_GROUP_SIZE_X 8
 #define PJV_GROUP_SIZE_Y 4
 #define PJV_GROUP_SIZE_Z 8
@@ -9,6 +11,7 @@
 
 PJV_BUFFER(3) SimB { float b[]; };
 PJV_BUFFER(4) SimType { uint type[]; };
+PJV_BUFFER(5) Cells { ivec4 cells[]; };   // a band cell's particles (flip_p2g.comp): .w how many
 
 // Whether water crosses the face toward d: not a wall, the floor or a solid.
 bool open(ivec3 c, ivec3 d) {
@@ -27,5 +30,10 @@ void main() {
     float vB = open(c, ivec3(0, -1, 0)) ? vv[simV(c)] : 0.0;
     float vT = c.y + 1 == simRows() || open(c, ivec3(0, 1, 0)) ? vv[simV(c + ivec3(0, 1, 0))] : 0.0;
     float out_ = side * (uR - uL + wR - wL) + h * h * (vT - vB);
-    b[i] = -out_;
+    float extra = 0.0;
+    if (simParams.x > 0.0 && c.y >= 1) {
+        int n = cells[uint(c.x + simNX() * ((c.y - 1) + (simRows() - 1) * c.z))].w;
+        extra = simParams.x * max(float(n) / 8.0 - 1.0, 0.0) * h * h * h / simGeom.z;
+    }
+    b[i] = -out_ + extra;
 }

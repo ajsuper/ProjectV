@@ -1,0 +1,22 @@
+// sim_dot.comp -- a dot product's first half (SeaSim::solve): each group's share of sum a[i] b[i] over the first
+// simParams.x entries, into partial[group]. sim_dot_finish.comp adds them.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(0) A { float a[]; };
+PJV_BUFFER(1) B { float b[]; };
+PJV_BUFFER(2) Partial { float partial[]; };
+
+shared float sums[256];
+
+void main() {
+    uint i = gl_GlobalInvocationID.x, t = gl_LocalInvocationID.x;
+    sums[t] = i < uint(simParams.x) ? a[i] * b[i] : 0.0;
+    barrier();
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (t < s) sums[t] += sums[t + s];
+        barrier();
+    }
+    if (t == 0u) partial[gl_WorkGroupID.x] = sums[0];
+}

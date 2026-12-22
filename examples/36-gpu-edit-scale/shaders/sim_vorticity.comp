@@ -1,0 +1,67 @@
+// sim_vorticity.comp -- vorticity confinement (Fedkiw, Stam and Jensen 2001): the spin the grid's coarse cells smooth
+// away put back where the flow already turns. simParams.x is the pass:
+//   0  a cell's vorticity (the curl of its centre's velocity, central differences) and its size: vort[], water only
+//   1  the force at a cell, simParams.y h (N x w), N the unit gradient of |w| toward the spin's core: force[]
+//   2+ the face velocities of axis simParams.x - 2 given dt times the force at their two cells
+// The band only: a cell beside the tall cell or the band's top has none (their differences span unlike cells).
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(0) VelU { float velU[]; };
+PJV_BUFFER(1) VelV { float velV[]; };
+PJV_BUFFER(2) VelW { float velW[]; };
+PJV_BUFFER(3) Vort { vec4 vort[]; };
+PJV_BUFFER(4) Force { vec4 force[]; };
+PJV_BUFFER(5) SimType { uint type[]; };
+PJV_BUFFER(6) Vel { float vel[]; };   // pass 2+: the axis's face velocities
+
+bool inner(ivec3 c) { return c.x > 0 && c.z > 0 && c.x < simNX() - 1 && c.z < simNZ() - 1 && c.y >= 2 && c.y < simRows() - 1; }
+vec3 centreVelocity(ivec3 c) {
+    return 0.5 * vec3(velU[simU(c)] + velU[simU(c + ivec3(1, 0, 0))], velV[simV(c)] + velV[simV(c + ivec3(0, 1, 0))],
+                      velW[simW(c)] + velW[simW(c + ivec3(0, 0, 1))]);
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int pass = int(simParams.x);
+    if (pass >= 2) {   // a face of axis a, between cells c - e and c
+        int a = pass - 2;
+        ivec3 e = ivec3(a == 0 ? 1 : 0, a == 1 ? 1 : 0, a == 2 ? 1 : 0);
+        ivec3 dims = ivec3(simNX(), simRows(), simNZ()) + e;
+        if (any(greaterThanEqual(c, dims))) return;
+        ivec3 lo = c - e;
+        if (!simInside(lo) || !simInside(c)) return;
+        uint tl = type[simCell(lo)], th = type[simCell(c)];
+        if (tl == SIM_SOLID || th == SIM_SOLID || (tl != SIM_FLUID && th != SIM_FLUID)) return;
+        float f = 0.5 * (force[simCell(lo)][a] + force[simCell(c)][a]);
+        uint i = a == 0 ? simU(c) : a == 1 ? simV(c) : simW(c);
+        vel[i] += simGeom.z * f;
+        return;
+    }
+    if (!simInside(c)) return;
+    uint i = simCell(c);
+    bool water = type[i] == SIM_FLUID && inner(c);
+    if (pass == 0) {
+        if (!water) { vort[i] = vec4(0.0); return; }
+        vec3 dx = centreVelocity(c + ivec3(1, 0, 0)) - centreVelocity(c - ivec3(1, 0, 0));
+        vec3 dy = centreVelocity(c + ivec3(0, 1, 0)) - centreVelocity(c - ivec3(0, 1, 0));
+        vec3 dz = centreVelocity(c + ivec3(0, 0, 1)) - centreVelocity(c - ivec3(0, 0, 1));
+        vec3 w = vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) / (2.0 * simH());
+        vort[i] = vec4(w, length(w));
+        return;
+    }
+    // pass 1
+    if (!water) { force[i] = vec4(0.0); return; }
+    vec3 g = vec3(vort[simCell(c + ivec3(1, 0, 0))].w - vort[simCell(c - ivec3(1, 0, 0))].w,
+                  vort[simCell(c + ivec3(0, 1, 0))].w - vort[simCell(c - ivec3(0, 1, 0))].w,
+                  vort[simCell(c + ivec3(0, 0, 1))].w - vort[simCell(c - ivec3(0, 0, 1))].w);
+    float gl = length(g);
+    if (gl < 1e-6) { force[i] = vec4(0.0); return; }
+    vec3 f = simParams.y * simH() * cross(g / gl, vort[i].xyz);
+    float fl = length(f);
+    if (fl > 40.0) f *= 40.0 / fl;   // a bounded push: a bad cell cannot throw the water
+    force[i] = vec4(f, 0.0);
+}

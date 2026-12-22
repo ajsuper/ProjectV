@@ -1,29 +1,32 @@
-// surface.comp -- the sea's surface, a column an invocation and a 16 x 16 block column a group: the simulation's
-// heights (sim_heights.comp, a column every half metre) between its columns by Catmull-Rom, so the surface is smooth to
-// the voxel; the foam on it; and the block column's lowest and highest surface voxel, for sea_classify.comp.
+// surface.comp -- the sea's surface, a voxel column an invocation and a 16 x 16 block column a group: the particles'
+// top there (flip_splat.comp), smoothed over the wet columns beside it, with a chop under the simulation's cells (a particle's dome is a few voxels
+// across: the smoothing takes out their bumps, not the water's shape); a column no particle reached is dry. And the
+// block column's lowest and highest surface voxel, for sea_classify.comp.
 #define PJV_GROUP_SIZE_X 16
 #define PJV_GROUP_SIZE_Y 16
 #include <pjv_compat.glsl>
 #include "sea.sc"
 
-PJV_BUFFER(0) Heights { float heights[]; };  // the simulation's columns, metres
-PJV_BUFFER(1) Shore { float shore[]; };      // -1 land, else 0 (shallowest) .. 1 (open sea)
-PJV_BUFFER(2) Surface { vec4 surface[]; };   // height, foam, crest (the swell over its amplitude), unused
+PJV_BUFFER(0) Tops { uint tops[]; };          // a voxel column's water top: a float's bits, metres over the band's bottom + 1 (0: none);
+                                              // then its lowest air under water (voxels over the band's bottom + 1; 0: none)
+PJV_BUFFER(1) FoamMade { uint foamMade[]; };  // foam made this step (flip_splat.comp: 64 a fast particle)
+PJV_BUFFER(6) FoamBefore { float foamBefore[]; };  // the foam a column a frame ago
+PJV_BUFFER(7) Foam { float foam[]; };              // ... and now: spread to the columns about it, fading
+PJV_BUFFER(2) Surface { vec4 surface[]; };   // height, foam, crest (the swell over its amplitude), the land's top
 PJV_BUFFER(3) Range { ivec2 range[]; };      // a block column: its lowest and highest surface voxel
+PJV_BUFFER(4) Spray { uint spray[]; };       // spray's voxels (flip_splat.comp): a bit each from the band's bottom
+PJV_BUFFER(5) Ground { float ground[]; };    // the land's top a column (voxels from the sea level; -1e9: none)
 
-uniform vec4 surfaceGrid;   // x: the simulation's columns a side (x); y: (z); z: voxels a column; w: voxels a metre
-uniform vec4 surfaceLook;   // x: the swell's amplitude (metres); y: foam kept a frame; z: the sea's columns a side
-
-float heightAt(ivec2 c) {
-    c = clamp(c, ivec2(0), ivec2(surfaceGrid.xy) - 1);
-    return heights[uint(c.x) + uint(surfaceGrid.x) * uint(c.y)];
-}
-vec4 catmullRom(float t) {
-    float t2 = t * t, t3 = t2 * t;
-    return 0.5 * vec4(-t3 + 2.0 * t2 - t, 3.0 * t3 - 5.0 * t2 + 2.0, -3.0 * t3 + 4.0 * t2 + t, t3 - t2);
-}
+uniform vec4 surfaceGrid;   // x: the time (s); y: 1 the water stepped this frame; z: spray's words a column; w: voxels a metre
+uniform vec4 surfaceLook;   // x: the swell's amplitude (metres); y: the foam a frame leaves; z: the sea's columns a side; w: the band's bottom (metres; dry)
 
 shared int sLow, sHigh;
+
+float topAt(ivec2 q, int n) {
+    q = clamp(q, ivec2(0), ivec2(n - 1));
+    uint t = tops[uint(q.x + n * q.y)];
+    return t == 0u ? -1e9 : uintBitsToFloat(t) - 1.0 + surfaceLook.w;
+}
 
 void main() {
     if (gl_LocalInvocationIndex == 0u) {
@@ -31,34 +34,43 @@ void main() {
         sHigh = -(1 << 30);
     }
     barrier();
-    uint n = uint(surfaceLook.z);
-    uvec2 p = gl_GlobalInvocationID.xy;
-    uint i = p.x + n * p.y;
+    int n = int(surfaceLook.z);
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    uint i = uint(p.x + n * p.y);
 
-    // The column in the simulation's grid: its columns' centres at (c + 0.5) * voxels a column.
-    vec2 g = (vec2(p) + 0.5) / surfaceGrid.z - 0.5;
-    ivec2 base = ivec2(floor(g));
-    vec2 f = g - vec2(base);
-    vec4 wx = catmullRom(f.x), wz = catmullRom(f.y);
-    float metres = 0.0, steep = 0.0;
-    for (int z = 0; z < 4; z++) {
-        float row = 0.0;
-        for (int x = 0; x < 4; x++) row += wx[x] * heightAt(base + ivec2(x - 1, z - 1));
-        metres += wz[z] * row;
-    }
-    // The slope across a column: how steep the water is there (foam where it breaks).
-    ivec2 c = base + ivec2(round(f));
-    steep = max(abs(heightAt(c + ivec2(1, 0)) - heightAt(c - ivec2(1, 0))), abs(heightAt(c + ivec2(0, 1)) - heightAt(c - ivec2(0, 1))));
-    steep /= 2.0 * surfaceGrid.z / surfaceGrid.w;
-
+    // The water's top here, as its voxels have it (flip_occupancy.comp): no smoothing, nothing added -- what is drawn
+    // is the voxels, and this is only for their shading, their foam and which blocks are decided.
+    float metres = topAt(p, n) > -1e8 ? topAt(p, n) : surfaceLook.w;
     float h = metres * surfaceGrid.w;
     float crest = clamp(metres / max(surfaceLook.x, 1e-3), -1.0, 1.0);
-    float made = smoothstep(0.35, 0.7, steep);
-    float foam = max(made, surface[i].y * surfaceLook.y);
-    surface[i] = vec4(h, foam, crest, 0.0);
+    // Foam: what the particles made, kept, fading over a few seconds (surfaceLook.y: a frame's share left); none on a
+    // dry column. A step's foam is only made in frames the water stepped (surfaceGrid.y 1).
+    // Spread a little each frame (3x3, the centre heaviest): stamps from particles moving in rows ran in lines.
+    float spread = 0.0, spreadWeight = 0.0;
+    for (int dz = -1; dz <= 1; dz++)
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec2 q = clamp(p + ivec2(dx, dz), ivec2(0), ivec2(n - 1));
+            float w = (dx == 0 && dz == 0) ? 4.0 : (dx == 0 || dz == 0) ? 1.0 : 0.5;
+            spread += w * foamBefore[uint(q.x + n * q.y)];
+            spreadWeight += w;
+        }
+    float f = spread / spreadWeight * surfaceLook.y + (surfaceGrid.y > 0.5 ? float(foamMade[i]) / 64.0 * 0.12 : 0.0);
+    f = metres > surfaceLook.w ? min(f, 2.0) : 0.0;
+    foam[i] = f;
+    surface[i] = vec4(h, f, crest, ground[i]);
 
     atomicMin(sLow, int(floor(h - 0.5)));
-    atomicMax(sHigh, int(ceil(h)));
+    uint air = tops[uint(n * n) + i];   // its lowest air under water: the blocks down to it decided voxel by voxel
+    if (air > 0u) atomicMin(sLow, int(round(surfaceLook.w * surfaceGrid.w)) + int(air) - 2);
+    atomicMax(sHigh, int(ceil(h)) + (f > 0.85 ? 1 : 0));   // thick foam heaps a voxel over the water (sea.sc: lace 1.5 at most)
+    // Spray over it: the blocks up to its highest drop are decided voxel by voxel too (sea_cells.comp).
+    int bottom = int(round(surfaceLook.w * surfaceGrid.w)), words = int(surfaceGrid.z);
+    for (int k = words - 1; k >= 0; k--) {
+        uint word = spray[i * uint(words) + uint(k)];
+        if (word == 0u) continue;
+        atomicMax(sHigh, bottom + k * 32 + findMSB(word) + 1);
+        break;
+    }
     barrier();
-    if (gl_LocalInvocationIndex == 0u) range[gl_WorkGroupID.x + (n / 16u) * gl_WorkGroupID.y] = ivec2(sLow, sHigh);
+    if (gl_LocalInvocationIndex == 0u) range[gl_WorkGroupID.x + (uint(n) / 16u) * gl_WorkGroupID.y] = ivec2(sLow, sHigh);
 }

@@ -1,0 +1,76 @@
+// flip_seed.comp -- particles made, a band cell an invocation, where the grid says where the water is: everywhere the
+// level set is water at the start (simParams.y 1); in the edges' zones, below the level they hold it to; in the band's
+// lowest row over the deep (the tall cells' water rising into the band). A cell is filled to the share of eight its
+// level leaves under water, and no further: water already there counts (the surface's partly filled cells are not
+// topped up past their level). Their velocity the grid's there.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_sample.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(3) Particles { vec4 part[]; };
+PJV_BUFFER(4) Land { uint landBits[]; };   // the land at the voxel (flip_land.sc)
+PJV_BUFFER(5) Free { int freeList[]; };
+PJV_BUFFER(6) Phi { float phi[]; };
+PJV_BUFFER(7) Cells { ivec4 cells[]; };
+
+#include "flip_land.sc"
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int band = simRows() - 1;
+    if (c.x >= simNX() || c.y >= band || c.z >= simNZ()) return;
+    uint i = flipCell(c);
+    bool start = simParams.y > 0.5;
+    vec3 centre = flipCentre(c);
+    if (flipInDrain(centre, simH())) return;   // a drain empties: topped up, it would make what it takes
+    float h = simH(), bottomY = centre.y - 0.5 * h;
+    bool deep = c.y == 0 && !flipLandAt(vec3(centre.x, simGeom.y + 1e-3, centre.z));   // no land at its floor: the open sea's deep below
+    // The level the water reaches in this cell: the level set's at the start; the edges' level in their zones; the
+    // cell's top in the band's lowest row over the deep (water rising from the tall cells). Else none is made.
+    float level;
+    int want;
+    if (start) {
+        level = centre.y - phi[i];
+        want = int(round(8.0 * clamp((level - bottomY) / h, 0.0, 1.0)));
+    } else {
+        int above = c.y + 1 < band ? cells[flipCell(c + ivec3(0, 1, 0))].w : 0;
+        // A gap under water is filled only where it is shut in -- water or land on its four sides and below: under a
+        // wave's lip, open to the air at the wave's face, it is air, not a gap (filled, the lip stood on a wall of
+        // water to the trough).
+        if (above >= 6)
+            for (int k = 0; k < 5; k++) {
+                ivec3 q = c + (k == 0 ? ivec3(1, 0, 0) : k == 1 ? ivec3(-1, 0, 0) : k == 2 ? ivec3(0, 0, 1) : k == 3 ? ivec3(0, 0, -1) : ivec3(0, -1, 0));
+                if (q.y < 0 || q.x < 0 || q.z < 0 || q.x >= simNX() || q.z >= simNZ()) continue;   // the floor, the sea's edge
+                if (cells[flipCell(q)].w >= 2 || flipLandAt(flipCentre(q))) continue;   // any water: the face of a lip has none
+                above = 0;
+                break;
+            }
+        want = flipWanted(c, deep, above);
+        if (want < 0) return;
+        level = flipPull(centre) > 0.1 ? flipTarget(centre) : bottomY + h;
+    }
+    int have = start ? 0 : cells[i].w;
+    if (want - have < (start ? 1 : 4)) return;   // a clear shortfall: their count's own noise is not one
+    uint seed = uint(flipParams.w);
+    for (int k = 0; k < 16 && have < want; k++) {
+        vec3 jitter = vec3(flipRandom(i * 16u + uint(k), seed), flipRandom(i * 16u + uint(k), seed + 1u), flipRandom(i * 16u + uint(k), seed + 2u));
+        vec3 p = start ? centre + (vec3(k & 1, (k >> 1) & 1, (k >> 2) & 1) - 0.5 + (jitter - 0.5)) * 0.5 * h
+                       : vec3(centre.x + (jitter.x - 0.5) * h, 0.0, centre.z + (jitter.z - 0.5) * h);
+        if (!start) p.y = bottomY + jitter.y * (min(level, bottomY + h) - bottomY);
+        if (p.y >= level) continue;
+        if (flipLandAt(p)) continue;
+        int t = atomicAdd(freeList[0], -1);
+        if (t <= 0) { atomicAdd(freeList[0], 1); return; }
+        uint id = uint(freeList[t]);
+        part[id * 4u] = vec4(p, 1.0);
+        vec3 v = simVelocity(p);
+        part[id * 4u + 1u] = vec4(length(v) > 20.0 ? v * (20.0 / length(v)) : v, 0.0);
+        part[id * 4u + 2u] = vec4(0.0);
+        part[id * 4u + 3u] = vec4(0.0);
+        have++;
+    }
+}

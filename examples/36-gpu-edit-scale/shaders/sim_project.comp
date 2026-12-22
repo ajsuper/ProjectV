@@ -29,5 +29,7 @@ void main() {
     float pl = tl == SIM_FLUID ? P[simCell(l)] : 0.0, pr = tr == SIM_FLUID ? P[simCell(r)] : 0.0;
     if (tl != SIM_FLUID) d *= simTheta(r, l);
     else if (tr != SIM_FLUID) d *= simTheta(l, r);
-    vel[i] -= (pr - pl) / d;
+    // A projection never makes the water faster than it was (nothing here is over 20 m/s): more is a solve that has not
+    // converged -- in water an edit sealed into the land, with no air to fix its pressure -- and is held back.
+    vel[i] = clamp(vel[i] - (pr - pl) / d, -20.0, 20.0);
 }

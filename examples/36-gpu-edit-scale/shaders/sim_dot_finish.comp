@@ -1,0 +1,37 @@
+// sim_dot_finish.comp -- a dot product's second half, and the conjugate gradients' scalars from it (SeaSim::solve), one
+// group: the simParams.x partial sums added, then by simParams.y --
+//   0  r.z, the start:     rz = sum
+//   1  p.Ap:               alpha = rz / sum (0 when sum is not positive: nothing left to solve)
+//   2  r.z, an iteration:  beta = sum / rz, rz = sum
+// scalars: [0] rz, [1] alpha, [2] beta.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(2) Partial { float partial[]; };
+PJV_BUFFER(3) Scalars { float scalars[]; };
+
+shared float sums[256];
+
+void main() {
+    uint t = gl_LocalInvocationID.x, n = uint(simParams.x);
+    float s = 0.0;
+    for (uint k = t; k < n; k += 256u) s += partial[k];
+    sums[t] = s;
+    barrier();
+    for (uint w = 128u; w > 0u; w >>= 1u) {
+        if (t < w) sums[t] += sums[t + w];
+        barrier();
+    }
+    if (t != 0u) return;
+    float sum = sums[0];
+    int mode = int(simParams.y);
+    if (mode == 0) {
+        scalars[0] = sum;
+    } else if (mode == 1) {
+        scalars[1] = sum > 1e-30 ? scalars[0] / sum : 0.0;
+    } else {
+        scalars[2] = scalars[0] > 1e-30 ? sum / scalars[0] : 0.0;
+        scalars[0] = sum;
+    }
+}

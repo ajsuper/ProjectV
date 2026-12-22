@@ -1,8 +1,8 @@
 // sim_waves.comp -- the sea's edges (relaxation zones, the plan's T7) and splashes: within simSwell.y metres of the
 // windward edge (x = 0) the water is pulled toward a linear deep-water swell running +x, within that of the other
 // three toward still water, harder the nearer the edge. simParams.x: 0..2 a velocity component (buffer 4), 3 the
-// level set (buffer 4). A splash pushes the water down in a sphere (v only). simParams.y 1: the swell everywhere (the
-// sea's start).
+// level set (buffer 4). A splash pushes the water down in a sphere (v only). simParams.y 1: the swell everywhere x is
+// below simParams.z metres (the sea's start).
 #define PJV_GROUP_SIZE_X 8
 #define PJV_GROUP_SIZE_Y 4
 #define PJV_GROUP_SIZE_Z 8
@@ -41,17 +41,21 @@ void main() {
     inflow *= inflow;
     outflow *= outflow;
     float pull = max(inflow, outflow);
-    if (simParams.y > 0.5) { inflow = 1.0; outflow = 0.0; pull = 1.0; }
+    if (simParams.y > 0.5) {
+        if (p.x >= simParams.z) return;
+        inflow = 1.0; outflow = 0.0; pull = 1.0;
+    }
     if (pull > 0.0) {
         float target = 0.0;
-        if (inflow >= outflow) {
+        // The swell fades into still water across a corner where the windward zone meets a side's (no step between).
+        float share = inflow + outflow > 0.0 ? inflow / (inflow + outflow) : 0.0;
+        if (simParams.y > 0.5) share = 1.0;
+        {
             float k = 6.2831853 / simSwell.x, omega = sqrt(simGeom.w * k), theta = k * p.x - omega * simSwell.w;
-            float a = simSwell.z, decay = exp(k * min(p.y, 0.0));
+            float a = simSwell.z * share, decay = exp(k * min(p.y, 0.0));
             if (mode == 0) target = a * omega * decay * cos(theta);
             else if (mode == 1) target = a * omega * decay * sin(theta);
             else if (mode == 3) target = p.y - a * cos(theta);
-        } else if (mode == 3) {
-            target = p.y;
         }
         value = mix(value, target, pull);
     }

@@ -6,7 +6,14 @@
 #include <pjv_compat.glsl>
 #include <pjv_gpu_edit.sc>
 #include "sea.sc"
+#define SEA_NO_RANGES
 #include "sea_common.sc"
+
+PJV_BUFFER(3) SeaOccupancy { uint seaOccupancy[]; };   // the water's voxels in the band: a bit each (flip_occupancy.comp)
+PJV_BUFFER(2) SeaLandBits { uint seaLandBits[]; };   // the land at the voxel: a bit each, the band's (main.cpp, flip_land.sc)
+
+PJV_BUFFER(7) SeaSprayBits { uint seaSprayBits[]; };   // spray's voxels (flip_splat.comp)
+uniform vec4 seaSpray;   // x: the band's bottom (voxels from the sea level), y: its voxels a column
 
 void main() {
     PjvEditCell cell;
@@ -15,7 +22,21 @@ void main() {
     if (ok) {
         ivec3 v = seaVoxelAt(cell.voxel);
         vec4 s = seaSurface[uint(v.x) + uint(seaShape.z) * uint(v.z)];
-        uint value = seaVoxel(v, s.x, s.y, s.z, seaShape.x, seaTime.x, seaShape.y, seaShape.w > 0.5);
+        // No water inside the land: a water voxel where a land voxel is ties with it, and the renderer flickers between
+        // the two as the water moves. The land's own voxels, not all under its top: under an overhang, an arch or a
+        // tunnel the water is there.
+        int b = v.y - int(seaSpray.x), words = (int(seaSpray.y) + 31) / 32;
+        uint column = uint(v.x + int(seaShape.z) * v.z) * uint(words);
+        bool inBand = b >= 0 && b < int(seaSpray.y);
+        bool land = inBand && ((seaLandBits[column + uint(b / 32)] >> uint(b % 32)) & 1u) != 0u;
+        // In the band, water only where its voxel is (the particles', in 3D: air under a lip, beside a jet, between
+        // drops); its colour, foam and shading by the column's top. Under the band, the deep's.
+        bool water = inBand && ((seaOccupancy[column + uint(b / 32)] >> uint(b % 32)) & 1u) != 0u;
+        uint value = land || (inBand && !water && float(v.y) + 0.5 < s.x) ? 0u
+                   : seaVoxel(v, s.x, s.y, s.z, seaShape.x, seaTime.x, seaShape.y, seaShape.w > 0.5);
+        // Spray above the surface, a drop of white water on its own (flip_splat.comp), and the whitewater's voxels, in
+        // the water or out of it (white_draw.comp).
+        if (!land && inBand && ((seaSprayBits[column + uint(b / 32)] >> uint(b % 32)) & 1u) != 0u) value = SEA_FOAM + 1u;
         uint slotted = value == 0u ? 0u : uint(seaChunk.w) + value;
         changed = pjvEditCellGet(cell) != slotted ? 1u : 0u;
         pjvEditCellSet(cell, slotted);

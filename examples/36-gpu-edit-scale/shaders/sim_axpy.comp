@@ -1,0 +1,27 @@
+// sim_axpy.comp -- the conjugate gradients' vector updates (SeaSim::solve), over the first simParams.y entries, by
+// simParams.x: 0  x += alpha p, r -= alpha q;  1  p = z + beta p;  2  p = z. Scalars as sim_dot_finish.comp's.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+
+PJV_BUFFER(0) X { float x[]; };
+PJV_BUFFER(1) R { float r[]; };
+PJV_BUFFER(2) Pd { float p[]; };
+PJV_BUFFER(3) Q { float q[]; };
+PJV_BUFFER(4) Z { float z[]; };
+PJV_BUFFER(5) Scalars { float scalars[]; };
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(simParams.y)) return;
+    int mode = int(simParams.x);
+    if (mode == 0) {
+        float alpha = scalars[1];
+        x[i] += alpha * p[i];
+        r[i] -= alpha * q[i];
+    } else if (mode == 1) {
+        p[i] = z[i] + scalars[2] * p[i];
+    } else {
+        p[i] = z[i];
+    }
+}

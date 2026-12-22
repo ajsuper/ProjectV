@@ -1,0 +1,55 @@
+// flip_phi.comp -- the band's level set from the particles, a band cell an invocation: the share of the cell its
+// particles fill (two reads averaged: their count, eight a full cell; and twice their mean height over its floor, as
+// water filling it from the floor up to a level has), smoothed across the row (the 3 x 3 cells round it, the land's
+// left out), read as how far its centre is under a level surface that leaves that share of it water: h (0.5 - share).
+// The smoothing keeps a level surface where it is and the volume the particles', and takes out their noise -- a lone
+// particle no longer turns its cell to water and back each step, kicking the pressure, nor a thin moment deep in the
+// sea a cell to air. sim_redistance.comp then makes it a distance further from the surface. Buffer 4 the level set.
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(2) SimType { uint type[]; };   // the last step's: the land is SIM_SOLID
+PJV_BUFFER(4) Phi { float phi[]; };
+PJV_BUFFER(7) Cells { ivec4 cells[]; };
+
+float shareOf(ivec3 c) {
+    ivec4 s = cells[flipCell(c)];
+    if (s.w <= 0) return 0.0;
+    float mean = float(s.y) / (float(s.w) * flipParams.z) / simH() + 0.5;   // 0 the cell's floor, 1 its top
+    // Water filling the cell from its floor to f has f's share of eight particles and their mean height at f / 2: the
+    // lesser of the two, so a few particles thrown high in a cell (spray) are not read as one nearly full, nor a heap
+    // of them settled on its floor as full.
+    return min(clamp(float(s.w) / 8.0, 0.0, 1.0), clamp(2.0 * mean, 0.0, 1.0));
+}
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int band = simRows() - 1;
+    if (c.x >= simNX() || c.y >= band || c.z >= simNZ()) return;
+    float sum = 0.0, weight = 0.0;
+    for (int dz = -1; dz <= 1; dz++)
+        for (int dx = -1; dx <= 1; dx++) {
+            ivec3 q = c + ivec3(dx, 0, dz);
+            if (q.x < 0 || q.z < 0 || q.x >= simNX() || q.z >= simNZ()) continue;
+            if (type[simCell(q + ivec3(0, 1, 0))] == SIM_SOLID && (dx != 0 || dz != 0)) continue;
+            float w = float((2 - abs(dx)) * (2 - abs(dz)));
+            sum += w * shareOf(q);
+            weight += w;
+        }
+    float f = simH() * (0.5 - sum / weight);
+    // Under water is water: up the column past cells as empty, a cell with most of a cell's worth of particles above
+    // makes this one water too -- the sea has no bubbles; a gap its particles leave is filled (flip_seed.comp).
+    for (int y = c.y + 1; y < band && f > -0.5 * simH(); y++) {
+        int n = cells[flipCell(ivec3(c.x, y, c.z))].w;
+        if (n >= 6) f = -0.5 * simH();
+        else if (n > 0) break;
+    }
+    // The band's top row is always air: water against the lid (a wall to the solve) was held up by it, as in a sealed
+    // tube, and stood frozen to the top.
+    if (c.y == band - 1) f = max(f, 0.5 * simH());
+    phi[flipCell(c)] = f;
+}

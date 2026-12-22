@@ -1,0 +1,56 @@
+// flip_fill.comp -- the band cells a brush opened (were solid, are not: buffer 5 nonzero) filled with particles where
+// nothing could stand in them but water: under water (up the column, past the cells opened with it, the first cell is
+// water), or roofed by land with water beside them (a pocket the sea's water is sealed into). A cut open to the air --
+// a beach dug away at the sea level -- starts dry, and the water runs into it. (Left empty under water, a pit is a void
+// at no pressure under metres of sea: the solve fills it in a step, and threw the sea about.)
+#define PJV_GROUP_SIZE_X 8
+#define PJV_GROUP_SIZE_Y 4
+#define PJV_GROUP_SIZE_Z 8
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(3) Particles { vec4 part[]; };
+PJV_BUFFER(4) Land { uint landBits[]; };   // the land at the voxel (flip_land.sc)
+PJV_BUFFER(5) Opened { uint opened[]; };   // rows as the types': 0 the tall cell
+PJV_BUFFER(6) Phi { float phi[]; };
+PJV_BUFFER(7) Free { int freeList[]; };
+PJV_BUFFER(2) Solid { uint solid[]; };     // the cells solid now
+
+#include "flip_land.sc"
+bool opens(ivec3 c) { return opened[simCell(c + ivec3(0, 1, 0))] != 0u; }
+bool land(ivec3 c) { return solid[simCell(c + ivec3(0, 1, 0))] != 0u; }
+bool water(ivec3 c) { return !land(c) && !opens(c) && phi[flipCell(c)] < 0.0; }
+
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int band = simRows() - 1;
+    if (c.x >= simNX() || c.y >= band || c.z >= simNZ() || !opens(c)) return;
+    bool fill = false;
+    for (int y = c.y + 1; y < band; y++) {
+        ivec3 q = ivec3(c.x, y, c.z);
+        if (opens(q)) continue;
+        if (water(q)) fill = true;
+        else if (land(q))
+            for (int k = 0; k < 4; k++) {
+                ivec3 s = c + (k == 0 ? ivec3(1, 0, 0) : k == 1 ? ivec3(-1, 0, 0) : k == 2 ? ivec3(0, 0, 1) : ivec3(0, 0, -1));
+                if (s.x >= 0 && s.z >= 0 && s.x < simNX() && s.z < simNZ() && water(s)) fill = true;
+            }
+        break;
+    }
+    if (!fill) return;
+    uint i = flipCell(c), seed = uint(flipParams.w);
+    vec3 centre = flipCentre(c);
+    for (int k = 0; k < 8; k++) {
+        vec3 jitter = vec3(flipRandom(i * 8u + uint(k), seed + 7u), flipRandom(i * 8u + uint(k), seed + 8u), flipRandom(i * 8u + uint(k), seed + 9u));
+        vec3 p = centre + (vec3(k & 1, (k >> 1) & 1, k >> 2) - 0.5 + (jitter - 0.5)) * 0.5 * simH();
+        if (flipLandAt(p)) continue;
+        int t = atomicAdd(freeList[0], -1);
+        if (t <= 0) { atomicAdd(freeList[0], 1); return; }
+        uint id = uint(freeList[t]);
+        part[id * 4u] = vec4(p, 1.0);
+        part[id * 4u + 1u] = vec4(0.0);
+        part[id * 4u + 2u] = vec4(0.0);
+        part[id * 4u + 3u] = vec4(0.0);
+    }
+}

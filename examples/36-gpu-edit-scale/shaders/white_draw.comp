@@ -1,0 +1,28 @@
+// white_draw.comp -- the whitewater drawn, a particle an invocation (white_common.sc): its voxel set in the white bits
+// (the band's, a column: flip_land.sc's layout; sea_cells.comp draws a set voxel white, in the water or out of it), and
+// foam and bubbles counted into their column (surface.comp's foam: its shade, how far it heaps).
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(2) FoamAdd { uint foamAdd[]; };   // a column's foam this frame (64: one particle's)
+PJV_BUFFER(5) White { vec4 white[]; };
+PJV_BUFFER(6) Bits { uint bits[]; };
+#define WHITE_NO_PHI
+#include "white_common.sc"
+
+uniform vec4 whiteDraw;   // x the room, y voxels a metre, z the voxel columns a side, w the band's voxels
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(whiteDraw.x)) return;
+    vec4 a = white[i * 2u];
+    if (a.w < 0.5) return;
+    int side = int(whiteDraw.z), voxels = int(whiteDraw.w), words = (voxels + 31) / 32;
+    ivec3 v = ivec3(floor(vec3(a.x, a.y - simGeom.y, a.z) * whiteDraw.y));
+    if (any(lessThan(v, ivec3(0))) || v.x >= side || v.z >= side || v.y >= voxels) return;
+    uint column = uint(v.x + side * v.z);
+    atomicOr(bits[column * uint(words) + uint(v.y / 32)], 1u << uint(v.y % 32));
+    if (a.w != WHITE_SPRAY) atomicAdd(foamAdd[column], a.w == WHITE_FOAM ? 64u : 16u);
+}

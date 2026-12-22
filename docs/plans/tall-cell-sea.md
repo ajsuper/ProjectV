@@ -1,7 +1,10 @@
 # A tall-cell sea for example 36
 
-Status: **in progress** (2026-12-21). Agreed with the user 2026-12-21; W1 built; W2 built and judged (below: the
-second round, T14-T20, agreed 2026-12-21), W3 next. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
+Status: **in progress** (2026-12-22). Agreed with the user 2026-12-21; W1 built; W2 built and judged (below: the
+second round, T14-T20, agreed 2026-12-21). The band's water became particles (FLIP, section F, 2026-12-22, judged
+"super good" by the user); falling water and the worlds (section G, agreed 2026-12-22): the worlds, sources and
+drains, confinement, the water drawn in 3D, whitewater and a taller band built (the user: "I am happy with where this
+simulation is", 2026-12-22); the gorge (G6) not yet. Asked for by the user after E6 (`gpu-compute.md`): the Gerstner sea was "way too
 chaotic, and the simulation barely matters"; wanted: "a more physically based and accurate simulation", a real
 tall-cell grid, a calm swell rolling in, no wind, and the sea flooding the islands where they are carved.
 
@@ -89,6 +92,78 @@ fit. The clear water (T13) is a toggle, measured apart.
   where one component's bounds hold the ray (T19), and drew at about 29 ms against 6 ms opaque with the GPU shared.
 * Found on the way: an engine shader's `.frag` include is not a build dependency (only `.sc` ones are), so the
   transparent variant kept a stale copy until the body moved to `basic.sc`.
+
+## F: the band as FLIP particles (as built, 2026-12-22)
+
+The 1/2 m level set could not say where water is inside a cell: the shore rode up, ghost water climbed the cut-outs,
+half-filled cells showed their walls, and each rule added to hide it was another guess. The user asked for FLIP.
+
+| # | Decision | Why |
+|---|---|---|
+| F1 | **APIC particles in the band, 8 a cell** (pos, velocity, the affine C: four vec4), room for 3 M, a free list; P2G in fixed-point atomics, G2P with C kept at 0.98 and each row clamped | Particles carry where the water is and its volume; APIC moves it without FLIP's noise or PIC's smoothing |
+| F2 | **The land as voxel bits over the band** (5 words a voxel column, 160 voxels from -8 m; 7 and 224 since G3), the particles colliding with them -- stepping up 1/16 m, sliding, pushed out | Overhangs, cut-outs and half-cell steps as drawn; the 1/2 m solids only for the solve |
+| F3 | **Pressure by MGPCG**: conjugate gradients, each iteration preconditioned by one V-cycle (`sim_apply`, `sim_dot`, `sim_dot_finish`, `sim_axpy`) | Bare V-cycles diverged with floating or thin solids and pits (the flood exploded) |
+| F4 | **The water level from the particles** (`flip_phi.comp`): a cell's share of water from its count and their mean height, smoothed 3x3, water under water | No level-set advection, no volume correction |
+| F5 | **Particles seeded and thinned toward what a cell wants** (the zones at the edges, the deep row), a shortfall of 4 before seeding, over 24 thinned | Without it particles pumped into piles and spikes |
+| F6 | **Spray**: a particle with next to no water in its cell (and under it) flies on its own velocity under gravity, and stays spray until it lands in water; drawn as a ball of voxels apart from the sea (a bit a voxel, `flip_splat.comp`), not as the surface | Read from the grid it hung where it was thrown (persistent spikes); the user asked for "lone splashes" |
+| F7 | (superseded by G5) **The surface drawn from the particles at the voxel** (their tops a voxel column, 3x3), with a chop of five short peaked waves under the 1/2 m cells | Sharp, as the user asked; the smoothed normals' falloff is the renderer's `normalFalloff` (0.8 here, M cycles it) |
+| F8 | (superseded by G11) **Foam made by fast and falling water**, kept, spread and fading a column; drawn through a drifting lace in three thicknesses (white heaped, aerated, a streak) | Foam in flat sheets and in the particles' rows looked wrong |
+| F9 | **The look's clock runs at most a 60th a frame** | On the sea's clock a slow frame recoloured more depth blocks, slowing the next: 60 fps fell to 20 |
+| F10 | **A boat** (a 64^3 loose chunk, a rigid body on the CPU over 180 columns of hull, reading the sim's heights and flow back) | Something to float; the water does not feel it |
+
+Checks (`--headless-check`): the voxels against the CPU, the swell, the brush written back, a carved beach and a
+channel flooding the valley, the edge picking a state, the boat afloat and upright. 57-63 fps at 1440p on the 3070.
+
+## G: falling water and three worlds (agreed 2026-12-22)
+
+The user: "Build 3 different worlds that use this simulation ... are we able to do stuff like water falling out of a
+pipe or over a dam/waterfall?" Chosen: the 3D upgrade, and a sea-stack coast, a river gorge with a dam, an atoll
+lagoon (2026-12-22). Today the particles are 3D but the band ends 2 m over the sea (water above is deleted), the sea is
+drawn as one height a column (a jet would draw as a wall to the ground), and water comes only from the swell.
+
+| # | Decision | Why |
+|---|---|---|
+| G1 | **A world is a set of choices in the example** (`--world bay\|coast\|gorge\|atoll`): its land, its band's height, its swell, its sources and drains, the boat's start. The bay is today's | One example, one sim; a world is content |
+| G2 | **Land from a 3D function** (solid at a voxel), not a height a column, for worlds that want it: arches, caves, stacks; the land bits, the solids and the CPU's land top read from the voxels as now | Overhangs are what the particles can already do (F2); a height field cannot make them |
+| G3 | **The band's top per world**: +2 m for the bay, the coast and the atoll; about +10 m for the gorge (36 rows). The lid rises with it | A dam and a waterfall need water above the sea. The solve's cost grows with the rows: measured, not assumed |
+| G4 | **Sources and drains**: a source a disc with a velocity and a flow (m^3/s), seeding particles a step; a drain a box releasing them | A river into the reservoir, a pipe out of the dam; the water must also leave |
+| G5 | **The water drawn in 3D where it is in 3D**: a density from the particles at 1/4 m (a count a cell, atomics); a voxel is water where it is under its column's top and the density, read trilinearly, says water. A column's range reaches down to its lowest air under water, so those blocks are decided voxel by voxel | The column's top is the upper bound, cheap for open sea; the density carves the air under a jet, a sheet or a lip |
+| G6 | **The gorge**: a reservoir behind a dam at about +7 m fed by a river (a source), a spillway falling as a waterfall into a gorge that runs to the sea, and a pipe out of the dam's face | The user's "water falling out of a pipe or over a dam" |
+| G7 | **The coast**: cliffs with arches and caves and sea stacks the swell runs through and under. **The atoll**: a ring reef round a shallow lagoon, the swell breaking on the reef, calm inside | The user's picks |
+| G8 | **60 fps at 1440p for the coast and the atoll; the gorge measured** (its band is about twice the rows) | The example's budget (T11) |
+| G9 | **A whirlpool**: a basin 20 m across draining through a hole 2 m across in its floor, a jet along its wall keeping it turning (asked for by the user, 2026-12-22) | Whether the sim makes a vortex is a test of it: it did, at a 5 m/s jet once the hole was four cells across |
+| G11 | **Whitewater as its own particles** (Ihmsen, Akinci, Akinci and Teschner 2012, "Unified spray, foam and air bubbles for particle-based fluids"; `white_*.comp`): a water particle near the surface makes them at its kinetic energy times its trapped air (the grid's velocity coming at it, six points) and its crest (the level set's curvature, convex, the water moving outward); spray, foam or a bubble by where it is (over, at or under the surface by 0.6 of a cell); spray ballistic, a bubble buoyant and dragged, foam carried on the surface; 2-8 s; 1 M room. Each whitens its voxel and counts into its column's foam | The user asked for "more developed foam generation algorithms" (2026-12-22); foam carried by the water shows its flow, and a voxel each draws lace and thickness |
+| G12 | **Specular in the basic renderer** (`BasicRendererOptions::specular`, off by default; the framework's): a material's glossiness reflects the sun (GGX) and the sky (Fresnel at its IOR); the sea's water glossy (0.92, IOR 1.33), its foam matte | The user: "we need the normals to have a specular reflection of the sun and sky"; a mechanism any program asks for, the look in the example |
+| G13 | **A gap under water is seeded only where it is shut in** (water, two particles or more, or land on its four sides and below) | Seeding under any full cell filled the air under a breaking wave's lip: a wall of water to the trough (seen by the user at a 2-4 m swell) |
+| G10 | **Vorticity confinement** (T17, built for G9): a cell's curl, then a force h e (N x w) at the water's cells, before the solve; its strength a setting: 1.0 in every world, the user's pick (2026-12-22: 0.3 too weak, 2 too strong); 0-2 in steps of 0.1, `,` and `.` in the window | The user: "it is spinning, but it loses a lot of its angular momentum" -- the 1/2 m cells smooth spin away |
+
+| | What | Check |
+|---|---|---|
+| **G-1** | Worlds (G1, G2) and the coast and the atoll | Headless as now, for each world; the user judges them |
+| **G-2** | The band's top per world, sources and drains (G3, G4) | Headless: a source's flow arrives (the particles added match its rate), a drain removes it, nothing leaves through the lid below it |
+| **G-3** | The water drawn in 3D (G5) | Headless: a jet over air draws with air under it; the voxels against the CPU still |
+| **G-4** | The gorge (G6); the budget (G8) | The user judges the waterfall and the pipe; `--bench` a world each |
+
+### G as built so far (2026-12-22)
+
+* Worlds (`--world bay|coast|atoll|whirlpool`): the land a height a column less a carve (the coast's arches and cave),
+  the land bits and the tables from the same; the boat's start a world's. The check runs the generic parts and 20 s
+  of "the sea stays a sea" for the worlds other than the bay; the whirlpool's prints how fast the water turns at
+  1.5-9 m from the hole.
+* Sources and drains (G4) in `SeaSim::Settings` (`flip_emit.comp`; the drain in `flip_g2p.comp`, and no seeding in
+  it). The whirlpool's jet: 1.6 m across, 0-18 m/s (`[` and `]`; the particles are held under 20 m/s).
+* Confinement (G10): `sim_vorticity.comp`, three passes.
+* The band's top (G3): +6 m in every world (28 rows; the land bits 7 words a column), not per world; `]` takes the
+  swell to 4 m. About 4 ms a frame more.
+* The water drawn in 3D (G5), not as planned: a density at 1/4 m carving air under the column's top kept the
+  columns (the user: "I really don't like the water being drawn from the top particles"). As built
+  (`flip_splat.comp`, `flip_occupancy.comp`): every particle near the surface marks a ball of 0.17 m in a bit a voxel;
+  one-voxel gaps filled along each axis, the deep (level set under -3/8 cell) filled whole; then two passes of a 3D
+  majority (14 of 27, the land counted as water) for the balls' lumps. A voxel in the band is water only where its bit
+  is; the column's top only shades it and sets its foam, and its lowest air lowers its range. The chop (F7) is gone.
+* Whitewater (G11), specular (G12), the seeding fix (G13).
+* Not yet: the gorge (G6); the budget (G8) measured alone -- other programs shared the GPU in most of today's runs
+  (alone, the bay: 34-46 fps).
 
 ## Risks
 

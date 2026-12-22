@@ -1,30 +1,51 @@
 // sim_heights.comp -- a column's water height (metres from the sea level), from the level set: where it first turns
 // from water to air, going up the band (interpolated between the cells either side). Buffer 3 the level set, 4 the
-// heights (nx x nz).
+// heights (nx x nz); 0 and 2 the u and w velocities, 5 the surface's flow (u, w a column, m/s: the water's just under
+// the surface).
 #define PJV_GROUP_SIZE_X 8
 #define PJV_GROUP_SIZE_Y 8
 #include <pjv_compat.glsl>
 #include "sim_common.sc"
 
 PJV_BUFFER(3) Phi { float phi[]; };
+PJV_BUFFER(0) U { float u[]; };
+PJV_BUFFER(1) SimType { uint type[]; };   // the cells' types: a solid cell is neither water nor air
+PJV_BUFFER(2) W { float w[]; };
 PJV_BUFFER(4) Heights { float heights[]; };
+PJV_BUFFER(5) Flow { vec2 flow[]; };
+PJV_BUFFER(6) Floors { float floors[]; };   // the top of the column's solid cells, metres
 
 void main() {
     ivec2 col = ivec2(gl_GlobalInvocationID.xy);
     if (col.x >= simNX() || col.y >= simNZ()) return;
     int band = simRows() - 1;
     float h = simH();
-    float height = simGeom.y + float(band) * h;   // full to the top
-    float below = phi[uint(col.x + simNX() * (band * col.y))];
-    if (below >= 0.0) height = simGeom.y;          // dry to the bottom
-    else
-        for (int y = 1; y < band; y++) {
-            float above = phi[uint(col.x + simNX() * (y + band * col.y))];
-            if (above >= 0.0) {
-                height = simGeom.y + (float(y) - 0.5 + below / (below - above)) * h;
-                break;
-            }
-            below = above;
-        }
+    // The floor: the lowest open cell (solid cells, the shelf and the land, passed over).
+    int first = 0;
+    while (first < band && type[simCell(ivec3(col.x, first + 1, col.y))] == SIM_SOLID) first++;
+    // The surface: from the band's top down, the first cell of water (not solid), and where between it and the cell
+    // above the level set crosses zero. Read from the top, a cell of air under the water (a bubble the level set leaves
+    // against the floor, coming and going) does not make the whole column read dry.
+    float height = simGeom.y;                      // dry: no water to draw
+    int row = min(first + 1, band);                // the cell row under the surface (row 1 the band's lowest)
+    for (int y = band - 1; y >= first; y--) {
+        if (type[simCell(ivec3(col.x, y + 1, col.y))] == SIM_SOLID) continue;
+        float here = phi[uint(col.x + simNX() * (y + band * col.y))];
+        if (here >= 0.0) continue;
+        bool open = y + 1 < band && type[simCell(ivec3(col.x, y + 2, col.y))] != SIM_SOLID;
+        float above = open ? phi[uint(col.x + simNX() * (y + 1 + band * col.y))] : 0.0;
+        height = simGeom.y + (float(y) + (open && above > 0.0 ? 0.5 + here / (here - above) : 1.0)) * h;
+        row = y + 1;
+        break;
+    }
+    // No cell of water, but the level set's zero between the floor and the lowest open cell's centre: a film under
+    // half a cell deep, at the centre less the distance.
+    if (height <= simGeom.y && first < band) {
+        float bottom = phi[uint(col.x + simNX() * (first + band * col.y))];
+        if (bottom < 0.5 * h) height = simGeom.y + (float(first) + 0.5) * h - bottom;
+    }
     heights[uint(col.x + simNX() * col.y)] = height;
+    floors[uint(col.x + simNX() * col.y)] = simGeom.y + float(first) * h;
+    ivec3 c = ivec3(col.x, row, col.y);
+    flow[uint(col.x + simNX() * col.y)] = 0.5 * vec2(u[simU(c)] + u[simU(c + ivec3(1, 0, 0))], w[simW(c)] + w[simW(c + ivec3(0, 0, 1))]);
 }

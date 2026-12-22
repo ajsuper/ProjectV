@@ -1,0 +1,147 @@
+// flip_g2p.comp -- a particle an invocation: its velocity and C read from the grid (APIC), then carried along it
+// (second order), kept out of the land -- the voxels' own surface, not the simulation's half-metre cells: a particle
+// that meets a wall slides along it or stops; one under the ground is set on it -- and in the band. A particle that
+// leaves the band's bottom (into the tall cells) is dead, as is one the edges' still water or swell has no room for.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_sample.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(3) Particles { vec4 part[]; };
+PJV_BUFFER(4) Land { uint landBits[]; };   // the land at the voxel (flip_land.sc)
+PJV_BUFFER(5) Free { int freeList[]; };
+PJV_BUFFER(6) Phi { float phi[]; };         // the level set
+PJV_BUFFER(7) Cells { ivec4 cells[]; };     // the last step's particles a band cell (flip_p2g.comp): .w how many
+
+#include "flip_land.sc"
+
+// Component `axis` and its gradient (per metre) at p: sim_sample.sc's trilinear read, differentiated.
+vec4 sampleGrad(int axis, vec3 p) {
+    float h = simH();
+    float row = (p.y - simGeom.y) / h + 0.5;
+    vec3 g;
+    ivec3 hi;
+    if (axis == 0) { g = vec3(p.x / h, row, p.z / h - 0.5); hi = ivec3(simNX(), simRows() - 1, simNZ() - 1); }
+    else if (axis == 1) { g = vec3(p.x / h - 0.5, row + 0.5, p.z / h - 0.5); hi = ivec3(simNX() - 1, simRows(), simNZ() - 1); }
+    else { g = vec3(p.x / h - 0.5, row, p.z / h); hi = ivec3(simNX() - 1, simRows() - 1, simNZ()); }
+    g = clamp(g, vec3(0.0, 1.0, 0.0), vec3(hi));
+    ivec3 a = min(ivec3(floor(g)), hi), b = min(a + 1, hi);
+    vec3 f = g - vec3(a);
+    float value = 0.0;
+    vec3 grad = vec3(0.0);
+    for (int k = 0; k < 8; k++) {
+        ivec3 d = ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        ivec3 q = ivec3(d.x == 1 ? b.x : a.x, d.y == 1 ? b.y : a.y, d.z == 1 ? b.z : a.z);
+        vec3 w = mix(1.0 - f, f, vec3(d));
+        vec3 dw = mix(vec3(-1.0), vec3(1.0), vec3(d));
+        float u = simFetch(axis, q);
+        value += u * w.x * w.y * w.z;
+        grad += u * vec3(dw.x * w.y * w.z, w.x * dw.y * w.z, w.x * w.y * dw.z);
+    }
+    return vec4(value, grad / h);
+}
+
+void release(uint id) {
+    part[id * 4u] = vec4(0.0);
+    int t = atomicAdd(freeList[0], 1);
+    freeList[1 + t] = int(id);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(flipParams.x)) return;
+    vec4 a = part[id * 4u];
+    if (a.w < 0.5) return;
+    vec3 p = a.xyz;
+    vec4 su = sampleGrad(0, p), sv = sampleGrad(1, p), sw = sampleGrad(2, p);
+    vec3 v = vec3(su.x, sv.x, sw.x);
+    float speed = length(v);
+    if (speed > 20.0) v *= 20.0 / speed;   // nothing in the sea moves faster; a bad step cannot throw water about
+    float dt = simGeom.z;
+    vec3 move = simVelocity(p + 0.5 * dt * v);
+    if (length(move) > 20.0) move *= 20.0 / length(move);
+    // A particle in the air (flipSpray: its cell holds next to no water) flies on its own velocity and falls. The
+    // grid's velocity there is only the water's below carried up (sim_extrapolate.comp), without gravity, and spray
+    // read from it hung where it was thrown -- spikes that never settled, water standing up the land. Spray it stays
+    // (its .w 2) until it lands in water (a cell most of a cell's worth): judged afresh each step, drops a few
+    // particles share went from a drop to the surface's and back, and flickered.
+    ivec3 here = flipCellOf(p);
+    bool inBand = all(greaterThanEqual(here, ivec3(0))) && here.x < simNX() && here.y < simRows() - 1 && here.z < simNZ();
+    int hereCount = inBand ? cells[flipCell(here)].w : 8, belowCount = inBand && here.y > 0 ? cells[flipCell(here - ivec3(0, 1, 0))].w : 8;
+    bool spray = inBand && (a.w > 1.5 ? !(hereCount >= 5 || belowCount >= 7) : flipSpray(hereCount, belowCount));
+    if (spray) {
+        v = part[id * 4u + 1u].xyz;
+        v.y -= simGeom.w * dt;
+        if (length(v) > 20.0) v *= 20.0 / length(v);
+        move = v;
+        su.yzw = vec3(0.0);
+        sv.yzw = vec3(0.0);
+        sw.yzw = vec3(0.0);
+    }
+    vec3 q = p + dt * move;
+    if (any(isnan(q))) { release(id); return; }
+    if (flipInDrain(q, 0.0)) { release(id); return; }   // gone down the drain
+
+    // The walls of the sea, and its top.
+    float lx = float(simNX()) * simH(), lz = float(simNZ()) * simH(), top = simGeom.y + float(simRows() - 1) * simH();
+    q.xz = clamp(q.xz, vec2(1e-3), vec2(lx, lz) - 1e-3);
+    // Water thrown to the band's top is spray leaving it: held against the lid (a wall to the grid, still air), it
+    // never fell, and a column read full to the top over it.
+    if (q.y > top - 0.25 * simH()) { release(id); return; }
+    // The land at the voxel (flip_land.sc: overhangs and caves too, as a height a column cannot be -- under a lump of
+    // land the water was set on its top every step, and the sea was pumped until it shook apart). A move into land
+    // steps up onto it if that is no higher than the climb, else slides along it by dropping the way in -- the
+    // sideways, then the vertical -- else stops. One already in land (an edit filled its place) goes up out of it, a
+    // metre at most, or goes.
+    float climb = flipGround.w;
+    // Spray that comes down on land has landed: water again (a film running up the beach is a few particles a
+    // cell, and kept spray it would never be drawn as the water's edge).
+    if (spray && flipLandAt(q)) spray = false;
+    if (flipLandAt(q)) {
+        float up = flipVoxelTop(q) + 1e-3;
+        if (flipLandAt(p)) {
+            int k = 0;
+            while (flipLandAt(q) && k++ < int(flipGround.y)) q.y = flipVoxelTop(q) + 1e-3;
+            if (flipLandAt(q)) { release(id); return; }
+            v = vec3(0.0, max(v.y, 0.0), 0.0);
+        } else if (up - q.y <= climb && !flipLandAt(vec3(q.x, up, q.z))) {
+            q.y = up;
+            v.y = max(v.y, 0.0);
+        } else if (!flipLandAt(vec3(q.x, q.y, p.z))) { q.z = p.z; v.z = 0.0; }
+        else if (!flipLandAt(vec3(p.x, q.y, q.z))) { q.x = p.x; v.x = 0.0; }
+        else if (!flipLandAt(vec3(q.x, p.y, q.z))) { q.y = p.y; v.y = 0.0; }
+        else { q = p; v = vec3(0.0); }
+    }
+    if (q.y < simGeom.y) { release(id); return; }   // into the tall cells: their water is the grid's
+
+    // In the edges' zones the water is held to the swell or still water: water above that level goes.
+    // (Anywhere in a zone: its outer rim, where the grid damps the water's fall but nothing was made or taken, grew a
+    // wall of water to the band's top.)
+    if (flipPull(q) > 0.0 && q.y > flipTarget(q) + 0.25 * simH()) { release(id); return; }
+    // And where the grid holds the water to a level, a cell with clearly more than its share loses the extra (FLIP's
+    // particles bunch and spread as they go: topped up where they spread and never thinned where they bunched, those
+    // cells pumped water into the sea).
+    ivec3 was = flipCellOf(p);
+    if (all(greaterThanEqual(was, ivec3(0))) && was.x < simNX() && was.y < simRows() - 1 && was.z < simNZ()) {
+        int above = was.y + 1 < simRows() - 1 ? cells[flipCell(was + ivec3(0, 1, 0))].w : 0;
+        int want = flipWanted(was, !flipLandAt(vec3(flipCentre(was).x, simGeom.y + 1e-3, flipCentre(was).z)), above);
+        int have = cells[flipCell(was)].w;
+        if (want >= 0 && have - want >= 4 && flipRandom(id, uint(flipParams.w) + 5u) < float(have - want) / float(have)) { release(id); return; }
+        // Anywhere, a pile of three cells' worth goes back to two: water the grid drives into land it does not know is
+        // there (a cell the land fills partway is open to the solve) heaps up against it, and was the sea's undoing.
+        if (have > 24 && flipRandom(id, uint(flipParams.w) + 6u) < float(have - 16) / float(have)) { release(id); return; }
+    }
+    part[id * 4u] = vec4(q, spray ? 2.0 : 1.0);
+    // APIC's affine part, bounded: read beside the surface, the land and the walls (faces the solve does not hold,
+    // carried into the air), a gradient can be far steeper than the water's, and kept as it was it grew, slowly, until
+    // the deep shook apart (some 17 s in). Each row at most 5 /s, and a little let go each step.
+    float keep = 0.98;
+    vec3 cu = su.yzw, cv = sv.yzw, cw = sw.yzw;
+    cu *= keep * min(1.0, 5.0 / max(length(cu), 1e-6));
+    cv *= keep * min(1.0, 5.0 / max(length(cv), 1e-6));
+    cw *= keep * min(1.0, 5.0 / max(length(cw), 1e-6));
+    part[id * 4u + 1u] = vec4(v, cu.x);
+    part[id * 4u + 2u] = vec4(cu.yz, cv.xy);
+    part[id * 4u + 3u] = vec4(cv.z, cw);
+}

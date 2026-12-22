@@ -1,0 +1,79 @@
+// white_make.comp -- whitewater made, a water particle an invocation (white_common.sc; Ihmsen et al. 2012, eq. 1-8):
+// a particle near the surface makes n = Ik (kta Ita + kwc Iwc) dt of them (rounded at random), where
+//   Ik  its kinetic energy (a unit mass), clamped;
+//   Ita the air it traps: the water about it coming at it, sum |vij| (1 - vij^.xij^) W over six points a cell away
+//       (the grid's velocity there; W a half);
+//   Iwc its being on a crest: the level set's curvature (its Laplacian, convex only) where it moves outward
+//       (its velocity's direction along the surface's normal over 0.6).
+// They are placed at random in the cylinder it sweeps this step (radius whiteMake.z), moving as it does and a little
+// apart; their lives longer the more violent the water that made them.
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "sim_sample.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(3) Particles { vec4 part[]; };
+PJV_BUFFER(4) Land { uint landBits[]; };   // the land at the voxel (flip_land.sc)
+PJV_BUFFER(5) White { vec4 white[]; };
+PJV_BUFFER(6) Phi { float phi[]; };
+PJV_BUFFER(7) WhiteFree { int whiteFree[]; };
+#include "flip_land.sc"
+#include "white_common.sc"
+
+uniform vec4 whiteMake;     // x kta, y kwc (a particle's most a second), z the cylinder's radius (m), w the most a step
+uniform vec4 whiteLimits;   // x, y: Ita's lo, hi; z, w: Iwc's
+uniform vec4 whiteEnergy;   // x, y: Ik's lo, hi; z, w: the shortest and longest life (s)
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(flipParams.x)) return;
+    vec4 a = part[id * 4u];
+    if (a.w < 0.5) return;
+    vec3 p = a.xyz, v = part[id * 4u + 1u].xyz;
+    float ik = whiteClamp(0.5 * dot(v, v), whiteEnergy.x, whiteEnergy.y);
+    if (ik <= 0.0) return;
+    float h = simH(), f = whitePhi(p);
+    if (f < -1.5 * h) return;   // deep: nothing mixes with air there
+    float dt = simGeom.z;
+    // Trapped air.
+    float trapped = 0.0;
+    for (int k = 0; k < 6; k++) {
+        vec3 e = vec3(0.0);
+        e[k >> 1] = (k & 1) == 0 ? 1.0 : -1.0;
+        vec3 vij = v - simVelocity(p + h * e);
+        float speed = length(vij);
+        if (speed > 1e-4) trapped += speed * (1.0 + dot(vij / speed, e)) * 0.5;   // xij^ = -e
+    }
+    float ita = whiteClamp(trapped, whiteLimits.x, whiteLimits.y);
+    // The crest.
+    vec3 grad = vec3(whitePhi(p + vec3(h, 0, 0)) - whitePhi(p - vec3(h, 0, 0)), whitePhi(p + vec3(0, h, 0)) - whitePhi(p - vec3(0, h, 0)),
+                     whitePhi(p + vec3(0, 0, h)) - whitePhi(p - vec3(0, 0, h)));
+    float iwc = 0.0;
+    if (dot(grad, grad) > 1e-8) {
+        vec3 n = normalize(grad);
+        float laplacian = (whitePhi(p + vec3(h, 0, 0)) + whitePhi(p - vec3(h, 0, 0)) + whitePhi(p + vec3(0, h, 0)) + whitePhi(p - vec3(0, h, 0)) +
+                           whitePhi(p + vec3(0, 0, h)) + whitePhi(p - vec3(0, 0, h)) - 6.0 * f) / (h * h);
+        float outward = dot(normalize(v), n) >= 0.6 ? 1.0 : 0.0;
+        iwc = whiteClamp(max(laplacian, 0.0) * outward, whiteLimits.z, whiteLimits.w);
+    }
+    uint seed = uint(flipParams.w) * 977u;
+    float wanted = ik * (whiteMake.x * ita + whiteMake.y * iwc) * dt;
+    int count = min(int(wanted + flipRandom(id, seed)), int(whiteMake.w));
+    if (count <= 0) return;
+    vec3 dir = normalize(v);
+    vec3 e1 = normalize(abs(dir.y) < 0.9 ? cross(dir, vec3(0, 1, 0)) : cross(dir, vec3(1, 0, 0))), e2 = cross(dir, e1);
+    float life = mix(whiteEnergy.z, whiteEnergy.w, clamp(ik * max(ita, iwc), 0.0, 1.0));
+    for (int k = 0; k < count; k++) {
+        uint r = id * 8u + uint(k);
+        float radius = whiteMake.z * sqrt(flipRandom(r, seed + 1u)), theta = 6.2831853 * flipRandom(r, seed + 2u);
+        vec3 off = radius * cos(theta) * e1 + radius * sin(theta) * e2;
+        vec3 q = p + off + flipRandom(r, seed + 3u) * dt * v;
+        if (flipLandAt(q)) continue;
+        int t = atomicAdd(whiteFree[0], -1);
+        if (t <= 0) { atomicAdd(whiteFree[0], 1); return; }
+        uint slot = uint(whiteFree[t]);
+        white[slot * 2u] = vec4(q, WHITE_FOAM);
+        white[slot * 2u + 1u] = vec4(v + off * 4.0, life * (0.6 + 0.8 * flipRandom(r, seed + 4u)));
+    }
+}

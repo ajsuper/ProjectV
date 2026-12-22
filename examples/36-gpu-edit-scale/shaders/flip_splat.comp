@@ -1,0 +1,73 @@
+// flip_splat.comp -- the water drawn in 3D, from the particles: a particle an invocation, near the surface (a cell's
+// level set over -1.5 cells), marks the voxels within flipSplat.w metres of it in the occupancy, a bit a voxel of the
+// band (flip_land.sc's layout). flip_occupancy.comp then fills the gaps between them and the deep water. Spray marks
+// its own bits (drawn apart, as foam). The foam is the whitewater's (white_draw.comp).
+#define PJV_GROUP_SIZE_X 256
+#include <pjv_compat.glsl>
+#include "sim_common.sc"
+#include "flip_common.sc"
+
+PJV_BUFFER(3) Particles { vec4 part[]; };
+PJV_BUFFER(0) Occupancy { uint occ[]; };   // the particles' voxels: a bit each, the band's of a column
+PJV_BUFFER(2) FoamAdd { uint foamAdd[]; };  // foam made this step a voxel column (64: one fast particle)
+PJV_BUFFER(5) Spray { uint spray[]; };     // spray's voxels: a bit each, the band's of a column (flip_land.sc's layout)
+PJV_BUFFER(6) Phi { float phi[]; };
+PJV_BUFFER(7) Cells { ivec4 cells[]; };   // the last step's particles a band cell: .w how many
+
+uniform vec4 flipSplat;   // x unused, y voxels a metre, z the voxel columns a side, w a particle's ball (m)
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(flipParams.x)) return;
+    vec4 a = part[id * 4u];
+    if (a.w < 0.5) return;
+    vec3 p = a.xyz;
+    ivec3 c = clamp(flipCellOf(p), ivec3(0), ivec3(simNX() - 1, simRows() - 2, simNZ() - 1));
+    float f = phi[flipCell(c)];
+    if (f < -1.5 * simH()) return;   // deep: covered
+    // Spray where it is now (it has moved since flip_g2p.comp judged it): next to no water in its cell, or spray
+    // still (its .w 2) and not yet in water.
+    ivec3 here = flipCellOf(p);
+    bool inBand = all(greaterThanEqual(here, ivec3(0))) && here.x < simNX() && here.y < simRows() - 1 && here.z < simNZ();
+    int hereCount = inBand ? cells[flipCell(here)].w : 8, belowCount = inBand && here.y > 0 ? cells[flipCell(here - ivec3(0, 1, 0))].w : 8;
+    bool airborne = inBand && (flipSpray(hereCount, belowCount) || (a.w > 1.5 && hereCount < 5 && belowCount < 7));
+    // Spray (a particle in the air) is not the surface (each drew a spike): a drop of its own, a
+    // ball of voxels about it, apart from the water under it (sea_cells.comp).
+    if (airborne) {
+        int side = int(flipSplat.z), voxels = int(round(float(simRows() - 1) * simH() * flipSplat.y)), words = (voxels + 31) / 32;
+        ivec3 v = ivec3(floor(vec3(p.x, p.y - simGeom.y, p.z) * flipSplat.y));
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (dx * dx + dy * dy + dz * dz > 2) continue;
+                    ivec3 q = v + ivec3(dx, dy, dz);
+                    if (any(lessThan(q, ivec3(0))) || q.x >= side || q.z >= side || q.y >= voxels) continue;
+                    atomicOr(spray[uint(q.x + side * q.z) * uint(words) + uint(q.y / 32)], 1u << uint(q.y % 32));
+                }
+        return;
+    }
+    // Its ball: in each voxel column the ball crosses, the run of voxels inside it, set a word (or two) at once.
+    int side = int(flipSplat.z), voxels = int(round(float(simRows() - 1) * simH() * flipSplat.y)), words = (voxels + 31) / 32;
+    vec3 v = vec3(p.x, p.y - simGeom.y, p.z) * flipSplat.y;   // in voxels, from the band's bottom
+    float radius = flipSplat.w * flipSplat.y;
+    int reach = int(ceil(radius));
+    ivec2 at = ivec2(floor(v.xz));
+    for (int dz = -reach; dz <= reach; dz++)
+        for (int dx = -reach; dx <= reach; dx++) {
+            ivec2 q = at + ivec2(dx, dz);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(side)))) continue;
+            vec2 d = vec2(q) + 0.5 - v.xz;
+            float left = radius * radius - dot(d, d);
+            if (left < 0.0) continue;
+            float span = sqrt(left);
+            int y0 = max(int(ceil(v.y - span - 0.5)), 0), y1 = min(int(floor(v.y + span - 0.5)), voxels - 1);
+            uint base = uint(q.x + side * q.y) * uint(words);
+            for (int y = y0; y <= y1;) {   // a word's share of the run at a time
+                int w = y / 32, top = min(y1, w * 32 + 31);
+                int count = top - y + 1;
+                uint mask = (count >= 32 ? 0xFFFFFFFFu : ((1u << uint(count)) - 1u)) << uint(y % 32);
+                atomicOr(occ[base + uint(w)], mask);
+                y = top + 1;
+            }
+        }
+}

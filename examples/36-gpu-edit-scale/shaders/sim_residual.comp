@@ -18,5 +18,7 @@ void main() {
     }
     float D, S;
     simStencil(c, D, S);
-    r[i] = b[i] - (D * P[i] - S);
+    // Water with no open face (the land all round it, as an edit can leave a cell) takes no part: its residual is no
+    // pressure's to fix, and passed down the levels it was spread into the sea's and the solve ran away.
+    r[i] = D > 0.0 ? b[i] - (D * P[i] - S) : 0.0;
 }
