@@ -68,12 +68,13 @@ namespace {
         std::atomic<float> x{0.0f}, y{0.0f}, z{-1.0f};   // unit, the listener's: right, up, back
         std::atomic<float> gain{1.0f};
         std::atomic<float> blend{1.0f};                  // 0 in the head, 1 outside it
-        const std::atomic<bool>* useHrtf = nullptr;
+        const std::atomic<bool>*  useHrtf = nullptr;
+        const std::atomic<float>* width = nullptr;
 
         // The audio thread's.
         bool  started = false;
         bool  wasHrtf = false;   // what was heard last block
-        float lastGain = 0.0f, lastLeft = 0.0f, lastRight = 0.0f;
+        float lastGain = 0.0f, lastLeft = 0.0f, lastRight = 0.0f, lastWidth = 1.0f;
         std::vector<float> input, left, right;
 #ifdef PROJV_STEAM_AUDIO
         Hrtf*             hrtf = nullptr;
@@ -93,6 +94,7 @@ namespace {
         // Equal power: the same loudness all the way across.
         const float side = x * blend;
         const float left = std::sqrt(0.5f * (1.0f - side)), right = std::sqrt(0.5f * (1.0f + side));
+        const float width = n.width->load(std::memory_order_relaxed);
         bool hrtfNow = false;   // heard this block
 #ifdef PROJV_STEAM_AUDIO
         const bool wanted = n.effect && n.useHrtf->load(std::memory_order_relaxed);
@@ -106,6 +108,7 @@ namespace {
             n.lastGain = gain;
             n.lastLeft = left;
             n.lastRight = right;
+            n.lastWidth = width;
         }
 
         // The gain moves across the block, so a step in it does not click. The rest of a short block is silence.
@@ -139,8 +142,11 @@ namespace {
                 const float t = step * float(i + 1);
                 const float in = !fading ? 1.0f : hrtfNow ? t : 1.0f - t;
                 const float l = fading ? out[2 * i] * (1.0f - in) : 0.0f, r = fading ? out[2 * i + 1] * (1.0f - in) : 0.0f;
-                out[2 * i]     = l + n.left[i] * in;
-                out[2 * i + 1] = r + n.right[i] * in;
+                // What the ears share, and what they do not, spread by the width.
+                const float mid = 0.5f * (n.left[i] + n.right[i]);
+                const float apart = 0.5f * (n.left[i] - n.right[i]) * (n.lastWidth + (width - n.lastWidth) * t);
+                out[2 * i]     = l + (mid + apart) * in;
+                out[2 * i + 1] = r + (mid - apart) * in;
             }
         }
         n.warmed = wanted ? std::min(n.warmed + n.blockFrames, WARM_UP) : 0;
@@ -149,6 +155,7 @@ namespace {
         n.lastGain = gain;
         n.lastLeft = left;
         n.lastRight = right;
+        n.lastWidth = width;
     }
 
     // Continuous: called with silence once the sound has ended, so the HRTF's tail rings out.
@@ -247,7 +254,7 @@ namespace {
             voice->position = params.position;
             voice->gain = std::max(params.gain, 0.0f);
             voice->referenceDistance = std::max(params.referenceDistance, 0.01f);
-            if (!connect(*voice, params.loop)) {
+            if (!connect(*voice, params.loop, params.delay)) {
                 core::error("audio: a voice could not be started");
                 return {};
             }
@@ -289,6 +296,10 @@ namespace {
         }
         void setHrtf(bool on) override { hrtfOn = on && hasHrtf(); }
         bool hrtf() const override { return hrtfOn; }
+        void setWidth(float width) override {
+            if (std::isfinite(width)) earWidth = glm::clamp(width, 0.0f, 4.0f);
+        }
+        float width() const override { return earWidth; }
 
         bool render(std::span<float> interleaved) override {
             if (config.device) return false;
@@ -321,10 +332,11 @@ namespace {
             else core::warn("audio: no sound device ({}); running silent", ma_result_description(result));
         }
 
-        bool connect(Voice& voice, bool loop) {
+        bool connect(Voice& voice, bool loop, float delay) {
             SpatialNode& node = voice.spatial;
             node.blockFrames = config.blockFrames;
             node.useHrtf = &hrtfOn;
+            node.width = &earWidth;
             node.input.resize(config.blockFrames);
             node.left.resize(config.blockFrames);
             node.right.resize(config.blockFrames);
@@ -358,6 +370,9 @@ namespace {
             if (ma_sound_init_ex(&engine, &soundConfig, &voice.sound) != MA_SUCCESS) return false;
             voice.hasSound = true;
             ma_sound_set_looping(&voice.sound, loop);
+            if (delay > 0.0f && std::isfinite(delay))
+                ma_sound_set_start_time_in_pcm_frames(&voice.sound,
+                    ma_engine_get_time_in_pcm_frames(&engine) + ma_uint64(double(delay) * config.sampleRate + 0.5));
 
             return ma_node_attach_output_bus(&voice.sound, 0, &node.base, 0) == MA_SUCCESS &&
                    ma_node_attach_output_bus(&node.base, 0, ma_engine_get_endpoint(&engine), 0) == MA_SUCCESS &&
@@ -389,7 +404,8 @@ namespace {
         ma_engine   engine{};
         ma_device   device{};
         bool        engineOpen = false, deviceOpen = false;
-        std::atomic<bool> hrtfOn{false};
+        std::atomic<bool>  hrtfOn{false};
+        std::atomic<float> earWidth{1.0f};
 #ifdef PROJV_STEAM_AUDIO
         std::unique_ptr<Hrtf> steam;   // outlives the voices (cleared by the destructor)
 #endif

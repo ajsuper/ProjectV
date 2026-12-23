@@ -12,10 +12,11 @@ nothing from the runtime**, and only `src/audio/` includes miniaudio or Steam Au
 |---|---|
 | `Mixer::create(MixerConfig)` | The mixer, playing through the default device; with none, silent (`hasDevice()`) |
 | `loadClip(path)`, `addClip(samples)` | WAV, FLAC, MP3 or Ogg Vorbis, decoded whole; or samples. One channel: stereo is mixed down |
-| `play(clip, PlayParams)` | A voice at `position`: `gain`, `loop`, `referenceDistance` (full volume within it, then 1/distance) |
+| `play(clip, PlayParams)` | A voice at `position`: `gain`, `loop`, `delay`, `referenceDistance` (full volume within it, then 1/distance) |
 | `setPosition`, `stop`, `playing` | A voice's; nothing for one that has ended |
 | `setListener(position, forward, up)` | Where it is heard from |
 | `setHrtf(on)`, `hasHrtf()` | HRTF or panning, for every voice |
+| `setWidth(width)` | Through the HRTF, how far apart the ears are: 1 as measured, more exaggerated, for narrow headphones |
 | `render(interleaved)` | The next frames of the mix, for a mixer made with `device = false`: tests, or an output of your own |
 
 ```cpp

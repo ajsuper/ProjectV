@@ -206,6 +206,34 @@ TEST_CASE("audio: through the HRTF, ahead, behind and above differ; panned, they
     CHECK(difference(heardFrom({0, 0, -2}, true), heardFrom({0, 2, 0}, true)) > 0.2);
 }
 
+TEST_CASE("audio: a width sets the ears further apart, and leaves what is ahead") {
+    if (!silent()->hasHrtf()) return;
+    auto heard = [](core::vec3 position, float width) {
+        auto mixer = silent();
+        mixer->setWidth(width);
+        mixer->play(mixer->addClip(noise(RATE)), {.position = position});
+        return render(*mixer, RATE / 4);
+    };
+    auto apart = [](const std::vector<float>& s) {
+        std::vector<float> d(s.size());
+        for (size_t i = 0; i < s.size(); i += 2) d[i] = s[i] - s[i + 1];
+        return level(d, 0);
+    };
+    const core::vec3 right{2, 0, 0}, ahead{0, 0, -2};
+    CHECK(apart(heard(right, 2.0f)) == doctest::Approx(2.0 * apart(heard(right, 1.0f))).epsilon(0.001));
+    CHECK(level(heard(ahead, 2.0f), 0) == doctest::Approx(level(heard(ahead, 1.0f), 0)).epsilon(0.15));
+}
+
+TEST_CASE("audio: a voice with a delay starts that much later") {
+    for (bool hrtf : {false, true}) {
+        auto mixer = silent(hrtf);
+        mixer->play(mixer->addClip(noise(RATE)), {.position = {0.0f, 0.0f, -1.0f}, .delay = 0.05f});
+        auto out = render(*mixer, 4800);
+        CHECK(level(out, 0, 0, 2399) < 1e-6);   // the HRTF's arithmetic, 180 dB down
+        CHECK(level(out, 0, 2600, 4800) > 0.01);
+    }
+}
+
 TEST_CASE("audio: turning the HRTF on and off, and moving, does not click") {
     auto mixer = silent();
     // A low tone, so a jump between samples is a click and not the sound.

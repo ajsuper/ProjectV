@@ -43,6 +43,8 @@ namespace projv::audio {
         bool       loop = false;
         // Metres: full volume up to here, then falling as one over the distance.
         float      referenceDistance = 1.0f;
+        // Seconds before it starts: sound on its way from far off, or off a wall.
+        float      delay = 0.0f;
     };
 
     class Mixer {
@@ -73,6 +75,10 @@ namespace projv::audio {
         virtual bool hasHrtf() const = 0;
         virtual void setHrtf(bool on) = 0;
         virtual bool hrtf() const = 0;
+        // How far apart the HRTF sets the ears: 1 is the measured head, more exaggerates what differs between them
+        // (0 to 4), for headphones that sound narrow. What is straight ahead or behind hardly changes.
+        virtual void setWidth(float width) = 0;
+        virtual float width() const = 0;
 
         // The next `interleaved.size() / 2` frames of the mix, left and right. Only for a mixer made
         // without a device (false otherwise, and nothing is written).

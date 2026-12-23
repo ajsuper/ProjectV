@@ -1,6 +1,6 @@
 # Audio: miniaudio, Steam Audio and voxel rays
 
-Status: **in progress**: approved 2026-12-23; S0 built, to be judged by ear on headphones. S0 to S3 are the first
+Status: **in progress**: approved 2026-12-23; S0 built and judged by ear on headphones. S0 to S3 are the first
 delivery. [direction.md](direction.md)'s G1.
 
 ## The first example: `74-audio`
@@ -42,3 +42,6 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
     and Windows copied it beside each. Only a program that stages it carries it (`projv_stage_steam_audio`); without it,
     voices are panned.
   - Clips are mixed to one channel at load: a voice is a point.
+  - **Judged by the user** (WH-1000XM5): the circle works; as measured it was not spatial enough on headphones with a
+    narrow soundstage. So `setWidth`: what differs between the ears, scaled. At 2 it was right, and `74-audio` starts
+    there; the mixer's default is the measured head. The listening tool's room echoes are the tool's only.
