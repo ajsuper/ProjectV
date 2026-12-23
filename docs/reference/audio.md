@@ -16,6 +16,7 @@ Entities that make sound: [`runtime/audio.h`](runtime.md#runtimeaudioh). Example
 | `loadClip(path, ClipParams)`, `addClip(samples)`, `removeClip` | WAV, FLAC, MP3 or Ogg Vorbis, decoded whole or `stream`ed as it plays; or samples. One channel: stereo is mixed down |
 | `play(clip, PlayParams)` | A voice at `position`: `gain`, `loop`, `delay`, `referenceDistance` (full volume within it, then 1/distance) |
 | `setPosition`, `setGain`, `stop`, `playing` | A voice's; nothing for one that has ended |
+| `setBands` | How much of a voice's low (below 500 Hz), middle and high (above 4 kHz) is heard: what a wall lets through |
 | `setPitch` | How fast, and so how high, a voice started with `pitched` plays |
 | `addBus(parent)`, `setBusGain`, `setBusPaused` | A volume and a pause voices share (`PlayParams::bus`); the default bus is the master |
 | `setListener(position, forward, up)` | Where it is heard from |

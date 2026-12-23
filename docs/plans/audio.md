@@ -1,6 +1,6 @@
 # Audio: miniaudio, Steam Audio and voxel rays
 
-Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1 and S2 built. S0 to S3 are the first
+Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1, S2 and S3 built. S0 to S3 are the first
 delivery. [direction.md](direction.md)'s G1.
 
 ## The first example: `74-audio`
@@ -58,3 +58,14 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
     measured on the library alone (a tone from the side), and `setWidth` widens that too. Direction is still right: the
     near ear hears first and has the treble. Not corrected; to try, if a sound is ever heard on the wrong side: leave what is below
     200 Hz the same in both ears.
+- **S3** (2026-12-23). `runtime::OcclusionConfig`, over `utils::tileRaySpans` and `Mixer::setBands`. In `74-audio` half
+  the wall is wood and half brick, a click breaks it, and F1 draws the rays (R pins them, to look at from the side).
+  Measured there: 12.5 cm of wood lets through 56% of the song and 16% of its treble, 37.5 cm of brick 10% and 1%.
+  - **The snapshot was already there** (`utils::shareBlobTiles`, made for physics shapes): an edit copies a table that
+    is shared. The worker gives the tables back rather than dropping them, since the edit asks `use_count`, which orders
+    nothing between threads.
+  - **Sixteen rays, 16 sources in a house of 64 rooms:** 0.3 ms gathering on the main thread, 1 ms tracing on the worker.
+  - A sound that starts is traced at once, on the main thread, so it never starts clear behind a wall.
+  - A ray running exactly along the seam of two chunks was charged by both; a table's low faces are its own, its high ones not.
+  - **What is missing is heard:** beside a doorway, out of sight of the speaker, the song is as muffled as behind solid wall. That is S6
+    (sound bending round corners), and S5 (reflections) fills some of it.

@@ -377,3 +377,35 @@ TEST_CASE("audio: turning the HRTF on and off, and moving, does not click") {
     for (size_t i = 2; i < all.size(); i++) jump = std::max(jump, std::abs(all[i] - all[i - 2]));
     CHECK(jump < 0.03f);   // the tone's own steepest step is 0.007
 }
+
+TEST_CASE("audio: a voice's bands take from its low, middle and high, and all of each is the sound untouched") {
+    auto heard = [](float hertz, core::vec3 bands) {
+        std::vector<float> tone(RATE);
+        for (size_t i = 0; i < tone.size(); i++) tone[i] = 0.5f * std::sin(6.2831853f * hertz * float(i) / float(RATE));
+        auto mixer = silent(false);
+        mixer->play(mixer->addClip(tone), {.position = {0.0f, 0.0f, -1.0f}, .bands = bands});
+        return level(render(*mixer, RATE / 2), 0);
+    };
+    const core::vec3 all(1.0f), muffled(1.0f, 0.1f, 0.0f);
+    CHECK(heard(60.0f, muffled) > 0.9 * heard(60.0f, all));
+    CHECK(heard(1500.0f, muffled) < 0.5 * heard(1500.0f, all));
+    CHECK(heard(12000.0f, muffled) < 0.15 * heard(12000.0f, all));
+    CHECK(heard(1000.0f, core::vec3(0.0f)) == 0.0);
+
+    // Changed as it plays, it does not click: no step bigger than the tone's own.
+    std::vector<float> tone(RATE);
+    for (size_t i = 0; i < tone.size(); i++) tone[i] = 0.5f * std::sin(6.2831853f * 200.0f * float(i) / float(RATE));
+    auto mixer = silent(false);
+    audio::VoiceHandle voice = mixer->play(mixer->addClip(tone), {.position = {0.0f, 0.0f, -1.0f}});
+    double worst = 0.0;
+    float last = 0.0f;
+    for (int i = 0; i < 40; i++) {
+        mixer->setBands(voice, i % 2 ? core::vec3(0.0f) : all);
+        auto out = render(*mixer, 256);
+        for (size_t s = 0; s < out.size(); s += 2) {
+            if (i > 0) worst = std::max(worst, double(std::abs(out[s] - last)));
+            last = out[s];
+        }
+    }
+    CHECK(worst < 0.02);
+}

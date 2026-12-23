@@ -77,6 +77,8 @@ namespace {
                 effect = nullptr;   // this voice is panned
         }
 #endif
+        const float CROSSOVERS[2] = {500.0f, 4000.0f};
+        for (int c = 0; c < 2; c++) follow[c] = 1.0f - std::exp(-6.2831853f * CROSSOVERS[c] / float(ma_engine_get_sample_rate(&engine)));
         opened = openNode(engine, spatialVtable, 1, base);
         return opened;
     }
@@ -94,6 +96,8 @@ namespace {
         const float toRight = x.load(std::memory_order_relaxed), outside = blend.load(std::memory_order_relaxed);
         const bool  ending = closing.load(std::memory_order_relaxed);
         const float level = ending ? 0.0f : gain.load(std::memory_order_relaxed);
+        const float bands[3] = {low.load(std::memory_order_relaxed), middle.load(std::memory_order_relaxed),
+                                high.load(std::memory_order_relaxed)};
         // Equal power: the same loudness all the way across.
         const float side = toRight * outside;
         const float panLeft = std::sqrt(0.5f * (1.0f - side)), panRight = std::sqrt(0.5f * (1.0f + side));
@@ -112,6 +116,7 @@ namespace {
             lastLeft = panLeft;
             lastRight = panRight;
             lastWidth = spread;
+            std::copy(bands, bands + 3, lastBands);
         }
 
         // The level moves across the block, so a step in it does not click. The rest of a short block is silence.
@@ -119,6 +124,18 @@ namespace {
         for (uint32_t i = 0; i < frames; i++)
             input[i] = in ? in[i] * (lastGain + (level - lastGain) * step * float(i + 1)) : 0.0f;
         std::fill(input.begin() + frames, input.end(), 0.0f);
+
+        // Split in three, each at its own level. The parts add up to the sound again, so all of each is the
+        // sound untouched, and coming from there or going back does not click.
+        const bool whole = bands[0] == 1.0f && bands[1] == 1.0f && bands[2] == 1.0f && std::equal(bands, bands + 3, lastBands);
+        for (uint32_t i = 0; i < frames; i++) {
+            const float sound = input[i], t = step * float(i + 1);
+            for (int c = 0; c < 2; c++) under[c] += (sound - under[c]) * follow[c];
+            if (whole) continue;
+            auto at = [&](int band) { return lastBands[band] + (bands[band] - lastBands[band]) * t; };
+            input[i] = under[0] * at(0) + (under[1] - under[0]) * at(1) + (sound - under[1]) * at(2);
+        }
+        std::copy(bands, bands + 3, lastBands);
 
         // Turned on (and warmed up) or off, both are heard for one block, faded from one to the other.
         const bool fading = hrtfNow != wasHrtf;

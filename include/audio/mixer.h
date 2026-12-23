@@ -62,6 +62,7 @@ namespace projv::audio {
         int        priority = 0;   // higher keeps its voice when there are too many
         // setPitch works on it: Doppler, an engine's revs. Costs the voice a resampler, so it is asked for.
         bool       pitched = false;
+        core::vec3 bands{1.0f};    // setBands
     };
 
     class Mixer {
@@ -95,6 +96,9 @@ namespace projv::audio {
         virtual void setPosition(VoiceHandle voice, core::vec3 position) = 0;
         // How fast it plays, and so how high: 2 an octave up (1/16 to 16). Only a voice started with `pitched`.
         virtual void setPitch(VoiceHandle voice, float pitch) = 0;
+        // How much of its low (below 500 Hz), middle and high (above 4 kHz) is heard, 0 to 1, over its gain: what a
+        // wall lets through. Faded, as the gain is.
+        virtual void setBands(VoiceHandle voice, core::vec3 bands) = 0;
         virtual bool playing(VoiceHandle voice) const = 0;
         virtual uint32_t voiceCount() const = 0;   // playing now
 

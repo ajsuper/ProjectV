@@ -5,12 +5,17 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/application.h"
 #include "data_structures/camera_view.h"
 #include "runtime/audio.h"
 #include "runtime/scene_bridge.h"
+#include "utils/editing.h"
+#include "utils/material.h"
+#include "utils/scene_query.h"
+#include "utils/voxel_management.h"
 
 using namespace projv;
 
@@ -216,4 +221,111 @@ TEST_CASE("runtime audio: a source is saved as it is") {
     CHECK(read.offset == source.offset);
     CHECK(read.doppler == source.doppler);
     CHECK_FALSE(world.get<AudioListener>(to).active);
+}
+
+namespace {
+    // A wall across z = 5, `thick` voxels of a quarter metre, 8 m wide and high about the origin.
+    ComponentHandle buildWall(Scene& scene, int thick, const char* physics) {
+        const ComponentHandle wall = utils::addComponent(scene, ComponentKind::Chunk, "wall", INVALID_COMPONENT_HANDLE, 16, 0.25f);
+        std::vector<PendingVoxelOp> ops;
+        for (int z = 0; z < thick; z++)
+            for (int y = 0; y < 32; y++)
+                for (int x = 0; x < 32; x++) ops.push_back({true, core::ivec3(x, y, z), packRGB10(0.5f, 0.5f, 0.5f)});
+        utils::queueVoxelAdd(scene, wall, ops);
+        utils::updateScene(scene);
+        utils::setComponentTransform(scene, wall, {-4.0f, -4.0f, 5.0f}, core::quat(1, 0, 0, 0), 1.0f);
+        for (size_t slot = 0; slot < scene.components[wall].materialPalette.size(); slot++)
+            utils::setMaterialPhysics(scene, wall, uint8_t(slot), physics);
+        return wall;
+    }
+    runtime::OcclusionConfig plaster(bool threaded) {
+        runtime::OcclusionConfig config;
+        config.on = true;
+        config.threaded = threaded;
+        config.materials["plaster"] = {core::vec3(20.0f, 40.0f, 80.0f)};
+        return config;
+    }
+    core::vec3 mean(const std::vector<runtime::SoundRay>& rays) {
+        core::vec3 sum(0.0f);
+        for (const auto& ray : rays) sum += ray.through;
+        return rays.empty() ? core::vec3(-1.0f) : sum / float(rays.size());
+    }
+}
+
+TEST_CASE("runtime audio: a wall takes from a sound by what it is and how thick, and a hole lets it through") {
+    for (bool threaded : {false, true}) {
+        CAPTURE(threaded);
+        Stage60 stage;
+        World& world = stage.app.world;
+        Scene& scene = world.ctx().emplace<Scene>();
+        const ComponentHandle wall = buildWall(scene, 2, "plaster");   // half a metre
+        world.ctx().emplace<CameraView>();
+        *runtime::audioOcclusion(world) = plaster(threaded);
+        stage.source({0.0f, 0.0f, 10.0f}, {.clip = SONG, .referenceDistance = 10.0f, .loop = true});
+        auto settle = [&] {
+            for (int i = 0; i < 40; i++) {
+                if (threaded) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                stage.frame();
+            }
+        };
+        settle();
+        REQUIRE(runtime::soundRays(world).size() == 16);
+        core::vec3 through = mean(runtime::soundRays(world));
+        CHECK(-20.0 * std::log10(through.x) == doctest::Approx(10.0).epsilon(0.002));   // 20 dB a metre, half a metre
+        CHECK(-20.0 * std::log10(through.y) == doctest::Approx(20.0).epsilon(0.002));
+        CHECK(-20.0 * std::log10(through.z) == doctest::Approx(40.0).epsilon(0.002));
+
+        // Broken through where the sound comes.
+        std::vector<PendingVoxelOp> hole;
+        for (int z = 0; z < 2; z++)
+            for (int y = 12; y < 20; y++)
+                for (int x = 12; x < 20; x++) hole.push_back({false, core::ivec3(x, y, z), 0});
+        utils::queueVoxelRemove(scene, wall, hole);
+        utils::updateScene(scene);
+        settle();
+        CHECK(mean(runtime::soundRays(world)) == core::vec3(1.0f));
+
+        // From beside the hole, some rays through it and some not: neither one nor the other.
+        world.ctx().get<CameraView>().position = {2.0f, 0.0f, 0.0f};
+        settle();
+        through = mean(runtime::soundRays(world));
+        CHECK(through.z > 0.05f);
+        CHECK(through.z < 0.95f);
+
+        runtime::audioOcclusion(world)->on = false;
+        settle();
+        CHECK(runtime::soundRays(world).empty());
+    }
+}
+
+TEST_CASE("runtime audio: what a wall takes is not heard, from the first moment, one-shots too") {
+    auto heard = [](bool wall, bool shot) {
+        Stage60 stage;
+        World& world = stage.app.world;
+        Scene& scene = world.ctx().emplace<Scene>();
+        if (wall) buildWall(scene, 2, "");   // of nothing the program has named: nothing gets through
+        world.ctx().emplace<CameraView>();
+        *runtime::audioOcclusion(world) = plaster(false);
+        stage.frame();
+        if (shot) runtime::playSound(world, SONG, {.position = {0.0f, 0.0f, 10.0f}});
+        else stage.source({0.0f, 0.0f, 10.0f}, {.clip = SONG});
+        return stage.hear(60).x;
+    };
+    for (bool shot : {false, true}) {
+        CHECK(heard(false, shot) > 0.0f);
+        CHECK(heard(true, shot) == 0.0f);
+    }
+}
+
+TEST_CASE("runtime audio: a source is not in its own way") {
+    Stage60 stage;
+    World& world = stage.app.world;
+    runtime::installSceneBridge(stage.app);
+    Scene& scene = world.ctx().emplace<Scene>();
+    const Entity box = runtime::spawnComponent(world, buildWall(scene, 4, "plaster"));
+    world.emplace<AudioSource>(box, AudioSource{.clip = SONG, .loop = true, .offset = {4.0f, 4.0f, 0.5f}});   // in its middle
+    world.ctx().emplace<CameraView>();
+    *runtime::audioOcclusion(world) = plaster(false);
+    stage.frame();
+    CHECK(mean(runtime::soundRays(world)) == core::vec3(1.0f));
 }

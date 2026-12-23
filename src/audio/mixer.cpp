@@ -111,7 +111,7 @@ namespace {
         ma_audio_buffer_ref source{};
         SpatialNode         spatial;
         ma_sound            sound{};
-        core::vec3          position{0.0f};
+        core::vec3          position{0.0f}, bands{1.0f};
         float               gain = 1.0f, referenceDistance = 1.0f;
         uint32_t            bus = 0;
         int                 priority = 0;
@@ -262,6 +262,7 @@ namespace {
             voice->samples = found->second.samples;
             voice->position = params.position;
             voice->gain = std::isfinite(params.gain) ? std::max(params.gain, 0.0f) : 0.0f;
+            voice->bands = bandsOf(params.bands);
             voice->referenceDistance = std::max(params.referenceDistance, 0.01f);
             voice->priority = params.priority;
             voice->bus = params.bus.id < buses.size() ? params.bus.id : 0;
@@ -297,6 +298,13 @@ namespace {
         void setPosition(VoiceHandle handle, core::vec3 position) override {
             if (Voice* voice = find(handle)) {
                 voice->position = position;
+                place(*voice);
+            }
+        }
+
+        void setBands(VoiceHandle handle, core::vec3 bands) override {
+            if (Voice* voice = find(handle)) {
+                voice->bands = bandsOf(bands);
                 place(*voice);
             }
         }
@@ -371,6 +379,12 @@ namespace {
             uint32_t generation = 0;
         };
 
+        // Not a number: nothing heard.
+        static core::vec3 bandsOf(core::vec3 bands) {
+            for (int i = 0; i < 3; i++) bands[i] = bands[i] > 0.0f ? std::min(bands[i], 1.0f) : 0.0f;
+            return bands;
+        }
+
         Voice* find(VoiceHandle handle) const {
             const uint32_t slot = handle.id & SLOT_MASK;
             if (slot == 0 || slot > slots.size() || slots[slot - 1].generation != handle.id >> SLOT_BITS) return nullptr;
@@ -379,7 +393,7 @@ namespace {
 
         // What a voice is kept by when there are too many: its priority, then how loud it is where the listener is.
         std::pair<int, float> worth(const Voice& voice) const {
-            float loudness = voice.spatial.gain;
+            float loudness = voice.spatial.gain * std::max({voice.bands.x, voice.bands.y, voice.bands.z});
             for (uint32_t bus = voice.bus;; bus = buses[bus]->parent) {
                 loudness *= buses[bus]->gain;
                 if (bus == 0) break;
@@ -472,6 +486,9 @@ namespace {
             const core::vec3 offset = voice.position - listenerPosition;
             const float distance = glm::length(offset);
             SpatialNode& node = voice.spatial;
+            node.low.store(voice.bands.x, std::memory_order_relaxed);
+            node.middle.store(voice.bands.y, std::memory_order_relaxed);
+            node.high.store(voice.bands.z, std::memory_order_relaxed);
             if (!std::isfinite(distance)) return;
             if (distance > 1e-4f) {
                 const core::vec3 direction = offset / distance;

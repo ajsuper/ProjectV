@@ -82,12 +82,25 @@ components.
 | Name | What |
 |---|---|
 | `installAudio(app, AudioConfig)`, `uninstallAudio(app)` | The mixer, and `"audio"` in PostUpdate, after the bridge. `folder`: where relative clip paths are from |
-| `AudioSource` | Component (`audio.source`): `clip`, `gain`, `referenceDistance`, `loop`, `stream`, `playing`, `priority`, `bus`, `offset`, `doppler`. Heard from the entity's `Transform` |
+| `AudioSource` | Component (`audio.source`): `clip`, `gain`, `referenceDistance`, `loop`, `stream`, `playing`, `priority`, `bus`, `offset`, `doppler`, `occluded`, `radius`. Heard from the entity's `Transform` |
 | `AudioListener` | Component (`audio.listener`): the entity that hears. With none active, the `CameraView` in `world.ctx()` |
 | `AudioFinished` | Event: a source's clip ended or could not be played |
 | `playSound(world, file, PlayParams)` | One shot at a point |
 | `audioClip(world, file)`, `audioBus(world, name)` | A clip by file, read once; a bus by name, made once |
 | `audioMixer(world)` | The mixer: HRTF, width, bus volumes |
+| `OcclusionConfig`, `AcousticMaterial` | `AudioConfig::occlusion`: walls muffle, off until asked for |
+| `audioOcclusion(world)`, `soundRays(world)` | Its settings while it runs; the rays as last traced, to draw |
+
+**Occlusion.** Rays from the listener to points about each source (`radius`) go through the voxels between, and each
+material takes its decibels a metre, low, middle and high, by the name in `Material::physics`. No values are shipped:
+a material not named stops sound. A worker traces shared tile tables, so edits go on meanwhile and a hole is
+heard within a few frames. Only the straight way: a doorway to one side does not help. One source costs the main thread
+about 0.02 ms a frame, sixteen 0.3 ms (16 rays each, a house of small rooms).
+
+```cpp
+audio.occlusion.on = true;
+audio.occlusion.materials["wood"] = {vec3(35.0f, 80.0f, 160.0f)};   // dB a metre
+```
 
 ```json
 { "name": "Radio", "link": 4, "components": { "audio.source": { "v": 1, "clip": "song.ogg", "loop": true, "stream": true } } }

@@ -176,6 +176,7 @@ tile table, read from its levels with nothing built beforehand.
 | `tileBoxesIn(table, layout, low, high, out)` | The solid boxes reaching a range: a full block is one box; the rest merge greedily |
 | `tileBlockBoxes` | One block's boxes |
 | `tileTableRaycast` | A ray's first solid voxel |
+| `tileRaySpans` | Every solid stretch along a ray, by palette slot: what it has to get through |
 | `tileBrickSlot`, `tileCellShift` | A voxel's slot; how many sub-shape id bits a voxel index needs |
 
 ## `utils/scene_loading.h`

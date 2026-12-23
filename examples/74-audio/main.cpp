@@ -6,14 +6,19 @@
 //   The speaker is an entity.   Its voxels, a Transform and an AudioSource{.clip, .loop}. The audio module
 //                               plays it from wherever the entity is; nothing here moves a sound.
 //   You are the camera.         With no AudioListener entity, the CameraView in world.ctx() hears.
+//   Walls muffle.               Rays from you to about the speaker go through the voxels between; what each
+//                               material takes a metre, low, middle and high, is this program's (startup).
+//                               Break a hole and the song comes through it.
 //
 // Controls:
 //   W/S/A/D, Space, mouse — walk, jump, look (Esc releases the cursor, left click takes it back)
+//   Left click — break the wall across the house; B builds it again
+//   O        — occlusion on or off: with it off, walls are not there for sound
+//   F1, R    — the dev layer shows the rays; R leaves them where they are, to look at from the side
 //   E        — pick the speaker up, or set it down
 //   P        — the speaker on or off
 //   H        — HRTF or plain panning, to compare
 //   [ and ]  — how far apart the HRTF sets the ears (wider, for headphones that sound narrow)
-//   F1       — the dev layer
 //
 // --headless-check: no window and no sound device. Walks the house and checks what each ear is sent.
 // AUDIO_CAPTURE=<file>: saves a frame and closes.
@@ -34,6 +39,7 @@
 #include "core/paths.h"
 #include "data_structures/camera_view.h"
 #include "graphics/basic_renderer.h"
+#include "graphics/camera.h"
 #include "graphics/gpu_interface.h"
 #include "graphics/input.h"
 #include "graphics/render_instance.h"
@@ -41,7 +47,10 @@
 #include "runtime/audio.h"
 #include "runtime/physics.h"
 #include "runtime/scene_bridge.h"
+#include "ui/dev.h"
 #include "ui/ui.h"
+#include "utils/material.h"
+#include "utils/picking.h"
 #include "utils/scene_query.h"
 #include "utils/voxel_management.h"
 
@@ -79,7 +88,8 @@ namespace {
     };
 
     struct House {
-        Entity speaker = projv::NullEntity;
+        Entity walls = projv::NullEntity, speaker = projv::NullEntity;
+        std::vector<runtime::SoundRay> pinned;   // R: rays left where they were
         bool carrying = false;
         bool headless = false;
     };
@@ -126,8 +136,17 @@ namespace {
     void build(World& world) {
         auto& scene = world.ctx().get<projv::Scene>();
         auto& house = world.ctx().get<House>();
-        const Entity walls = runtime::spawnComponent(world, shape(scene, "house", HOUSE, vec3(0.0f), houseVoxel));
-        world.emplace<projv::StaticCollider>(walls);
+        const auto voxels = shape(scene, "house", HOUSE, vec3(0.0f), houseVoxel);
+        // What its colours are made of, for physics and for sound: the thin half of the wall across it and the
+        // floor are wood.
+        for (size_t slot = 0; slot < scene.components[voxels].materialPalette.size(); slot++) {
+            const uint32_t colour = scene.components[voxels].materialPalette[slot].packedColor;
+            const bool wood = colour == houseVoxel(WALL_X, 5, 6) || colour == houseVoxel(WALL_X, 5, 7) ||
+                              colour == houseVoxel(8, 0, 8) || colour == houseVoxel(16, 0, 8);
+            utils::setMaterialPhysics(scene, voxels, uint8_t(slot), wood ? "wood" : "brick");
+        }
+        house.walls = runtime::spawnComponent(world, voxels);
+        world.emplace<projv::StaticCollider>(house.walls);
 
         house.speaker = runtime::spawnComponent(world, shape(scene, "speaker", BOX, SPEAKER_AT, speakerVoxel));
         projv::AudioSource song;
@@ -144,6 +163,74 @@ namespace {
         world.emplace<projv::CharacterController>(walker.entity);
     }
 
+    // The dev layer's panel: each ray's end about the speaker, and the pinned rays whole; green for what gets through,
+    // red for what does not.
+    void drawRays(Application& app) {
+        World& world = app.world;
+        const auto& view = world.ctx().get<projv::CameraView>();
+        const auto& house = world.ctx().get<House>();
+        const graphics::CameraBasis basis = graphics::cameraBasis(view.forward);
+        const ImVec2 size = ImGui::GetIO().DisplaySize;
+        const float zoom = 0.5f * size.y / std::tan(glm::radians(view.verticalFovDegrees) * 0.5f);
+        auto local = [&](vec3 at) {
+            const vec3 off = at - view.position;
+            return vec3(glm::dot(off, basis.right), glm::dot(off, basis.up), glm::dot(off, basis.forward));
+        };
+        auto onScreen = [&](vec3 p) { return ImVec2(size.x * 0.5f + p.x / p.z * zoom, size.y * 0.5f - p.y / p.z * zoom); };
+        auto colour = [](const runtime::SoundRay& ray) {
+            const float through = (ray.through.x + ray.through.y + ray.through.z) / 3.0f;
+            return IM_COL32(int(255 * (1.0f - through)), int(255 * std::sqrt(through)), 60, 220);
+        };
+        constexpr float CLOSEST = 0.05f;
+        ImDrawList* draw = ImGui::GetBackgroundDrawList();
+        for (const auto& ray : house.pinned) {
+            vec3 a = local(ray.from), b = local(ray.to);
+            if (a.z < CLOSEST && b.z < CLOSEST) continue;
+            if (a.z < CLOSEST) a = glm::mix(a, b, (CLOSEST - a.z) / (b.z - a.z));
+            if (b.z < CLOSEST) b = glm::mix(b, a, (CLOSEST - b.z) / (a.z - b.z));
+            draw->AddLine(onScreen(a), onScreen(b), colour(ray), 2.0f);
+        }
+        vec3 through(0.0f);
+        const auto& rays = runtime::soundRays(world);
+        for (const auto& ray : rays) {
+            through += ray.through / float(rays.size());
+            if (const vec3 end = local(ray.to); end.z > CLOSEST) draw->AddCircleFilled(onScreen(end), 4.0f, colour(ray));
+        }
+        if (rays.empty()) ImGui::TextUnformatted("Occlusion is off (O), or the speaker is.");
+        else ImGui::Text("Through the walls: low %.0f%%, middle %.0f%%, high %.0f%%", through.x * 100.0f, through.y * 100.0f, through.z * 100.0f);
+        ImGui::TextUnformatted("R: leave these rays here, and walk round them");
+    }
+
+    // The wall across the house, and only that: `ops` without the floor, the ceiling and the walls round it.
+    std::vector<projv::PendingVoxelOp> acrossOnly(std::vector<projv::PendingVoxelOp> ops) {
+        std::erase_if(ops, [](const projv::PendingVoxelOp& op) {
+            const ivec3 v = op.position;
+            return v.x < WALL_X || v.x >= WALL_X + 3 || v.y < 2 || v.y >= HOUSE.y - 1 || v.z < 2 || v.z >= HOUSE.z - 2;
+        });
+        return ops;
+    }
+    void breakAt(World& world, vec3 at, float radius) {
+        const Entity walls = world.ctx().get<House>().walls;
+        const auto ops = acrossOnly(runtime::voxelsInSphere(world, walls, at, radius));
+        if (!ops.empty()) runtime::editVoxels(world, walls, ops);
+    }
+    void rebuild(World& world) {
+        const Entity walls = world.ctx().get<House>().walls;
+        const auto& palette = world.ctx().get<projv::Scene>().components[world.get<projv::VoxelComponent>(walls).handle].materialPalette;
+        // By palette entry, not by colour: a colour alone would be a new material, of nothing named.
+        auto slotOf = [&](uint32_t colour) {
+            size_t slot = 0;
+            while (slot < palette.size() && palette[slot].packedColor != colour) slot++;
+            return uint8_t(slot);
+        };
+        std::vector<projv::PendingVoxelOp> ops;
+        for (int z = 2; z < HOUSE.z - 2; z++)
+            for (int y = 2; y < HOUSE.y - 1; y++)
+                for (int x = WALL_X; x < WALL_X + 3; x++)
+                    if (const uint32_t colour = houseVoxel(x, y, z)) ops.push_back({true, ivec3(x, y, z), colour, slotOf(colour)});
+        runtime::editVoxels(world, walls, ops);
+    }
+
     void startup(Application& app) {
         World& world = app.world;
         auto& house = world.ctx().get<House>();
@@ -152,11 +239,20 @@ namespace {
         world.ctx().emplace<Walker>();
         runtime::installSceneBridge(app);
         runtime::installPhysics(app);
+        runtime::PhysicsMaterial wood, brick;
+        wood.density = 600.0f;
+        brick.density = 1900.0f;
+        runtime::definePhysicsMaterial(world, "wood", wood);
+        runtime::definePhysicsMaterial(world, "brick", brick);
         build(world);
 
         runtime::AudioConfig audio;
         audio.folder = (projv::core::executableDirectory() / "assets").string();
         audio.mixer.device = !house.headless;
+        audio.occlusion.on = true;
+        audio.occlusion.threaded = !house.headless;   // the check is the same every time
+        audio.occlusion.materials["wood"] = {vec3(35.0f, 80.0f, 160.0f)};   // the partition is 12.5 cm of it
+        audio.occlusion.materials["brick"] = {vec3(50.0f, 90.0f, 140.0f)};   // 37.5 cm
         if (!runtime::installAudio(app, audio)) {
             app.closeRequested = true;
             return;
@@ -168,6 +264,7 @@ namespace {
         window.initialize(1280, 720, "ProjectV Audio");
         graphics::installPlatform(app, window);
         projv::ui::installUi(app, window);
+        projv::ui::dev::addPanel(app, "Sound rays", drawRays);
         graphics::installSceneGpu(app);
         graphics::installBasicRenderer(app, window);
         graphics::setCursorCaptured(app, window, std::getenv("AUDIO_CAPTURE") == nullptr);
@@ -186,6 +283,14 @@ namespace {
 
         if (input->cursorCaptured && input->pressed(Key::Escape)) graphics::setCursorCaptured(app, window, false);
         else if (!input->cursorCaptured && input->pressed(projv::MouseButton::Left)) graphics::setCursorCaptured(app, window, true);
+        else if (input->pressed(projv::MouseButton::Left)) {
+            const auto& view = world.ctx().get<projv::CameraView>();
+            const auto pick = utils::pickVoxel(world.ctx().get<projv::Scene>(), view.position, view.forward, 12.0f);
+            if (pick.hit) breakAt(world, pick.worldPosition, 0.45f);
+        }
+        if (input->pressed(Key::B)) rebuild(world);
+        if (input->pressed(Key::R)) house.pinned = runtime::soundRays(world);
+        if (input->pressed(Key::O)) runtime::audioOcclusion(world)->on = !runtime::audioOcclusion(world)->on;
         if (input->cursorCaptured) {
             walker.yaw += input->cursorDelta.x * 0.0025f;
             walker.pitch = std::clamp(walker.pitch - input->cursorDelta.y * 0.0025f, -1.5f, 1.5f);
@@ -240,14 +345,24 @@ namespace {
         const float distance = glm::distance(world.get<projv::Transform>(house.speaker).position + song.offset,
                                              world.ctx().get<projv::CameraView>().position);
         char title[256];
-        std::snprintf(title, sizeof title, "ProjectV Audio  |  speaker %.1f m%s  |  [H] %s  |  [ ] width %.1f  |  [E] %s%s", distance,
-                      song.playing ? "" : ", off", mixer->hrtf() ? "HRTF" : "panning", mixer->width(),
+        std::snprintf(title, sizeof title, "ProjectV Audio  |  speaker %.1f m%s  |  [O] walls %s  |  [H] %s  |  [ ] width %.1f  |  [E] %s%s", distance,
+                      song.playing ? "" : ", off", runtime::audioOcclusion(world)->on ? "muffle" : "let sound through", mixer->hrtf() ? "HRTF" : "panning", mixer->width(),
                       house.carrying ? "set down" : "pick up", mixer->hasDevice() ? "" : "  |  no sound device");
         glfwSetWindowTitle(window->window, title);
-        if (const char* file = std::getenv("AUDIO_CAPTURE")) {
-            if (app.frameCount == 60) projv::gpu::requestScreenshot(file);
-            if (app.frameCount == 75) app.closeRequested = true;
-        }
+    }
+
+    // AUDIO_CAPTURE: the wall half broken where the song comes through, seen from beside the rays.
+    void capture(Application& app) {
+        const char* file = std::getenv("AUDIO_CAPTURE");
+        if (!file) return;
+        World& world = app.world;
+        auto& walker = world.ctx().get<Walker>();
+        if (app.frameCount == 20) breakAt(world, vec3((float(WALL_X) + 1.0f) * VOXEL, 1.75f, 4.15f), 0.4f);
+        if (app.frameCount == 90) world.ctx().get<House>().pinned = runtime::soundRays(world);
+        if (app.frameCount > 90 && app.frameCount < 200) runtime::setCharacterInput(world, walker.entity, -walker.right() * WALK);
+        if (app.frameCount == 200) walker.yaw = 0.45f;
+        if (app.frameCount == 230) projv::gpu::requestScreenshot(file);
+        if (app.frameCount == 245) app.closeRequested = true;
     }
 
     // ---- The check -----------------------------------------------------------------------------------
@@ -313,21 +428,55 @@ namespace {
             run(120);
         };
 
+        // The same two seconds of the song each time, so two places can be compared.
+        auto hearSong = [&] {
+            auto& song = world.get<projv::AudioSource>(world.ctx().get<House>().speaker);
+            song.playing = false;
+            run(10);
+            song.playing = true;
+            run(120);
+            return left + right;
+        };
+
         run(30);
         check(at().y > 0.2f && at().y < 0.35f, "the walker stands on the floor");
         turnFrom(0.0f);
         check(left > 0.0 && right > 0.0, "the song is heard");
         check(std::abs(left - right) < 0.35 * (left + right), "facing it, about the same in both ears");
-        const double fromAfar = left + right;
+        const double fromAfar = hearSong();
         turnFrom(1.5708f);   // turned to the right: it is on the left
         check(trebleLeft > 4.0 * trebleRight, "turned right, brighter in the left ear");
         turnFrom(-1.5708f);
         check(trebleRight > 4.0 * trebleLeft, "turned left, brighter in the right ear");
 
+        // Behind each half of the wall, with it there for sound and not.
+        auto* occlusion = runtime::audioOcclusion(world);
+        auto behind = [&](float z, const char* what) {
+            check(walkTo(7.5f, z), what);
+            turnFrom(0.0f);
+            occlusion->on = false;
+            const double clear = hearSong(), clearTreble = trebleLeft + trebleRight;
+            occlusion->on = true;
+            const double muffled = hearSong(), muffledTreble = trebleLeft + trebleRight;
+            std::printf("      through it: %.0f%% of the level, %.1f%% of the treble\n", 100.0 * muffled / clear,
+                        100.0 * std::sqrt(muffledTreble / clearTreble));
+            return std::pair(muffled / clear, std::sqrt(muffledTreble / clearTreble));
+        };
+        const auto wood = behind(2.0f, "to the wooden half of the wall"), brick = behind(4.5f, "to the brick half");
+        check(wood.first < 0.8 && wood.second < 0.8 * wood.first, "wood muffles: quieter, the treble most");
+        check(brick.first < 0.5 * wood.first, "brick muffles more");
+        const double walled = hearSong();
+        breakAt(world, vec3((float(WALL_X) + 1.5f) * VOXEL, 1.7f, 4.35f), 0.8f);
+        run(20);
+        check(hearSong() > 3.0 * walled, "a hole in the brick lets it through");
+        rebuild(world);
+        run(20);
+        check(std::abs(hearSong() - walled) < 0.05 * walled, "built again, it does not");
+
         check(!walkTo(12.0f, 5.0f), "the wall is solid");
         check(walkTo(7.5f, 8.0f) && walkTo(11.0f, 8.0f) && walkTo(11.5f, 4.0f), "through the doorway to the speaker");
         turnFrom(0.0f);
-        check(left + right > 2.0 * fromAfar, "beside the speaker, much louder");
+        check(hearSong() > 2.0 * fromAfar, "beside the speaker, much louder");
 
         world.get<projv::AudioSource>(world.ctx().get<House>().speaker).playing = false;
         run(10);
@@ -345,6 +494,7 @@ int main(int argc, char** argv) {
     app.world.ctx().emplace<House>();
     app.addSystem(projv::Stage::Startup, "startup", startup);
     app.addSystem(projv::Stage::Update, "controls", controls);
+    app.addSystem(projv::Stage::Update, "capture", capture);
     app.addSystem(projv::Stage::PostUpdate, "follow", follow, {.after = "physics: present"});
     app.addSystem(projv::Stage::Update, "title bar", titleBar);
     app.run();

@@ -310,6 +310,57 @@ namespace projv::utils {
         });
     }
 
+    void tileRaySpans(const TileTable& t, const TileLayout& L, core::vec3 o, core::vec3 d, float maxT,
+                      const std::function<void(uint8_t, float, float)>& span) {
+        if (t.texels.empty() || !(maxT >= 0.0f)) return;
+        const core::ivec3 low = L.blockOrigin * 16, high = (L.blockOrigin + L.blockDims) * 16;
+        float t0 = 0.0f, t1 = maxT;
+        for (int a = 0; a < 3; a++) {
+            if (d[a] == 0.0f) {
+                if (o[a] < float(low[a]) || o[a] >= float(high[a])) return;   // along a seam, it is in one table
+                continue;
+            }
+            float tNear = (float(low[a]) - o[a]) / d[a], tFar = (float(high[a]) - o[a]) / d[a];
+            if (tNear > tFar) std::swap(tNear, tFar);
+            t0 = std::max(t0, tNear);
+            t1 = std::min(t1, tFar);
+        }
+        if (t0 > t1) return;
+        // The stretch being gathered: extended while what follows it is the same.
+        int slot = -1;
+        float from = 0.0f, to = 0.0f;
+        auto flush = [&] {
+            if (slot >= 0 && to > from) span(uint8_t(slot), from, to);
+            slot = -1;
+        };
+        auto solid = [&](uint8_t s, float a, float b) {
+            if (slot != int(s) || a > to) {
+                flush();
+                slot = s;
+                from = a;
+            }
+            to = b;
+            return false;   // on to the end
+        };
+        const std::array<uint8_t, 64>& zo = zOrderOf();
+        march(o, d, 16, low, high, t0, t1, -1, [&](core::ivec3 b, float bt0, float bt1, int) {
+            const Block block = blockAt(t, L, b);
+            if (block.kind == Block::Empty) return false;
+            if (block.kind == Block::Full) return solid(block.slot, bt0, bt1);
+            return march(o, d, 4, b * 16, b * 16 + core::ivec3(16), bt0, bt1, -1, [&](core::ivec3 r, float rt0, float rt1, int) {
+                const uint32_t zr = zo[size_t(linearOf(r & 3))];
+                const Brick brick = brickAt(t, block, zr);
+                if (brick.mask == 0) return false;
+                if (brick.mask == ~0ull && brick.uniform) return solid(brickSlot(t, brick, 0), rt0, rt1);
+                return march(o, d, 1, r * 4, r * 4 + core::ivec3(4), rt0, rt1, -1, [&](core::ivec3 v, float vt0, float vt1, int) {
+                    const uint32_t z = zo[size_t(linearOf(v & 3))];
+                    return has(brick.mask, z) && solid(brickSlot(t, brick, z), vt0, vt1);
+                });
+            });
+        });
+        flush();
+    }
+
     core::ivec3 tileSurfaceNormal(const TileTable& t, core::vec3 p) {
         // The boundaries nearest the point, nearest first.
         std::array<int, 3> axes{0, 1, 2};

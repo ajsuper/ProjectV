@@ -41,6 +41,7 @@ namespace projv::audio {
         ma_node_base base{};   // first: miniaudio's node is this address
         std::atomic<float> x{0.0f}, y{0.0f}, z{-1.0f};   // unit, the listener's: right, up, back
         std::atomic<float> gain{1.0f};
+        std::atomic<float> low{1.0f}, middle{1.0f}, high{1.0f};   // how much of each is heard
         std::atomic<float> blend{1.0f};                  // 0 in the head, 1 outside it
         std::atomic<bool>  closing{false};               // fade out, and then:
         std::atomic<bool>  closed{false};                // nothing more to hear
@@ -62,6 +63,9 @@ namespace projv::audio {
         // The audio thread's.
         bool     started = false;
         bool     wasHrtf = false;   // what was heard last block
+        float    lastBands[3] = {1.0f, 1.0f, 1.0f};
+        float    under[2] = {0.0f, 0.0f};    // what is below each crossover, now
+        float    follow[2] = {0.0f, 0.0f};   // how fast each follows the sound
         float    lastGain = 0.0f, lastLeft = 0.0f, lastRight = 0.0f, lastWidth = 1.0f;
         uint32_t closedFrames = 0;
         std::vector<float> input, left, right;

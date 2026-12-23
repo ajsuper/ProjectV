@@ -2,6 +2,7 @@
 #define PROJECTV_TILE_COLLISION_H
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "core/math.h"
@@ -46,6 +47,12 @@ namespace projv::utils {
     // solid voxel hits it at t = 0, as a box's would: collision treats voxels as solid.
     bool tileTableRaycast(const TileTable& table, const TileLayout& layout, core::vec3 origin, core::vec3 direction,
                           float maxT, TileRayHit& hit);
+
+    // Every stretch of solid voxels of one palette slot the ray passes through, in order: what a sound or a bullet
+    // has to get through. As tileTableRaycast, but it does not stop. Stretches of a slot that touch come as one. A ray
+    // running along a face is in the voxel above it, so two tables side by side never both count it.
+    void tileRaySpans(const TileTable& table, const TileLayout& layout, core::vec3 origin, core::vec3 direction,
+                      float maxT, const std::function<void(uint8_t slot, float t0, float t1)>& span);
 
     // The outward normal of the solid voxel face `point` lies on (or nearest to), as a unit axis: of the
     // voxel boundaries near the point, the nearest with solid on one side and empty on the other. Zero
