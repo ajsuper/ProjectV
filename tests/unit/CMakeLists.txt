@@ -76,6 +76,12 @@ projv_copy_runtime_dlls(projv_unit_tests)   # GLFW's DLL beside it on Windows (c
 if(PROJV_BUILD_UI)
     target_sources(projv_unit_tests PRIVATE test_ui.cpp test_ui_user.cpp)
 endif()
+if(PROJV_BUILD_AUDIO)
+    target_sources(projv_unit_tests PRIVATE test_audio.cpp)
+    projv_stage_steam_audio(projv_unit_tests)
+    target_compile_definitions(projv_unit_tests PRIVATE $<$<BOOL:${PROJV_STEAM_AUDIO}>:PROJV_TEST_STEAM_AUDIO>
+        PROJV_AUDIO_ASSETS="${PROJECT_SOURCE_DIR}/examples/74-audio/assets")
+endif()
 if(WIN32)
     target_link_libraries(projv_unit_tests PRIVATE dbghelp)   # main.cpp's crash report
 endif()

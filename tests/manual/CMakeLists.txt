@@ -11,3 +11,6 @@ include(ProjectVExample)
 
 add_subdirectory(editing_p1)
 add_subdirectory(edit_demo)
+if(PROJV_BUILD_AUDIO)
+    add_subdirectory(audio_circle)
+endif()

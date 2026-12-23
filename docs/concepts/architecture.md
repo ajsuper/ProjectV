@@ -38,6 +38,7 @@ include/                      namespace            sees
 | **data_structures** | The plain types the rest operate on: `Scene`, `Chunk`, `GeometryBlob`, `GPUData`, renderer specifications. | [`data_structures/scene.h`](../../include/data_structures/scene.h) |
 | **utils** | Everything voxel: compose I/O, the component tree, tile tables, editing, materials, picking, animation, collision geometry, loading part of a scene. | [`utils/compose_io.h`](../../include/utils/compose_io.h) |
 | **net** | Moving bytes between machines: ENet and an in-process loopback behind one `Transport`, and the bit-level wire format. No EnTT, no runtime. | [`net/transport.h`](../../include/net/transport.h) |
+| **audio** | Clips, voices and a listener, mixed by miniaudio and spatialized by Steam Audio's HRTF. No EnTT, no runtime. | [`audio/mixer.h`](../../include/audio/mixer.h) |
 | **graphics** | Window, input, the GPU (`gpu::`, on Vulkan), renderer descriptions,
  uploading the scene, drawing. | [`graphics/render_instance.h`](../../include/graphics/render_instance.h) |
 | **runtime** | Entities linked to voxel components, authored entities, prefabs, network ids, world loading, replication (server and clients), physics. | [`runtime/scene_bridge.h`](../../include/runtime/scene_bridge.h) |
@@ -53,6 +54,7 @@ The compiler can't enforce them because EnTT is linked `PUBLIC`.
   `core/events.h` or `runtime/`**, so tools without a game loop can load, edit and save scenes.
 - **`runtime/` is the one layer that sees both** the voxel `Scene` and the entity `World`.
 - **`net/` follows the same rule** (no EnTT, no runtime), and **only `src/net/transport_enet.cpp` includes ENet**.
+- **`audio/` does too**, and **only `src/audio/` includes miniaudio or Steam Audio**.
 - **Only `src/runtime/physics/` includes Jolt** (the `projv_physics` object library, built with
   Jolt's flags). No public header names a Jolt type.
 

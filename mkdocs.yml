@@ -115,6 +115,7 @@ nav:
       - data_structures: reference/data-structures.md
       - runtime: reference/runtime.md
       - net: reference/net.md
+      - audio: reference/audio.md
       - ui: reference/ui.md
       - xr: reference/xr.md
       - Shader library: reference/shader-library.md

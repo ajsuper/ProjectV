@@ -1,0 +1,44 @@
+# Audio: miniaudio, Steam Audio and voxel rays
+
+Status: **in progress**: approved 2026-12-23; S0 built, to be judged by ear on headphones. S0 to S3 are the first
+delivery. [direction.md](direction.md)'s G1.
+
+## The first example: `74-audio`
+A voxel room with inner walls and a speaker playing a song, walked in first person. The song comes from the speaker's direction (HRTF) and fades with distance (S2). Behind a wall it is muffled by the wall's material and thickness, and breaking a hole lets it through (S3). Keys switch HRTF and occlusion on and off to compare; `--headless-check` tests it with no window or sound device. Later, S5 gives the room its echo.
+
+## Decisions
+- **D1. miniaudio 0.11.26 is the base:** device, mixing, decoding, streaming. Its node graph lets us put our own processing on any sound, which ray-traced audio needs. Vendored and linked statically.
+- **D2. Steam Audio 4.8.1 is the spatializer:** HRTF, occlusion filters and reverb from an impulse response. Optional (`PROJV_STEAM_AUDIO`, on in `dev`); without it, plain stereo panning. Apache 2.0. Valve's prebuilt shared library, fetched by checksum: its source build wants FlatBuffers, PFFFT, MySOFA and an exact, old ISPC.
+- **D3. The rays are ours.** Steam Audio accepts custom ray callbacks, so sound is traced through the tile tables with `utils::tileTableRaycast`. There is no second copy of the world as triangles, and a broken wall lets sound through at once.
+- **D4. Two layers.** `audio/` follows the `net/` rule (no EnTT, no runtime); `runtime/audio.h` adds components and `installAudio`/`uninstallAudio`. Only `src/audio/` includes either library, enforced by the `layering` test.
+- **D5. Rays never run on the audio thread.** A worker traces a snapshot that is safe against edits; results are smoothed into the mix.
+- **D6. Audio only reads the simulation.** Nothing feeds a step, so replays are unaffected.
+- **D7. Mechanism, not policy.** No sounds or acoustic values are shipped as defaults; a program maps physics materials to clips and to absorption, scattering and transmission (low, middle, high).
+
+## Milestones (one commit each, with tests and docs)
+- **S0. Build and spike:** both libraries on Linux and MSVC, then the song through HRTF, circling the listener. You listen on headphones before we go on.
+- **S1. Core:** clips, a fixed voice pool with priorities, buses, listener, streaming, no-device fallback. Tests render without a device.
+- **S2. Runtime:** `AudioSource` (saved in `entities.json`), `AudioListener`, one-shots, Doppler. `74-audio` begins: the room, the speaker and the song, with HRTF on and off.
+- **S3. Ray occlusion:** several rays per source for soft edges, with muffling by material and by thickness of wall. In `74-audio` the walls block the song and can be broken, and the rays can be drawn.
+- **S4. Impact sounds:** from `impacts()` and `BodyBroken`: material, energy, piece size; merged and capped so a collapse is not noise.
+- **S5. Ray-traced reflections (experiment):** rays bounced from the listener build the reverb, so a cave, a room and a field differ. Measured for CPU cost and judged by ear before it is kept.
+- **S6. Later experiments:** sound bending round corners and through doorways; tracing on the GPU with the new compute and ray-query work.
+
+## Risks
+- The fetch is 181 MB, for every platform at once: once a checkout, and in every CI job.
+- The snapshot in D5 is the hard part: tile tables are edited in place. S3 starts by settling it.
+
+## As built
+
+- **S0** (2026-12-23). [`audio/mixer.h`](../../include/audio/mixer.h): clips, voices at points, a listener, HRTF or
+  panning, and `render()` for a mixer with no device. `tests/manual/audio_circle` plays the song round the listener;
+  the song is in `examples/74-audio/assets/`.
+  - **The mixer owns the device, not miniaudio's engine.** An engine given a device takes the device's block size
+    over the one it was asked for, and Steam Audio needs one that never changes.
+  - **The HRTF is warmed up before it is heard.** Its filter starts with no past, so turned on in the middle of a
+    sound it heard an onset there: jumps of 0.18 in a tone whose own steepest step is 0.007. It runs unheard for 1024 frames first, then is
+    faded to over a block.
+  - **Steam Audio is loaded at run time, not linked.** Linked, every program needed its 53 MB library, silent ones too,
+    and Windows copied it beside each. Only a program that stages it carries it (`projv_stage_steam_audio`); without it,
+    voices are panned.
+  - Clips are mixed to one channel at load: a voice is a point.

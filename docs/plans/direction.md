@@ -61,7 +61,7 @@ which is research. Build it only if the game demands it.
 | | What | Plan |
 |---|---|---|
 | M0 | This direction agreed; the flagship game named | this page |
-| M1 | Audio, with physics-driven impact sounds | `audio.md`, to write |
+| M1 | Audio, with physics-driven impact sounds | [audio.md](audio.md), in progress |
 | M2 | Gameplay scripting | to write |
 | M3 | Rigid-part animation | to write |
 | M4 | Navigation over tile tables | to write |

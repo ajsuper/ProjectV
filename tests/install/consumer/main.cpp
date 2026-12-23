@@ -11,7 +11,12 @@
 #include "ui/user.h"
 #endif
 
+#ifdef PROJV_AUDIO
+#include "audio/mixer.h"
+#endif
+
 #include <cstdio>
+#include <vector>
 
 int main() {
     using namespace projv;
@@ -22,6 +27,14 @@ int main() {
 #ifdef PROJV_UI
     volatile auto rml = &ui::user::isOpen;
     (void)rml;
+#endif
+
+#ifdef PROJV_AUDIO
+    // Run, not only linked: Steam Audio's library is loaded from beside the program.
+    auto mixer = audio::Mixer::create({.device = false});
+    std::vector<float> block(512);
+    if (!mixer || !mixer->render(block)) return 1;
+    std::printf("consumer: audio mixes, HRTF %s\n", mixer->hasHrtf() ? "in" : "out");
 #endif
 
     Application app;

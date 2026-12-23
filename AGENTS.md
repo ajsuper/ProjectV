@@ -108,7 +108,7 @@ Shaders are GLSL 4.50 with `pjv_compat.glsl`, compiled to `.spv` by `projv_glslc
 
 Options: `PROJV_VK_VALIDATION_DEFAULT` (Vulkan's validation layer on unless
 `PROJV_VK_VALIDATION=0`; off in `release`), `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
-`PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
+`PROJV_BUILD_AUDIO` (the `audio/` module), `PROJV_STEAM_AUDIO` (HRTF; fetched, 181 MB once a checkout; on in `dev`), `PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
 through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and
 export rules), `PROJV_USE_X11`, `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
@@ -177,6 +177,8 @@ cd tests/manual && make && ./exit_path a && ./exit_path b
   utils rule: no EnTT, no runtime. Only `src/net/transport_enet.cpp` includes ENet (`layering`).
   Tests use `net::LoopbackNetwork` (one process, a clock the test owns); real sockets only in
   `ctest --preset net`. Anything read off the wire is checked (`BitReader::failed`), never asserted.
+- **Audio** (plan: `docs/plans/audio.md`). `audio/` follows the utils rule: no EnTT, no runtime. Only `src/audio/` includes
+  miniaudio or Steam Audio (`layering`). It only reads the simulation. Tests pull the mix with `Mixer::render`, no device.
 - **What crosses machines is a `NetId`** (`runtime/net.h`), never an Entity, handle, ref or body
   id. Physics makes a step's new bodies in NetId order and applies commands in
   (tick, issuer, sequence) order, so nothing that feeds a step may depend on registry or arrival

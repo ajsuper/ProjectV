@@ -10,7 +10,8 @@ endif()
 
 file(GLOB_RECURSE files
     "${PROJV_ROOT}/include/utils/*" "${PROJV_ROOT}/include/data_structures/*"
-    "${PROJV_ROOT}/src/utils/*" "${PROJV_ROOT}/include/net/*" "${PROJV_ROOT}/src/net/*")
+    "${PROJV_ROOT}/src/utils/*" "${PROJV_ROOT}/include/net/*" "${PROJV_ROOT}/src/net/*"
+    "${PROJV_ROOT}/include/audio/*" "${PROJV_ROOT}/src/audio/*")
 
 set(forbidden "#[ \t]*include[ \t]*[<\"](entt/|core/world\\.h|core/application\\.h|core/events\\.h|core/ecs\\.h|runtime/)")
 set(violations "")
@@ -25,7 +26,7 @@ endforeach()
 if(violations)
     message(FATAL_ERROR "The voxel layer includes the runtime or EnTT:${violations}")
 endif()
-message(STATUS "layering: utils, data_structures and net are free of EnTT and the runtime")
+message(STATUS "layering: utils, data_structures, net and audio are free of EnTT and the runtime")
 
 # Jolt is reachable only from src/runtime/physics/. Those files are compiled apart, with Jolt's SIMD
 # flags and configuration defines (see projv_physics in the top-level CMakeLists); a Jolt header
@@ -159,3 +160,20 @@ if(xr_violations)
     message(FATAL_ERROR "XR layering:${xr_violations}")
 endif()
 message(STATUS "layering: nothing beneath xr/ includes it; OpenXR only in src/xr/; Vulkan only there and in the Vulkan backend")
+
+# Audio (audio/, docs/plans/audio.md, D4): miniaudio, its stb_vorbis and Steam Audio are reachable only from src/audio/.
+set(audio_violations "")
+foreach(file IN LISTS everything)
+    if(file MATCHES "^${PROJV_ROOT}/src/audio/" OR file MATCHES "/external/")
+        continue()
+    endif()
+    file(STRINGS "${file}" hits REGEX "#[ \t]*include[ \t]*[<\"]([^>\"]*/)?(miniaudio|phonon|stb_vorbis)")
+    foreach(hit IN LISTS hits)
+        file(RELATIVE_PATH relative "${PROJV_ROOT}" "${file}")
+        string(APPEND audio_violations "\n  ${relative}: ${hit}")
+    endforeach()
+endforeach()
+if(audio_violations)
+    message(FATAL_ERROR "miniaudio or Steam Audio is included outside src/audio/:${audio_violations}")
+endif()
+message(STATUS "layering: miniaudio and Steam Audio are included only by src/audio/")
