@@ -1,6 +1,6 @@
 # Audio: miniaudio, Steam Audio and voxel rays
 
-Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones) and S1 built. S0 to S3 are the first
+Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1 and S2 built. S0 to S3 are the first
 delivery. [direction.md](direction.md)'s G1.
 
 ## The first example: `74-audio`
@@ -51,3 +51,10 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
   - **A PulseAudio stream can go without a word**, and closing one that has gone waited for ever. A device that has asked
     for nothing for a second is taken as gone, and is stopped (which wakes its thread) before it is closed. Checked by
     removing the program's own stream from PipeWire while it played: silent for a second, then back.
+- **S2** (2026-12-23). `runtime/audio.h`: `AudioSource`, `AudioListener` (with none, the `CameraView` hears), `playSound`,
+  clips by file, buses by name, Doppler from how fast the distance changes. A looped source that loses its voice takes it
+  back when there is room, from its start. `74-audio` is walked by the `audio_check` ctest.
+  - **Steam Audio's own HRTF has the bass the wrong way round:** below about 150 Hz the far ear is 3 to 4 dB louder,
+    measured on the library alone (a tone from the side), and `setWidth` widens that too. Direction is still right: the
+    near ear hears first and has the treble. Not corrected; to try, if a sound is ever heard on the wrong side: leave what is below
+    200 Hz the same in both ears.

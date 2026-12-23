@@ -3,6 +3,7 @@
 Sound in space: clips played at points in the world, heard by one listener. Namespace `projv::audio`. **No EnTT and
 nothing from the runtime**, and only `src/audio/` includes miniaudio or Steam Audio (the `layering` ctest). Built with
 `PROJV_BUILD_AUDIO` (on by default), which defines `PROJV_AUDIO` for consumers. Plan: [audio](../plans/audio.md).
+Entities that make sound: [`runtime/audio.h`](runtime.md#runtimeaudioh). Example: [74-audio](../../examples/74-audio/).
 
 ## `audio/mixer.h`
 
@@ -15,6 +16,7 @@ nothing from the runtime**, and only `src/audio/` includes miniaudio or Steam Au
 | `loadClip(path, ClipParams)`, `addClip(samples)`, `removeClip` | WAV, FLAC, MP3 or Ogg Vorbis, decoded whole or `stream`ed as it plays; or samples. One channel: stereo is mixed down |
 | `play(clip, PlayParams)` | A voice at `position`: `gain`, `loop`, `delay`, `referenceDistance` (full volume within it, then 1/distance) |
 | `setPosition`, `setGain`, `stop`, `playing` | A voice's; nothing for one that has ended |
+| `setPitch` | How fast, and so how high, a voice started with `pitched` plays |
 | `addBus(parent)`, `setBusGain`, `setBusPaused` | A volume and a pause voices share (`PlayParams::bus`); the default bus is the master |
 | `setListener(position, forward, up)` | Where it is heard from |
 | `setHrtf(on)`, `hasHrtf()` | HRTF or panning, for every voice |

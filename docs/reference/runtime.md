@@ -74,6 +74,25 @@ components.
 | `LoadViewer`, `LoadBounds`, `LoadState` | Components: a viewer entity; a box for an unlinked entity; the rule's answer (`Active`/`Kept`) |
 | `EntityUnloading`, `EntityReloaded` | Events either side of an entity leaving and returning (new `Entity`, same `NetId`) |
 
+## `runtime/audio.h`
+
+[`include/runtime/audio.h`](../../include/runtime/audio.h): entities that make sound and the one that hears it, over
+[`audio::Mixer`](audio.md). With `PROJV_BUILD_AUDIO`. Plan: [audio](../plans/audio.md).
+
+| Name | What |
+|---|---|
+| `installAudio(app, AudioConfig)`, `uninstallAudio(app)` | The mixer, and `"audio"` in PostUpdate, after the bridge. `folder`: where relative clip paths are from |
+| `AudioSource` | Component (`audio.source`): `clip`, `gain`, `referenceDistance`, `loop`, `stream`, `playing`, `priority`, `bus`, `offset`, `doppler`. Heard from the entity's `Transform` |
+| `AudioListener` | Component (`audio.listener`): the entity that hears. With none active, the `CameraView` in `world.ctx()` |
+| `AudioFinished` | Event: a source's clip ended or could not be played |
+| `playSound(world, file, PlayParams)` | One shot at a point |
+| `audioClip(world, file)`, `audioBus(world, name)` | A clip by file, read once; a bus by name, made once |
+| `audioMixer(world)` | The mixer: HRTF, width, bus volumes |
+
+```json
+{ "name": "Radio", "link": 4, "components": { "audio.source": { "v": 1, "clip": "song.ogg", "loop": true, "stream": true } } }
+```
+
 ## `runtime/replication.h`
 
 [`include/runtime/replication.h`](../../include/runtime/replication.h): a session over a

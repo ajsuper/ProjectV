@@ -1,7 +1,7 @@
 # Bundled examples, in reading order. Each subdirectory declares itself with projv_add_example();
 # the helper lives in cmake/ProjectVExample.cmake alongside the shader rule it uses.
 #
-# Two kinds. Feature examples (00-72) each teach one part of the engine and draw with the basic
+# Two kinds. Feature examples (00-74) each teach one part of the engine and draw with the basic
 # renderer (graphics/basic_renderer.h, in the engine), unless rendering is what they teach. Demos (80 and up, `_demo`)
 # put many features together to show what the engine can do, and draw with the full renderers.
 # The numbering is the order they are meant to be read, not a priority.
@@ -29,6 +29,10 @@ if(PROJV_BUILD_UI)
 endif()
 if(PROJV_XR)
     add_subdirectory(73-vr)   # needs an OpenXR runtime and a headset to show anything
+endif()
+
+if(PROJV_BUILD_AUDIO)
+    add_subdirectory(74-audio)
 endif()
 
 # Demos.

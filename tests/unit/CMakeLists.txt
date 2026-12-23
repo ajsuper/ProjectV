@@ -77,7 +77,7 @@ if(PROJV_BUILD_UI)
     target_sources(projv_unit_tests PRIVATE test_ui.cpp test_ui_user.cpp)
 endif()
 if(PROJV_BUILD_AUDIO)
-    target_sources(projv_unit_tests PRIVATE test_audio.cpp)
+    target_sources(projv_unit_tests PRIVATE test_audio.cpp test_runtime_audio.cpp)
     projv_stage_steam_audio(projv_unit_tests)
     target_compile_definitions(projv_unit_tests PRIVATE $<$<BOOL:${PROJV_STEAM_AUDIO}>:PROJV_TEST_STEAM_AUDIO>
         PROJV_AUDIO_ASSETS="${PROJECT_SOURCE_DIR}/examples/74-audio/assets")
@@ -131,6 +131,11 @@ if(NOT WIN32 AND TARGET playground_demo_server AND TARGET playground_demo)
     set_tests_properties(playground_selftest PROPERTIES LABELS net TIMEOUT 180)
 endif()
 
+# The audio example walked with no window and no sound device: what each ear is sent (examples/74-audio).
+if(TARGET audio)
+    add_test(NAME audio_check COMMAND audio --headless-check WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/examples/audio)
+    set_tests_properties(audio_check PROPERTIES TIMEOUT 120)
+endif()
 # The lifecycle example's whole loop -- worlds closed and opened, a session hosted and left -- without a
 # window (examples/19-lifecycle: --headless-check). CPU only.
 if(TARGET lifecycle)

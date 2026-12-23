@@ -753,7 +753,7 @@ if(PROJV_BUILD_AUDIO)
     if(UNIX AND NOT APPLE)
         target_link_libraries(projectV PRIVATE m)
     endif()
-    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_audio>)
+    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_audio> src/runtime/audio.cpp)
     target_compile_definitions(projectV PUBLIC PROJV_AUDIO)
 endif()
 

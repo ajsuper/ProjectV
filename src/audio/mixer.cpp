@@ -273,7 +273,7 @@ namespace {
                                         [this](const Slot& a, const Slot& b) { return worth(*a.voice) < worth(*b.voice); });
                 if (!(worth(*slot->voice) < worth(*voice))) return {};
             }
-            if (!connect(*voice, found->second.path, params.loop, params.delay)) {
+            if (!connect(*voice, found->second.path, params)) {
                 core::error("audio: a voice could not be started");
                 return {};
             }
@@ -299,6 +299,11 @@ namespace {
                 voice->position = position;
                 place(*voice);
             }
+        }
+
+        void setPitch(VoiceHandle handle, float pitch) override {
+            if (Voice* voice = find(handle); voice && std::isfinite(pitch))
+                ma_sound_set_pitch(&voice->sound, glm::clamp(pitch, 1.0f / 16.0f, 16.0f));
         }
 
         bool playing(VoiceHandle handle) const override {
@@ -430,7 +435,7 @@ namespace {
             if (!output || !output->start()) core::error("audio: nothing to keep time with; clips will not end");
         }
 
-        bool connect(Voice& voice, const std::string& path, bool loop, float delay) {
+        bool connect(Voice& voice, const std::string& path, const PlayParams& params) {
 #ifdef PROJV_STEAM_AUDIO
             voice.spatial.hrtf = steam.get();
 #endif
@@ -438,8 +443,9 @@ namespace {
 
             ma_sound_config soundConfig = ma_sound_config_init_2(&engine);
             soundConfig.channelsOut = 1;
-            soundConfig.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
-            if (loop) soundConfig.flags |= MA_SOUND_FLAG_LOOPING;
+            soundConfig.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
+            if (!params.pitched) soundConfig.flags |= MA_SOUND_FLAG_NO_PITCH;
+            if (params.loop) soundConfig.flags |= MA_SOUND_FLAG_LOOPING;
             if (voice.samples) {
                 if (ma_audio_buffer_ref_init(ma_format_f32, 1, voice.samples->data(), voice.samples->size(), &voice.source) != MA_SUCCESS)
                     return false;
@@ -452,9 +458,9 @@ namespace {
             }
             if (ma_sound_init_ex(&engine, &soundConfig, &voice.sound) != MA_SUCCESS) return false;
             voice.hasSound = true;
-            if (delay > 0.0f && std::isfinite(delay))
+            if (params.delay > 0.0f && std::isfinite(params.delay))
                 ma_sound_set_start_time_in_pcm_frames(&voice.sound,
-                    ma_engine_get_time_in_pcm_frames(&engine) + ma_uint64(double(delay) * config.sampleRate + 0.5));
+                    ma_engine_get_time_in_pcm_frames(&engine) + ma_uint64(double(params.delay) * config.sampleRate + 0.5));
 
             return ma_node_attach_output_bus(&voice.sound, 0, &voice.spatial.base, 0) == MA_SUCCESS &&
                    ma_node_attach_output_bus(&voice.spatial.base, 0, &buses[voice.bus]->base, 0) == MA_SUCCESS &&
