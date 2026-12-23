@@ -1,0 +1,96 @@
+#ifndef PROJV_AUDIO_NODES_H
+#define PROJV_AUDIO_NODES_H
+
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+#include "miniaudio.h"
+#ifdef PROJV_STEAM_AUDIO
+#include "steam_audio.h"
+#endif
+
+// The mixer's two nodes in miniaudio's graph: each voice's spatializer, and the buses they run into. The main
+// thread writes the atomics; the audio thread reads them once a block and moves across the block to what they
+// say, so no change clicks.
+namespace projv::audio {
+    // Closer than this a sound has no direction: it goes from all around the head to its own side.
+    constexpr float HEAD_RADIUS = 0.25f;
+
+#ifdef PROJV_STEAM_AUDIO
+    // One per mixer; the audio thread reads it through its voices' effects.
+    struct Hrtf {
+        const SteamAudio* ipl = nullptr;
+        IPLContext        context = nullptr;
+        IPLHRTF           hrtf = nullptr;
+        IPLAudioSettings  settings{};
+
+        bool start(uint32_t sampleRate, uint32_t blockFrames);
+        ~Hrtf();
+    };
+#endif
+
+    // How every voice of a mixer is heard.
+    struct Hearing {
+        std::atomic<bool>  hrtf{false};
+        std::atomic<float> width{1.0f};
+    };
+
+    // One channel in, two out. A block that sees half of a move is one block of a direction between the two.
+    struct SpatialNode {
+        ma_node_base base{};   // first: miniaudio's node is this address
+        std::atomic<float> x{0.0f}, y{0.0f}, z{-1.0f};   // unit, the listener's: right, up, back
+        std::atomic<float> gain{1.0f};
+        std::atomic<float> blend{1.0f};                  // 0 in the head, 1 outside it
+        std::atomic<bool>  closing{false};               // fade out, and then:
+        std::atomic<bool>  closed{false};                // nothing more to hear
+
+        bool open(ma_engine& engine, const Hearing& hearing, uint32_t blockFrames);
+        SpatialNode() = default;
+        SpatialNode(const SpatialNode&) = delete;
+        SpatialNode& operator=(const SpatialNode&) = delete;
+        ~SpatialNode();
+#ifdef PROJV_STEAM_AUDIO
+        const Hrtf* hrtf = nullptr;   // set before open(), or panned
+#endif
+        void process(const float* in, float* out, uint32_t frames);   // the audio thread's
+
+    private:
+        const Hearing* hearing = nullptr;
+        uint32_t blockFrames = 0;
+        bool     opened = false;
+        // The audio thread's.
+        bool     started = false;
+        bool     wasHrtf = false;   // what was heard last block
+        float    lastGain = 0.0f, lastLeft = 0.0f, lastRight = 0.0f, lastWidth = 1.0f;
+        uint32_t closedFrames = 0;
+        std::vector<float> input, left, right;
+#ifdef PROJV_STEAM_AUDIO
+        IPLBinauralEffect effect = nullptr;
+        uint32_t          warmed = 0;   // frames run since it was turned on
+#endif
+    };
+
+    // Two channels in, two out. Paused, it fades out and then stops reading what runs into it.
+    struct BusNode {
+        ma_node_base base{};
+        std::atomic<float> gain{1.0f};
+        std::atomic<bool>  paused{false};
+        uint32_t parent = 0;
+
+        bool open(ma_engine& engine);
+        void setPaused(bool on);
+        BusNode() = default;
+        BusNode(const BusNode&) = delete;
+        BusNode& operator=(const BusNode&) = delete;
+        ~BusNode();
+        void process(const float* in, float* out, uint32_t frames);
+
+    private:
+        bool  opened = false;
+        float lastGain = 1.0f;
+        bool  started = false;
+    };
+}
+
+#endif

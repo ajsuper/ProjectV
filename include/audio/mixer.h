@@ -15,6 +15,7 @@
 //     audio::VoiceHandle voice = mixer->play(song, {.position = speaker, .loop = true});
 //     ...each frame:
 //     mixer->setListener(camera.position, camera.forward);
+//     mixer->update();
 //
 // With Steam Audio (PROJV_STEAM_AUDIO, and its library beside the program), a voice is heard through an HRTF: how a head and its ears
 // change a sound by where it comes from, so over headphones it is above, below or behind. Without it, or
@@ -27,6 +28,8 @@ namespace projv::audio {
         uint32_t sampleRate = 48000;
         // Frames mixed at a time. A voice's position is applied once a block (256 at 48 kHz: 5.3 ms).
         uint32_t blockFrames = 256;
+        // Voices heard at once (up to 4095). One more takes the place of the least worth hearing: see play().
+        uint32_t voices = 64;
         // Play through the default device. False: nothing plays, and the program pulls the mix with
         // render() -- a test, or a program with an output of its own.
         bool     device = true;
@@ -36,6 +39,16 @@ namespace projv::audio {
     // Clips and voices, numbered by the mixer that made them. 0 is none.
     struct ClipHandle  { uint32_t id = 0; explicit operator bool() const { return id != 0; } };
     struct VoiceHandle { uint32_t id = 0; explicit operator bool() const { return id != 0; } };
+    // A volume and a pause that voices share -- effects, music, a menu's. The default is the master, which every
+    // other bus runs into.
+    struct BusHandle   { uint32_t id = 0; };
+
+    struct ClipParams {
+        // Read from the file as it plays, a couple of seconds ahead, instead of decoded whole: music, ambience.
+        // Each voice of it reads the file for itself. A render() faster than real time can run ahead of the
+        // reading, and hears silence there.
+        bool stream = false;
+    };
 
     struct PlayParams {
         core::vec3 position{0.0f};
@@ -45,28 +58,48 @@ namespace projv::audio {
         float      referenceDistance = 1.0f;
         // Seconds before it starts: sound on its way from far off, or off a wall.
         float      delay = 0.0f;
+        BusHandle  bus = {};
+        int        priority = 0;   // higher keeps its voice when there are too many
     };
 
     class Mixer {
     public:
-        // Never null for a usable config. With no sound device, logs it and runs silent: every call still works,
-        // and hasDevice() is false. Null (logged) when the config cannot be used.
+        // Never null for a usable config. With no sound device, logs it and runs silent, in real time: every call
+        // still works, clips still end, and hasDevice() is false. Null (logged) when the config cannot be used.
         static std::unique_ptr<Mixer> create(const MixerConfig& config = {});
         virtual ~Mixer() = default;
 
+        // False with none, until update() finds one.
         virtual bool hasDevice() const = 0;
 
-        // WAV, FLAC, MP3 or Ogg Vorbis, decoded whole, to one channel: a voice is a point in space. None
+        // Once a frame. Frees voices that have ended, and moves to another device when the one playing has gone
+        // (a headset switched off), looking again every few seconds while there is none.
+        virtual void update() = 0;
+
+        // WAV, FLAC, MP3 or Ogg Vorbis, to one channel: a voice is a point in space. None
         // (logged) if it cannot be read.
-        virtual ClipHandle loadClip(const std::string& path) = 0;
+        virtual ClipHandle loadClip(const std::string& path, const ClipParams& params = {}) = 0;
         // One channel at the mixer's sample rate.
         virtual ClipHandle addClip(std::span<const float> samples) = 0;
+        // Voices playing it play on; the handle is no good after.
+        virtual void removeClip(ClipHandle clip) = 0;
 
+        // None for a clip there is not, or when every voice is taken by one of higher priority, or of the same
+        // and as loud where the listener is. Otherwise the least of them is faded out and ends.
         virtual VoiceHandle play(ClipHandle clip, const PlayParams& params = {}) = 0;
         // Nothing, for a voice that has ended.
         virtual void stop(VoiceHandle voice) = 0;
+        virtual void setGain(VoiceHandle voice, float gain) = 0;
         virtual void setPosition(VoiceHandle voice, core::vec3 position) = 0;
         virtual bool playing(VoiceHandle voice) const = 0;
+        virtual uint32_t voiceCount() const = 0;   // playing now
+
+        // Into `parent`: its volume and pause are over this one's.
+        virtual BusHandle addBus(BusHandle parent = {}) = 0;
+        virtual void setBusGain(BusHandle bus, float gain) = 0;
+        // Paused, its voices stop where they are, and go on from there. A voice still waiting out its delay is not
+        // held back.
+        virtual void setBusPaused(BusHandle bus, bool paused) = 0;
 
         // `forward` and `up` need not be perpendicular or unit length; they must not be parallel.
         virtual void setListener(core::vec3 position, core::vec3 forward, core::vec3 up = core::vec3(0.0f, 1.0f, 0.0f)) = 0;

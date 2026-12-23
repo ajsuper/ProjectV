@@ -1,9 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <thread>
 #include <vector>
 
 #include "audio/mixer.h"
@@ -107,8 +110,126 @@ TEST_CASE("audio: a clip ends unless it loops, and stop ends it") {
     CHECK(level(render(*mixer, 4096), 0) > 0.0);
     mixer->stop(looped);
     CHECK_FALSE(mixer->playing(looped));
-    render(*mixer, 512);   // what was already mixed
+    render(*mixer, 512);   // its fade, and what was already mixed
     CHECK(level(render(*mixer, 4096), 0) == 0.0);
+}
+
+TEST_CASE("audio: with every voice taken, the least worth hearing gives way") {
+    audio::MixerConfig config;
+    config.device = false;
+    config.voices = 3;
+    auto mixer = audio::Mixer::create(config);
+    audio::ClipHandle clip = mixer->addClip(noise(RATE));
+    auto playAt = [&](float distance, int priority) {
+        return mixer->play(clip, {.position = {0.0f, 0.0f, -distance}, .loop = true, .priority = priority});
+    };
+    audio::VoiceHandle music = playAt(50.0f, 1), close = playAt(2.0f, 0), distant = playAt(20.0f, 0);
+    CHECK(mixer->voiceCount() == 3);
+    CHECK_FALSE(playAt(30.0f, 0));   // quieter than any it could replace: the music is worth more
+    CHECK(mixer->playing(distant));
+    audio::VoiceHandle nearer = playAt(5.0f, 0);
+    CHECK(nearer);
+    CHECK_FALSE(mixer->playing(distant));
+    CHECK(mixer->playing(music));
+    CHECK(mixer->playing(close));
+    mixer->setListener({0.0f, 0.0f, -40.0f}, {0.0f, 0.0f, -1.0f});   // now 38 m from `close`, 35 m from `nearer`
+    CHECK(playAt(45.0f, 0));
+    CHECK_FALSE(mixer->playing(close));
+    CHECK(mixer->playing(nearer));
+    CHECK(mixer->voiceCount() == 3);
+    // The slot is someone else's: the old handle reaches nobody.
+    mixer->stop(distant);
+    mixer->stop(close);
+    CHECK(mixer->voiceCount() == 3);
+}
+
+TEST_CASE("audio: voices that end give their places back") {
+    audio::MixerConfig config;
+    config.device = false;
+    config.voices = 4;
+    auto mixer = audio::Mixer::create(config);
+    audio::ClipHandle clip = mixer->addClip(noise(1000));
+    for (int round = 0; round < 50; round++) {
+        for (int i = 0; i < 4; i++) CHECK(mixer->play(clip));
+        CHECK_FALSE(mixer->play(clip));
+        render(*mixer, 2048);
+        mixer->update();
+        CHECK(mixer->voiceCount() == 0);
+    }
+}
+
+TEST_CASE("audio: a bus sets the volume of what plays on it, and of the buses into it") {
+    auto loudness = [](float master, float effects, float inner) {
+        auto mixer = silent(false);
+        audio::BusHandle outer = mixer->addBus(), nested = mixer->addBus(outer);
+        mixer->setBusGain({}, master);
+        mixer->setBusGain(outer, effects);
+        mixer->setBusGain(nested, inner);
+        mixer->play(mixer->addClip(noise(RATE)), {.position = {0.0f, 0.0f, -1.0f}, .bus = nested});
+        return level(render(*mixer, 4096), 0);
+    };
+    const double full = loudness(1.0f, 1.0f, 1.0f);
+    CHECK(full > 0.0);
+    CHECK(loudness(0.5f, 1.0f, 1.0f) == doctest::Approx(full / 2.0));
+    CHECK(loudness(0.5f, 0.5f, 0.5f) == doctest::Approx(full / 8.0));
+    CHECK(loudness(1.0f, 0.0f, 1.0f) == 0.0);
+}
+
+TEST_CASE("audio: a paused bus holds its voices where they are, and the rest play on") {
+    auto mixer = silent(false);
+    std::vector<float> ramp(RATE);   // a sample says when it was
+    for (size_t i = 0; i < ramp.size(); i++) ramp[i] = float(i) / float(RATE);
+    audio::BusHandle game = mixer->addBus();
+    audio::VoiceHandle voice = mixer->play(mixer->addClip(ramp), {.position = {0.0f, 0.0f, -1.0f}, .bus = game});
+    auto before = render(*mixer, 2560);
+    mixer->setBusPaused(game, true);
+    render(*mixer, 256);   // fades out
+    CHECK(level(render(*mixer, 100 * 256), 0) == 0.0);   // whole blocks: nothing mixed is left over
+    CHECK(mixer->playing(voice));
+    audio::VoiceHandle menu = mixer->play(mixer->addClip(noise(RATE)), {.position = {0.0f, 0.0f, -1.0f}});
+    CHECK(level(render(*mixer, 2560), 0) > 0.0);
+    mixer->stop(menu);
+    render(*mixer, 512);
+    mixer->setBusPaused(game, false);
+    auto after = render(*mixer, 2560);
+    // One block faded out and one faded in, then on as if nothing had been.
+    CHECK(after[2 * 1000] - before[2 * 2000] == doctest::Approx((2560 + 256 + 1000 - 2000) / double(RATE) * std::sqrt(0.5)).epsilon(0.001));
+    mixer->setBusPaused(game, true);
+    mixer->setBusPaused(game, false);   // before the mix has noticed
+    render(*mixer, 512);
+    CHECK(level(render(*mixer, 2560), 0) > 0.0);
+}
+
+TEST_CASE("audio: a streamed clip is the clip") {
+    const std::string path = std::string(PROJV_AUDIO_ASSETS) + "/chill_lofi.ogg";
+    auto heard = [&](bool stream) {
+        auto mixer = silent(false);
+        audio::ClipHandle song = mixer->loadClip(path, {.stream = stream});
+        REQUIRE(song);
+        mixer->play(song, {.position = {0.0f, 0.0f, -1.0f}, .loop = true});
+        return render(*mixer, RATE);   // within what is read before it starts
+    };
+    auto whole = heard(false), streamed = heard(true);
+    double worst = 0.0;
+    for (size_t i = 0; i < whole.size(); i++) worst = std::max(worst, double(std::abs(whole[i] - streamed[i])));
+    CHECK(level(whole, 0) > 0.0);
+    CHECK(worst < 1e-3);
+    auto mixer = silent(false);
+    CHECK_FALSE(mixer->loadClip("no/such/file.ogg", {.stream = true}));
+}
+
+TEST_CASE("audio: played for real, a clip ends in its own time, device or none") {
+    auto mixer = audio::Mixer::create();   // the machine's device; on one without, only the clock
+    REQUIRE(mixer);
+    std::vector<float> none(16);
+    CHECK_FALSE(mixer->render(none));   // the device's to pull
+    audio::VoiceHandle voice = mixer->play(mixer->addClip(noise(4800)), {.gain = 0.0f});   // unheard
+    CHECK(mixer->playing(voice));
+    for (int i = 0; i < 300 && mixer->playing(voice); i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        mixer->update();
+    }
+    CHECK_FALSE(mixer->playing(voice));
 }
 
 TEST_CASE("audio: the mix is the same however it is pulled") {
@@ -130,7 +251,8 @@ TEST_CASE("audio: the mix is the same however it is pulled") {
 }
 
 TEST_CASE("audio: a WAV file is read, its channels mixed to one, at the mixer's rate") {
-    const auto path = std::filesystem::temp_directory_path() / "projv_test_audio.wav";
+    const auto path = std::filesystem::temp_directory_path() /
+        ("projv_test_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".wav");
     {
         const uint32_t rate = RATE / 2, frames = 2400, bytes = frames * 4;   // 16-bit stereo: 0.5 and 0
         std::ofstream out(path, std::ios::binary);
@@ -167,12 +289,15 @@ TEST_CASE("audio: an Ogg Vorbis file is read, and Steam Audio is there when it w
 
 TEST_CASE("audio: what cannot be used is refused, not crashed on") {
     CHECK_FALSE(audio::Mixer::create({.blockFrames = 0, .device = false}));
+    CHECK_FALSE(audio::Mixer::create({.voices = 0, .device = false}));
     auto mixer = silent();
     CHECK_FALSE(mixer->loadClip("no/such/file.ogg"));
     CHECK_FALSE(mixer->addClip({}));
     CHECK_FALSE(mixer->play({}));
     mixer->stop({});
     mixer->setPosition({7}, core::vec3(0.0f));
+    mixer->setBusGain({99}, 0.0f);
+    mixer->setBusPaused({99}, true);
     mixer->setListener(core::vec3(0.0f), core::vec3(0.0f));   // no way to face
     audio::VoiceHandle voice = mixer->play(mixer->addClip(noise(1000)), {.position = core::vec3(0.0f), .loop = true});   // in the head
     auto out = render(*mixer, 4096);

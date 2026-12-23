@@ -1,6 +1,6 @@
 # Audio: miniaudio, Steam Audio and voxel rays
 
-Status: **in progress**: approved 2026-12-23; S0 built and judged by ear on headphones. S0 to S3 are the first
+Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones) and S1 built. S0 to S3 are the first
 delivery. [direction.md](direction.md)'s G1.
 
 ## The first example: `74-audio`
@@ -45,3 +45,9 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
   - **Judged by the user** (WH-1000XM5): the circle works; as measured it was not spatial enough on headphones with a
     narrow soundstage. So `setWidth`: what differs between the ears, scaled. At 2 it was right, and `74-audio` starts
     there; the mixer's default is the measured head. The listening tool's room echoes are the tool's only.
+- **S1** (2026-12-23). Priorities and a voice limit, buses with a volume and a pause, streaming, `update()`, and a device
+  that goes. The two graph nodes are in `src/audio/nodes.h`.
+  - **miniaudio's null device is not a device.** Asked for the machine's, it tries that last and says it succeeded.
+  - **A PulseAudio stream can go without a word**, and closing one that has gone waited for ever. A device that has asked
+    for nothing for a second is taken as gone, and is stopped (which wakes its thread) before it is closed. Checked by
+    removing the program's own stream from PipeWire while it played: silent for a second, then back.
