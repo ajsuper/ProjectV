@@ -161,12 +161,14 @@ endif()
 # The install as a user's project sees it: installed to a fresh prefix, a program outside the tree found
 # it with find_package, built, linked and ran (known-latent-issues #40). See tests/install/.
 if(PROJV_INSTALL)
+    string(REPLACE ";" "|" consumer_prefix_path "${CMAKE_PREFIX_PATH}")
     add_test(NAME install_consumer
              COMMAND ${CMAKE_COMMAND}
                      -DBUILD_DIR=${CMAKE_BINARY_DIR}
                      -DSOURCE=${PROJECT_SOURCE_DIR}/tests/install/consumer
                      -DWORK=${CMAKE_CURRENT_BINARY_DIR}/install_consumer
                      -DCONFIG=$<CONFIG>
+                     "-DPREFIX_PATH=${consumer_prefix_path}"
                      -P ${PROJECT_SOURCE_DIR}/tests/install/check_install.cmake)
     set_tests_properties(install_consumer PROPERTIES TIMEOUT 600)
 endif()

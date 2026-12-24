@@ -2,7 +2,10 @@
 # tests/install/consumer against it. Catches an install that names what it does not carry
 # (known-latent-issues #40: ENet and RmlUi in the export, in no package).
 #
-#   cmake -DBUILD_DIR=... -DSOURCE=.../tests/install/consumer -DWORK=... [-DCONFIG=...] -P check_install.cmake
+#   cmake -DBUILD_DIR=... -DSOURCE=.../tests/install/consumer -DWORK=... [-DCONFIG=...] [-DPREFIX_PATH=...] -P check_install.cmake
+#
+# PREFIX_PATH: where the build tree found what it does not vendor and the install does not carry (GLFW, from vcpkg on
+# Windows), its CMAKE_PREFIX_PATH with | for ; -- a user's project has to find that too.
 foreach(var BUILD_DIR SOURCE WORK)
     if(NOT DEFINED ${var})
         message(FATAL_ERROR "check_install: ${var} is not set")
@@ -27,6 +30,11 @@ if(CONFIG)
 endif()
 
 step("install to ${prefix}" ${CMAKE_COMMAND} --install "${BUILD_DIR}" --prefix "${prefix}" ${config_args})
+if(PREFIX_PATH)   # by the environment: a list does not survive being an argument
+    string(REPLACE "|" ";" found_in "${PREFIX_PATH}")
+    cmake_path(CONVERT "${found_in}" TO_NATIVE_PATH_LIST found_in)
+    set(ENV{CMAKE_PREFIX_PATH} "${found_in}")
+endif()
 step("configure the consumer" ${CMAKE_COMMAND} -S "${SOURCE}" -B "${build}" "-DCMAKE_PREFIX_PATH=${prefix}"
      -DCMAKE_BUILD_TYPE=${CONFIG})
 step("build the consumer" ${CMAKE_COMMAND} --build "${build}" ${config_args})
