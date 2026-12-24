@@ -1,6 +1,7 @@
 # Mountains: the Sangre de Cristo at Santa Fe
 
-Status: **approved**, 2026-11-21. **M1-M3 built, M4a built (`1a7ea9c`), M5 two passes, M7 built, M6 in part** (D2 revised: a smooth far field). Continued as [santa-fe-reference.md](santa-fe-reference.md); `55-mountains` is left as it is. A new example, `examples/55-mountains` (target
+Status: **approved**, 2026-11-21. **M1-M3 built, M4a built (`1a7ea9c`), M5 two passes, M7 built, M6 in part** (D2 revised: a smooth far field). Continued as [santa-fe-reference.md](santa-fe-reference.md); `55-mountains` is left as it is. **Closing proposed**
+(2026-12-06): mark it built in part, with what was not done and where it went ("Closing", below). A new example, `examples/55-mountains` (target
 `mountains`), that generates mountains in the style of those around Santa Fe and draws them with a fast
 renderer of its own: voxels all the way to a horizon about 100 km out, detailed underfoot. It leaves
 `50-terrain-generator` (canyonlands, alpine) as it is.
@@ -319,6 +320,43 @@ use scale and rotation to make it feel real and full.
 Milestone **M4a**: the library, the placement, the props in the streaming; chamisa moved from the
 stamped trees to props; captures judged by the user; frame cost measured (the loose BVH is rebuilt on
 every flush).
+
+## Closing (proposal, 2026-12-06)
+
+Two ways to finish: **close it** (recommended), or a short run of milestones that finishes `55-mountains` itself.
+
+### What was built, and what was not
+
+| # | State | Where the rest went |
+|---|---|---|
+| M0-M3 | Built: the 2D lab, the clipmap (N = 512; M2b not needed), the renderer with aerial perspective | -- |
+| M4 | M4a built (props off the grid). The 3D near band (outcrops, talus, cut banks, ledges, basalt rims) and snow as a ground material not built | santa-fe-reference: rock as boulders (S7), relief everywhere (S8), living rock (S9), meadows and snow on trees (S19) |
+| M5 | Two passes, procedural trees; the tree brush's assets for the nearest ring not used | santa-fe-reference G4: brush-grown trees, matched at every distance (S27) |
+| M6 | In part: README, `--selftest`, rough camera presets | The showcase views were never placed by the user; 56 has its own presets |
+| M7 | Built: a smooth far field past five voxel rings (D2 revised) | 56 carries it (S2: the far field as terrain with trees) |
+| G4 | ~50 fps at 1600 x 900 on the Radeon 860M; never measured on a discrete GPU | 56's realtime preset (S28): 12-16 ms at 1920 x 1080 on the same iGPU, with far more detail |
+
+### Option A: close it (recommended)
+
+Status becomes **built in part (closed)**: the table above is its record, and nothing more is planned for
+`55-mountains`. It stays in the build as the fast, simple version (one ray, direct light, its own clipmap), a
+smaller thing to read than 56. One docs touch: its README says 56 is where the work went.
+
+*Why:* every unfinished milestone has been done better in 56, whose realtime preset now runs at about the frame
+time 55 took with less in it. Finishing M4-M6 in 55 would build a second, worse copy of 56's ground, trees and
+views, and two clipmap mountain examples would then have to be kept in step with every engine change. What the
+user said of 55 ("flat, uninteresting and undetailed") is what 56 answered.
+
+### Option B: finish 55-mountains
+
+| # | What | Size | Done when |
+|---|---|---|---|
+| M4b | The 3D near band and snow as ground, ported from 56 (its boulder and relief code, cut to 55's direct light) | M | Walk captures judged by the user |
+| M5c | The brush's trees in rings 0-1, cached, as 56 grows them | M | The nearest junipers read as 56's; generation time written here |
+| M6b | Showcase views placed by the user; the self-test a ctest (`mountains_selftest`, headless) | S | Docs ctest passes; the self-test runs in `ctest --preset dev` |
+
+Three milestones, M-sized in all, for an example that would then sit between 50 and 56 with no question of
+its own to answer. Worth it only if 55's job is a *small* reference (one ray a pixel) that 56 cannot be.
 
 ## Open questions
 
