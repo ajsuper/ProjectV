@@ -9,6 +9,8 @@
 //   Walls muffle.               Rays from you to about the speaker go through the voxels between; what each
 //                               material takes a metre, low, middle and high, is in assets/materials.json.
 //                               Break a hole and the song comes through it.
+//   Places echo.                Rays from the listener bounce about, and what they find is how long and how loud each
+//                               sound rings: a cave, a room, the open yard (ReflectionConfig). Nothing says "cave".
 //   Things sound.               What lands or breaks plays a clip of what it is made of, from the same file
 //                               (installImpactSounds). So does each step the walker takes (Footsteps).
 //                               No line here plays a knock.
@@ -22,6 +24,8 @@
 //   E        — pick the speaker up, or set it down
 //   P        — the speaker on or off
 //   L        — the other song: phonk, and back
+//   V        — the echo on or off
+//   T        — to the yard, to the cave, and back to the house
 //   H        — HRTF or plain panning, to compare
 //   [ and ]  — how far apart the HRTF sets the ears (wider, for headphones that sound narrow)
 //
@@ -37,7 +41,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -85,11 +91,17 @@ namespace {
     constexpr int WALL_X = 72, DOOR_FROM = 58, DOOR_TO = 70, DOOR_HEIGHT = 18;
     const vec3 SPEAKER_AT{13.0f, 0.25f, 3.5f};
     const vec3 START{2.5f, 0.3f, 5.0f};
+    // A door out of it opposite that wall, a paved yard under the sky, and across the yard a cave.
+    constexpr int OUT_FROM = 34, OUT_TO = 46;
+    constexpr ivec3 YARD{112, 2, 176}, CAVE{176, 72, 132};
+    const vec3 YARD_AT{-14.0f, 0.0f, -6.0f}, CAVE_AT{-36.0f, 0.0f, -3.25f};
+    const vec3 PLACES[] = {START, {-7.0f, 0.3f, 5.0f}, {-25.0f, 0.3f, 5.0f}};
 
     struct Walker {
         Entity entity = projv::NullEntity;
         float yaw = 0.0f, pitch = 0.0f;   // yaw 0 looks along +x, at the wall with the speaker behind it
         vec3 velocity{0.0f};
+        int place = 0;   // of PLACES, the last T went to
         vec3 forward() const {
             return {std::cos(pitch) * std::cos(yaw), std::sin(pitch), std::cos(pitch) * std::sin(yaw)};
         }
@@ -124,6 +136,7 @@ namespace {
     uint32_t houseVoxel(int x, int y, int z) {
         using projv::packRGB10;
         if (y < 2) return (x / 8 + z / 8) % 2 ? packRGB10(0.55f, 0.40f, 0.26f) : packRGB10(0.50f, 0.36f, 0.23f);
+        if (x < 2 && z >= OUT_FROM && z < OUT_TO && y < DOOR_HEIGHT) return 0u;
         if (x < 2 || z < 2 || x >= HOUSE.x - 2 || z >= HOUSE.z - 2 || y >= HOUSE.y - 1) {
             return y >= HOUSE.y - 1 ? packRGB10(0.80f, 0.80f, 0.78f) : packRGB10(0.72f, 0.74f, 0.70f);
         }
@@ -133,6 +146,26 @@ namespace {
         if (x < WALL_X || x >= WALL_X + 3) return 0u;
         const bool mortar = y % 3 == 0 || (z + (y / 3 % 2) * 3) % 6 == 0;
         return mortar ? packRGB10(0.62f, 0.58f, 0.54f) : packRGB10(0.62f, 0.27f, 0.20f);
+    }
+
+    uint32_t yardVoxel(int x, int, int z) {
+        using projv::packRGB10;
+        const bool joint = x % 8 == 0 || (z + (x / 8 % 2) * 6) % 12 == 0;
+        return joint ? packRGB10(0.42f, 0.44f, 0.38f) : (x / 8 + z / 12) % 3 ? packRGB10(0.58f, 0.58f, 0.55f) : packRGB10(0.53f, 0.54f, 0.52f);
+    }
+
+    // A dome of rough rock half a metre thick, hollow, on a floor, with a mouth toward the house.
+    uint32_t caveVoxel(int x, int y, int z) {
+        const vec3 middle(84.0f, 0.0f, 66.0f), radius(80.0f, 58.0f, 58.0f);
+        const vec3 at{float(x), float(y), float(z)};
+        const float lumps = std::sin(at.x * 0.21f) * std::sin(at.y * 0.27f + 1.0f) * std::sin(at.z * 0.24f) * 0.05f +
+                            std::sin(at.x * 0.071f + 2.0f) * std::sin(at.z * 0.083f + at.y * 0.09f) * 0.08f;
+        const float out = glm::length((at - middle) / radius) + lumps;
+        if (out > 1.0f) return 0u;
+        const bool mouth = x > 120 && std::abs(at.z - middle.z) < 13.0f && y < 24;
+        if (y >= 2 && (out < 0.93f || mouth)) return 0u;
+        const float shade = 0.30f + 0.04f * float((x / 5 * 7 + y / 4 * 13 + z / 5 * 11) % 4);
+        return projv::packRGB10(shade * 1.05f, shade, shade * 0.92f);
     }
 
     // A box with two cones on the side facing -x, where the listener comes from.
@@ -165,6 +198,15 @@ namespace {
         projv::StaticCollider solid;
         solid.splits = solid.anchorBase = true;   // what nothing holds up falls
         world.emplace<projv::StaticCollider>(house.walls, solid);
+
+        const std::tuple<const char*, ivec3, vec3, uint32_t (*)(int, int, int), const char*> outside[] = {
+            {"yard", YARD, YARD_AT, yardVoxel, "paving"}, {"cave", CAVE, CAVE_AT, caveVoxel, "rock"}};
+        for (const auto& [name, size, at, colourAt, material] : outside) {
+            const auto component = shape(scene, name, size, at, colourAt);
+            for (size_t slot = 0; slot < scene.components[component].materialPalette.size(); slot++)
+                utils::setMaterialPhysics(scene, component, uint8_t(slot), material);
+            world.emplace<projv::StaticCollider>(runtime::spawnComponent(world, component));
+        }
 
         house.speaker = runtime::spawnComponent(world, shape(scene, "speaker", BOX, SPEAKER_AT, speakerVoxel));
         projv::AudioSource song;
@@ -282,6 +324,8 @@ namespace {
         audio.mixer.device = !house.headless;
         audio.occlusion.on = true;
         audio.occlusion.threaded = !house.headless;   // the check is the same every time
+        audio.reflections.on = !house.headless;   // the check turns it on when it comes to it
+        audio.reflections.threaded = !house.headless;
         runtime::ImpactSoundConfig impacts;
         impacts.recordedMass = 30.0f;   // a crate
         impacts.quietEnergy = 2.0f;
@@ -307,6 +351,15 @@ namespace {
         graphics::installSceneGpu(app);
         graphics::installBasicRenderer(app, window);
         graphics::setCursorCaptured(app, window, std::getenv("AUDIO_CAPTURE") == nullptr);
+    }
+
+    // Physics makes its character again, where the Transform is.
+    void putWalker(World& world, vec3 feet) {
+        const Entity walker = world.ctx().get<Walker>().entity;
+        world.get<projv::Transform>(walker).position = feet;
+        const auto controller = world.get<projv::CharacterController>(walker);
+        world.remove<projv::PhysicsCharacter, projv::CharacterController>(walker);
+        world.emplace<projv::CharacterController>(walker, controller);
     }
 
     // The clip is the source's own field: name another, and that plays from its start.
@@ -357,6 +410,11 @@ namespace {
         auto& song = world.get<projv::AudioSource>(house.speaker);
         if (input->pressed(Key::P)) song.playing = !song.playing;
         if (input->pressed(Key::L)) switchSong(song);
+        if (input->pressed(Key::V)) runtime::audioReflections(world)->on = !runtime::audioReflections(world)->on;
+        if (input->pressed(Key::T)) {
+            walker.place = (walker.place + 1) % int(std::size(PLACES));
+            putWalker(world, PLACES[walker.place]);
+        }
         if (input->pressed(Key::H)) mixer->setHrtf(!mixer->hrtf());
         if (input->pressed(Key::LeftBracket)) mixer->setWidth(mixer->width() - 0.5f);
         if (input->pressed(Key::RightBracket)) mixer->setWidth(mixer->width() + 0.5f);
@@ -396,9 +454,10 @@ namespace {
         const auto& song = world.get<projv::AudioSource>(house.speaker);
         const float distance = glm::distance(world.get<projv::Transform>(house.speaker).position + song.offset,
                                              world.ctx().get<projv::CameraView>().position);
-        char title[256];
-        std::snprintf(title, sizeof title, "ProjectV Audio  |  speaker %.1f m%s  |  [O] walls %s  |  [H] %s  |  [ ] width %.1f  |  [E] %s%s", distance,
-                      song.playing ? "" : ", off", runtime::audioOcclusion(world)->on ? "muffle" : "let sound through", mixer->hrtf() ? "HRTF" : "panning", mixer->width(),
+        char title[320], echo[32] = "no echo";
+        if (runtime::audioReflections(world)->on) std::snprintf(echo, sizeof echo, "echo %.1f s", runtime::soundRoom(world).decay.y);
+        std::snprintf(title, sizeof title, "ProjectV Audio  |  speaker %.1f m%s  |  [O] walls %s  |  [H] %s  |  [ ] width %.1f  |  [V] %s  |  [T] go  |  [E] %s%s", distance,
+                      song.playing ? "" : ", off", runtime::audioOcclusion(world)->on ? "muffle" : "let sound through", mixer->hrtf() ? "HRTF" : "panning", mixer->width(), echo,
                       house.carrying ? "set down" : "pick up", mixer->hasDevice() ? "" : "  |  no sound device");
         glfwSetWindowTitle(window->window, title);
     }
@@ -569,6 +628,28 @@ namespace {
         switchSong(world.get<projv::AudioSource>(world.ctx().get<House>().speaker));
         run(120);
         check(left + right > 0.05, "L: the phonk");
+
+        // The same knock in each place: what is still heard of it a third of a second on.
+        world.get<projv::AudioSource>(world.ctx().get<House>().speaker).playing = false;
+        auto ring = [&](int place, bool echo, const char* name) {
+            runtime::audioReflections(world)->on = echo;
+            putWalker(world, PLACES[place]);
+            run(90);
+            runtime::playSound(world, "wood_hit_01.ogg", {.position = at() + vec3(1.0f, 1.0f, 0.5f)});
+            run(25);
+            const double knock = left + right;
+            run(30);
+            const float decay = runtime::soundRoom(world).decay.y;
+            check(glm::distance(at(), PLACES[place]) < 0.5f && runtime::characterState(world, walker.entity).onGround, name);
+            std::printf("      %s: %.2f s, %.2f %% of a knock still ringing\n", name, decay, 100.0 * (left + right) / knock);
+            return std::pair(decay, (left + right) / knock);
+        };
+        const auto dry = ring(2, false, "the cave, echo off"), room = ring(0, true, "the house"), yard = ring(1, true, "the yard"),
+                   cave = ring(2, true, "the cave");
+        check(dry.second < 0.01, "V: no echo, nothing rings but the end of the knock");
+        check(room.first > 0.2f && room.first < 1.2f, "a room is close");
+        check(yard.first < 0.5f * room.first, "the open yard, closer still");
+        check(cave.first > 2.5f * room.first && cave.second > 5.0 * room.second, "a cave rings");
         if (saved) std::fclose(saved);
         std::printf("audio: %s\n", failures ? "FAIL" : "all checks passed");
         return failures ? 1 : 0;

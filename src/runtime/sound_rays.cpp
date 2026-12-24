@@ -140,45 +140,4 @@ namespace projv::runtime {
         }
         return result;
     }
-
-    SoundTracer::SoundTracer() : thread([this] { run(); }) {}
-    SoundTracer::~SoundTracer() {
-        {
-            std::lock_guard lock(mutex);
-            quit = true;
-        }
-        wake.notify_one();
-        thread.join();
-    }
-    bool SoundTracer::idle() {
-        std::lock_guard lock(mutex);
-        return !busy && !result;
-    }
-    void SoundTracer::start(SoundJob next) {
-        {
-            std::lock_guard lock(mutex);
-            job = std::move(next);
-            busy = true;
-        }
-        wake.notify_one();
-    }
-    std::optional<SoundResult> SoundTracer::take() {
-        std::lock_guard lock(mutex);
-        return std::exchange(result, std::nullopt);
-    }
-    void SoundTracer::run() {
-        std::unique_lock lock(mutex);
-        for (;;) {
-            wake.wait(lock, [this] { return quit || job; });
-            if (quit) return;
-            SoundJob now = std::move(*job);
-            job.reset();
-            lock.unlock();
-            SoundResult traced = traceSound(now);
-            traced.held = std::move(now.volumes);
-            lock.lock();
-            result = std::move(traced);
-            busy = false;
-        }
-    }
 }

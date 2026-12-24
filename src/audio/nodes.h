@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "miniaudio.h"
+#include "reverb.h"
 #ifdef PROJV_STEAM_AUDIO
 #include "steam_audio.h"
 #endif
@@ -36,12 +37,16 @@ namespace projv::audio {
         std::atomic<float> width{1.0f};
     };
 
-    // One channel in, two out. A block that sees half of a move is one block of a direction between the two.
+    // Between nodes: left, right, and what is sent to the room (Reverb), which the master turns into the first two.
+    constexpr uint32_t CHANNELS = 3;
+
+    // One channel in, CHANNELS out. A block that sees half of a move is one block of a direction between the two.
     struct SpatialNode {
         ma_node_base base{};   // first: miniaudio's node is this address
         std::atomic<float> x{0.0f}, y{0.0f}, z{-1.0f};   // unit, the listener's: right, up, back
         std::atomic<float> gain{1.0f};
         std::atomic<float> low{1.0f}, middle{1.0f}, high{1.0f};   // how much of each is heard
+        std::atomic<float> sendLow{0.0f}, sendMiddle{0.0f}, sendHigh{0.0f};   // to the room: not less by distance
         std::atomic<float> blend{1.0f};                  // 0 in the head, 1 outside it
         std::atomic<bool>  closing{false};               // fade out, and then:
         std::atomic<bool>  closed{false};                // nothing more to hear
@@ -66,6 +71,7 @@ namespace projv::audio {
         float    lastBands[3] = {1.0f, 1.0f, 1.0f};
         float    under[2] = {0.0f, 0.0f};    // what is below each crossover, now
         float    follow[2] = {0.0f, 0.0f};   // how fast each follows the sound
+        float    lastSend[3] = {}, sendUnder[2] = {};
         float    lastGain = 0.0f, lastLeft = 0.0f, lastRight = 0.0f, lastWidth = 1.0f;
         uint32_t closedFrames = 0;
         std::vector<float> input, left, right;
@@ -93,13 +99,15 @@ namespace projv::audio {
         Limiter() { for (uint32_t i = 0; i < LOOK; i++) needed[i] = held[i] = 1.0f; }
     };
 
-    // Two channels in, two out. Paused, it fades out and then stops reading what runs into it.
+    // CHANNELS in and out, or two out of the master. Paused, it fades out and then stops reading what runs into it.
     struct BusNode {
         ma_node_base base{};
         std::atomic<float> gain{1.0f};
         std::atomic<bool>  paused{false};
         uint32_t parent = 0;
-        bool     limited = false;   // set before open()
+        // Set before open().
+        const Room* room = nullptr;   // the master's: its echo is made here
+        bool     limited = false;
 
         bool open(ma_engine& engine);
         void setPaused(bool on);
@@ -115,6 +123,7 @@ namespace projv::audio {
         bool  started = false;
         uint32_t sampleRate = 48000;
         Limiter  limiter;
+        Reverb   reverb;
     };
 }
 

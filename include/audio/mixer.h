@@ -67,6 +67,14 @@ namespace projv::audio {
         bool       pitched = false;
         float      pitch = 1.0f;   // what it starts at, when `pitched`
         core::vec3 bands{1.0f};    // setBands
+        core::vec3 send{0.0f};     // setSend
+    };
+
+    // The room the listener is in, as its echo: how long that takes to fall 60 dB, for low, middle and high (as
+    // setBands has them; up to 30 s, all 0 for no room), and how long before the first of it.
+    struct RoomParams {
+        core::vec3 decay{0.0f};
+        float      delay = 0.0f;   // seconds, up to a quarter
     };
 
     class Mixer {
@@ -103,6 +111,12 @@ namespace projv::audio {
         // How much of its low (below 500 Hz), middle and high (above 4 kHz) is heard, 0 to 1, over its gain: what a
         // wall lets through. Faded, as the gain is.
         virtual void setBands(VoiceHandle voice, core::vec3 bands) = 0;
+        // How much of its low, middle and high comes round the room to the listener, all of the echo together: 1 is as
+        // loud as it is straight from a metre off (with a referenceDistance of 1). Over its gain, but neither its
+        // distance nor its bands: it came another way. Faded. Nothing without a room.
+        virtual void setSend(VoiceHandle voice, core::vec3 send) = 0;
+        // One, for every voice: what they send runs together.
+        virtual void setRoom(const RoomParams& room) = 0;
         virtual bool playing(VoiceHandle voice) const = 0;
         virtual uint32_t voiceCount() const = 0;   // playing now
 

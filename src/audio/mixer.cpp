@@ -111,7 +111,7 @@ namespace {
         ma_audio_buffer_ref source{};
         SpatialNode         spatial;
         ma_sound            sound{};
-        core::vec3          position{0.0f}, bands{1.0f};
+        core::vec3          position{0.0f}, bands{1.0f}, send{0.0f};
         float               gain = 1.0f, referenceDistance = 1.0f;
         uint32_t            bus = 0;
         int                 priority = 0;
@@ -184,6 +184,7 @@ namespace {
             slots.resize(config.voices);
 
             auto master = std::make_unique<BusNode>();
+            master->room = &room;
             master->limited = config.limiter;
             if (!master->open(engine) || ma_node_attach_output_bus(&master->base, 0, ma_engine_get_endpoint(&engine), 0) != MA_SUCCESS) {
                 core::error("audio: the master bus did not start");
@@ -264,6 +265,7 @@ namespace {
             voice->position = params.position;
             voice->gain = std::isfinite(params.gain) ? std::max(params.gain, 0.0f) : 0.0f;
             voice->bands = bandsOf(params.bands);
+            voice->send = sendOf(params.send);
             voice->referenceDistance = std::max(params.referenceDistance, 0.01f);
             voice->priority = params.priority;
             voice->bus = params.bus.id < buses.size() ? params.bus.id : 0;
@@ -308,6 +310,21 @@ namespace {
                 voice->bands = bandsOf(bands);
                 place(*voice);
             }
+        }
+
+        void setSend(VoiceHandle handle, core::vec3 send) override {
+            if (Voice* voice = find(handle)) {
+                voice->send = sendOf(send);
+                place(*voice);
+            }
+        }
+
+        void setRoom(const RoomParams& params) override {
+            auto usable = [](float x) { return std::isfinite(x) ? std::max(x, 0.0f) : 0.0f; };
+            room.low = usable(params.decay.x);
+            room.middle = usable(params.decay.y);
+            room.high = usable(params.decay.z);
+            room.delay = usable(params.delay);
         }
 
         void setPitch(VoiceHandle handle, float pitch) override {
@@ -381,6 +398,10 @@ namespace {
         };
 
         static float pitchOf(float pitch) { return std::isfinite(pitch) ? glm::clamp(pitch, 1.0f / 16.0f, 16.0f) : 1.0f; }
+        static core::vec3 sendOf(core::vec3 send) {
+            for (int i = 0; i < 3; i++) send[i] = std::isfinite(send[i]) ? std::max(send[i], 0.0f) : 0.0f;
+            return send;
+        }
         // Not a number: nothing heard.
         static core::vec3 bandsOf(core::vec3 bands) {
             for (int i = 0; i < 3; i++) bands[i] = bands[i] > 0.0f ? std::min(bands[i], 1.0f) : 0.0f;
@@ -492,6 +513,10 @@ namespace {
             node.low.store(voice.bands.x, std::memory_order_relaxed);
             node.middle.store(voice.bands.y, std::memory_order_relaxed);
             node.high.store(voice.bands.z, std::memory_order_relaxed);
+            const core::vec3 send = voice.send * voice.gain * voice.referenceDistance;
+            node.sendLow.store(send.x, std::memory_order_relaxed);
+            node.sendMiddle.store(send.y, std::memory_order_relaxed);
+            node.sendHigh.store(send.z, std::memory_order_relaxed);
             if (!std::isfinite(distance)) return;
             if (distance > 1e-4f) {
                 const core::vec3 direction = offset / distance;
@@ -512,6 +537,7 @@ namespace {
         std::future<void>                    retiring;
         Clock::time_point                    nextSearch{};
         Hearing hearing;
+        Room    room;
 #ifdef PROJV_STEAM_AUDIO
         std::unique_ptr<Hrtf> steam;   // outlives the voices (cleared by the destructor)
 #endif

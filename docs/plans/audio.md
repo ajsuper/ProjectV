@@ -1,6 +1,6 @@
 # Audio: miniaudio, Steam Audio and voxel rays
 
-Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1 to S4 built. S0 to S3 are the first
+Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1 to S5 built (S5 an experiment, not yet judged by ear). S0 to S3 are the first
 delivery. [direction.md](direction.md)'s G1.
 
 ## The first example: `74-audio`
@@ -85,4 +85,18 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
     eight of each, matched by loudness as heard rather than by peak; pitch within a few semitones; soft hits duller; three
     sounds a frame at most in `74-audio`. The clips are made by its `tools/make_sounds.py`.
   - **The mix has a limiter** (`MixerConfig::limiter`): over full scale it is turned down, not clipped.
-  - The new sounds are not yet judged by ear. Rolling and sliding make no sound, nor does cheap debris landing.
+  - Judged by the user: "sounded good!" Rolling and sliding make no sound, nor does cheap debris landing.
+- **S5** (2026-12-23), the experiment. `runtime::ReflectionConfig`, off until asked for. Rays from the listener bounce off the
+  voxels, and each place they land is asked how much of each source reaches it, as a path tracer does with light. One
+  reverb for all voices (`Mixer::setRoom`, `setSend`) rings as long and as loud as that says.
+  - **Checked against room acoustics:** in three closed rooms the decay is between Eyring's and Sabine's (within 15%) and the
+    loudness is the diffuse field's, 16 pi / R (within 35%).
+  - **In `74-audio`:** the house rings 0.6 s, the open yard 0.1 s, the cave 2.4 s, from the same rules and materials.
+  - **What was missing beside a doorway is there:** out of sight of the speaker the song is 24 dB louder than with walls alone,
+    come round by the door. From which way it comes is still not heard: that is S6.
+  - **Cost** there, 96 rays, up to 16 bounces: 0.02 ms gathering on the main thread and 2 to 2.6 ms on a worker, 20 times a
+    second; the reverb 0.3% of a core. Not measured with many sources: each asks every place, so it grows with them.
+  - A one-shot (a step, a knock) asks the last trace as it starts: its echo is of its beginning, and a trace would be too late.
+  - What is sent goes through the buses as a third channel, so a paused bus sends nothing and a volume is a volume.
+  - `teleport` does nothing to a character: [known issue 54](known-latent-issues.md).
+  - **To judge by ear before it is kept:** whether each place sounds right, and how loud the echo is (`gain`).

@@ -369,6 +369,10 @@ namespace projv::runtime {
                     acoustic.emplace();
                     for (int i = 0; i < 3; i++) acoustic->lossPerMetre[i] = sound["lossPerMetre"].at(size_t(i)).get<float>();
                 }
+                if (sound.contains("absorption")) {
+                    if (!acoustic) acoustic.emplace();
+                    for (int i = 0; i < 3; i++) acoustic->absorption[i] = sound["absorption"].at(size_t(i)).get<float>();
+                }
                 MaterialSound clips;
                 clips.hits = sound.value("hits", clips.hits);
                 clips.breaks = sound.value("breaks", clips.breaks);

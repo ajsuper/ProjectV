@@ -90,6 +90,8 @@ components.
 | `audioMixer(world)` | The mixer: HRTF, width, bus volumes |
 | `listenerPosition(world)` | Where it is heard from, as of the last frame |
 | `OcclusionConfig`, `AcousticMaterial` | `AudioConfig::occlusion`: walls muffle, off until asked for |
+| `ReflectionConfig` | `AudioConfig::reflections`: the place echoes, traced; off until asked for. `rays`, `bounces`, `reach`, `interval`, `smoothing`, `gain`. Materials are occlusion's: `AcousticMaterial::absorption` |
+| `audioReflections(world)`, `soundRoom(world)` | Its settings while it runs; the decay and delay heard now |
 | `audioOcclusion(world)`, `soundRays(world)` | Its settings while it runs; the rays as last traced, to draw |
 
 **Occlusion.** Rays from the listener to points about each source (`radius`) go through the voxels between, and each

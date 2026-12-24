@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "core/math.h"
@@ -16,6 +17,11 @@
 // between. The tracing reads only what the job holds, so a worker may do it while the Scene is edited: a chunk's
 // table is shared (utils::shareBlobTiles), and an edit made meanwhile is made to a copy.
 namespace projv::runtime {
+    // By palette slot, all 256.
+    struct SoundMaterials {
+        std::vector<core::vec3> loss, absorption;   // AcousticMaterial's
+    };
+
     // One chunk that may be in the way.
     struct SoundVolume {
         std::shared_ptr<const utils::TileTable> tiles;
@@ -26,6 +32,7 @@ namespace projv::runtime {
         float           voxel = 1.0f;    // metres
         ComponentHandle component = INVALID_COMPONENT_HANDLE;
         std::shared_ptr<const std::vector<core::vec3>> loss;   // decibels a metre, by palette slot
+        std::shared_ptr<const SoundMaterials> materials;       // for reflections (sound_reflections.h), instead
     };
 
     struct SoundPath {
@@ -60,21 +67,57 @@ namespace projv::runtime {
     void gatherSoundVolumes(const Scene& scene, const OcclusionConfig& config, const SoundPath& path, SoundJob& job);
     SoundResult traceSound(const SoundJob& job);
 
-    // One thread, one job at a time.
-    class SoundTracer {
+    // One thread, one job at a time: `trace` runs there.
+    template <typename Job, typename Result>
+    class SoundWorker {
     public:
-        SoundTracer();
-        ~SoundTracer();
-        bool idle();                          // and its last result taken
-        void start(SoundJob job);             // only when idle
-        std::optional<SoundResult> take();    // the result, once it is there
+        explicit SoundWorker(Result (*trace)(Job&&)) : trace(trace), thread([this] { run(); }) {}
+        ~SoundWorker() {
+            {
+                std::lock_guard lock(mutex);
+                quit = true;
+            }
+            wake.notify_one();
+            thread.join();
+        }
+        // And its last result taken.
+        bool idle() {
+            std::lock_guard lock(mutex);
+            return !busy && !result;
+        }
+        void start(Job next) {   // only when idle
+            {
+                std::lock_guard lock(mutex);
+                job = std::move(next);
+                busy = true;
+            }
+            wake.notify_one();
+        }
+        std::optional<Result> take() {   // the result, once it is there
+            std::lock_guard lock(mutex);
+            return std::exchange(result, std::nullopt);
+        }
 
     private:
-        void run();
+        void run() {
+            std::unique_lock lock(mutex);
+            for (;;) {
+                wake.wait(lock, [this] { return quit || job; });
+                if (quit) return;
+                Job now = std::move(*job);
+                job.reset();
+                lock.unlock();
+                Result traced = trace(std::move(now));
+                lock.lock();
+                result = std::move(traced);
+                busy = false;
+            }
+        }
+        Result (*trace)(Job&&);
         std::mutex mutex;
         std::condition_variable wake;
-        std::optional<SoundJob> job;
-        std::optional<SoundResult> result;
+        std::optional<Job> job;
+        std::optional<Result> result;
         bool busy = false, quit = false;
         std::thread thread;   // last: it uses the rest
     };
