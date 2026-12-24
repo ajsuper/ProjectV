@@ -292,13 +292,13 @@ namespace projv::runtime {
         return state ? state->rays : none;
     }
 
-    audio::VoiceHandle playSound(World& world, const std::string& file, const audio::PlayParams& params) {
+    audio::VoiceHandle playSound(World& world, const std::string& file, const audio::PlayParams& params, Entity from) {
         AudioState* state = stateOf(world);
         if (!state) return {};
         const audio::ClipHandle clip = audioClip(world, file);
         if (!clip) return {};
         audio::PlayParams heard = params;
-        if (state->config.occlusion.on) heard.bands *= traceNow(world, *state, NullEntity, params.position, AudioSource{}.radius);
+        if (state->config.occlusion.on) heard.bands *= traceNow(world, *state, world.valid(from) ? from : NullEntity, params.position, AudioSource{}.radius);
         return state->mixer->play(clip, heard);
     }
 

@@ -28,7 +28,7 @@ namespace {
         double now = 0.0;
         Entity floor = NullEntity;
 
-        explicit Yard(bool sounds = true, runtime::ImpactSoundConfig config = {}, uint32_t dustVoxels = 0) {
+        explicit Yard(bool sounds = true, runtime::ImpactSoundConfig config = {}, uint32_t dustVoxels = 0, bool occlusion = false) {
             app.clock = [this] { return now; };
             World& world = app.world;
             world.ctx().emplace<Scene>();
@@ -47,6 +47,7 @@ namespace {
             if (sounds) {
                 runtime::AudioConfig audio;
                 audio.mixer.device = false;
+                audio.occlusion.on = occlusion;   // everything opaque
                 audio.folder = PROJV_AUDIO_ASSETS;
                 REQUIRE(runtime::installAudio(app, audio));
                 REQUIRE(runtime::installImpactSounds(app, config));
@@ -105,6 +106,37 @@ TEST_CASE("impact sounds: what lands is heard once, as what it is and what it la
     yard.app.world.emplace<RigidBody>(yard.block({2, 2, 2}, {0.0f, 1.5f, 0.0f}, "wood"));
     yard.run(120);
     CHECK(yard.stats().played == 0);
+}
+
+TEST_CASE("impact sounds: neither what struck nor what it struck muffles it, and a softer knock is duller") {
+    // The loudest tenth of a second of a crate landing, and its treble's share of it.
+    auto landing = [](bool occlusion, float height, float softTone) {
+        runtime::ImpactSoundConfig config = only("wood", true, false);
+        config.pitchVariation = config.volumeVariation = 0.0f;
+        config.softTone = softTone;
+        config.loudEnergy = 20000.0f;
+        Yard yard(true, config, 0, occlusion);
+        yard.app.world.emplace<RigidBody>(yard.block({2, 2, 2}, {0.0f, height, 0.0f}, "wood"));
+        std::vector<float> out(2 * 800);
+        double most = 0.0, treble = 0.0;
+        for (int i = 0; i < 90; i++) {
+            yard.run(1);
+            runtime::audioMixer(yard.app.world)->render(out);
+            double sum = 0.0, bent = 0.0;
+            for (size_t s = 4; s < out.size(); s++) {
+                sum += double(out[s]) * out[s];
+                const double bend = double(out[s]) - 2.0 * out[s - 2] + out[s - 4];
+                bent += bend * bend;
+            }
+            if (sum > most) { most = sum; treble = bent / sum; }
+        }
+        return std::pair{std::sqrt(most), treble};
+    };
+    const auto open = landing(false, 1.5f, 1.0f), muffled = landing(true, 1.5f, 1.0f);
+    CHECK(open.first > 0.0);
+    CHECK(muffled.first > 0.9 * open.first);
+    CHECK(landing(false, 1.5f, 0.2f).second < 0.7 * open.second);
+    CHECK(landing(false, 2.5f, 1.0f).first > 1.1 * open.first);
 }
 
 TEST_CASE("impact sounds: a break is heard, and a cut is not") {

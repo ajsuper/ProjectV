@@ -79,4 +79,10 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
     push: small ones go as dust (`dustVoxels`), which lets the rest fall.
   - **Footsteps** are in it too (asked for by the user): a component on a character, one step a stride, of the ground under
     it. Measured from where the feet got to: a character's velocity is what it was asked for, even against a wall.
-  - Heard by the user: "It definitely works". Loudness not yet tuned by ear. Rolling and sliding make no sound, nor does cheap debris landing.
+  - **First judged horrible by the user**, and it was: clicks with nothing under 150 Hz (-55 to -67 dB), played up to an
+    octave down for what weighed more, each impact muffled by the very things that made it (a crate landing: -39 dB, now
+    -24), and one stone step repeated. Now: a hit is a contact, a body and a low thump, from real recordings, five to
+    eight of each, matched by loudness as heard rather than by peak; pitch within a few semitones; soft hits duller; three
+    sounds a frame at most in `74-audio`. The clips are made by its `tools/make_sounds.py`.
+  - **The mix has a limiter** (`MixerConfig::limiter`): over full scale it is turned down, not clipped.
+  - The new sounds are not yet judged by ear. Rolling and sliding make no sound, nor does cheap debris landing.

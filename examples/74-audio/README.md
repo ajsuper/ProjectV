@@ -15,6 +15,7 @@ cd build/examples/audio && ./audio
 | F1, R | Show the rays (the dev layer); leave them there, to look at from the side |
 | E | Pick the speaker up, set it down |
 | P | Speaker on or off |
+| L | The other song: phonk, and back |
 | H | HRTF or plain panning |
 | [ ] | Ears closer together or wider apart |
 | Esc | Release the cursor (click takes it back) |
@@ -27,8 +28,8 @@ What to read in `main.cpp`:
 - `Footsteps` on the walker: a step each stride, of the floor it is on.
 - `headlessCheck`: the mix pulled by hand and measured, with no sound device.
 
-The song is ["Chill lofi inspired"](https://opengameart.org/content/chill-lofi-inspired) by omfgdude (CC0); the knocks and breaks are from
-["75 CC0 breaking / falling / hit sfx"](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) by rubberduck and the footsteps from
-["Different steps on wood, stone, leaves, gravel and mud"](https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud) by TinyWorlds (both CC0).
+The song is ["Chill lofi inspired"](https://opengameart.org/content/chill-lofi-inspired) by omfgdude; the other is "Phonk Type Beat" by Koolgs.
+The steps, hits and breaks are cut and layered from Freesound recordings by `tools/make_sounds.py`. All are CC0, credited in
+[SOURCES.md](../../SOURCES.md).
 
 Reference: [`runtime/audio.h`](../../docs/reference/runtime.md#runtimeaudioh), [`runtime/impact_sounds.h`](../../docs/reference/runtime.md#runtimeimpact_soundsh), [audio](../../docs/reference/audio.md).

@@ -117,8 +117,8 @@ namespace projv::runtime {
     const std::vector<SoundRay>& soundRays(const World& world);
 
     // Plays a clip at a point, and lets it go: an impact, a shot. With occlusion on, muffled by what is in the way as
-    // it starts. None when it cannot be played or heard.
-    audio::VoiceHandle playSound(World& world, const std::string& file, const audio::PlayParams& params = {});
+    // it starts; `from`, what makes it, does not muffle it. None when it cannot be played or heard.
+    audio::VoiceHandle playSound(World& world, const std::string& file, const audio::PlayParams& params = {}, Entity from = NullEntity);
 
     template<> struct ComponentTraits<AudioSource> {
         static constexpr const char* key = "audio.source";

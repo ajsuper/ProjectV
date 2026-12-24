@@ -13,6 +13,8 @@
 
 namespace projv::runtime {
     namespace {
+        constexpr float CLEAR = 0.25f;   // metres off a surface, which would muffle what is nearer (AudioSource::radius)
+
         enum class Kind : uint8_t { Hit, Break, Step };
         const std::vector<std::string>& clipsOf(const MaterialSound& sound, Kind kind) {
             return kind == Kind::Hit ? sound.hits : kind == Kind::Break ? sound.breaks : sound.steps;
@@ -24,6 +26,7 @@ namespace projv::runtime {
             core::vec3 at{0.0f};
             float      energy = 0.0f, strongest = 0.0f, mass = 0.0f;   // of all merged; of the one it is played as
             float      gain = 0.0f;   // a step's, which has no energy
+            Entity     from = NullEntity;   // does not muffle it
         };
         struct Recent {
             const MaterialSound* sound;
@@ -133,6 +136,7 @@ namespace projv::runtime {
                     other.at = heard.at;
                     other.strongest = heard.strongest;
                     other.mass = heard.mass;
+                    other.from = heard.from;
                 }
                 return;
             }
@@ -176,7 +180,7 @@ namespace projv::runtime {
                 Heard heard;
                 heard.kind = Kind::Step;
                 heard.sound = soundOf(state.config, material, Kind::Step);
-                heard.at = character.position + core::vec3(0.0f, 0.1f, 0.0f);   // clear of the floor, which would muffle it
+                heard.at = character.position + core::vec3(0.0f, CLEAR, 0.0f);
                 heard.gain = gain;
                 add(state, heard);
             }
@@ -189,7 +193,12 @@ namespace projv::runtime {
             for (const BodyImpact& hit : impacts(world)) {
                 if (hit.energy < state.config.quietEnergy) continue;
                 Heard heard;
-                heard.at = hit.point;
+                // Heard from what struck, a little clear of what it struck: from the point between them, each would muffle it.
+                const RigidBody* struck = world.valid(hit.b) ? world.try_get<RigidBody>(hit.b) : nullptr;
+                const RigidBody* striker = world.valid(hit.a) ? world.try_get<RigidBody>(hit.a) : nullptr;
+                const bool ofB = struck && struck->motion == MotionType::Dynamic && !(striker && striker->motion == MotionType::Dynamic);
+                heard.from = ofB ? hit.b : hit.a;
+                heard.at = hit.point + hit.normal * (ofB ? CLEAR : -CLEAR);
                 heard.energy = heard.strongest = hit.energy;
                 heard.mass = hit.speed > 0.0f ? 2.0f * hit.energy / (hit.speed * hit.speed) : 0.0f;   // the pair's reduced mass
                 const MaterialSound* first = nullptr;
@@ -280,16 +289,23 @@ namespace projv::runtime {
 
                 audio::PlayParams params;
                 params.position = heard.at;
-                params.gain = gainOf(heard);
+                const float gain = gainOf(heard);
+                params.gain = gain * (1.0f + config.volumeVariation * either(state.random));
+                if (heard.kind == Kind::Hit && heard.sound->gain > 0.0f) {
+                    const float soft = std::clamp(config.softTone, 0.0f, 1.0f);
+                    const float tone = soft + (1.0f - soft) * gain / heard.sound->gain;   // of how hard it was
+                    params.bands = {1.0f, std::sqrt(tone), tone};
+                }
                 params.referenceDistance = config.referenceDistance;
                 params.bus = audioBus(world, config.bus);
                 params.priority = config.priority;
                 params.pitched = true;
                 // Of one shape and stuff, what is twice as long is an octave lower, and eight times as heavy.
+                const float range = std::max(config.pitchRange, 1.0f);
                 if (config.recordedMass > 0.0f && heard.mass > 0.0f)
-                    params.pitch = std::clamp(std::cbrt(config.recordedMass / heard.mass), 0.5f, 2.0f);
+                    params.pitch = std::clamp(std::cbrt(config.recordedMass / heard.mass), 1.0f / range, range);
                 params.pitch *= 1.0f + config.pitchVariation * either(state.random);
-                if (playSound(world, clips[pick], params)) state.stats.played++;
+                if (playSound(world, clips[pick], params, heard.from)) state.stats.played++;
                 state.recent.push_back({heard.sound, heard.kind, heard.at, heard.energy, now + config.interval});
             }
             state.pending.clear();

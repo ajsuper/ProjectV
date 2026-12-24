@@ -11,7 +11,7 @@ Entities that make sound: [`runtime/audio.h`](runtime.md#runtimeaudioh). Example
 
 | Name | What |
 |---|---|
-| `Mixer::create(MixerConfig)` | The mixer, playing through the default device; with none, silent (`hasDevice()`) |
+| `Mixer::create(MixerConfig)` | The mixer, playing through the default device; with none, silent (`hasDevice()`). `limiter`: a mix over full scale is turned down, not clipped |
 | `update()` | Once a frame: frees voices that have ended; finds another device when the one playing has gone |
 | `loadClip(path, ClipParams)`, `addClip(samples)`, `removeClip` | WAV, FLAC, MP3 or Ogg Vorbis, decoded whole or `stream`ed as it plays; or samples. One channel: stereo is mixed down |
 | `play(clip, PlayParams)` | A voice at `position`: `gain`, `loop`, `delay`, `referenceDistance` (full volume within it, then 1/distance) |

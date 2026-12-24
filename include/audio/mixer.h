@@ -34,6 +34,9 @@ namespace projv::audio {
         // render() -- a test, or a program with an output of its own.
         bool     device = true;
         bool     hrtf = true;   // where it was built in
+        // Turns the whole mix down for a moment when it is too loud to be played, which would crackle. Nothing
+        // under that is changed.
+        bool     limiter = true;
     };
 
     // Clips and voices, numbered by the mixer that made them. 0 is none.

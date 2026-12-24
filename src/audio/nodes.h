@@ -75,12 +75,31 @@ namespace projv::audio {
 #endif
     };
 
+    // Holds two channels under full scale by turning them down for a moment, instead of the flat tops of clipping. It
+    // sees a peak LOOK frames before it is heard, so it is down in time. Under the ceiling the sound is untouched,
+    // LOOK - 1 frames late (1.3 ms at 48 kHz).
+    struct Limiter {
+        static constexpr uint32_t LOOK = 64;
+        static constexpr float CEILING = 0.966f;   // -0.3 dB
+        void process(float* interleaved, uint32_t frames, uint32_t sampleRate);
+
+    private:
+        float    sound[2 * LOOK] = {};
+        float    needed[LOOK], held[LOOK];   // the gain each frame asks for; that, held and let go of slowly
+        double   sum = LOOK;
+        float    now = 1.0f;
+        uint32_t at = 0, quiet = 2 * LOOK;   // frames since one asked for less than all
+    public:
+        Limiter() { for (uint32_t i = 0; i < LOOK; i++) needed[i] = held[i] = 1.0f; }
+    };
+
     // Two channels in, two out. Paused, it fades out and then stops reading what runs into it.
     struct BusNode {
         ma_node_base base{};
         std::atomic<float> gain{1.0f};
         std::atomic<bool>  paused{false};
         uint32_t parent = 0;
+        bool     limited = false;   // set before open()
 
         bool open(ma_engine& engine);
         void setPaused(bool on);
@@ -94,6 +113,8 @@ namespace projv::audio {
         bool  opened = false;
         float lastGain = 1.0f;
         bool  started = false;
+        uint32_t sampleRate = 48000;
+        Limiter  limiter;
     };
 }
 

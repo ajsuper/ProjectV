@@ -21,10 +21,12 @@
 //   F1, R    — the dev layer shows the rays; R leaves them where they are, to look at from the side
 //   E        — pick the speaker up, or set it down
 //   P        — the speaker on or off
+//   L        — the other song: phonk, and back
 //   H        — HRTF or plain panning, to compare
 //   [ and ]  — how far apart the HRTF sets the ears (wider, for headphones that sound narrow)
 //
 // --headless-check: no window and no sound device. Walks the house and checks what each ear is sent.
+// AUDIO_MIX=<file> with it: what was heard, as raw 32-bit floats, two channels at 48 kHz.
 // AUDIO_CAPTURE=<file>: saves a frame and closes.
 
 #include <GLFW/glfw3.h>
@@ -75,6 +77,7 @@ namespace {
     constexpr float VOXEL = 0.125f;   // metres
     constexpr float EYES = 1.65f, WALK = 3.0f;
     constexpr const char* SONG = "chill_lofi.ogg";
+    constexpr const char* PHONK = "phonk.ogg";
 
     // The house, in voxels: 16 by 10 metres and 3 high, a wall across it with a doorway at one end. Half of
     // that wall is thin wood and half thick brick.
@@ -280,7 +283,12 @@ namespace {
         audio.occlusion.on = true;
         audio.occlusion.threaded = !house.headless;   // the check is the same every time
         runtime::ImpactSoundConfig impacts;
-        impacts.recordedMass = 8.0f;
+        impacts.recordedMass = 30.0f;   // a crate
+        impacts.quietEnergy = 2.0f;
+        impacts.loudEnergy = 1200.0f;
+        impacts.perFrame = 3;           // a wall coming down is its break and the biggest bricks, not a rattle of all
+        impacts.mergeDistance = 1.5f;
+        impacts.interval = 0.12f;
         runtime::loadMaterialSounds(materials, &audio.occlusion, &impacts);
         if (!runtime::installAudio(app, audio)) {
             app.closeRequested = true;
@@ -288,6 +296,7 @@ namespace {
         }
         runtime::audioMixer(world)->setWidth(2.0f);
         runtime::installImpactSounds(app, impacts);
+        runtime::audioClip(world, PHONK);   // read now, so L does not wait for it
 
         if (house.headless) return;
         auto& window = world.ctx().emplace<graphics::RenderInstance>();
@@ -298,6 +307,14 @@ namespace {
         graphics::installSceneGpu(app);
         graphics::installBasicRenderer(app, window);
         graphics::setCursorCaptured(app, window, std::getenv("AUDIO_CAPTURE") == nullptr);
+    }
+
+    // The clip is the source's own field: name another, and that plays from its start.
+    void switchSong(projv::AudioSource& song) {
+        const bool phonk = song.clip != PHONK;
+        song.clip = phonk ? PHONK : SONG;
+        song.stream = !phonk;   // a short loop is held whole
+        song.playing = true;
     }
 
     void controls(Application& app) {
@@ -339,6 +356,7 @@ namespace {
 
         auto& song = world.get<projv::AudioSource>(house.speaker);
         if (input->pressed(Key::P)) song.playing = !song.playing;
+        if (input->pressed(Key::L)) switchSong(song);
         if (input->pressed(Key::H)) mixer->setHrtf(!mixer->hrtf());
         if (input->pressed(Key::LeftBracket)) mixer->setWidth(mixer->width() - 0.5f);
         if (input->pressed(Key::RightBracket)) mixer->setWidth(mixer->width() + 0.5f);
@@ -422,6 +440,7 @@ namespace {
         };
 
         std::vector<float> out(2 * 800);
+        std::FILE* saved = std::getenv("AUDIO_MIX") ? std::fopen(std::getenv("AUDIO_MIX"), "wb") : nullptr;
         auto run = [&](int frames) {
             left = right = trebleLeft = trebleRight = 0.0;
             auto treble = [&](size_t s) { const double bend = double(out[s]) - 2.0 * out[s - 2] + out[s - 4]; return bend * bend; };
@@ -430,6 +449,7 @@ namespace {
                 runtime::setCharacterInput(world, walker.entity, walker.velocity);
                 app.runFrame();
                 mixer->render(out);
+                if (saved) std::fwrite(out.data(), sizeof(float), out.size(), saved);
                 for (size_t s = 0; s < out.size(); s += 2) {
                     left += double(out[s]) * out[s];
                     right += double(out[s + 1]) * out[s + 1];
@@ -546,6 +566,10 @@ namespace {
         run(10);
         run(10);
         check(left + right == 0.0, "off, silence");
+        switchSong(world.get<projv::AudioSource>(world.ctx().get<House>().speaker));
+        run(120);
+        check(left + right > 0.05, "L: the phonk");
+        if (saved) std::fclose(saved);
         std::printf("audio: %s\n", failures ? "FAIL" : "all checks passed");
         return failures ? 1 : 0;
     }

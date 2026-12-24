@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -248,6 +249,39 @@ TEST_CASE("audio: the mix is the same however it is pulled") {
         CHECK(pulled(256) == pulled(100));
         CHECK(pulled(256) == pulled(1500));
     }
+}
+
+TEST_CASE("audio: too much at once is turned down, not clipped, and nothing else is touched") {
+    auto mixed = [](bool limiter, int voices) {
+        audio::MixerConfig config;
+        config.sampleRate = RATE;
+        config.device = false;
+        config.hrtf = false;
+        config.limiter = limiter;
+        auto mixer = audio::Mixer::create(config);
+        REQUIRE(mixer);
+        std::vector<float> tone(RATE);
+        for (size_t i = 0; i < tone.size(); i++) tone[i] = 0.5f * std::sin(6.2831853f * 200.0f * float(i) / float(RATE));
+        const auto clip = mixer->addClip(tone);
+        for (int i = 0; i < voices; i++) mixer->play(clip, {.position = {0.0f, 0.0f, -1.0f}});
+        return render(*mixer, RATE / 2);
+    };
+    auto peak = [](const std::vector<float>& x) {
+        float most = 0.0f;
+        for (float s : x) most = std::max(most, std::fabs(s));
+        return most;
+    };
+    CHECK(peak(mixed(false, 8)) > 1.0f);
+    const auto loud = mixed(true, 8);
+    CHECK(peak(loud) <= 0.967f);
+    CHECK(peak(loud) > 0.9f);
+    // Still the tone: a flat top would not be level's 1 / sqrt(2) of the peak.
+    CHECK(level(loud, 0) / peak(loud) == doctest::Approx(0.7071).epsilon(0.03));
+
+    const auto as = mixed(false, 1), late = mixed(true, 1);   // 63 frames later, and the same to the bit
+    bool same = true;
+    for (size_t i = 0; i + 126 < as.size(); i++) same = same && as[i] == late[i + 126];
+    CHECK(same);
 }
 
 TEST_CASE("audio: a WAV file is read, its channels mixed to one, at the mixer's rate") {

@@ -184,6 +184,7 @@ namespace {
             slots.resize(config.voices);
 
             auto master = std::make_unique<BusNode>();
+            master->limited = config.limiter;
             if (!master->open(engine) || ma_node_attach_output_bus(&master->base, 0, ma_engine_get_endpoint(&engine), 0) != MA_SUCCESS) {
                 core::error("audio: the master bus did not start");
                 return false;

@@ -180,7 +180,34 @@ namespace {
         if (ending && (closedFrames += frames) >= TAIL) closed.store(true, std::memory_order_release);
     }
 
+    void Limiter::process(float* io, uint32_t frames, uint32_t sampleRate) {
+        const float letGo = 1.0f - std::exp(-1.0f / (0.12f * float(sampleRate)));   // back up over about 0.1 s
+        for (uint32_t i = 0; i < frames; i++, at = (at + 1) % LOOK) {
+            float* in = io + 2 * i;
+            const float peak = std::max(std::fabs(in[0]), std::fabs(in[1]));
+            needed[at] = peak > CEILING ? CEILING / peak : 1.0f;
+            quiet = needed[at] < 1.0f ? 0 : std::min(quiet + 1, 2 * LOOK);
+            if (quiet >= 2 * LOOK && now > 0.9999f) {
+                now = 1.0f;
+                held[at] = 1.0f;
+                sum = LOOK;   // and what adding and taking away left over is gone
+            } else {
+                const float least = quiet >= LOOK ? 1.0f : *std::min_element(needed, needed + LOOK);
+                now = least < now ? least : now + (least - now) * letGo;
+                sum += double(now) - double(held[at]);
+                held[at] = now;
+            }
+            const float gain = std::min(float(sum / LOOK), 1.0f);
+            const uint32_t oldest = (at + 1) % LOOK;
+            sound[2 * at] = in[0];
+            sound[2 * at + 1] = in[1];
+            in[0] = sound[2 * oldest] * gain;
+            in[1] = sound[2 * oldest + 1] * gain;
+        }
+    }
+
     bool BusNode::open(ma_engine& engine) {
+        sampleRate = ma_engine_get_sample_rate(&engine);
         opened = openNode(engine, busVtable, 2, base);
         return opened;
     }
@@ -208,6 +235,7 @@ namespace {
             out[2 * i + 1] = in ? in[2 * i + 1] * g : 0.0f;
         }
         lastGain = to;
+        if (limited) limiter.process(out, frames, sampleRate);
         if (pausing) {
             // Faded out: nothing upstream is read until it is started again. Unpaused since, it is not stopped.
             ma_node_set_state(&base, ma_node_state_stopped);

@@ -43,10 +43,15 @@ namespace projv::runtime {
         // Joules. Loudness goes as the square root of the energy: full at `loudEnergy`, nothing under `quietEnergy`.
         // A break's energy is what breaking that much of its material takes (its strength), when it has one.
         float quietEnergy = 0.05f, loudEnergy = 500.0f;
-        // Kilograms: what weighs this sounds as recorded, lighter higher and heavier lower, as things of one shape do (an octave
-        // either way at most). 0: all as recorded.
+        // Kilograms: what weighs this sounds as recorded, lighter higher and heavier lower, as things of one shape do, up
+        // to `pitchRange` times either way: past a few semitones a recording sounds played at the wrong speed. 0: all as
+        // recorded.
         float recordedMass = 0.0f;
-        float pitchVariation = 0.06f;    // each a little different, either way
+        float pitchRange = 1.2f;
+        // Each a little different, either way, so that no two are the same sound.
+        float pitchVariation = 0.04f, volumeVariation = 0.15f;
+        // How much of its middle and treble the softest hit keeps: a soft knock is duller, not only quieter. 1: all.
+        float softTone = 0.35f;
         float mergeDistance = 0.75f;     // metres
         float interval = 0.08f;          // seconds before the same place sounds again, unless much louder
         int   perFrame = 8;
