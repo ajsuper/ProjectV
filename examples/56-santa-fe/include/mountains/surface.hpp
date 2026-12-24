@@ -83,9 +83,9 @@ inline Rgb materialColour(Material m) {
         case Material::PonderosaBark: return {0.66, 0.38, 0.22}; // cinnamon plates
         case Material::AspenTrunk: return {0.88, 0.87, 0.80};
         case Material::Deadwood: return {0.56, 0.54, 0.50};      // weathered silver-grey
-        case Material::Granite: return {0.70, 0.52, 0.47};       // pink-red
-        case Material::Gneiss: return {0.52, 0.50, 0.50};
-        case Material::Lichen: return {0.80, 0.55, 0.18};        // orange lichen on the rock
+        case Material::Granite: return {0.66, 0.60, 0.54};       // weathered granite, buff-grey (its shades: rockShade)
+        case Material::Gneiss: return {0.54, 0.52, 0.50};
+        case Material::Lichen: return {0.44, 0.47, 0.38};        // grey-green crust, mostly
         case Material::Basalt: return {0.24, 0.22, 0.22};
         case Material::Snow: return {0.93, 0.95, 0.99};
         case Material::Water: return {0.20, 0.30, 0.38};
@@ -101,7 +101,23 @@ inline Rgb materialColour(Material m) {
 // Materials drawn in one shade (one palette slot for all five).
 inline bool oneShade(Material m) { return m == Material::Water || m >= Material::Aster; }
 
+// Rock's shades are a ramp, not a brightness (the user: the rock's colours felt off; matched to the granite
+// references): desert varnish, shadowed grey, weathered buff-grey, pale, and a fresh scar's pink-buff.
+// Lichen's are its kinds: black, dark and pale grey-green, chartreuse, and a little orange.
+inline bool rockShade(Material m, int s, Rgb& c) {
+    static const Rgb granite[kShades] = {{0.28, 0.25, 0.23}, {0.44, 0.43, 0.41}, {0.57, 0.56, 0.53}, {0.69, 0.68, 0.64}, {0.78, 0.70, 0.63}};
+    static const Rgb gneiss[kShades] = {{0.25, 0.24, 0.24}, {0.40, 0.39, 0.39}, {0.53, 0.51, 0.49}, {0.64, 0.62, 0.59}, {0.68, 0.55, 0.43}};
+    static const Rgb lichen[kShades] = {{0.20, 0.19, 0.17}, {0.36, 0.37, 0.32}, {0.55, 0.57, 0.50}, {0.62, 0.63, 0.45}, {0.70, 0.52, 0.30}};
+    switch (m) {
+        case Material::Granite: c = granite[s]; return true;
+        case Material::Gneiss: c = gneiss[s]; return true;
+        case Material::Lichen: c = lichen[s]; return true;
+        default: return false;
+    }
+}
+
 inline Rgb shadeColour(Material m, int s) {
+    if (Rgb c; rockShade(m, s, c)) return c;
     if (oneShade(m)) s = kShades / 2;
     const double t = double(s) / double(kShades - 1);
     const double k = 0.68 + 0.32 * t;
@@ -311,6 +327,11 @@ inline RockBlock rockBlocks(double x, double z, double rock, double footprint) {
     b.tone = clamp01(mix(big.tone, smallOctave.tone, 0.3) * 0.7 + 0.3 * clamp01(0.5 + 1.4 * fbm(x / (25.0 * kGameScale), z / (25.0 * kGameScale), 2, 859)));
     b.crack = std::max(big.crack, smallOctave.crack * 0.6) * (1.0 - smoothstep(0.6, 2.5, footprint));
     return b;
+}
+
+// The blocks for a sample (its rock weight). The large scale of a face is carved in 3D (faces.hpp).
+inline RockBlock rockBlocks(double x, double z, const Sample& s, double footprint) {
+    return rockBlocks(x, z, rockWeight(s), footprint);
 }
 
 // How tall the plants of a class stand, m: in rings too coarse to draw them, a canopy voxel stands up

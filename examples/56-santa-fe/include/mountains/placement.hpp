@@ -25,6 +25,7 @@
 #include <thread>
 #include <vector>
 
+#include "mountains/faces.hpp"
 #include "mountains/props.hpp"
 #include "mountains/trees.hpp"
 
@@ -530,7 +531,7 @@ inline void propPlacements(uint32_t seed, const ShapeLibrary& lib, double v, dou
     auto groundTop = [&](double x, double z, double fallback) {
         Sample s;
         if (!ground(x, z, s)) return fallback;
-        return s.height + rockBlocks(x, z, rockWeight(s), kLattice).height;
+        return faceGround(x, z, s, s.height + rockBlocks(x, z, s, kLattice).height, kLattice);
     };
     // The lowest ground under a shape's footprint (nine points over its turned box): it rests on that, so its
     // downhill side does not float.
@@ -575,7 +576,7 @@ inline void propPlacements(uint32_t seed, const ShapeLibrary& lib, double v, dou
                 const SurfaceMix m = surfaceMix(s, ax, az, 100.0);
                 if (m.water > 0.3) continue;
                 const double slope = std::sqrt(s.gx * s.gx + s.gz * s.gz);
-                const double e = s.height + rockBlocks(ax, az, rockWeight(s), kLattice).height;
+                const double e = faceGround(ax, az, s, s.height + rockBlocks(ax, az, s, kLattice).height, kLattice);
                 double density = 0.0, size = 1.0;
                 Material material = Material::Granite;
                 const bool stone = rule.kind == PropKind::Boulder || rule.kind == PropKind::Cobble;
@@ -592,7 +593,7 @@ inline void propPlacements(uint32_t seed, const ShapeLibrary& lib, double v, dou
                 if (rule.salt == 111U) {
                     const double rw = rockWeight(s);
                     if (rw < 0.2 || m.snow > 0.5) continue;
-                    const RockBlock rb = rockBlocks(ax, az, rw, kLattice);
+                    const RockBlock rb = rockBlocks(ax, az, s, kLattice);
                     if (rb.crack < 0.35 || u(7) >= 0.75) continue;
                     const double pick = u(4);
                     int shape = -1;
