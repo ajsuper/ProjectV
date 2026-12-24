@@ -131,16 +131,15 @@ float faceCoverage(vec3 centre, vec3 n, vec3 u, vec3 v, float halfSide, vec3 ray
 // What one source texel says about the voxel it saw: the voxel (centre, size, rotation), and the
 // face it recorded -- which one (an id per axis and side), how much of this output pixel it covers,
 // and at what depth.
-bool voxelSample(vec2 uv, vec4 face, vec3 rayDir, vec3 camRight, vec3 camUp, float theta,
+bool voxelSample(vec3 n, vec4 rotation, vec4 face, vec3 rayDir, vec3 camRight, vec3 camUp, float theta,
                  out float outT, out float outCoverage, out vec3 outCentre, out float outSize,
-                 out vec4 outRotation, out int outFace) {
+                 out mat3 outR, out int outFace) {
     outT = 1e30; outCoverage = 0.0; outCentre = vec3(0.0); outSize = 0.0; outFace = 0;
-    outRotation = vec4(0.0, 0.0, 0.0, 1.0);
+    outR = mat3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
     float halfSide = face.w * 0.5;
     if (halfSide <= 0.0) return false;
-    vec3 n = texture2D(gNormal, uv).xyz;
-    outRotation = texture2D(gRot, uv);
-    mat3 R = rotationOf(outRotation);
+    mat3 R = rotationOf(rotation);
+    outR = R;
     outCentre = face.xyz - n * halfSide;
     outSize = face.w;
     // The face's axis among the voxel's own, its side, and the two axes that lie in it.
@@ -173,9 +172,9 @@ void main() {
 
     // Three layers, nearest first: depth t, coverage a, colour sum c and its weight w, the voxel's
     // centre v, size s and rotation q, and which of its faces f (a bit each) are counted in a.
-    float t1 = 1e30, a1 = 0.0, w1c = 0.0, s1 = 0.0; vec3 c1 = vec3(0.0), v1 = vec3(0.0); vec4 q1 = vec4(0, 0, 0, 1); int f1 = 0;
-    float t2 = 1e30, a2 = 0.0, w2c = 0.0, s2 = 0.0; vec3 c2 = vec3(0.0), v2 = vec3(0.0); vec4 q2 = vec4(0, 0, 0, 1); int f2 = 0;
-    float t3 = 1e30, a3 = 0.0, w3c = 0.0, s3 = 0.0; vec3 c3 = vec3(0.0), v3 = vec3(0.0); vec4 q3 = vec4(0, 0, 0, 1); int f3 = 0;
+    float t1 = 1e30, a1 = 0.0, w1c = 0.0, s1 = 0.0; vec3 c1 = vec3(0.0), v1 = vec3(0.0); int f1 = 0;
+    float t2 = 1e30, a2 = 0.0, w2c = 0.0, s2 = 0.0; vec3 c2 = vec3(0.0), v2 = vec3(0.0); int f2 = 0;
+    float t3 = 1e30, a3 = 0.0, w3c = 0.0, s3 = 0.0; vec3 c3 = vec3(0.0), v3 = vec3(0.0); int f3 = 0;
     vec3 skySum = vec3(0.0);
     float skyWeight = 0.0;
     vec3 geometrySum = vec3(0.0);   // every texel that saw a voxel, whichever voxel: the window's own mix
@@ -184,53 +183,57 @@ void main() {
     for (int j = -SEARCH_RADIUS; j <= SEARCH_RADIUS; j++)
     for (int i = -SEARCH_RADIUS; i <= SEARCH_RADIUS; i++) {
         vec2 tap = centreTexel + vec2(float(i), float(j)) + 0.5;
-        vec2 uv = clamp(tap * srcTexel, srcTexel * 0.5, 1.0 - srcTexel * 0.5);
+        ivec2 it = clamp(ivec2(tap - 0.5), ivec2(0, 0), ivec2(srcRes) - 1);
         // gFace's w, the voxel's size, is 0 for the sky: one fetch tells both.
-        vec4 face = texture2D(gFace, uv);
+        // All four reads at once, before anything branches on them: one round trip a tap, not two.
+        vec4 face = texelFetch(gFace, it, 0);
+        vec3 texelColour = texelFetch(composedHDR, it, 0).rgb;
+        vec3 texelNormal = texelFetch(gNormal, it, 0).xyz;
+        vec4 texelRotation = texelFetch(gRot, it, 0);
         if (face.w <= 0.0) {
             float w = max(pjvTexelTent(tap, srcPos), 1e-6);
-            skySum += texture2D(composedHDR, uv).rgb * w;
+            skySum += texelColour * w;
             skyWeight += w;
             continue;
         }
         {
             float w = max(pjvTexelTent(tap, srcPos), 1e-6);
-            geometrySum += texture2D(composedHDR, uv).rgb * w;
+            geometrySum += texelColour * w;
             geometryWeight += w;
         }
-        float t, coverage, size; vec3 centre; vec4 q;
+        float t, coverage, size; vec3 centre; mat3 R;
         int faceId;
-        if (!voxelSample(uv, face, rayDir, camRight, camUp, theta, t, coverage, centre, size, q, faceId)) continue;
-        vec3 colour = texture2D(composedHDR, uv).rgb;
+        if (!voxelSample(texelNormal, texelRotation, face, rayDir, camRight, camUp, theta, t, coverage, centre, size, R, faceId)) continue;
+        vec3 colour = texelColour;
         float cw = max(coverage * pjvTexelTent(tap, srcPos), 1e-6);
         int bit = 1 << faceId;
 
         // A voxel already held takes this texel's colour, and this face's coverage if it is one not
         // counted yet (several texels record the same face; it counts once).
-        if (a1 > 0.0 && sameVoxel(centre, size, v1, s1, rotationOf(q1))) {
+        if (a1 > 0.0 && sameVoxel(centre, size, v1, s1, R)) {
             c1 += colour * cw; w1c += cw;
             if ((f1 & bit) == 0) { f1 |= bit; a1 = min(a1 + coverage, 1.0); t1 = min(t1, t); }
             continue;
         }
-        if (a2 > 0.0 && sameVoxel(centre, size, v2, s2, rotationOf(q2))) {
+        if (a2 > 0.0 && sameVoxel(centre, size, v2, s2, R)) {
             c2 += colour * cw; w2c += cw;
             if ((f2 & bit) == 0) { f2 |= bit; a2 = min(a2 + coverage, 1.0); t2 = min(t2, t); }
             continue;
         }
-        if (a3 > 0.0 && sameVoxel(centre, size, v3, s3, rotationOf(q3))) {
+        if (a3 > 0.0 && sameVoxel(centre, size, v3, s3, R)) {
             c3 += colour * cw; w3c += cw;
             if ((f3 & bit) == 0) { f3 |= bit; a3 = min(a3 + coverage, 1.0); t3 = min(t3, t); }
             continue;
         }
         if (t < t1) {
-            t3 = t2; a3 = a2; c3 = c2; w3c = w2c; v3 = v2; s3 = s2; q3 = q2; f3 = f2;
-            t2 = t1; a2 = a1; c2 = c1; w2c = w1c; v2 = v1; s2 = s1; q2 = q1; f2 = f1;
-            t1 = t; a1 = coverage; c1 = colour * cw; w1c = cw; v1 = centre; s1 = size; q1 = q; f1 = bit;
+            t3 = t2; a3 = a2; c3 = c2; w3c = w2c; v3 = v2; s3 = s2; f3 = f2;
+            t2 = t1; a2 = a1; c2 = c1; w2c = w1c; v2 = v1; s2 = s1; f2 = f1;
+            t1 = t; a1 = coverage; c1 = colour * cw; w1c = cw; v1 = centre; s1 = size; f1 = bit;
         } else if (t < t2) {
-            t3 = t2; a3 = a2; c3 = c2; w3c = w2c; v3 = v2; s3 = s2; q3 = q2; f3 = f2;
-            t2 = t; a2 = coverage; c2 = colour * cw; w2c = cw; v2 = centre; s2 = size; q2 = q; f2 = bit;
+            t3 = t2; a3 = a2; c3 = c2; w3c = w2c; v3 = v2; s3 = s2; f3 = f2;
+            t2 = t; a2 = coverage; c2 = colour * cw; w2c = cw; v2 = centre; s2 = size; f2 = bit;
         } else if (t < t3) {
-            t3 = t; a3 = coverage; c3 = colour * cw; w3c = cw; v3 = centre; s3 = size; q3 = q; f3 = bit;
+            t3 = t; a3 = coverage; c3 = colour * cw; w3c = cw; v3 = centre; s3 = size; f3 = bit;
         }
     }
 

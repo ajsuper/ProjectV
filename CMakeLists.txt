@@ -132,11 +132,12 @@ else()
     set(BGFX_BUILD_TOOLS_TEXTURE  OFF CACHE BOOL "" FORCE)
     set(BGFX_BUILD_EXAMPLE_COMMON OFF CACHE BOOL "" FORCE)
     set(BGFX_INSTALL        ${PROJV_INSTALL} CACHE BOOL "" FORCE)
+    # Two renderers of film's size hold ~100 framebuffers (a headset's eyes; the gallery keeps every renderer it
+    # has built, so film and film-fast together), and a resize briefly holds a renderer's old ones and its new
+    # ones at once (bgfx frees at the end of the frame). Past bgfx's default 128, createFrameBuffer fails and the
+    # passes whose targets it was making draw into the window instead.
+    set(BGFX_CONFIG_MAX_FRAME_BUFFERS 512 CACHE STRING "" FORCE)
     if(PROJV_XR)
-        # Two renderers (a headset's eyes) of film's size hold ~100 framebuffers, and a resize briefly holds a
-        # renderer's old ones and its new ones at once (bgfx frees at the end of the frame). Past bgfx's default
-        # 128, createFrameBuffer fails and the passes whose targets it was making draw into the window instead.
-        set(BGFX_CONFIG_MAX_FRAME_BUFFERS 512 CACHE STRING "" FORCE)
         # One patch to the submodule for OpenXR: hooks that let the runtime create bgfx's VkInstance
         # and VkDevice (XR_KHR_vulkan_enable2), and bgfx::getNativeTexture, the VkImage behind a
         # texture, for copying each eye into the headset's swapchain (src/xr/). Unset, the hooks
