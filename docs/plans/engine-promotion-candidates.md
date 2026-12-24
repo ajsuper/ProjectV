@@ -1,11 +1,11 @@
 # Engine promotion candidates, from the SceneEditor
 
-Status: **items 1-4 and 6-8 built** (P1-P7 in [Delivery](#delivery)); item 5 stays deferred; 9-20 have
-not been discussed yet.
+Status: **items 1-4 and 6-8 built** (P1-P7 in [Delivery](#delivery)), and 21 (the ImGui backend,
+`05ee6ab`); item 5 stays deferred; 9-20 have not been discussed yet.
 
 ## What this is
 
-A pass over `docs/examples/SceneEditor/` (main.cpp ~25k lines, plus `brush.{h,cpp}` and
+A pass over `examples/60-scene-editor/` (main.cpp ~25k lines, plus `brush.{h,cpp}` and
 `edit_history.{h,cpp}`) asking one question of each piece: **is this a mechanical, generic
 component that ProjectV should carry, or is it this application's design?**
 

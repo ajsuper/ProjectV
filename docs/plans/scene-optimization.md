@@ -1,6 +1,6 @@
 # Scene optimization: bigger worlds in the same memory
 
-Status: **approved**, 2026-12-04. **S0 done** (2026-12-04): the split is wrong everywhere measured, and buried
+Status: **built** (S0–S6), 2026-12-04; S7 only if measured. **S0 done** (2026-12-04): the split is wrong everywhere measured, and buried
 coloured bricks are most of the island (D15, new). **S1 done** (2026-12-04): a paged pool in two banks by
 kind, no fixed split, buried bricks sealed; the island's voxels take 80 MB on the GPU where they took
 192 MB, at the same frame time. **S2 done** (2026-12-04): the program's budget, banks that grow by GPU

@@ -1,6 +1,6 @@
 # Foliage translucency in restir-pt
 
-Proposed 2026-11-12. Status: **proposal**.
+Proposed 2026-11-12. Status: **proposal** (restir-pt). The same light is built in film: [film-renderer.md](film-renderer.md) D14.
 
 Leaves and grass blades are thin: sunlight striking one side shows through the other. restir-pt shades
 every voxel as an opaque Lambert surface, so a canopy seen against the sun is a black silhouette, and

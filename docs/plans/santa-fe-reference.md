@@ -1,6 +1,6 @@
 # Santa Fe: a quality reference
 
-Status: **in progress**, 2026-11-23: S0-S2 built, S3 first pass, S4 optimized mode, S5 game scale + placements + character, S6 upscaler + boulders, S7 rock as boulders + generation speed, S8 relief everywhere + scale 1.5, S9 gentler cirques + living rock, S10 blocky distance, S11 stable reconstruction + shadow blur + clouds as their own pass, S12 soft quarter-res glow + blocky style, S13 box clouds rebuilt like voxels + tunable glow, S14 cloud-shadow map, S15 normals group + separate blocky toggles, S16 atmosphere: leaf SSS, motes, light shafts, S17 leaf light + traced AO, S18 cheaper shadows and AO, leaf glow only through one layer, S19 meadows, flowers, snow on trees, S20 glints, sticks, clumps, S21 glints as a grid of mirrors, sheen, screen-space reflections, S22 a clean image: no history on surfaces, upscale per layer, S23 the sky in the render: clouds that darken, fog and cloud settings, weather, S24 rendering polish: bloom, clouds, tone, S25 light and colour calibrated, S26 faster (14.3 -> 12.3 ms), S27 trees that match at every distance (coarse levels by area, far crowns from the same trees), the sky not traced. A new example, `examples/56-santa-fe` (target `santa_fe`), forked from
+Status: **in progress**, 2026-11-26: S28 built, S29 in progress (a-c built, f first pass, e open); S0-S2 built, S3 first pass, S4 optimized mode, S5 game scale + placements + character, S6 upscaler + boulders, S7 rock as boulders + generation speed, S8 relief everywhere + scale 1.5, S9 gentler cirques + living rock, S10 blocky distance, S11 stable reconstruction + shadow blur + clouds as their own pass, S12 soft quarter-res glow + blocky style, S13 box clouds rebuilt like voxels + tunable glow, S14 cloud-shadow map, S15 normals group + separate blocky toggles, S16 atmosphere: leaf SSS, motes, light shafts, S17 leaf light + traced AO, S18 cheaper shadows and AO, leaf glow only through one layer, S19 meadows, flowers, snow on trees, S20 glints, sticks, clumps, S21 glints as a grid of mirrors, sheen, screen-space reflections, S22 a clean image: no history on surfaces, upscale per layer, S23 the sky in the render: clouds that darken, fog and cloud settings, weather, S24 rendering polish: bloom, clouds, tone, S25 light and colour calibrated, S26 faster (14.3 -> 12.3 ms), S27 trees that match at every distance (coarse levels by area, far crowns from the same trees), the sky not traced. A new example, `examples/56-santa-fe` (target `santa_fe`), forked from
 `55-mountains` (its working tree as of 2026-11-23, M4a props included). `55-mountains` is left as it is.
 
 The user, on `55-mountains`: it feels flat, uninteresting and undetailed. Make it far better looking, with
@@ -44,7 +44,7 @@ costs is written down, for the optimised version.
 ## As built
 
 - **S0** (2026-11-23): `examples/56-santa-fe` from 55's working tree; `santa_fe`, `santa_fe_lab`. Note: it
-  relies on 55's uncommitted engine changes (`pjvQueryLooseReach`, `PJV_SCENE_GRIDS_FIRST`, the loose-list
+  relied on 55's then-uncommitted engine changes (committed in `1c17693`) (`pjvQueryLooseReach`, `PJV_SCENE_GRIDS_FIRST`, the loose-list
   signature) being in the tree.
 - **S1** (2026-11-23): `renderer/` is four passes: `depth_pre` (1/8, voxels + far field with crowns + props),
   `trace` (full resolution, one path a pixel a frame: camera, soft sun shadow, cosine diffuse ray, its sun
@@ -108,7 +108,7 @@ finest rings; more tufts, chamisa and snakeweed.
 ### Found on the way
 
 - **A prop's resolution must be a power of 4** (16, 64, 256): `buildTileTable` at 32 or 128 returns an empty
-  table, so the prop never draws. 55's M4a library (uncommitted) has boulders, cholla and yucca at 32: none of
+  table, so the prop never draws. 55's M4a library (then uncommitted, committed in `1c17693`) has boulders, cholla and yucca at 32: none of
   them has ever drawn. Fixed here (and `toTiles` asserts it); 55 still has it.
 
 ### Open

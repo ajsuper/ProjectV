@@ -1,6 +1,6 @@
 # Mountains: the Sangre de Cristo at Santa Fe
 
-Status: **approved**, 2026-11-21. **M1-M3 built, M5 two passes, M7 built** (D2 revised: a smooth far field); M4 (the local scale) next: M4a, props off the grid, in progress. A new example, `examples/55-mountains` (target
+Status: **approved**, 2026-11-21. **M1-M3 built, M4a built (`1a7ea9c`), M5 two passes, M7 built, M6 in part** (D2 revised: a smooth far field). Continued as [santa-fe-reference.md](santa-fe-reference.md); `55-mountains` is left as it is. A new example, `examples/55-mountains` (target
 `mountains`), that generates mountains in the style of those around Santa Fe and draws them with a fast
 renderer of its own: voxels all the way to a horizon about 100 km out, detailed underfoot. It leaves
 `50-terrain-generator` (canyonlands, alpine) as it is.

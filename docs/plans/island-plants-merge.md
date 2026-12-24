@@ -1,6 +1,6 @@
 # The island's plants in the island's own voxels
 
-Status: **proposed** (2026-11-29). Asked for: merge the plants into the island, and make collision ignore their
+Status: **proposal** (2026-11-29). Asked for: merge the plants into the island, and make collision ignore their
 material. Why: film-island-60fps.md -- the plants are a second grid laid over the island's on the same 8 m cells,
 so every ray marches each cell twice (7.5 chunk marches a camera ray on the forest view; 4.2 with the plants grid
 not drawn, 16.6 -> 13.9 ms, part of that the plants' own content).

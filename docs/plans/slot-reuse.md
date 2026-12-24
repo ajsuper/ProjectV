@@ -1,6 +1,6 @@
 # Slot reuse: generational components, recycled chunks, indexed roots
 
-Status: approved 2026-10-09; steps 1, 2, 3 (engine and runtime) and 5 done. Open: the editor conversion (step 4).
+Status: approved 2026-10-09; steps 1, 2, 3 (engine and runtime) and 5 done. Open since 2026-10-14: the editor conversion (step 4); meanwhile the editor turns recycling off.
 
 ## Why
 

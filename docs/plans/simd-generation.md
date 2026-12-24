@@ -1,6 +1,6 @@
 # SIMD generation: the ultra-res demo's density eight points at a time
 
-Status: **M1-M3 built** (2026-12-04, uncommitted). Asked for by the user after the generator's profile: a full-detail block
+Status: **built** (M1-M3, 2026-12-04). Asked for by the user after the generator's profile: a full-detail block
 (1024³ at 1 mm) took 5.5 s on one thread, 1.07 s on eight.
 
 ## Why
@@ -68,7 +68,7 @@ the viewer first and fastest.
 
 ## As built
 
-**M1-M3** (2026-12-04, uncommitted). `--bench-gen`, the 18 full-detail blocks round the start, one thread unless
+**M1-M3** (2026-12-04, `59d1872`). `--bench-gen`, the 18 full-detail blocks round the start, one thread unless
 said:
 
 | | A block | Densities | Fine octaves and the voxel loop | Stamps |

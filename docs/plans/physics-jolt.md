@@ -4,7 +4,7 @@ Status: **approved**, 2026-10-09. **M0-M6 done** (2026-10-13); joints (2026-10-1
 (2026-10-14), fracture, the debris budget and support (2026-10-14/15) built, and fracture policy moved out
 of the engine (2026-10-15, "Mechanism in the engine, policy in systems"). M7 (contours) waits on the
 contour work. "One rule set for voxel bodies" below is done (2026-10-15), and Roadmap R1-R8
-(2026-10-16). **Next: R9 onwards in "Roadmap", revised 2026-10-15 from a review of which games the
+(2026-10-16). **Next: R11 (joints), scope agreed 2026-11-06, its plan first**; then R9, R10, R12-R14 in "Roadmap", revised 2026-10-15 from a review of which games the
 system serves and where it gets in their way.
 
 ## Decisions made

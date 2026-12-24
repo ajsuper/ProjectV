@@ -1,6 +1,6 @@
 # The film renderer: direct light, sky occlusion, and a soft filmic look
 
-Status: **in progress** (2026-11-29). F1, F2, F4, F5 and F6 built; the look and the interiors signed off by the user. Approved with a ground bounce (D6b) and a cinema print stock (D7).
+Status: **built** (2026-11-29). F1-F6 and D14 (foliage light) built; F3 closed, the look and the interiors signed off by the user. Performance continues in [film-island-60fps.md](film-island-60fps.md), indirect light in [probe-lighting.md](probe-lighting.md). Approved with a ground bounce (D6b) and a cinema print stock (D7).
 
 A fourth renderer in the gallery (`--renderer film`), built for a finished look rather than for
 correctness or speed: the light is the sun and the sky only -- no bounces -- and everything else is the
@@ -204,7 +204,7 @@ eighth of a ray per window pixel) and the PCSS (restir-pt: about 0.3 ms) should 
 
 - ~~Q1. A ground bounce?~~ Yes, within budget: D6b.
 - ~~Q2. Which stock?~~ Cinema print: D7 step 7.
-- **Q3. Which demo, if any, draws with it?** None in this plan.
+- ~~Q3. Which demo, if any, draws with it?~~ The island demo (`81022cc`) and the ultra-res demo (`af489e7`).
 
 ## As built
 
