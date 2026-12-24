@@ -1317,8 +1317,8 @@ namespace {
             for (int ph = 0; ph < 8; ++ph)
                 std::printf("SANDBENCH: %2u threads, phase %d: %3zu blocks, %6.2f ms wall, blocks %6.2f ms summed, %5.2f ms the slowest\n",
                             threads, ph, st.blocks[ph], st.phaseMs[ph], st.blockSumMs[ph], st.blockMaxMs[ph]);
-            std::printf("SANDBENCH: %2u threads: after 30 s, %llu cells moved in a tick\n", threads,
-                        (unsigned long long)world.movedLastTick());
+            std::printf("SANDBENCH: %2u threads: after %d s, %llu cells moved in a tick; the world's hash %016llx\n", threads, seconds,
+                        (unsigned long long)world.movedLastTick(), (unsigned long long)world.hash());
         }
         return 0;
     }

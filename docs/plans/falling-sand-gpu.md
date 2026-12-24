@@ -1,6 +1,6 @@
 # Falling sand on the GPU
 
-Status: **proposal** (2026-12-24). Nothing built. The falling-sand demo's automaton ([falling-sand](falling-sand.md)) as
+Status: **agreed** (2026-12-24): the user takes different motion, and the CPU fixes first, then G0. The tick's are in ([below](#the-cpu-first)); its own thread and G0 are next. The falling-sand demo's automaton ([falling-sand](falling-sand.md)) as
 compute shaders: [gpu-compute](gpu-compute.md)'s C4, and the last of falling-sand's F12.
 
 In short: moving only the sweep is not worth it. The whole tick has to live on the GPU, with a movement rule made for
@@ -72,18 +72,37 @@ published and 1.6 ms fixed gives ~4 ms before any simulation, so perhaps 5 to 8 
 | G4 | Tools, walker, spawners, blasts, structure (P8) | The grove: a burnt tree falls and lights the next; the user plays it |
 | G5 | The lakes map, every spout, with film | 60 fps at 1440p on the 3070 |
 
-## The CPU alternative
+## The CPU first
 
-Useful whatever G0 says, and on every machine: lists of active blocks instead of whole-world passes (most of 21 ms),
-the tick on its own thread as D10 meant (no stalls), pressure's pass spread over its four ticks (no 50 ms spikes). The
-motion stays exactly as it is, checked by the same hash. It would not reach 60 Hz in the busiest lakes case here: the
-sweep and pressure alone are 36 ms.
+Same motion, held to the same world hash on four maps (basin, cascade, grove, lakes; every spout) and on 1 to 16
+threads. As above, 12 threads on a Ryzen AI 7 350.
 
-## Open questions
+| ms a tick, every spout | Before | After |
+|---|---|---|
+| **Lakes** | **57** | **35** |
+| -- sweep | 24 | 21 |
+| -- pressure | 12 | 8 |
+| -- bookkeeping | 21 | 5 |
+| **Basin** | **4.3** | **3.5** |
+| **Grove** | **3.8** | **3.2** |
 
-* **Q1. Which first?** Proposed: the CPU fixes, then G0. The fixes are small and keep the motion; G0 then has a fair
-  baseline to beat.
-* **Q2. Is different motion acceptable**, if it looks as good? If not, this plan stops here.
-* **Q3. Does today's CPU version stay** once the GPU one works? Proposed: until G5, then only P9's. Two rules are two
-  behaviours to look after.
-* **Q4. Which GPU is the target?** Proposed: the RTX 3070, as E6; integrated GPUs keep the small maps.
+* **Per-block flags are dense arrays** rather than members of 65,536 scattered blocks, and "within a block or two of"
+  is a mask grown an axis at a time rather than 27 or 125 looks a block.
+* **Decoding, putting away and clearing marks run on the workers.** The pool hands out blocks without its lock.
+* **A block's liquid is summarised by rows of 16 cells as bits**: only a body's surface is looked at cell by cell.
+* **The sweep goes from due cell to due cell** by its bits, and marks already up are not written again.
+
+Tried, no gain, taken out: a summary made again only when what it reads changed (moving water changes it anyway); a
+small table of kinds and densities; classifying a row's cells in bulk (the pass is bound by reading ~300 MB of cells).
+
+**Not done: pressure over its four ticks.** It changes the motion, which this was not to. A pass is still ~35 ms at
+worst on lakes, so the busiest ticks still miss 60 Hz; the tick beside the frame (D10) is what keeps that from
+stalling the picture.
+
+## Questions, answered
+
+* **Q1. Which first?** The CPU fixes, then G0 (user, 2026-12-24).
+* **Q2. Is different motion acceptable**, if it looks as good? Yes (user, 2026-12-24); how it falls is still theirs to
+  judge in G0.
+* **Q3. Does today's CPU version stay** once the GPU one works? Open. Proposed: until G5, then only P9's.
+* **Q4. Which GPU is the target?** Open. Proposed: the RTX 3070, as E6; integrated GPUs keep the small maps.

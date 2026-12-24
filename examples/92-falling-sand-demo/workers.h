@@ -4,9 +4,11 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -33,19 +35,17 @@ namespace falling_sand {
         void forEach(size_t count, const std::function<void(size_t)>& fn) {
             if (count == 0) return;
             std::lock_guard one(serial_);
+            auto job = std::make_shared<Job>(&fn, count);
             {
                 std::lock_guard lock(mutex_);
-                job_ = &fn;
-                count_ = count;
-                next_ = 0;
-                done_ = 0;
+                job_ = job;
                 generation_++;
             }
             wake_.notify_all();
-            work();
+            work(*job);
             std::unique_lock lock(mutex_);
-            finished_.wait(lock, [&] { return done_ == count_; });
-            job_ = nullptr;
+            finished_.wait(lock, [&] { return job->done.load(std::memory_order_acquire) == count; });
+            job_.reset();
         }
         // Rows [0, count) cut into chunks of `grain`, fn(begin, end).
         void rows(int count, const std::function<void(int, int)>& fn, int grain = 16) {
@@ -54,40 +54,41 @@ namespace falling_sand {
         }
 
     private:
-        // Claims items under the lock, so a worker can never run one forEach's job with the next one's index.
-        void work() {
-            for (;;) {
-                const std::function<void(size_t)>* job;
-                size_t i;
-                {
-                    std::lock_guard lock(mutex_);
-                    if (!job_ || next_ >= count_) return;
-                    job = job_;
-                    i = next_++;
-                }
-                (*job)(i);
-                std::lock_guard lock(mutex_);
-                if (++done_ == count_) finished_.notify_all();
+        // A forEach's own: a worker that comes late holds its job, not the next one's, and finds nothing left in it
+        // (so it never calls a function that is gone). Items are claimed without the lock: a tick has thousands.
+        struct Job {
+            Job(const std::function<void(size_t)>* f, size_t n) : fn(f), count(n) {}
+            const std::function<void(size_t)>* fn;
+            const size_t count;
+            alignas(64) std::atomic<size_t> next{0};
+            alignas(64) std::atomic<size_t> done{0};
+        };
+        void work(Job& job) {
+            size_t did = 0;
+            for (size_t i; (i = job.next.fetch_add(1, std::memory_order_relaxed)) < job.count; ++did) (*job.fn)(i);
+            if (did && job.done.fetch_add(did, std::memory_order_acq_rel) + did == job.count) {
+                std::lock_guard lock(mutex_);   // so the caller is waiting, or has yet to look
+                finished_.notify_all();
             }
         }
         void run() {
             uint64_t seen = 0;
             for (;;) {
+                std::shared_ptr<Job> job;
                 {
                     std::unique_lock lock(mutex_);
                     wake_.wait(lock, [&] { return stop_ || (generation_ != seen && job_); });
                     if (stop_) return;
                     seen = generation_;
+                    job = job_;
                 }
-                work();
+                work(*job);
             }
         }
         std::vector<std::thread> pool_;
         std::mutex serial_, mutex_;
         std::condition_variable wake_, finished_;
-        const std::function<void(size_t)>* job_ = nullptr;
-        size_t count_ = 0, done_ = 0;
-        size_t next_ = 0;
+        std::shared_ptr<Job> job_;
         uint64_t generation_ = 0;
         bool stop_ = false;
     };

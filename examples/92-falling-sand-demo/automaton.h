@@ -108,17 +108,10 @@ namespace falling_sand {
         // Its cells while it is a working block (D1); null while it lives in the record.
         std::unique_ptr<BlockCells> cells;
         // D17: the automaton's own copy of it, as tile cells, while the program's record (setRecord) does not hold
-        // it yet -- a fresh world's blocks until they are drawn, a block put away before it was drawn. `held`
+        // it yet -- a fresh world's blocks until they are drawn, a block put away before it was drawn. `held_`
         // with an empty table: air.
         projv::utils::TileTable own;
-        bool held = true;
-        uint8_t rest = 0;                            // asleep and in normal form: 1, and can be put away; 2, must stay (a life)
-        // Set during a tick, by whichever thread's block moved a cell here (D7: never two at once for one cell,
-        // but a neighbour's thread may set them): a cell changed (material, velocity or life), its material did.
-        std::atomic<bool> active{false}, visible{false};
         std::atomic<uint32_t> moves{0};              // cells that moved out of it this tick
-        bool drawn = true;                           // its materials match what was last taken for drawing
-        uint8_t awake = kAwakeTicks;                 // ticks of life left (D5: put away, pressure's bodies): 0 is asleep
         // D23: which cells run. A cell runs in a tick when something it reads changed: the 26 round it, for every
         // cell; and for a liquid that last looked sideways for a drop (`farReaders`: it had an open side), any cell within 8
         // sideways and 1 up or down whose material (or gas amount) changed. Otherwise it would do what it did last
@@ -127,16 +120,12 @@ namespace falling_sand {
         // block whose phase is still to come, this one's -- so a cell later in the order follows it at once, as it
         // would with every cell run (sleep off). `swept`: the cells run, moved or made this tick.
         std::array<std::atomic<uint16_t>, kBlock * kBlock> due[2];
-        std::atomic<bool> anyDue[2] = {false, false};
         std::array<std::atomic<uint16_t>, kBlock * kBlock> swept;
         std::array<std::atomic<uint16_t>, kBlock * kBlock> farReaders;
         std::array<std::atomic<uint16_t>, kBlock> farRows;   // by y: the rows (bit z) with a far reader in them
         std::atomic<bool> anyFar{false};
-        std::atomic<bool> anySwept{false};
-        bool safe = false;                           // its 26 neighbours are working blocks: it may run in this tick
         std::atomic<bool> summaryStale{true};        // D18: a cell in it or its one-cell shell changed since its summary
         std::atomic<bool> mayHoldLiquid{true};       // D18: liquid came into it since a summary found none
-        uint8_t hold = 0;                            // ticks it stays working once decoded, whatever (no churn at the edge)
     };
 
     class Workers;
@@ -288,7 +277,7 @@ namespace falling_sand {
         Cell* at(core::ivec3 p);
         const Cell& look(core::ivec3 p) const;   // cell(), inlined within the automaton (D23)
         Cell* atRecord(size_t block, core::ivec3 p);   // at()'s slow path: a block in the record
-        void setCells(size_t block, std::unique_ptr<BlockCells> cells);
+        void setCells(size_t block, std::unique_ptr<BlockCells> cells);   // safe on the workers, block by block
         // D17: a block's cells as the record holds them -- each cell at rest, in its normal form.
         void decode(size_t block, BlockCells& cells) const;
         Cell normalCell(uint8_t material, core::ivec3 p) const;
@@ -322,6 +311,10 @@ namespace falling_sand {
             if (was != now && (materials_[was].kind == Kind::Static || materials_[now].kind == Kind::Static))
                 structureChanged_[blockIndex(p)] = 1;
         }
+        bool resting(const Cell& c) const {   // D18: a cell of a body, not a stream or a splash
+            auto speed = [&](int i) { return c.velocity[i] < 0 ? -int(c.velocity[i]) : int(c.velocity[i]); };
+            return materials_[c.material].kind == Kind::Liquid && speed(0) + speed(1) + speed(2) < kResting;
+        }
         bool rises(uint8_t material) const { return materials_[material].kind == Kind::Gas && materials_[material].buoyancy > 0; }
         int pull(const MaterialProps& m) const { return m.kind == Kind::Gas && m.buoyancy > 0 ? 1 : -1; }
         int gasLimit(const Cell& c) const;
@@ -339,6 +332,23 @@ namespace falling_sand {
         std::array<Cell, 256> normal_{};             // a material's normal cell, where it does not depend on the place
         std::array<uint8_t, 256> plainNormal_{};
         std::vector<std::unique_ptr<WorkingBlock>> working_;
+        // Each block's flags, a dense array a flag: a tick looks at every block's several times over, and a
+        // world is mostly blocks where nothing is.
+        using Flags = std::vector<std::atomic<uint8_t>>;
+        static void raise(std::atomic<uint8_t>& flag) {   // not written again when it is up: the workers share the line
+            if (!flag.load(std::memory_order_relaxed)) flag.store(1, std::memory_order_relaxed);
+        }
+        static bool up(const std::atomic<uint8_t>& flag) { return flag.load(std::memory_order_relaxed) != 0; }
+        // Set during a tick, by whichever thread's block changed a cell here: a cell changed (material, velocity or
+        // life), what is drawn did; cells due in the ticks of either parity (D23), cells swept in this one.
+        Flags active_, visible_, anyDue_[2], anySwept_;
+        std::vector<uint8_t> held_;                  // WorkingBlock::own holds it
+        std::vector<uint8_t> drawn_;                 // its materials match what was last taken for drawing
+        std::vector<uint8_t> awake_;                 // ticks of life left (D5: put away, pressure's bodies): 0 is asleep
+        std::vector<uint8_t> hold_;                  // ticks it stays working once decoded, whatever (no churn at the edge)
+        std::vector<uint8_t> rest_;                  // asleep and in normal form: 1, and can be put away; 2, must stay (a life)
+        std::vector<uint8_t> safe_;                  // its 26 neighbours are working blocks: it may run in this tick
+        void dilate(std::vector<uint8_t>& mask) const;   // a mask of blocks (0 or 1) grown by the 26 round each
         std::vector<Cell*> cellsOf_;                 // each block's working cells, or null: at()'s one load
         RecordReader record_;                        // the program's record; none: only the automaton's own
         std::array<uint8_t, 256> materialOfSlot_{};
