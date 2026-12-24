@@ -1,6 +1,6 @@
 # Falling sand on the GPU
 
-Status: **agreed** (2026-12-24): the user takes different motion, and the CPU fixes first, then G0. The tick's are in ([below](#the-cpu-first)); its own thread and G0 are next. The falling-sand demo's automaton ([falling-sand](falling-sand.md)) as
+Status: **agreed** (2026-12-24): the user takes different motion, and the CPU fixes first, then G0. The CPU's are in ([below](#the-cpu-first)); G0 is next. The falling-sand demo's automaton ([falling-sand](falling-sand.md)) as
 compute shaders: [gpu-compute](gpu-compute.md)'s C4, and the last of falling-sand's F12.
 
 In short: moving only the sweep is not worth it. The whole tick has to live on the GPU, with a movement rule made for
@@ -24,7 +24,7 @@ it, so the sand will not move exactly as it does now. G0 is a small prototype th
 * **The sweep is 42% of the busy tick.** Were it free, the tick would still be 33 ms, twice a 60 Hz tick.
 * **Bookkeeping follows the world, not what moves**: several passes over all 65,536 blocks, some looking at 125
   neighbours. It is nearly half of the quiet lakes tick. Lists of active blocks would fix most of it on the CPU.
-* **The tick runs on the main thread** (`simulate` in `window.cpp`), though D10 says beside the frame. A 57 ms tick is
+* **The tick ran on the main thread** (`simulate` in `window.cpp`), though D10 says beside the frame. A 57 ms tick was
   a 57 ms stall, up to twice a frame.
 * The small maps already hold 60 Hz. This is about big worlds.
 
@@ -96,8 +96,22 @@ Tried, no gain, taken out: a summary made again only when what it reads changed 
 small table of kinds and densities; classifying a row's cells in bulk (the pass is bound by reading ~300 MB of cells).
 
 **Not done: pressure over its four ticks.** It changes the motion, which this was not to. A pass is still ~35 ms at
-worst on lakes, so the busiest ticks still miss 60 Hz; the tick beside the frame (D10) is what keeps that from
-stalling the picture.
+worst on lakes, so the busiest ticks still miss 60 Hz.
+
+**The tick beside the frame** (D10, `beside.h`): on a thread of its own, two ticks at most. While it runs the
+automaton is its alone. Clicks and switches wait for it, a held pour goes on at the next free frame, the walker and the
+cursor look at what is drawn (`peekDrawn`), and it reads the record from tables held for it (`holdRecord`). A piece
+breaking off in the physics step waits for it, the one stall left. The `beside` check: 400 ticks beside end as in line;
+no races under ThreadSanitizer (the check, not the window).
+
+The window, every spout, 960 x 540 on this laptop's integrated GPU (on a virtual screen):
+
+| | Before | After |
+|---|---|---|
+| Basin | 31 fps, 51 ticks a second | 38 fps, 57 ticks |
+| Lakes | 6 fps, 12 ticks | 14 fps, 16 ticks |
+
+What holds a lakes frame now is the GPU and the write-back (~14 ms a frame, on the main thread).
 
 ## Questions, answered
 

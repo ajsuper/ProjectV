@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "data_structures/scene.h"
@@ -31,6 +32,9 @@ namespace falling_sand {
         std::array<uint8_t, 256> rushOf{};               // ... while rushing (white water; 0: as slotOf)
         std::array<uint8_t, 256 * kMaxShades> shadeOf{};  // ... its shades (fire, burning wood: by age)
         std::array<uint8_t, 256> materialOfSlot{};       // palette slot -> material (shades, white water: theirs)
+        // Each chunk's table as it was at holdRecord, while a tick runs beside the frame (D10); empty: the scene's own.
+        using Tables = std::vector<std::shared_ptr<const projv::utils::TileTable>>;
+        std::shared_ptr<Tables> held = std::make_shared<Tables>();
     };
 
     // What each material looks like (D2): albedo, and film's surface (water: see-through, polished; lava and fire:
@@ -190,19 +194,63 @@ namespace falling_sand {
         return s;
     }
 
+    // Block `block`'s cells as drawn: palette slots, + 1.
+    inline void drawnBlock(const projv::Scene& scene, const SandScene& s, core::ivec3 block, projv::utils::TileBlockCells& cells) {
+        const core::ivec3 c = block / kBlocksPerChunk;
+        const projv::Chunk& chunk = scene.chunks[s.chunkOf[size_t(c.x) + size_t(s.chunks.x) * (size_t(c.y) + size_t(s.chunks.y) * size_t(c.z))]];
+        if (chunk.geometryPoolIndex < 0) return cells.fill(0);
+        projv::utils::readTileBlock(projv::utils::blobTiles(scene.geometryPool[size_t(chunk.geometryPoolIndex)]), block - c * kBlocksPerChunk, cells);
+    }
+
     // D17: the scene's chunks as the automaton's record -- a block read from its chunk's tile table (only once it
-    // has been written back there). Read from the workers during a tick, when nothing writes the tables.
+    // has been written back there). Read from the workers during a tick: from the held tables, or from the scene's
+    // own when nothing writes them meanwhile.
     inline void attachRecord(const projv::Scene& scene, const SandScene& s, Automaton& world) {
         world.setRecord(
-            [&scene, chunks = s.chunks, chunkOf = s.chunkOf](core::ivec3 block, projv::utils::TileBlockCells& cells) {
+            [&scene, &s](core::ivec3 block, projv::utils::TileBlockCells& cells) {
+                if (s.held->empty()) return drawnBlock(scene, s, block, cells);
                 const core::ivec3 c = block / kBlocksPerChunk;
-                const size_t lin = size_t(c.x) + size_t(chunks.x) * (size_t(c.y) + size_t(chunks.y) * size_t(c.z));
-                const projv::Chunk& chunk = scene.chunks[chunkOf[lin]];
-                if (chunk.geometryPoolIndex < 0) return cells.fill(0);
-                const projv::GeometryBlob& blob = scene.geometryPool[size_t(chunk.geometryPoolIndex)];
-                projv::utils::readTileBlock(projv::utils::blobTiles(blob), block - c * kBlocksPerChunk, cells);
+                const auto& table = (*s.held)[size_t(c.x) + size_t(s.chunks.x) * (size_t(c.y) + size_t(s.chunks.y) * size_t(c.z))];
+                if (!table) return cells.fill(0);
+                projv::utils::readTileBlock(*table, block - c * kBlocksPerChunk, cells);
             },
             s.materialOfSlot);
+    }
+
+    // D10: the record as it is now, for a tick beside the frame; and let go, once it is done -- before the tables are
+    // written again, or each would be copied whole for the sake of what holds it.
+    inline void holdRecord(const projv::Scene& scene, const SandScene& s) {
+        s.held->clear();
+        for (projv::ChunkHandle h : s.chunkOf) {
+            const int32_t blob = scene.chunks[h].geometryPoolIndex;
+            s.held->push_back(blob < 0 ? nullptr : projv::utils::shareBlobTiles(scene.geometryPool[size_t(blob)]));
+        }
+    }
+    inline void releaseRecord(const SandScene& s) { s.held->clear(); }
+
+    // Automaton::peekMaterials, from what is drawn: for the frame, while a tick has the automaton.
+    inline void peekDrawn(const projv::Scene& scene, const SandScene& s, core::ivec3 low, core::ivec3 high, std::vector<uint8_t>& out,
+                          uint8_t outside) {
+        const core::ivec3 n = glm::max(high - low, core::ivec3(0)), size = s.chunks * kChunk;
+        out.assign(size_t(n.x) * size_t(n.y) * size_t(n.z), outside);
+        const core::ivec3 lo = glm::max(low, core::ivec3(0)), hi = glm::min(high, size);
+        if (out.empty() || glm::any(glm::greaterThanEqual(lo, hi))) return;
+        projv::utils::TileBlockCells cells;
+        const core::ivec3 b0 = lo / kBlock, b1 = (hi - 1) / kBlock;
+        for (int bz = b0.z; bz <= b1.z; ++bz)
+            for (int by = b0.y; by <= b1.y; ++by)
+                for (int bx = b0.x; bx <= b1.x; ++bx) {
+                    const core::ivec3 o = core::ivec3(bx, by, bz) * kBlock;
+                    drawnBlock(scene, s, core::ivec3(bx, by, bz), cells);
+                    const core::ivec3 a = glm::max(lo, o), e = glm::min(hi, o + kBlock);
+                    for (int z = a.z; z < e.z; ++z)
+                        for (int y = a.y; y < e.y; ++y)
+                            for (int x = a.x; x < e.x; ++x) {
+                                const uint16_t t = cells[size_t(x - o.x) + kBlock * (size_t(y - o.y) + kBlock * size_t(z - o.z))];
+                                out[size_t(x - low.x) + size_t(n.x) * (size_t(y - low.y) + size_t(n.y) * size_t(z - low.z))] =
+                                    t == 0 ? uint8_t(mat::Air) : s.materialOfSlot[size_t(t - 1)];
+                            }
+                }
     }
 
     // D8: up to `budget` blocks whose cells changed, written into their chunks' tile tables (one rebuild a chunk)

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -89,6 +90,10 @@ namespace falling_sand {
             world.takeStructureChanged();
             fill(scene);
         }
+
+        // Called before the physics step changes the automaton's cells (a piece coming away): what must be done first
+        // (D10: the tick beside the frame waited for).
+        void beforeBreaking(std::function<void()> fn) { beforeBreaking_ = std::move(fn); }
 
         const StructureStats& stats() const { return stats_; }
         size_t falling() const { return pieces_.size(); }
@@ -262,6 +267,7 @@ namespace falling_sand {
         // body; what crumbled (dust) is loose where it was -- stone rubble, wood ash, glass sand.
         void broken(const projv::BodyBroken& e) {
             if (e.entity != entity_) return;
+            if (beforeBreaking_) beforeBreaking_();
             projv::Scene& scene = app_.world.ctx().get<projv::Scene>();
             for (core::ivec3 v : e.dust) {
                 const MaterialProps& m = world_->materials()[world_->cell(v).material];
@@ -328,6 +334,7 @@ namespace falling_sand {
 
         projv::Application& app_;
         Automaton* world_;
+        std::function<void()> beforeBreaking_;
         projv::ComponentHandle component_ = projv::INVALID_COMPONENT_HANDLE;
         projv::Entity entity_ = projv::NullEntity;
         core::ivec3 chunks_{0};

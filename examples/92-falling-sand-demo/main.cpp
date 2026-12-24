@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "automaton.h"
+#include "beside.h"
 #include "maps.h"
 #include "structure.h"
 #include "test_scene.h"
@@ -1171,14 +1172,58 @@ namespace {
         std::printf("SANDTEST: no difference in 12000 ticks\n");
     }
 
+    // D10: ticks beside the frame -- the record held for them, what is drawn read meanwhile, their changes written back
+    // between -- end as ticks in line do.
+    void checkBeside() {
+        const ivec3 size(falling_sand::kSceneX, falling_sand::kSceneY, falling_sand::kSceneZ);
+        falling_sand::Workers workers(falling_sand::automatonThreads());
+        uint64_t ends[2];
+        size_t read = 0, decoded = 0;
+        for (int beside = 0; beside < 2; ++beside) {
+            projv::Scene scene;
+            Automaton world(size / falling_sand::kBlock, falling_sand::demoMaterials());
+            falling_sand::buildMap(world, falling_sand::Map::Basin);
+            world.setWorkers(&workers);
+            world.setReactions(falling_sand::demoReactions());
+            const falling_sand::SandScene drawn = falling_sand::buildScene(scene, world);
+            world.takeChanged(size_t(-1));
+            falling_sand::attachRecord(scene, drawn, world);
+            const std::vector<falling_sand::Spout> spouts = falling_sand::mapSpouts(falling_sand::Map::Basin, size);
+            auto tick = [&] {
+                for (const falling_sand::Spout& sp : spouts) falling_sand::pour(world, sp, sp.material >= 0 ? uint8_t(sp.material) : uint8_t(mat::Water), 2);
+                world.tick();
+                decoded += world.lastTickStats().decoded;
+            };
+            std::vector<uint8_t> seen;
+            falling_sand::Beside thread;
+            for (int t = 0; t < 400; ++t) {
+                if (beside) {
+                    falling_sand::holdRecord(scene, drawn);
+                    thread.start(tick);
+                    do {
+                        falling_sand::peekDrawn(scene, drawn, ivec3(t % 200, 0, 40), ivec3(t % 200 + 40, 60, 80), seen, mat::Air);
+                        for (uint8_t m : seen) read += m != mat::Air;
+                    } while (thread.running());
+                    thread.wait();
+                    falling_sand::releaseRecord(drawn);
+                } else tick();
+                falling_sand::writeBack(scene, drawn, world, 256);
+            }
+            ends[beside] = world.hash();
+        }
+        check(ends[0] == ends[1] && read > 0 && decoded > 0,
+              "400 ticks beside the frame end as in line (" + std::to_string(decoded) + " blocks read from the record)");
+    }
+
     int headlessCheck() {
-        if (const char* only = std::getenv("SAND_CHECK_ONLY")) {   // one group: structure, blasts, compression, pressure, determinism
+        if (const char* only = std::getenv("SAND_CHECK_ONLY")) {   // one group: structure, blasts, compression, pressure, determinism, beside
             const std::string o = only;
             if (o == "structure") checkStructure();
             else if (o == "blasts") checkBlasts();
             else if (o == "compression") checkCompression();
             else if (o == "pressure") checkPressure();
             else if (o == "determinism") checkDeterminism();
+            else if (o == "beside") checkBeside();
             else if (o == "diverge") checkDiverge();
             std::printf("SANDTEST: %s (%d checks, %d failed)\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
             return g_failed ? 1 : 0;
@@ -1190,6 +1235,7 @@ namespace {
         checkGases();
         checkSplash();
         checkDeterminism();
+        checkBeside();
         checkReactions();
         checkFireHeat();
         checkMaps();

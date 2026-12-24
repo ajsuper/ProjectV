@@ -24,11 +24,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "graphics/gpu/gpu.h"
 #include <GLFW/glfw3.h>
@@ -47,6 +49,7 @@
 #include "ui/user.h"
 
 #include "automaton.h"
+#include "beside.h"
 #include "film.h"
 #include "sand_scene.h"
 #include "structure.h"
@@ -126,6 +129,18 @@ namespace {
         bool controls = true;
     };
 
+    // What a tick leaves for the frame to show: the automaton itself is not to be read while the next one runs (D10).
+    struct Figures {
+        double ms = 0.0, worst = 0.0;   // its ticks, summed, and the slowest
+        int ticks = 0;
+        uint64_t tickCount = 0;
+        size_t awake = 0, working = 0, workingBytes = 0, own = 0, waiting = 0, spawners = 0;
+        fs::Automaton::PressureStats pressure;
+        // Asked for by the dev panel, while it shows them.
+        std::vector<uint64_t> counts;
+        fs::Cell cursor;
+    };
+
     struct Sandbox {
         std::unique_ptr<fs::Workers> workers = std::make_unique<fs::Workers>(fs::automatonThreads());
         std::unique_ptr<fs::Automaton> world;
@@ -149,6 +164,9 @@ namespace {
         std::vector<Spawner> spawners;
         Hud hud;
         double lastTick = 0.0, lastWorst = 0.0;
+        Figures figures, next;   // the last tick's; the running one's, its own until it lands
+        std::vector<std::function<void()>> whenFree;   // what waits for the automaton
+        bool wantFigures = false, wantCounts = false;  // the dev panel's, set each frame it shows them
         double behind = 0.0;  // simulated time owed
         // Film's history.
         film::SceneScale filmScene;
@@ -163,12 +181,41 @@ namespace {
         std::map<std::string, double> passMs;   // SAND_PASS_MS
         size_t written = 0;
         double runSeconds = 0.0;
+        fs::Beside beside;   // D10: the ticks; last, so it is waited for before the rest goes
 
         vec3 sun() const {
             const float az = glm::radians(sunAzimuth), el = glm::radians(sunElevation);
             return {std::cos(el) * std::cos(az), std::sin(el), std::cos(el) * std::sin(az)};
         }
     };
+
+    // D10: the tick beside the frame. The automaton is the frame's to read and change only while none runs.
+    void land(Sandbox& s) {   // the running tick, waited for, and what it left
+        s.beside.wait();
+        if (s.next.ticks == 0) return;
+        s.figures = std::move(s.next);
+        s.next = {};
+        s.tickMs += s.figures.ms;
+        s.tickWorst = std::max(s.tickWorst, s.figures.worst);
+        s.ticks += s.figures.ticks;
+        fs::releaseRecord(s.sandScene);
+    }
+    bool isFree(Sandbox& s) {
+        if (s.beside.running()) return false;
+        land(s);
+        for (auto& fn : std::exchange(s.whenFree, {})) fn();   // what waited, in order
+        return true;
+    }
+    // `fn` now if the automaton is free, else as soon as it is.
+    void change(Sandbox& s, std::function<void()> fn) {
+        if (isFree(s)) fn();
+        else s.whenFree.push_back(std::move(fn));
+    }
+    // The cells' materials in a box: the automaton's, or while it is busy the last ones drawn.
+    void peek(Sandbox& s, ivec3 low, ivec3 high, std::vector<uint8_t>& out, uint8_t outside) {
+        if (isFree(s)) s.world->peekMaterials(low, high, out, outside);
+        else fs::peekDrawn(*s.scene, s.sandScene, low, high, out, outside);
+    }
 
     std::unique_ptr<fs::Automaton> freshWorld(fs::Workers& workers, fs::Map map, ivec3 cells) {
         auto world = std::make_unique<fs::Automaton>(cells / fs::kBlock, fs::demoMaterials());
@@ -197,7 +244,7 @@ namespace {
             const int i = std::atoi(a.args[0].c_str());
             if (a.name == "tool" && i >= 0 && i < ToolCount) sb.tool = i;
             if (a.name == "material" && i >= 0 && i < kMaterialCount) sb.material = i;
-            if (a.name == "map" && i >= 0 && i < int(fs::Map::Count)) startOver(sb, fs::Map(i));
+            if (a.name == "map" && i >= 0 && i < int(fs::Map::Count)) change(sb, [&sb, i] { startOver(sb, fs::Map(i)); });
         });
         projv::ui::user::open(app, "hud", (here / "ui/hud.rml").string());
         projv::ui::dev::addPanel(app, "Falling sand", devPanel);
@@ -233,6 +280,8 @@ namespace {
         o += d * (enter + 1e-4f);
         ivec3 c = ivec3(glm::floor(o)), prev = c;
         const ivec3 step(d.x > 0 ? 1 : -1, d.y > 0 ? 1 : -1, d.z > 0 ? 1 : -1);
+        std::vector<uint8_t> block;   // the block the ray is in
+        ivec3 blockAt(-1);
         vec3 next, delta;
         for (int k = 0; k < 3; ++k) {
             delta[k] = std::abs(d[k]) < 1e-8f ? 1e30f : std::abs(1.0f / d[k]);
@@ -242,7 +291,12 @@ namespace {
         for (int i = 0, n = 4 * (s.world->size().x + s.world->size().y + s.world->size().z); i < n; ++i) {
             if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= s.world->size().x || c.y >= s.world->size().y || c.z >= s.world->size().z)
                 return;
-            if (s.world->cell(c).material != mat::Air) {
+            if (c / fs::kBlock != blockAt) {
+                blockAt = c / fs::kBlock;
+                peek(s, blockAt * fs::kBlock, (blockAt + 1) * fs::kBlock, block, mat::Air);
+            }
+            const ivec3 l = c - blockAt * fs::kBlock;
+            if (block[size_t(l.x + fs::kBlock * (l.y + fs::kBlock * l.z))] != mat::Air) {
                 s.aimed = true;
                 s.hit = c;
                 s.before = prev;
@@ -296,7 +350,7 @@ namespace {
         const ivec3 low = ivec3(glm::floor(cam.feet)) - ivec3(walk::kHalfWidth + reach, reach, walk::kHalfWidth + reach);
         const ivec3 high = ivec3(glm::floor(cam.feet)) + ivec3(walk::kHalfWidth + reach + 1, walk::kHeight + reach + 1,
                                                               walk::kHalfWidth + reach + 1);
-        w.peekMaterials(low, high, s.around, mat::Stone);
+        peek(s, low, high, s.around, mat::Stone);
         for (int z = 0; z < high.z - low.z; ++z)   // over the top of the world is air, not wall
             for (int y = std::max(0, w.size().y - low.y); y < high.y - low.y; ++y)
                 for (int x = 0; x < high.x - low.x; ++x) {
@@ -417,7 +471,7 @@ namespace {
             std::vector<uint8_t> column;
             const ivec3 low(int(at.x) - walk::kHalfWidth, 0, int(at.z) - walk::kHalfWidth);
             const ivec3 high(int(at.x) + walk::kHalfWidth + 1, size.y + walk::kHeight + 1, int(at.z) + walk::kHalfWidth + 1);
-            s.world->peekMaterials(low, high, column, mat::Air);
+            peek(s, low, high, column, mat::Air);
             const Around around{column, s.world->materials(), low, high - low};
             float y = float(size.y);
             while (y > 0.0f && !around.blocked(vec3(at.x, y - 1.0f, at.z))) y -= 1.0f;
@@ -483,9 +537,9 @@ namespace {
     }
 
     // A spawner where the cursor points, standing off the surface by one cell; the oldest goes past kMaxSpawners.
-    void placeSpawner(Sandbox& s) {
+    void placeSpawner(Sandbox& s, ivec3 hit, ivec3 before) {
         fs::Automaton& w = *s.world;
-        const ivec3 at = s.before + (s.before - s.hit);
+        const ivec3 at = before + (before - hit);
         auto inside = [&](ivec3 p) { return glm::all(glm::greaterThanEqual(p, ivec3(0))) && glm::all(glm::lessThan(p, w.size())); };
         if (!inside(at - 2) || !inside(at + 2)) return;
         if (s.spawners.size() >= kMaxSpawners) {
@@ -556,6 +610,7 @@ namespace {
         fs::attachRecord(scene, s.sandScene, *s.world);
         s.world->takeStructureChanged();
         s.structure = std::make_unique<fs::Structure>(app, scene, s.sandScene, *s.world);
+        s.structure->beforeBreaking([&s] { land(s); });
         projv::core::info("falling sand: the {} map made in {:.0f} ms ({} x {} x {} cells at 5 cm)", fs::mapName(s.map),
                           std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), s.cells.x, s.cells.y,
                           s.cells.z);
@@ -632,8 +687,10 @@ namespace {
         if (input.pressed(projv::Key::P)) s.paused = !s.paused;
         if (input.pressed(projv::Key::N)) s.stepOnce = true;
         if (input.pressed(projv::Key::R)) {
-            s.world->reactionsOn(!s.world->reactionsAreOn());
-            projv::core::info("falling sand: reactions {}", s.world->reactionsAreOn() ? "on" : "off");
+            change(s, [&s] {
+                s.world->reactionsOn(!s.world->reactionsAreOn());
+                projv::core::info("falling sand: reactions {}", s.world->reactionsAreOn() ? "on" : "off");
+            });
         }
         {   // where the cursor points, and the tool there while the left button is down
             auto& renderInstance = app.world.ctx().get<projv::graphics::RenderInstance>();
@@ -641,10 +698,13 @@ namespace {
             glfwGetWindowSize(renderInstance.window, &ww, &wh);
             // Walking, the tools point where it looks: the middle of the window, the crosshair.
             aim(s, cam.walking ? vec2(float(ww), float(wh)) * 0.5f : input.cursor, vec2(float(ww), float(wh)));
-            if (s.aimed && s.tool == Spawn && input.pressed(projv::MouseButton::Left)) placeSpawner(s);
-            else if (s.aimed && s.tool == Blast && input.pressed(projv::MouseButton::Left))
-                s.world->blast(s.hit, s.brush, kBlastStrength);   // D19: a click, the brush's radius
-            else if (s.aimed && s.tool != Spawn && s.tool != Blast && input.down(projv::MouseButton::Left)) useTool(s);
+            // While a tick runs a click waits for it; a button held pours at the next frame that finds none.
+            const bool click = input.pressed(projv::MouseButton::Left);
+            if (s.aimed && click && s.tool == Spawn) change(s, [&s, hit = s.hit, before = s.before] { placeSpawner(s, hit, before); });
+            else if (s.aimed && click && s.tool == Blast)   // D19: a click, the brush's radius
+                change(s, [&s, hit = s.hit, radius = s.brush] { s.world->blast(hit, radius, kBlastStrength); });
+            else if (s.aimed && s.tool != Spawn && s.tool != Blast && (click || (input.down(projv::MouseButton::Left) && isFree(s))))
+                change(s, [&s] { useTool(s); });
         }
         if (input.pressed(projv::Key::T)) {
             s.filmSettings.waterClear = !s.filmSettings.waterClear;
@@ -663,9 +723,9 @@ namespace {
                               s.filmSettings.probeGrid.on ? "the probe grid" : "film's ReSTIR GI and DI");
         }
         if (input.pressed(projv::Key::Backspace)) {
-            startOver(s, s.map);
+            change(s, [&s] { startOver(s, s.map); });
         }
-        if (input.pressed(projv::Key::M)) startOver(s, fs::Map((int(s.map) + 1) % int(fs::Map::Count)));
+        if (input.pressed(projv::Key::M)) change(s, [&s] { startOver(s, fs::Map((int(s.map) + 1) % int(fs::Map::Count))); });
         if (input.pressed(projv::Key::C)) {
             const vec3 p = cam.position(), to = p + cam.forward() * 5.0f;
             projv::core::info("falling sand: SAND_LOOK={:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}", p.x, p.y, p.z, to.x, to.y, to.z);
@@ -692,36 +752,57 @@ namespace {
         if (input.down(projv::Key::A)) cam.target -= right * speed;
     }
 
-    // The automaton at 60 Hz, two ticks a frame at most (slower than that, the sand goes in slow motion rather than
-    // the frame stalling, D10), then what changed written back.
+    // The automaton at 60 Hz, beside the frame (D10): when the last ticks are done, what they changed goes to the
+    // scene and the next start, two at most; while they run the frame goes on without them (slow motion).
     void simulate(projv::Application& app) {
         Sandbox& s = app.world.ctx().get<Sandbox>();
         auto& scene = app.world.ctx().get<projv::Scene>();
-        if (s.structure) s.structure->bake(scene);   // D20: bodies come to rest since the last frame, back in the cells
-        if (!s.paused || s.stepOnce) {
-            s.behind = s.paused ? kTickSeconds : std::min(s.behind + double(app.time().unscaledDelta), 2.0 * kTickSeconds);
-            s.stepOnce = false;
-            while (s.behind >= kTickSeconds) {
-                s.behind -= kTickSeconds;
-                const auto t0 = Clock::now();
-                if (s.spout)
-                    for (const fs::Spout& spout : s.spouts) {
-                        const uint8_t m = spout.material >= 0 ? uint8_t(spout.material) : kMaterials[s.material].material;
-                        const bool gas = m == mat::Steam || m == mat::Fire;
-                        fs::pour(*s.world, spout, m, gas ? 0 : s.spoutSpeed);
-                    }
-                runSpawners(s);
-                s.world->tick();
-                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-                s.tickMs += ms;
-                s.tickWorst = std::max(s.tickWorst, ms);
-                s.ticks++;
-            }
+        if (!s.paused) s.behind = std::min(s.behind + double(app.time().unscaledDelta), 2.0 * kTickSeconds);
+        if (!isFree(s)) return;
+        if (s.structure) {
+            s.structure->bake(scene);   // D20: bodies come to rest, back in the cells
+            s.structure->sync(scene);
         }
-        if (s.structure) s.structure->sync(scene);
         const auto t0 = Clock::now();
         s.written += fs::writeBack(scene, s.sandScene, *s.world, kWriteBudget);
         s.writeMs += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+
+        if (s.paused) s.behind = s.stepOnce ? kTickSeconds : 0.0;
+        s.stepOnce = false;
+        const int ticks = int(s.behind / kTickSeconds);
+        if (ticks == 0) return;
+        s.behind -= ticks * kTickSeconds;
+        fs::holdRecord(scene, s.sandScene);
+        s.next.ticks = ticks;
+        s.beside.start([&s, ticks, spout = s.spout, speed = s.spoutSpeed, poured = kMaterials[s.material].material, hit = s.hit,
+                        aimed = s.aimed, wantFigures = std::exchange(s.wantFigures, false), wantCounts = std::exchange(s.wantCounts, false)] {
+            Figures& f = s.next;
+            for (int i = 0; i < ticks; ++i) {
+                const auto start = Clock::now();
+                if (spout)
+                    for (const fs::Spout& sp : s.spouts) {
+                        const uint8_t m = sp.material >= 0 ? uint8_t(sp.material) : poured;
+                        fs::pour(*s.world, sp, m, m == mat::Steam || m == mat::Fire ? 0 : speed);
+                    }
+                runSpawners(s);
+                s.world->tick();
+                const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                f.ms += ms;
+                f.worst = std::max(f.worst, ms);
+            }
+            f.tickCount = s.world->tickCount();
+            f.awake = s.world->awakeBlocks();
+            f.working = s.world->workingBlocks();
+            f.workingBytes = s.world->workingBytes();
+            f.waiting = s.world->changedWaiting();
+            f.spawners = s.spawners.size();
+            f.pressure = s.world->lastPressure();
+            if (wantFigures) {
+                f.own = s.world->ownBlocks();
+                if (aimed) f.cursor = s.world->cell(hit);
+            }
+            if (wantCounts) f.counts = s.world->counts();
+        });
     }
 
     void render(projv::Application& app) {
@@ -773,15 +854,15 @@ namespace {
             glfwSetWindowTitle(renderInstance.window, title);
             s.hud.fps = fmt::format("{} fps", s.frames);
             s.hud.tick = fmt::format("{:.1f} ms (worst {:.1f})", tick, s.tickWorst);
-            s.hud.awake = fmt::format("{} blocks{}", s.world->awakeBlocks(), s.world->reactionsAreOn() ? "" : ", no reactions");
+            s.hud.awake = fmt::format("{} blocks{}", s.figures.awake, s.world->reactionsAreOn() ? "" : ", no reactions");
             s.hud.spout = s.spout ? fmt::format("on, {} cells a tick", s.spoutSpeed) : std::string("off (Space)");
             s.lastTick = tick;
             s.lastWorst = s.tickWorst;
             projv::core::info("falling sand: {} fps, {} ticks, {:.2f} ms a tick (worst {:.2f}), {} blocks awake, {} working "
                               "({:.1f} MB), {} written back ({:.2f} ms a frame), {} waiting",
-                              s.frames, s.ticks, tick, s.tickWorst, s.world->awakeBlocks(), s.world->workingBlocks(),
-                              double(s.world->workingBytes()) / (1 << 20), s.written, s.writeMs / std::max(s.frames, 1),
-                              s.world->changedWaiting());
+                              s.frames, s.ticks, tick, s.tickWorst, s.figures.awake, s.figures.working,
+                              double(s.figures.workingBytes) / (1 << 20), s.written, s.writeMs / std::max(s.frames, 1),
+                              s.figures.waiting);
             if (!s.passMs.empty()) {
                 std::vector<std::pair<double, std::string>> byCost;
                 double total = 0.0;
@@ -807,14 +888,16 @@ namespace {
     // The dev panel (F1, D15): the automaton's figures and switches, the spout, film's water.
     void devPanel(projv::Application& app) {
         Sandbox& s = app.world.ctx().get<Sandbox>();
-        fs::Automaton& w = *s.world;
-        ImGui::Text("tick %llu: %.2f ms (worst %.2f), %zu blocks awake", (unsigned long long)w.tickCount(), s.lastTick, s.lastWorst,
-                    w.awakeBlocks());
+        const fs::Automaton& w = *s.world;   // its settings and materials only: a tick may be running (D10)
+        const Figures& f = s.figures;
+        s.wantFigures = true;
+        ImGui::Text("tick %llu: %.2f ms (worst %.2f), %zu blocks awake", (unsigned long long)f.tickCount, s.lastTick, s.lastWorst,
+                    f.awake);
         ImGui::Text("%zu working blocks (%.1f MB), %zu held encoded by the automaton; the rest in the scene's tables",
-                    w.workingBlocks(), double(w.workingBytes()) / (1 << 20), w.ownBlocks());
+                    f.working, double(f.workingBytes) / (1 << 20), f.own);
         for (int m = 0; m < int(fs::Map::Count); ++m) {
             if (m) ImGui::SameLine();
-            if (ImGui::RadioButton(fs::mapName(fs::Map(m)), s.map == fs::Map(m))) startOver(s, fs::Map(m));
+            if (ImGui::RadioButton(fs::mapName(fs::Map(m)), s.map == fs::Map(m))) change(s, [&s, m] { startOver(s, fs::Map(m)); });
         }
         ImGui::SameLine();
         ImGui::TextUnformatted("map (M)");
@@ -822,11 +905,11 @@ namespace {
         ImGui::SameLine();
         if (ImGui::Button("one tick (N)")) s.stepOnce = true;
         bool reacting = w.reactionsAreOn();
-        if (ImGui::Checkbox("reactions (R)", &reacting)) w.reactionsOn(reacting);
+        if (ImGui::Checkbox("reactions (R)", &reacting)) change(s, [&s, reacting] { s.world->reactionsOn(reacting); });
         bool pressing = w.pressureIsOn();
-        if (ImGui::Checkbox("pressure", &pressing)) w.pressureOn(pressing);
+        if (ImGui::Checkbox("pressure", &pressing)) change(s, [&s, pressing] { s.world->pressureOn(pressing); });
         ImGui::SameLine();
-        const auto& pr = w.lastPressure();
+        const auto& pr = f.pressure;
         ImGui::Text("last pass %.2f ms: %zu bodies over %zu blocks, %zu summaries made, %zu cells moved", pr.ms, pr.bodies,
                     pr.blocks, pr.summarised, pr.moved);
         if (s.structure) {   // D20
@@ -839,25 +922,27 @@ namespace {
         ImGui::Checkbox("spout (Space)", &s.spout);
         ImGui::SliderInt("spout speed, cells a tick", &s.spoutSpeed, 0, 8);
         ImGui::SliderInt("brush radius ([ ])", &s.brush, 1, 16);
-        ImGui::Text("%zu spawners (at most %zu)", s.spawners.size(), kMaxSpawners);
+        ImGui::Text("%zu spawners (at most %zu)", f.spawners, kMaxSpawners);
         ImGui::SameLine();
-        if (ImGui::Button("remove them")) {
-            for (const Spawner& sp : s.spawners)
-                for (int z = -1; z <= 1; ++z)
-                    for (int y = -1; y <= 1; ++y)
-                        for (int x = -1; x <= 1; ++x)
-                            if (w.cell(sp.at + ivec3(x, y, z)).material == mat::Spawner) w.set(sp.at + ivec3(x, y, z), mat::Air);
-            s.spawners.clear();
-        }
+        if (ImGui::Button("remove them"))
+            change(s, [&s] {
+                fs::Automaton& cells = *s.world;
+                for (const Spawner& sp : s.spawners)
+                    for (int z = -1; z <= 1; ++z)
+                        for (int y = -1; y <= 1; ++y)
+                            for (int x = -1; x <= 1; ++x)
+                                if (cells.cell(sp.at + ivec3(x, y, z)).material == mat::Spawner) cells.set(sp.at + ivec3(x, y, z), mat::Air);
+                s.spawners.clear();
+            });
         if (s.aimed) {
-            const auto& c = w.cell(s.hit);
+            const fs::Cell& c = f.cursor;
             ImGui::Text("cursor: (%d, %d, %d) %s, velocity (%d, %d, %d)", s.hit.x, s.hit.y, s.hit.z,
                         w.materials()[c.material].name.c_str(), c.velocity[0], c.velocity[1], c.velocity[2]);
         }
         if (ImGui::CollapsingHeader("cells")) {
-            const auto counts = w.counts();
-            for (size_t m = 1; m < counts.size(); ++m)
-                if (counts[m]) ImGui::Text("%-8s %llu", w.materials()[m].name.c_str(), (unsigned long long)counts[m]);
+            s.wantCounts = true;
+            for (size_t m = 1; m < f.counts.size(); ++m)
+                if (f.counts[m]) ImGui::Text("%-8s %llu", w.materials()[m].name.c_str(), (unsigned long long)f.counts[m]);
         }
         if (ImGui::CollapsingHeader("film's water", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::Checkbox("see-through (T)", &s.filmSettings.waterClear);
@@ -888,6 +973,7 @@ int runWindow(const char* map, ivec3 cells) {
     app.addSystem(projv::Stage::Update, "simulate", simulate, {.before = "", .after = "controls", .group = ""});
     app.addSystem(projv::Stage::Render, "render", render, {.before = "", .after = "scene gpu", .group = ""});
     app.run();
+    land(s);
     projv::core::info("falling sand: exiting");
     return 0;
 }
