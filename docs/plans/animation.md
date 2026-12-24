@@ -1,216 +1,228 @@
 # Animation
 
-Status: **design agreed, nothing implemented.**
+Status: **proposal** (2026-12-06). Nothing agreed. Replaces the plan approved before `f57229a` (one warp for
+everything, then the envelope); git history keeps it.
 
-Since then (`f57229a`, 2026-08-23): [`utils/animation.h`](../../include/utils/animation.h) exists, animated voxels by
-envelope, used by `examples/40-advanced-renderer`.
+Two tracks, in this order:
 
-## The goal
+| Track | What | Shape |
+|---|---|---|
+| **A. Keyframes** | Rigid parts moved by clips: doors, windmills, pistons, a creature's limbs | Needed now. Engine code, milestones K1–K6 |
+| **B. Advection** | Fire and smoke (later sway) resolved at render time from a stored coarse field | Research. Lab code behind measurement gates V0–V4; engine code only after a go |
 
-This is the set of systems that takes ProjectV from static scenes — or scenes that only change
-because a user edited them — to scenes that are *alive*. That framing is the point, and it is worth
-stating before any mechanism, because it is what decides whether a given trade is worth making. An
-engine that renders beautifully and never moves is a different product from one that does.
+## What was built and why it is being replaced
 
-## The three kinds of motion
+`f57229a` (2026-08-23) built per-voxel motion by **envelope**: [`utils/animation.h`](../../include/utils/animation.h),
+[`src/utils/animation.cpp`](../../src/utils/animation.cpp), the resolve in
+[`pjv_scene.sc`](../../shaders/include/pjv_scene.sc) (`PJV_SCENE_ANIMATION`, `pjvAnimatedMarch`) and the fields in
+[`pjv_motion.sc`](../../shaders/include/pjv_motion.sc). Its only user is
+[`40-advanced-renderer`](../../examples/40-advanced-renderer/); no unit test covers it.
 
-Named up front because they are genuinely different in what they demand, even though two of them
-turn out to share one mechanism.
+```text
+material flags byte ──▶ motion set (16, MotionKind Sway | Advect)
+bakeAnimationEnvelope (CPU): every animated surface voxel ──▶ cells it could be drawn in
+    ──▶ a quarter-resolution tree64 + a motion byte per cell (GeometryBlob::envelope, .data v3)
+render: geometry march skips animated voxels ──▶ a second march over the envelope
+    ──▶ per marked 4x4x4 cell: walk its sub-cells, resolve each (Sway: candidates; Advect: backward trace)
+```
 
-1. **Per-voxel detail.** Grass and leaf sway, water waves — real waves, the surface rising and
-   falling with crests travelling across a choppy sea, not a shimmer. Periodic, looped, and
-   procedurally generated.
-2. **Large voxel movement within one `.data`.** Smoke rising and curling through a scene. The
-   contents of the volume change.
-3. **Whole-component movement.** Keyframed transform interpolation. The simplest of the three.
+**Why it is slow**, read from the code (not measured anew here):
 
-## The central decision: one warp, not three systems
+| Cost | Where | Why it hurts |
+|---|---|---|
+| A second march per chunk, restarted per empty cell | `pjvAnimatedMarch` | Every marked cell that resolves to nothing restarts the envelope march past it (a root descent each), up to `3·envRes/4` times. The envelope is a dilation of everything that moves, so a ray into a canopy crosses dozens of marked cells |
+| The content-box early-out is off | `pjvCastRayThroughTree64` | A chunk with an envelope is marched by every ray that crosses its cube, not just those that reach its voxels |
+| Rest-pose voxels don't stop rays | geometry march, `PJV_PEEL_CONTINUE` on animated voxels | Inside foliage nothing terminates a ray early, so rays go further and cross more marked cells; in-place peeling is also switched off while animating |
+| Per sub-cell, a window of candidates | `pjvResolveCell` | Up to 12 sub-cells per cell (typically 5–6), a 3x3x3 window each (3x1x3 for a horizontal field), deduped by about half. Each candidate: a mask test or a descent (4 allowed per sub-cell), a material byte, a palette flag (cached), and for animated ones a value noise of 8 hashes (16 with turbulence) and a ray-box test |
+| Advect: a backward trace per sub-cell | `pjvResolveAdvect` | Up to 32 one-voxel steps per sub-cell crossed, a 2-channel trilinear noise every other step. The bake's cone marks hundreds of cells per source |
+| Code size | the inlined second march | Comments record the physics demos' G-buffer at 3.4 ms without `PJV_SCENE_ANIMATION` and 9.3 ms with it, for the same frame, and `gbuffer.frag` near the SPIR-V id ceiling (a second call site does not fit) |
+| Every ray type pays again | shadow rays (`H` key) | Each ray kind that resolves animation repeats all of the above |
+| The bake | `bakeAnimationEnvelope` | 14 s for the advanced renderer's scene (73 blobs, 474,029 cells), through brick maps and a tree64 the GPU then reads as a tile table. Motion parameters (amplitude, travel, direction) are baked in, so changing the wind means rebaking, as does any edit to animated geometry |
 
-Kinds 1 and 2 are the same mechanism: **a time-varying spatial warp, evaluated during traversal,
-gated per material.**
+Figures recorded in the code's comments, after the fixes they describe: a canopy interior, resolve 14.2 ms of a
+21.0 ms frame against a 3.6 ms static floor; fire uncached 69 ms against 16 ms. The root cause is the shape:
+**the work is per ray × per marked cell × per sub-cell × per candidate or step**, so it grows with screen
+coverage, ray kinds and foliage density at once, and nothing amortises it across rays or frames. It is also
+missing from the film and restir-pt renderers, and per-voxel motion has no motion vectors (both temporal filters
+gate on the source voxel).
 
-Rising smoke is a vertical scroll of a warp field. An ocean is a Gerstner warp of a water surface.
-Sway is a wind warp; leaf flutter is the same field at higher frequency. Flags, cloth, heat
-shimmer, a breathing creature — all the same thing, with different parameters.
+## Decisions
 
-That is what earns it a place in the engine under the project's own test: one mechanical component,
-wildly different content, no per-effect code. A "grass sway system" would be the Stone Crack brush
-of animation. This is not that.
+### Both tracks
 
-Kind 3 is separate and stays separate — it is rigid motion of whole parts, and it has nothing to
-do with warping space.
+**D1. Keyframes first, advection second and gated.** *Why:* keyframes are what the flagship game needs next
+([direction](direction.md) G3: doors, windmills, characters' limbs), the engine already owns the hierarchy,
+transforms, kinematic bodies and per-chunk motion vectors, and the cost is known. Advection is promising and
+unproven at its cost; it earns engine code with numbers.
 
-### How the warp works
+**D2. `utils/animation.h` is frozen and deprecated.** No new users. It stays building and running in
+`40-advanced-renderer` as the baseline V0–V2 measure against, and is removed at V5 (replaced) or at a no-go
+(V4), whichever comes first: `utils/animation.h`, `GeometryBlob::envelope`/`envelopeMotion`, the header's envelope
+fields, `PJV_SCENE_ANIMATION`, and the `.data` envelope fields (readers skip them; nothing migrates). The envelope
+is not converted to tile tables (answers [voxel-storage-tiles](voxel-storage-tiles.md) open question 2: no).
+*Why:* removing it now leaves nothing to measure against; keeping it open-ended keeps its shader cost and its
+SPIR-V pressure in the advanced renderer for good. New code does not reuse the name: track A is
+`keyframes`/`animator`, track B `advection`.
 
-Do **not** displace the geometry. March the ray through undisplaced space with the sample position
-warped:
+### A. Keyframes
 
-    sample at  p' = p - d(p, t)      instead of  p
+**D3. What is animated: component transforms, material slots, events.** A track drives one of:
 
-Geometry is never rebuilt, occupancy never changes, no memory is added, and silhouettes come out
-right because the warp bends space rather than adding or removing anything.
+| Channel | Target | Applied through |
+|---|---|---|
+| `position`, `rotation`, `scale` | a component's local transform (Root or Part) | the batched setter (D8); physics for bodies (D7) |
+| `material` | one palette slot of a component (a lamp lit, an eye shut) | `utils::setMaterialColor`'s single-texel route ([`material.h`](../../include/utils/material.h)) |
+| `event` | none: a name at a time | `Events`, once per crossing (K4) |
 
-**Why this is accurate: the fields are low frequency.** Waves and sway vary slowly in space, so the
-warp gradient is small. The DDA already steps at cell granularity, which is exactly the step size
-at which a small-gradient warp stays faithful. Cost is one field evaluation per step, paid only
-inside flagged regions.
+Visibility is not a channel: there is no per-component hidden flag to drive (open question 3). Skinned or bent
+voxels are not in scope ([direction](direction.md): "Not planned"). *Why:* rigid parts in the hierarchy give
+doors, machines and articulated creatures with no new renderer work: a moved component is a chunk header write,
+and restir-pt/film already derive motion vectors from each chunk's pose (`prevPoses`).
 
-**Why not dilate the stored tree instead.** Bake-time dilation by the displacement bound D was the
-obvious alternative and it is worse, specifically for the case that matters most. Grass is roughly
-5% occupancy; dilating by 4 voxels can push it past 50% and destroy the sparsity that makes tree64
-worth having. Warping costs nothing structural.
+**D4. Clips are files; playback is an ECS component.**
 
-**Bound the displacement.** D = 3–4 voxels is the working figure. Everything below depends on the
-bound existing; an unbounded warp has no cheap traversal story.
+| Data | Where | Why |
+|---|---|---|
+| `KeyframeClip`: duration, loop mode, tracks (target path, channel, curve, keys) | `animations/<name>.json` in the scene or prefab folder, loaded into a clip library in `world.ctx()` (as physics materials are) | One clip serves every door of a kind; reused data is not copied per entity |
+| `Animator`: clip name, `startTick`, speed, loop override, playing/paused | ECS component, registered (`"projv.animator"`), saved in `entities.json` | What a running program *does* is ECS components on authored entities (AGENTS.md "Where data goes") |
 
-### The two things the warp must get right
+Not an attachment: attachments are data about the voxel structure written by tools. Format page
+`docs/reference/formats/keyframe-clip.md` lands with K1.
 
-- **Coarse-level skipping.** An empty node can still be entered by warped content, so the skip
-  guarantee is lost inside flagged regions. Bounded by D, and at the upper levels D is sub-cell, so
-  widening node bounds by D there is nearly free. Fine levels are being stepped through anyway.
-- **Every ray, not just the primary.** Shadow and GI rays must apply the same warp, or grass casts
-  a shadow that does not move and water reflects a surface that is not where it appears. Same
-  function, more call sites — but missing one is a subtle, hard-to-attribute artefact rather than
-  an obvious failure, so audit the entry points deliberately.
+**D5. Targets are `localId` paths.** A track names a component by its path of `localId`s from the animator's
+linked component (`"arm/forearm"`; empty is the component itself), resolved to `ComponentRef`s when the animator
+binds and checked with `utils::resolve` before each apply. A missing target is logged once and skipped. *Why:*
+handles are frame-local (slot reuse) and never persisted.
 
-### What gates it
+**D6. Time is the tick.** A clip is sampled at `(tick − startTick) · fixedDelta · speed`; `startTick` is an
+integer. Nothing that feeds a step reads the frame clock. The drawn pose is sampled at
+`fixedStep − 1 + fixedAlpha`, the same instant physics interpolates moving bodies to. *Why:* a pose that is a
+function of the tick is deterministic, replayable and the same on every peer (D11); curves can be sampled at any
+instant, so drawing needs no interpolation of stored poses.
 
-`Material::packedExtra` already reserves an 8-bit flags byte (`packExtraWord`'s third argument,
-read by `materialFlags`). It is unused and zero-by-default, which means every palette already on
-disk means "not animated" and nothing migrates. That is the gate.
+**D7. Playback runs in FixedUpdate, before physics, and feeds kinematic bodies directly.** For an animated entity
+with a kinematic `RigidBody`, the physics system's kinematic pass (step 5 in `physics.cpp`) takes the animator's
+pose for this tick instead of the Scene's. In PostUpdate, before the bridge, the drawn pose goes into the Scene
+through D8. *Why:* today a kinematic **Part** heads for the Scene pose the bridge wrote in the previous PostUpdate:
+a frame late, and the same target for however many fixed steps the next frame runs, so where it is at a given tick
+depends on frame timing. Keyframed doors and limbs are mostly Parts.
 
-A flag bit says *animated*; the warp field and its parameters are selected per material alongside
-it.
+**D8. Transforms are applied in one batch.** `utils::setComponentTransforms(scene, span)` writes the local
+transforms, then rebakes each changed subtree once, outermost first. *Why:* `setComponentTransform` rebakes the
+whole subtree per call, so a rig of depth *d* with every limb animated rebakes a hand *d* times a frame.
 
-### The warp field library — data, not scripts
+**D9. Curve maths is libm-free.** Curves: step, linear, cubic Hermite (tangents in the file). Rotations
+interpolate by normalised lerp; keys more than 90° apart are split when the clip loads, so nlerp's speed error
+stays small. *Why:* AGENTS.md: no libm in anything that feeds a step; `glm::slerp` calls `acos` and `sin`. The
+curve code uses `+ − × ÷` and `sqrt` only, which a test enforces (K1).
 
-A small parameterised set, not a scripting hook. Three cover the space:
+**D10. Animated kinematic bodies are unblocked.** `blockedByStatic` must be `None` for a body an animator drives;
+anything else is refused with a log. *Why:* blocked, the pose depends on the simulation, and D11 relies on it being
+a function of clip and tick.
 
-| Field | Serves |
+**D11. Networking replicates the animator, never poses.** The `Animator` is a registered component, so it is sent
+with its entity at spawn. A change after spawn (play, stop, a new clip) is sent reliably, stamped with the server
+tick it takes effect at; a client applies it at that tick, or at once if it arrives late (the pose is a function
+of the tick, so it lands where the server is). Animator-driven bodies are left out of snapshots; clients sample
+them locally at their estimate of the server tick. Events with gameplay effects fire on the server; clients fire
+cosmetic ones locally. *Why:* a clip and a tick are a few bytes once, poses are bytes every snapshot, and a body
+proxied from snapshots lags `interpolationDelay` behind one the client can compute exactly.
+
+**D12. Authoring is code and JSON first.** A builder API for programs and tests, the JSON clip files by hand, then
+recording keys from the scene editor's gizmo in a plan of its own (not here). *Why:* the flagship's first clips
+are few and simple; an editor timeline is weeks on its own.
+
+### B. Advection
+
+**D13. Media first, solids later.** Fire, smoke and steam first; sway (displacement of solid voxels) only after
+the gate. *Why:* a backward trace through a field that folds finds two sources or none. In a medium that is a
+brighter wisp or a gap; in a solid it is a tear.
+
+**D14. Resolve per region, not per ray: the hypothesis V1–V2 test.** Each frame, for each *active* region (a field
+volume near the camera), a small pass resolves every cell of the region once (N backward steps through the stored
+field to a source, the step count as age) into a transient volume in the tile table's leaf encoding. Every ray,
+of every kind and renderer, then marches that volume like any other content. *Why:* the cost model below.
+The envelope's per-ray resolve is kept only as the comparison.
+
+**D15. The field is stored and coarse; the swept volume is a box.** A region carries a vector field at 16³ or 32³
+(RGBA16F, 32–256 KB), scrolled by time and sampled with filtering, instead of hashed noise per step. N is bounded
+(≤ 16, the age range); the region's drawn bounds are its sources' bounds grown by `N · maxSpeed`, one box per
+region instead of a cone of cells per source. Materials walk the chain through `Material::packedExtra`'s reserved
+byte by age, as `pjvChainWalk` does. *Why:* one texture fetch per step instead of 8–16 hashes; no bake per source;
+no CPU rebake per frame.
+
+**D16. Lab code until the go.** V1 is a CPU model in `tests/unit/` or `tools/`; V2–V3 live in a worktree and the
+renderer gallery as renderer-folder passes. Engine headers and the shader library change only at V5. *Why:* the
+envelope went into `pjv_scene.sc` before its cost was known and has taxed static frames since.
+
+#### Cost model
+
+| | Per-ray resolve (envelope) | Per-region resolve (D14) |
+|---|---|---|
+| Work per frame | pixels reaching the region × cells crossed × sub-cells (~5) × steps (≤ N) | region cells × N |
+| One fire, 32³ cells, N = 16, 10% of a 2560x1440 frame | ~370k × ~2 × 5 × 16 ≈ 60 M step evaluations, per ray kind | 32,768 × 16 ≈ 0.5 M, once for all ray kinds |
+| Grows with | resolution, ray kinds, coverage, density | region volume, number of active regions |
+| Static frames pay | the inlined march (code size, registers) | nothing, if the transient volume is read through the normal march |
+
+Per-region loses when a region is large and mostly unseen (a field of grass to the horizon), which is what
+per-region activity (V3) is for.
+
+#### Optimisation ideas, each measured on its own in V3
+
+| Idea | Expected effect |
 |---|---|
-| **Gerstner** | Ocean and water surfaces. Crests sharpen, troughs flatten — the reason water reads as water. |
-| **Directional sine, phase from position** | Grass sway, leaf flutter, flags, cloth. Per-voxel phase comes free from hashing world position, which is what stops a field from moving in unison. |
-| **Curl-noise scroll** | Smoke, steam, heat shimmer. Divergence-free, so it curls rather than compressing. |
+| Stored coarse field (D15) | A filtered fetch replaces 8–16 hashes per step |
+| Bounded N, larger steps in media | A gap in a medium is acceptable, so steps of 2–4 voxels against a dilated source mask, refined at the end |
+| Per-region activity | Resolve only regions in view or in the shadow frustum, within a resolve distance; the rest draw a cached frame or the rest pose |
+| Temporal reuse | Far regions resolved every 2nd–4th frame; a field with speed 0 is not re-resolved |
+| Half-resolution resolve far away | A region past a distance resolved at 2x voxels, like storage LOD |
+| A separate small pass | Tracing in a pass sets the pass's cost, even for a few of its pixels: rays that need the transient volume get their own small pass rather than a branch in the G-buffer's |
 
-All three are cheap, analytic, and their parameters are numbers a material can carry. If a fourth
-is ever needed it is a new entry, not a new system. Resisting a scripting hook here is deliberate:
-this runs per DDA step in the hottest loop in the engine.
+## Milestones
 
-### Per-voxel scalar: the one format addition
+### A. Keyframes
 
-tree64 stores a per-voxel **palette index**, not a per-voxel scalar. A participating medium wants
-density as a *value*, and quantising it into palette slots would burn 255 entries and read badly.
+| | What | Tests and demo |
+|---|---|---|
+| **K0** | This plan agreed; `docs/reference/utils.md` marks `utils/animation.h` deprecated (D2) | — |
+| **K1** | `utils/keyframes.h`: curves, `KeyframeClip`, sampling, loop modes (once, loop, ping-pong, hold), the JSON format, the builder API. No EnTT (layering) | Curve values at and between keys, loop boundaries, rotation split > 90°, JSON round trip, malformed files refused not asserted, a source check that `keyframes.cpp` calls no libm. Format page |
+| **K2** | `runtime/animator.h`: `Animator`, clip library, binding by `localId` path, FixedUpdate sampling, PostUpdate drawn pose, `utils::setComponentTransforms` | `entities.json` round trip; batched result equals per-call; each subtree rebaked once; **a pose at tick T is identical at 1 and at 8 fixed steps per frame**; missing target logged. Feature example `19-animation` (target `animation`, basic renderer): a windmill and a three-part arm, `ANIMATION_SELFTEST=1` |
+| **K3** | Physics: kinematic Roots and Parts take the animator's pose (D7); blocked bodies refused (D10) | A door pushing a crate; `PhysicsSettings::record` + `replay` bit-exact; the Clang preset; `ctest --preset soak`, `DEMOS_SELFTEST=1 ./physics`. Example: the door opens on a key and shoves crates |
+| **K4** | Event and material tracks | An event fires once per crossing, across loop wraps and dropped fixed steps; a material track changes one palette texel. Example: the lamp on the arm lights, an event logs |
+| **K5** | Networking (D11) | Loopback: client pose equals server pose at every tick; a change stamped for tick T applies at T; a late joiner lands mid-clip; animator bodies absent from snapshots. Example: none (`70-multiplayer` gets a door if cheap) |
+| **K6** | The flagship uses it: a door or windmill in the island demo | `ISLAND_SELFTEST=1` |
 
-The fix matches what is already there: **a second byte array parallel to `materialIDs`**, indexed
-through the same leaf material offsets and honouring the same uniform-leaf flag. `DataBlock` gains
-one array, `BlockEntry` gains one offset/length pair, `DataFile` goes to version 3, and absent
-means "no scalar" so every existing file is still valid.
+### B. Advection
 
-This is the only format change animation requires.
+Every gate is measured on the NVIDIA machine at 2560x1440 against the film renderer's 16.6 ms budget, at equal
+window size, discarding the first five stat windows and checking the shader build ran. Threshold numbers are
+proposals (open question 2).
 
-## Smoke
+| | What | Gate |
+|---|---|---|
+| **V0** | Baseline of the envelope as built: per-ray counters (envelope cells crossed, restarts, sub-cells, candidates, descents, noise evaluations, advect steps) through the shader stat storage, and GPU time with `G` (animation off) vs on, shadows on/off, on a canopy view and a fire view | None: the numbers are recorded here, and say which term of the cost model dominates |
+| **V1** | CPU model of the per-region resolve: tile table + coarse field + N backward steps + chain walk; a forward-splat reference to count holes and doubles; work counted per region | Holes in a medium ≤ 1% of drawn cells against the reference; work per reference fire ≤ 1 M step evaluations |
+| **V2** | GPU lab: the resolve pass into a transient volume (fragment pass into a 2D slice atlas: the engine uses neither compute nor 3D textures today), marched by the film renderer; a campfire and a smoke column | Reference fire ≤ 1.0 ms added; a static frame unchanged (≤ 0.05 ms, no shader growth in the static path); the user judges the look |
+| **V3** | The optimisations above, one at a time, each kept only if it pays | Eight active regions ≤ 2.0 ms added |
+| **V4** | Go/no-go with the user, from V0–V3's table | Go: V5. No-go: the lab stays a lab, and D2's removal happens anyway |
+| **V5** | (Go) Engine code: `utils/advection.h`, a shader library module, film and restir-pt; the envelope removed (D2); `40-advanced-renderer` moved to it or its animation dropped | Unit tests from V1's model; the V2 gate re-run in the engine |
+| **V6** | (Go, later) Sway as displacement, resolved per region by enumerating candidates at `cell − d(cell)` (never by inverting the field), with its own gate | Same form as V2 |
 
-Smoke lives in the tree64, not in a dense 3D texture. The reasoning that settled it:
+## Open questions
 
-The expensive part of any participating medium is the ray from a scatter point to the light. A
-dense grid makes that a brute-force march; the tree lets it skip empty air, and skip *to* the next
-occupied region. Since the volume containing smoke is a small part of the scene, that is a large
-win — and the structure is already a sparse compressed volume, so building a second, worse one
-beside it would be perverse.
-
-The pipeline is: **skip the medium during the g-buffer pass, then march it separately for the
-smoke.** The path tracer already does the homogeneous case (`renderFogDensity`,
-`renderFogAnisotropy`, Henyey-Greenstein, single-scattered from the sun); this is the heterogeneous
-version of the same pass, sampling density from the per-voxel scalar array.
-
-**Rebaking simulated smoke per frame is accepted.** Procedural smoke gets the warp and costs
-nothing; genuinely simulated smoke — reacting to a moving object — rebuilds the tree each frame and
-that is an accepted cost, not a problem to design around. It benefits later from the dense volume
-window and kernel pass (items 7 and 8 of the promotion plan), but does not need them to work.
-
-## Transform tracks — the rigid half
-
-Kind 3, and the engine already owns almost all of it: parent/child hierarchy,
-`localPosition/Rotation/Scale`, `setComponentTransform`, subtree rebake, `headerDirty` →
-`updateDirtyHeaders`.
-
-Parented components plus transform tracks give skeletal animation for nothing — doors, pistons,
-fans, turrets, articulated characters, moving platforms. This is the right answer for rigid motion
-of whole parts, and it does not compete with the warp; the two cover disjoint ground.
-
-**The missing engine piece is not the curve, it is batched application.** N components getting new
-transforms should be one rebake pass and one flush, not N subtree rebakes — and a child must not
-rebake twice because its parent is animated too. A naive loop over `setComponentTransform` degrades
-badly on a deep rig.
-
-**Instancing is not the answer for fields.** Scatter-as-instances was considered for grass and
-rejected on numbers: blades at ~2-voxel spacing is order 10⁴ components inside a single 256³ chunk
-footprint — 10⁴ `ComponentRecord`s, 10⁴ GPU header rows, 10⁴ entries iterated by traversal and
-picking, and 10⁴ transform writes and header rebakes per frame for per-blade phase. Two to three
-orders of magnitude too expensive, and it does not apply to an ocean surface at all. Instancing
-remains right for *props* — trees, rocks, a dozen bushes — which is a different problem.
-
-## The track substrate
-
-The one piece all of this shares is thin, and should stay thin: **keyframes, interpolation mode,
-looping, sample at t.** A curve evaluator plus a binding from track to target. Each driver
-(transform, material parameter, warp parameter) is tens of lines on top of it.
-
-Do not build an "Animation" object that knows what a voxel is.
-
-**Time is explicit, never a global.** `camera.h`'s `inline Camera cam` is the pattern not to
-repeat. A renderer writing an image sequence and a voxelizer asked for frame 37 both need to sample
-deterministically. Time is an argument, stored per-world.
-
-The shader needs a time uniform, engine-owned in the same way `passTargetRes` and `passInputRes`
-are — available to a shader that declares it, not declared in `resources.json`.
-
-## Known costs and open questions
-
-**Convergence — accepted, and already has a planned answer.** An animated scene never converges, so
-the viewport's 64-frame average and the path tracer's TAA both break on exactly the content this
-adds. This is accepted for now: the current renderer is a prototype. The intended fix is a
-**per-face cache** that remembers recently visible voxels and voxels close to becoming visible,
-which removes the issue at its root rather than patching the accumulator.
-
-Worth noting that motion vectors are unusually easy here if they are ever wanted — the warp is
-analytic, so where a surface was last frame is a closed-form question.
-
-**Invertibility.** Warping the ray strictly wants `d⁻¹`. `p - d(p, t)` is a one-step approximation
-with error on the order of `|∇d| · |d|`. Negligible for sway; worth measuring for a steep Gerstner
-wave, where the gradient is deliberately sharp at the crests. If it shows, a second Newton step is
-the cheap fix.
-
-**Thin geometry.** Below roughly one voxel of width, grass is not voxel-representable and no
-animation fixes that. A scope boundary, not a defect.
-
-## Build order
-
-1. **Time uniform + track evaluator.** Small, and everything else binds to it.
-2. **Material flag + warp evaluation in the DDA**, one field only — directional sine. Prove the
-   traversal change in isolation, on something whose correctness is easy to eyeball.
-3. **Gerstner, on a water surface.** The best first real effect: a plane is the easiest geometry to
-   debug, and wrong wave motion is unmistakable at a glance.
-4. **Audit every ray entry point** for warp application — shadow and GI included.
-5. **Sway on grass**, which is step 2's field with position-derived phase and nothing new.
-6. **Per-voxel scalar array** (`.data` v3) and the heterogeneous medium pass.
-7. **Curl-noise scroll** for procedural smoke.
-8. **Transform tracks + batched rebake.** Independent of everything above; can be done at any
-   point.
-
-## Record of the design debate
-
-Kept so it is not re-litigated. Three positions were argued and overturned:
-
-- **"Make grass instanced components with transform tracks."** Rejected on density — see above. The
-  count is off by orders of magnitude and it does not generalise to water at all.
-- **"Displacement breaks the tree64."** Overstated. Warping the ray rather than the geometry, with
-  a bounded low-frequency field, makes it a payable per-step cost confined to flagged regions
-  rather than a structural impossibility.
-- **"Smoke should be a dense 3D texture, not voxels."** Wrong. tree64 is already a sparse
-  compressed volume, and it accelerates the scatter-point-to-light ray that dominates the cost —
-  which a dense grid cannot.
-
-The surviving synthesis — one warp serving waves, sway, flutter and smoke alike — is stronger than
-any of the per-effect proposals it replaced, and is the reason this is one document rather than
-three.
+1. **The envelope at a no-go.** D2 removes it at V4 even if nothing replaces sway, leaving the advanced renderer's
+   grass still. Acceptable?
+2. **Gate numbers.** 1.0 ms for one fire and 2.0 ms for eight regions at 2560x1440 on film: the right budget?
+3. **Visibility tracks.** Does the flagship need parts to appear and vanish (a weapon drawn)? It needs a per-component
+   hidden flag in the chunk header first.
+4. **Clip files only, or inline clips** in `entities.json` for one-offs?
+5. **Blocked animated bodies.** A door that stops on a crate needs D10 lifted, and then snapshots for that body.
+   Wanted?
+6. **Replicating changes.** An animator-specific message (D11), or a general "a registered component changed"
+   replication that other components would use too?
+7. **The golden recording.** Add an animated kinematic body to it (a deliberate regeneration), or keep K3's own
+   replay test?
+8. **Fire as voxels or as a medium.** Opaque voxels with an age-coloured chain (as now), or density for a
+   participating medium, which needs a per-voxel scalar the formats do not have?
+9. **Compute and 3D textures.** Add them to the renderer-folder model for V2, or stay with fragment passes into 2D
+   atlases?

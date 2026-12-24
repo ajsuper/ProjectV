@@ -46,7 +46,7 @@ serve this kind of game, not every game.
 |---|---|---|---|---|
 | G1 | **Audio** | Easy | ~1 week basic, +1 week voxel-aware | miniaudio as a submodule, 3D positional sound. The part only ProjectV can do: impact sounds from physics, made from the material, the impact energy and the piece size the fracture code already computes. Occlusion from voxel rays through the scene query |
 | G2 | **Gameplay scripting** | Moderate | 2–3 weeks | Lua (already a submodule in the scene editor) bound to the ECS, sandboxed, reloaded live. Determinism is the hard part: Lua's `math` calls libm, which nothing feeding a step may use. Scripts act through commands and stay out of the simulation (see open question 1) |
-| G3 | **Rigid-part animation** | Easy | 1–2 weeks | Characters and creatures whose limbs are voxel components in the hierarchy, with keyframed transforms. The hierarchy, transforms and scene bridge exist. Separate from [animation](animation.md) (scene sway, envelopes), which is already designed |
+| G3 | **Rigid-part animation** | Easy | 1–2 weeks | Characters and creatures whose limbs are voxel components in the hierarchy, with keyframed transforms. The hierarchy, transforms and scene bridge exist. Planned as track A of [animation](animation.md) (proposal), ahead of its advection research |
 | G4 | **Navigation** | Moderate to hard | 2–4 weeks for walking agents | Not a Recast navmesh: it goes stale on every break. Walkable cells read from the tile table's occupancy masks, a hierarchical A* over its 16³ blocks, and local repairs from the edit queue, which already names the blocks an edit changed. Climbing and flying come later |
 
 All four at a usable level: about 1.5–3 months. **Order:** G1 first (cheapest, and the biggest gain in how
