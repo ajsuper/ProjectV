@@ -116,7 +116,7 @@ The twelve shader experiments:
 | Plan | Status | What |
 |---|---|---|
 | [ui.md](ui.md) | in progress (U0-U5 built, U6 not started) | Two UI levels on one host: Dear ImGui for developers, RmlUi for players |
-| [audio.md](audio.md) | in progress (S0 to S4 built) | Sound in space: miniaudio mixes, Steam Audio's HRTF spatializes, and rays through the voxels muffle and echo |
+| [audio.md](audio.md) | in progress (S0 to S5 built; S5 to be judged by ear) | Sound in space: miniaudio mixes, Steam Audio's HRTF spatializes, and rays through the voxels muffle and echo |
 | [gallery-ui.md](gallery-ui.md) | built (G1, G2) | The renderer gallery cut to restir-pt, pt-reference and fast, switched and tuned from the dev layer |
 | [fast-renderer.md](fast-renderer.md) | built (F1) | The gallery's fast renderer at half resolution, rebuilt by face identity, with TAA |
 | [xr.md](xr.md) | in progress | ProjectV in a headset through OpenXR (WiVRn, Quest 3): the bgfx hooks, eye cameras, film in VR, the sculptor, its docs and install rules; the Windows job written, waiting for its first CI run |

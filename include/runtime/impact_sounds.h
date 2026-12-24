@@ -71,7 +71,7 @@ namespace projv::runtime {
     ImpactSoundStats impactSoundStats(const World& world);
 
     // The sound of materials, from the file that has the rest of what they are (loadPhysicsMaterials): an entry's
-    //     "sound": { "lossPerMetre": [35, 80, 160], "hits": ["knock.ogg"], "breaks": ["snap.ogg"],
+    //     "sound": { "lossPerMetre": [35, 80, 160], "absorption": [0.1, 0.1, 0.1], "hits": ["knock.ogg"], "breaks": ["snap.ogg"],
     //                "steps": ["creak.ogg"], "gain": 1.0 }
     // goes into `occlusion` and `impacts`, either of which may be null. Entries without one are left alone. False
     // (logged) if the file cannot be read or an entry is wrong; those before it stay.

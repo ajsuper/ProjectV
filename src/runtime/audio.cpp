@@ -11,6 +11,7 @@
 #include "data_structures/camera_view.h"
 #include "runtime/scene_bridge.h"
 #include "sound_rays.h"
+#include "sound_reflections.h"
 #include "utils/scene_query.h"
 
 namespace projv::runtime {
@@ -23,8 +24,13 @@ namespace projv::runtime {
             std::map<std::string, audio::BusHandle> buses;
             core::vec3 ears{0.0f};
             std::vector<ComponentHandle> own;      // the listener's voxels, which are in no sound's way
-            std::unique_ptr<SoundTracer> tracer;   // from the first time it is wanted
+            std::unique_ptr<SoundWorker<SoundJob, SoundResult>> tracer;   // from the first time it is wanted
             std::vector<SoundRay> rays;
+            std::unique_ptr<SoundWorker<ReflectionJob, Reflections>> bouncer;
+            Reflections room;              // as last traced
+            audio::RoomParams heardRoom;   // easing to it
+            float    untilRoom = 0.0f;       // seconds to the next trace
+            uint32_t rooms = 0;            // traced so far
         };
 
         // On an AudioSource's entity while its sound plays.
@@ -36,6 +42,7 @@ namespace projv::runtime {
             float speed = 0.0f;       // away from the listener, smoothed
             bool  pitched = false;
             core::vec3 bands{1.0f}, target{1.0f};   // what the walls let through: heard now, and as last traced
+            core::vec3 send{0.0f}, sendTarget{0.0f};   // and what comes back off them
         };
 
         AudioState* stateOf(World& world) { return world.ctx().find<AudioState>(); }
@@ -104,6 +111,13 @@ namespace projv::runtime {
             state.rays = std::move(traced.rays);
         }
 
+        // One trace, on the worker: its rays, and the tables, given back.
+        SoundResult traceJob(SoundJob&& job) {
+            SoundResult traced = traceSound(job);
+            traced.held = std::move(job.volumes);
+            return traced;
+        }
+
         // The voxels between the listener and every source: last frame's answer taken, this frame's asked for.
         void traceSources(World& world, AudioState& state) {
             const OcclusionConfig& config = state.config.occlusion;
@@ -114,7 +128,7 @@ namespace projv::runtime {
                 state.rays.clear();
                 return;
             }
-            if (config.threaded && !state.tracer) state.tracer = std::make_unique<SoundTracer>();
+            if (config.threaded && !state.tracer) state.tracer = std::make_unique<SoundWorker<SoundJob, SoundResult>>(traceJob);
             if (config.threaded && !state.tracer->idle()) return;
             SoundJob job = jobFor(state);
             for (auto [entity, source, transform, playing] : world.view<AudioSource, Transform, AudioPlaying>().each()) {
@@ -127,6 +141,67 @@ namespace projv::runtime {
             if (job.paths.empty()) state.rays.clear();
             else if (config.threaded) state.tracer->start(std::move(job));
             else applyTrace(world, state, traceSound(job));
+        }
+
+        void applyRoom(World& world, AudioState& state, Reflections&& traced) {
+            for (const SoundHeard& heard : traced.heard) {
+                AudioPlaying* playing = world.valid(heard.entity) ? world.try_get<AudioPlaying>(heard.entity) : nullptr;
+                if (playing && playing->voice.id == heard.voice.id) playing->sendTarget = heard.bands * state.config.reflections.gain;
+            }
+            if (state.rooms++ == 0) state.heardRoom = {traced.decay, traced.delay};
+            state.room = std::move(traced);
+        }
+
+        // What a sound at `at` sends round the room, by the last trace: for one that is starting.
+        core::vec3 sendNow(const World& world, const AudioState& state, Entity entity, core::vec3 at) {
+            if (!state.config.reflections.on) return core::vec3(0.0f);
+            std::vector<ComponentHandle> own;
+            addOwn(world, entity, own);
+            return echoOf(state.room, at, own, 48) * state.config.reflections.gain;
+        }
+
+        void traceRoom(World& world, AudioState& state, const Time& time) {
+            const ReflectionConfig& config = state.config.reflections;
+            const Scene* scene = world.ctx().find<Scene>();
+            if (state.bouncer)
+                if (auto traced = state.bouncer->take(); traced && config.on) applyRoom(world, state, std::move(*traced));
+            if (!config.on || !scene) {
+                if (state.rooms) {
+                    state.room = {};
+                    state.heardRoom = {};
+                    state.rooms = 0;
+                    state.mixer->setRoom({});
+                }
+                return;
+            }
+            const float eased = 1.0f - std::exp(-time.unscaledDelta / std::max(config.smoothing, 1e-3f));
+            state.heardRoom.decay += (state.room.decay - state.heardRoom.decay) * eased;
+            state.heardRoom.delay += (state.room.delay - state.heardRoom.delay) * eased;
+            state.mixer->setRoom(state.heardRoom);
+
+            if (config.threaded && !state.bouncer) state.bouncer = std::make_unique<SoundWorker<ReflectionJob, Reflections>>(traceReflections);
+            state.untilRoom -= time.unscaledDelta;
+            if (state.untilRoom > 0.0f || (config.threaded && !state.bouncer->idle())) return;
+            state.untilRoom = config.interval;
+            ReflectionJob job;
+            job.ears = state.ears;
+            job.own = state.own;
+            job.rays = std::clamp(config.rays, 1, 4096);
+            job.bounces = std::clamp(config.bounces, 1, 256);
+            job.reach = std::clamp(config.reach, 1.0f, 1000.0f);
+            job.speedOfSound = state.config.speedOfSound;
+            job.seed = state.rooms;
+            for (auto [entity, source, playing] : world.view<AudioSource, AudioPlaying>().each()) {
+                SoundPath path;
+                path.entity = entity;
+                path.voice = playing.voice;
+                path.at = playing.at;
+                addOwn(world, entity, path.own);
+                job.paths.push_back(std::move(path));
+            }
+            gatherReflectionVolumes(*scene, state.config.occlusion, job);
+            if (config.threaded) state.bouncer->start(std::move(job));
+            else applyRoom(world, state, traceReflections(std::move(job)));
         }
 
         core::vec3 placeListener(World& world, AudioState& state) {
@@ -196,6 +271,7 @@ namespace projv::runtime {
                         params.pitched = source.doppler != 0.0f;
                         if (occlusion && source.occluded) bands = traceNow(world, state, entity, position, source.radius);
                         params.bands = bands;
+                        params.send = sendNow(world, state, entity, position);
                         voice = mixer.play(clip, params);
                     }
                     if (!voice) {
@@ -211,6 +287,7 @@ namespace projv::runtime {
                     playing = &world.emplace_or_replace<AudioPlaying>(entity, std::move(started));
                     playing->pitched = source.doppler != 0.0f;
                     playing->bands = playing->target = bands;
+                    playing->send = playing->sendTarget = sendNow(world, state, entity, position);
                 }
                 playing->at = position;
                 if (!occlusion || !source.occluded) playing->target = core::vec3(1.0f);
@@ -218,6 +295,10 @@ namespace projv::runtime {
                 playing->bands += (playing->target - playing->bands) * eased;
                 if (glm::distance(playing->bands, playing->target) < 1e-3f) playing->bands = playing->target;
                 mixer.setBands(playing->voice, playing->bands);
+                if (!state.config.reflections.on) playing->sendTarget = core::vec3(0.0f);
+                playing->send += (playing->sendTarget - playing->send) *
+                                 (1.0f - std::exp(-app.time().unscaledDelta / std::max(state.config.reflections.smoothing, 1e-3f)));
+                mixer.setSend(playing->voice, playing->send);
                 mixer.setPosition(playing->voice, position);
                 mixer.setGain(playing->voice, source.gain);
                 if (playing->pitched)
@@ -225,6 +306,7 @@ namespace projv::runtime {
                                                                 app.time().delta, state.config.speedOfSound));
             }
             traceSources(world, state);
+            traceRoom(world, state, app.time());
         }
     }
 
@@ -286,6 +368,16 @@ namespace projv::runtime {
         return state ? &state->config.occlusion : nullptr;
     }
 
+    ReflectionConfig* audioReflections(World& world) {
+        AudioState* state = stateOf(world);
+        return state ? &state->config.reflections : nullptr;
+    }
+
+    audio::RoomParams soundRoom(const World& world) {
+        const AudioState* state = world.ctx().find<AudioState>();
+        return state ? state->heardRoom : audio::RoomParams{};
+    }
+
     const std::vector<SoundRay>& soundRays(const World& world) {
         static const std::vector<SoundRay> none;
         const AudioState* state = world.ctx().find<AudioState>();
@@ -299,6 +391,7 @@ namespace projv::runtime {
         if (!clip) return {};
         audio::PlayParams heard = params;
         if (state->config.occlusion.on) heard.bands *= traceNow(world, *state, world.valid(from) ? from : NullEntity, params.position, AudioSource{}.radius);
+        heard.send += sendNow(world, *state, from, params.position);
         return state->mixer->play(clip, heard);
     }
 

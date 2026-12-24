@@ -30,8 +30,7 @@ namespace {
     ma_node_vtable spatialVtable = {processNode<SpatialNode>, nullptr, 1, 1, NODE_FLAGS};
     ma_node_vtable busVtable = {processNode<BusNode>, nullptr, 1, 1, NODE_FLAGS};
 
-    bool openNode(ma_engine& engine, ma_node_vtable& vtable, ma_uint32 channelsIn, ma_node_base& base) {
-        const ma_uint32 channelsOut = 2;
+    bool openNode(ma_engine& engine, ma_node_vtable& vtable, ma_uint32 channelsIn, ma_uint32 channelsOut, ma_node_base& base) {
         ma_node_config config = ma_node_config_init();
         config.vtable = &vtable;
         config.pInputChannels = &channelsIn;
@@ -79,7 +78,7 @@ namespace {
 #endif
         const float CROSSOVERS[2] = {500.0f, 4000.0f};
         for (int c = 0; c < 2; c++) follow[c] = 1.0f - std::exp(-6.2831853f * CROSSOVERS[c] / float(ma_engine_get_sample_rate(&engine)));
-        opened = openNode(engine, spatialVtable, 1, base);
+        opened = openNode(engine, spatialVtable, 1, CHANNELS, base);
         return opened;
     }
 
@@ -98,6 +97,8 @@ namespace {
         const float level = ending ? 0.0f : gain.load(std::memory_order_relaxed);
         const float bands[3] = {low.load(std::memory_order_relaxed), middle.load(std::memory_order_relaxed),
                                 high.load(std::memory_order_relaxed)};
+        const float send[3] = {ending ? 0.0f : sendLow.load(std::memory_order_relaxed), ending ? 0.0f : sendMiddle.load(std::memory_order_relaxed),
+                               ending ? 0.0f : sendHigh.load(std::memory_order_relaxed)};
         // Equal power: the same loudness all the way across.
         const float side = toRight * outside;
         const float panLeft = std::sqrt(0.5f * (1.0f - side)), panRight = std::sqrt(0.5f * (1.0f + side));
@@ -117,6 +118,7 @@ namespace {
             lastRight = panRight;
             lastWidth = spread;
             std::copy(bands, bands + 3, lastBands);
+            std::copy(send, send + 3, lastSend);
         }
 
         // The level moves across the block, so a step in it does not click. The rest of a short block is silence.
@@ -124,6 +126,18 @@ namespace {
         for (uint32_t i = 0; i < frames; i++)
             input[i] = in ? in[i] * (lastGain + (level - lastGain) * step * float(i + 1)) : 0.0f;
         std::fill(input.begin() + frames, input.end(), 0.0f);
+
+        // What goes round the room, in the same three bands: it went another way, not through the wall.
+        const bool sends = send[0] + send[1] + send[2] + lastSend[0] + lastSend[1] + lastSend[2] > 0.0f;
+        for (uint32_t i = 0; i < frames; i++) {
+            out[3 * i + 2] = 0.0f;
+            if (!sends || !in) continue;
+            const float sound = in[i], t = step * float(i + 1);
+            for (int c = 0; c < 2; c++) sendUnder[c] += (sound - sendUnder[c]) * follow[c];
+            auto at = [&](int band) { return lastSend[band] + (send[band] - lastSend[band]) * t; };
+            out[3 * i + 2] = sendUnder[0] * at(0) + (sendUnder[1] - sendUnder[0]) * at(1) + (sound - sendUnder[1]) * at(2);
+        }
+        std::copy(send, send + 3, lastSend);
 
         // Split in three, each at its own level. The parts add up to the sound again, so all of each is the
         // sound untouched, and coming from there or going back does not click.
@@ -142,8 +156,8 @@ namespace {
         if (!hrtfNow || fading) {
             for (uint32_t i = 0; i < frames; i++) {
                 const float t = step * float(i + 1);
-                out[2 * i]     = input[i] * (lastLeft + (panLeft - lastLeft) * t);
-                out[2 * i + 1] = input[i] * (lastRight + (panRight - lastRight) * t);
+                out[3 * i]     = input[i] * (lastLeft + (panLeft - lastLeft) * t);
+                out[3 * i + 1] = input[i] * (lastRight + (panRight - lastRight) * t);
             }
         }
 #ifdef PROJV_STEAM_AUDIO
@@ -161,12 +175,12 @@ namespace {
             for (uint32_t i = 0; i < frames && (hrtfNow || fading); i++) {
                 const float t = step * float(i + 1);
                 const float share = !fading ? 1.0f : hrtfNow ? t : 1.0f - t;
-                const float l = fading ? out[2 * i] * (1.0f - share) : 0.0f, r = fading ? out[2 * i + 1] * (1.0f - share) : 0.0f;
+                const float l = fading ? out[3 * i] * (1.0f - share) : 0.0f, r = fading ? out[3 * i + 1] * (1.0f - share) : 0.0f;
                 // What the ears share, and what they do not, set apart by it.
                 const float mid = 0.5f * (left[i] + right[i]);
                 const float apart = 0.5f * (left[i] - right[i]) * (lastWidth + (spread - lastWidth) * t);
-                out[2 * i]     = l + (mid + apart) * share;
-                out[2 * i + 1] = r + (mid - apart) * share;
+                out[3 * i]     = l + (mid + apart) * share;
+                out[3 * i + 1] = r + (mid - apart) * share;
             }
         }
         warmed = wanted ? std::min(warmed + blockFrames, WARM_UP) : 0;
@@ -208,7 +222,8 @@ namespace {
 
     bool BusNode::open(ma_engine& engine) {
         sampleRate = ma_engine_get_sample_rate(&engine);
-        opened = openNode(engine, busVtable, 2, base);
+        if (room) reverb.open(sampleRate, 0);
+        opened = openNode(engine, busVtable, CHANNELS, room ? 2 : CHANNELS, base);
         return opened;
     }
 
@@ -231,10 +246,11 @@ namespace {
         const float step = 1.0f / float(frames ? frames : 1);
         for (uint32_t i = 0; i < frames; i++) {
             const float g = lastGain + (to - lastGain) * step * float(i + 1);
-            out[2 * i] = in ? in[2 * i] * g : 0.0f;
-            out[2 * i + 1] = in ? in[2 * i + 1] * g : 0.0f;
+            const uint32_t channels = room ? 2 : CHANNELS;
+            for (uint32_t c = 0; c < channels; c++) out[channels * i + c] = in ? in[CHANNELS * i + c] * g : 0.0f;
         }
         lastGain = to;
+        if (room && in) reverb.process(in + 2, CHANNELS, out, frames, *room);
         if (limited) limiter.process(out, frames, sampleRate);
         if (pausing) {
             // Faded out: nothing upstream is read until it is started again. Unpaused since, it is not stopped.

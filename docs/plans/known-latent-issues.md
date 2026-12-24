@@ -819,3 +819,12 @@ Found 2026-12-23, building with `PROJV_BUILD_MANUAL_TESTS=ON`. [`tests/manual/ed
 still calls `bgfx::`, which left with 05d26cb (Vulkan is the only backend). Nothing builds it by default, so nothing
 noticed; the other manual targets build when named (`--target audio_circle`). Fix: draw through `gpu::`, or drop it
 if the scene editor covers what it showed.
+
+---
+
+## 54. `teleport` does nothing to a character
+
+Found 2026-12-23. `runtime::teleport` on an entity with a `CharacterController` is queued, applied to no body and dropped,
+without a word ([`physics.cpp`](../../src/runtime/physics.cpp), `Kind::Teleport`). `PhysicsWorld::setCharacterPosition` is
+there to be called. Until then: set its `Transform`, remove its `PhysicsCharacter` and `CharacterController`, and
+add the controller again (`74-audio`'s `putWalker`). Fix: move the character in the same command, with a test.

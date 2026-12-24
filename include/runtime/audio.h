@@ -62,11 +62,13 @@ namespace projv::runtime {
     // (above 4 kHz). Infinite: nothing gets through.
     struct AcousticMaterial {
         core::vec3 lossPerMetre{std::numeric_limits<float>::infinity()};
+        // The share of the energy it does not give back, 0 to 1: brick a few hundredths, carpet a half, an open window 1.
+        core::vec3 absorption{1.0f};
     };
 
     // Voxels between a source and the listener muffle it, by what they are and how thick. Rays from the listener to
     // points about the source are traced through the tile tables on a worker thread; a hole broken in a wall is heard
-    // within a few frames. Only the way straight there: nothing bends round a corner or comes back off a wall.
+    // within a few frames. Only the way straight there: what comes back off walls is ReflectionConfig's.
     struct OcclusionConfig {
         bool  on = false;
         int   rays = 16;                 // a source, each trace
@@ -75,6 +77,21 @@ namespace projv::runtime {
         std::map<std::string, AcousticMaterial> materials;
         AcousticMaterial otherwise;      // voxels of any other
         bool  threaded = true;           // false: traced in the frame it is asked for (a test, one thread)
+    };
+
+    // The echo of the place the listener is in: a cave rings, a small room is close, a field gives back almost nothing.
+    // Rays from the listener bounce from voxel to voxel on a worker thread of their own, and each place they land is
+    // asked how much of each sound reaches it, so a song in the next room comes round by the doorway. One echo for all,
+    // from everywhere at once: how long and how loud are traced, which way is not. The materials are OcclusionConfig's
+    // (AcousticMaterial::absorption; none is shipped, and what has none gives nothing back), whether that is on or not.
+    struct ReflectionConfig {
+        bool  on = false;
+        int   rays = 96, bounces = 16;   // each trace; what has bounced more often is worked out
+        float reach = 40.0f;             // metres about the listener; nothing further gives anything back
+        float interval = 0.05f;          // seconds from one trace to the next, at least
+        float smoothing = 0.25f;         // seconds a change takes to be mostly heard
+        float gain = 1.0f;               // 1: as loud as it is
+        bool  threaded = true;
     };
 
     // A ray as last traced, for drawing: how much of low, middle and high got through.
@@ -88,6 +105,7 @@ namespace projv::runtime {
         audio::MixerConfig mixer;
         std::string folder;              // relative clip paths are from here; empty: the working directory
         OcclusionConfig occlusion;
+        ReflectionConfig reflections;
         float       speedOfSound = 343.0f;   // metres a second, for AudioSource::doppler
     };
 
@@ -115,6 +133,10 @@ namespace projv::runtime {
     OcclusionConfig* audioOcclusion(World& world);
     // The rays of the last trace. Empty with occlusion off.
     const std::vector<SoundRay>& soundRays(const World& world);
+
+    // As audioOcclusion, for the echo; and the room as it is heard now (all 0 with it off).
+    ReflectionConfig* audioReflections(World& world);
+    audio::RoomParams soundRoom(const World& world);
 
     // Plays a clip at a point, and lets it go: an impact, a shot. With occlusion on, muffled by what is in the way as
     // it starts; `from`, what makes it, does not muffle it. None when it cannot be played or heard.

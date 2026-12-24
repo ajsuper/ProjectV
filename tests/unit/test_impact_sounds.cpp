@@ -224,7 +224,9 @@ TEST_CASE("impact sounds: a walker's steps, one a stride, of the ground under it
     world.emplace<StaticCollider>(wall);
     walk(3.0f, 60);
     CHECK(walk(3.0f, 90) == 0);
-    runtime::teleport(world, walker, {2.45f, 2.05f, 0.0f}, core::quat(1, 0, 0, 0));
+    world.get<Transform>(walker).position = {2.45f, 2.05f, 0.0f};
+    world.remove<PhysicsCharacter, CharacterController>(walker);   // made again there
+    world.emplace<CharacterController>(walker);
     walk(0.0f, 30);
     const auto onWood = yard.stats().played;
     for (int i = 0; i < 40; i++) {
@@ -232,6 +234,8 @@ TEST_CASE("impact sounds: a walker's steps, one a stride, of the ground under it
         yard.run(1);
     }
     CHECK(runtime::characterState(world, walker).onGround);
+    CHECK(runtime::characterState(world, walker).position.y > 1.9f);
+    CHECK(runtime::characterState(world, walker).position.z > 0.5f);
     CHECK(yard.stats().played == onWood);
 }
 

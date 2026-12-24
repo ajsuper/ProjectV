@@ -44,12 +44,13 @@ it: [Physics](../../concepts/physics.md).
 
 ```json
 { "name": "brick", "density": 1900,
-  "sound": { "lossPerMetre": [50, 90, 140], "hits": ["knock.ogg"], "breaks": ["crack.ogg"], "steps": ["step.ogg"], "gain": 1.0 } }
+  "sound": { "lossPerMetre": [50, 90, 140], "absorption": [0.04, 0.05, 0.07], "hits": ["knock.ogg"], "breaks": ["crack.ogg"], "steps": ["step.ogg"], "gain": 1.0 } }
 ```
 
 | Key | Type | Meaning |
 |---|---|---|
 | `lossPerMetre` | `[low, middle, high]`, dB/m | What a wall of it takes from a sound (`AcousticMaterial`) |
+| `absorption` | `[low, middle, high]`, 0 to 1 | The share of the energy it does not give back: what a place of it echoes |
 | `hits`, `breaks`, `steps` | arrays of strings | Clips, from `AudioConfig::folder` when relative |
 | `gain` | number, 1 | Of those clips |
 

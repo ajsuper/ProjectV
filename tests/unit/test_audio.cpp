@@ -284,6 +284,65 @@ TEST_CASE("audio: too much at once is turned down, not clipped, and nothing else
     CHECK(same);
 }
 
+TEST_CASE("audio: a room gives back what is sent to it, falling as fast as it is told") {
+    // One click sent round a room, and nothing of it straight.
+    auto echo = [](core::vec3 decay, core::vec3 send, float delay = 0.0f, bool paused = false) {
+        auto mixer = silent(false);
+        REQUIRE(mixer);
+        mixer->setRoom({.decay = decay, .delay = delay});
+        std::vector<float> burst = noise(RATE / 100);
+        burst.resize(RATE / 2, 0.0f);
+        const auto bus = mixer->addBus();
+        mixer->play(mixer->addClip(burst), {.position = {0.0f, 0.0f, -1.0f}, .bus = bus, .bands = core::vec3(0.0f), .send = send});
+        if (paused) mixer->setBusPaused(bus, true);
+        return render(*mixer, 3 * RATE);
+    };
+    auto energy = [](const std::vector<float>& x, double from, double to) {
+        double sum = 0.0;
+        for (size_t i = 2 * size_t(from * RATE); i < 2 * size_t(to * RATE); i++) sum += double(x[i]) * x[i];
+        return sum;
+    };
+    double sent = 0.0;
+    for (float s : noise(RATE / 100)) sent += double(s) * s;
+
+    for (float seconds : {0.3f, 1.0f, 2.5f}) {
+        CAPTURE(seconds);
+        const auto x = echo(core::vec3(seconds), core::vec3(1.0f));
+        CHECK(energy(x, 0.0, 3.0) / sent == doctest::Approx(1.0).epsilon(0.2));
+        // Four tenths of the decay later, 24 dB of the 60.
+        const double a = energy(x, 0.1 * seconds, 0.3 * seconds), b = energy(x, 0.5 * seconds, 0.7 * seconds);
+        CHECK(10.0 * std::log10(a / b) == doctest::Approx(24.0).epsilon(0.12));
+        // Both ears as much, and not the same.
+        double l = 0.0, r = 0.0, both = 0.0;
+        for (size_t i = 0; i < x.size(); i += 2) { l += double(x[i]) * x[i]; r += double(x[i + 1]) * x[i + 1]; both += double(x[i]) * x[i + 1]; }
+        CHECK(l / r == doctest::Approx(1.0).epsilon(0.25));
+        CHECK(std::abs(both) / std::sqrt(l * r) < 0.25);
+    }
+    // Treble that dies first; half as loud a send, a quarter of the energy; a later start.
+    const auto dull = echo({2.0f, 1.5f, 0.3f}, core::vec3(1.0f));
+    auto treble = [&](double from, double to) {
+        double bent = 0.0;
+        for (size_t i = 2 * size_t(from * RATE) + 4; i < 2 * size_t(to * RATE); i++) {
+            const double bend = double(dull[i]) - 2.0 * dull[i - 2] + dull[i - 4];
+            bent += bend * bend;
+        }
+        return bent / energy(dull, from, to);
+    };
+    CHECK(treble(0.6, 0.9) < 0.2 * treble(0.0, 0.1));
+    const double whole = energy(echo(core::vec3(1.0f), core::vec3(1.0f)), 0.0, 3.0);
+    CHECK(energy(echo(core::vec3(1.0f), core::vec3(0.5f)), 0.0, 3.0) == doctest::Approx(0.25 * whole).epsilon(0.01));
+    CHECK(energy(echo(core::vec3(1.0f), core::vec3(1.0f), 0.1f), 0.0, 0.09) < 0.02 * whole);
+    CHECK(energy(echo(core::vec3(1.0f), core::vec3(1.0f), 0.1f), 0.0, 3.0) == doctest::Approx(whole).epsilon(0.1));
+    // No room, nothing sent, or its bus paused: silence, all of it.
+    CHECK(energy(echo(core::vec3(0.0f), core::vec3(1.0f)), 0.0, 3.0) == 0.0);
+    CHECK(energy(echo(core::vec3(1.0f), core::vec3(0.0f)), 0.0, 3.0) == 0.0);
+    // It cannot run away, however long, whichever band is the longest.
+    for (core::vec3 decay : {core::vec3(30.0f), core::vec3(30.0f, 0.1f, 30.0f), core::vec3(0.1f, 30.0f, 0.1f), core::vec3(1e9f)}) {
+        const auto x = echo(decay, core::vec3(1.0f));
+        CHECK(energy(x, 2.0, 3.0) <= energy(x, 0.5, 1.5));
+    }
+}
+
 TEST_CASE("audio: a WAV file is read, its channels mixed to one, at the mixer's rate") {
     const auto path = std::filesystem::temp_directory_path() /
         ("projv_test_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".wav");
