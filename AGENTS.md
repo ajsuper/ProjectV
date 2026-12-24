@@ -82,7 +82,7 @@ three headless processes, a hundred bot clients against a server: `scale.sh`, an
 playground demos as processes: `party_selftest`, `playground_selftest`). `--preset clang` builds the
 tests with Clang, to check the golden physics recording on a second compiler.
 
-`ctest --preset gpu` draws four renderers headless on the Vulkan backend and compares them with references,
+`ctest --preset gpu` draws five renderers headless on the Vulkan backend and compares them with references,
 and fills and empties the voxel pool (`tests/gpu/`): a GPU, no display.
 
 The physics soak (2000 bodies, ten simulated minutes, ~30 s) is left out of that run; run it

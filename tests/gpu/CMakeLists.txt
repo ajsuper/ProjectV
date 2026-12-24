@@ -31,6 +31,7 @@ endforeach()
 # Where each renderer is staged: its resources.json names its shaders from there.
 set(gpuCheckDirs
     "basic=${CMAKE_CURRENT_BINARY_DIR}"
+    "basic-scaled=${CMAKE_CURRENT_BINARY_DIR}"
     "fast=${CMAKE_BINARY_DIR}/examples/renderer_gallery"
     "pt-reference=${CMAKE_BINARY_DIR}/examples/renderer_gallery"
     "voxel=${CMAKE_BINARY_DIR}/examples/voxel_mayhem_demo")

@@ -10,6 +10,7 @@ Plan: [`docs/plans/vulkan-backend.md`](../../docs/plans/vulkan-backend.md) (D13,
 | Renderer | Runs in | From |
 |---|---|---|
 | `basic` | anywhere | the library's own |
+| `basic-scaled` | anywhere | the same at `renderScale` 0.5, the window rebuilt |
 | `fast`, `pt-reference` | `build*/examples/renderer_gallery` | the renderer gallery's folders |
 | `voxel` | `build*/examples/voxel_mayhem_demo` | `examples/shared/voxelRenderer` |
 

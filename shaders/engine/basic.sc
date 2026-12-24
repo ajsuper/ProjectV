@@ -1,6 +1,10 @@
 layout(location = 0) in vec4 v_color0;
 layout(location = 4) in vec2 v_texcoord0;
+#ifdef PJV_BASIC_GBUFFER
+layout(location = 0) out vec4 pjv_FragData[4];
+#else
 layout(location = 0) out vec4 pjv_FragColor;
+#endif
 
 // =============================================================================
 // basic.sc -- the engine's basic renderer (graphics/basic_renderer.h): basic.frag, and
@@ -16,6 +20,15 @@ layout(location = 0) out vec4 pjv_FragColor;
 // BasicRendererOptions::transparency: the ray sees through transparent voxels
 // (the library's peel: each body's tint and absorption, bent at its surface when
 // asked), and a transparent surface reflects the sky by Fresnel.
+//
+// basic_gbuffer.frag compiles it with PJV_BASIC_GBUFFER, for a renderScale below 1:
+// the same ray and light at that scale, written with the whole voxel each texel saw
+// for basic_reconstruct.frag to rebuild the window from. Its targets, in order
+// (basic_renderer.cpp):
+//   0 basicColour  rgb lit colour, linear (the sky's on a miss)
+//   1 basicNormal  xyz the face's own normal
+//   2 basicFace    xyz the face's centre, w the voxel's edge (0: sky)
+//   3 basicRot     the chunk's rotation
 // =============================================================================
 
 #include <pjv_compat.glsl>
@@ -168,7 +181,24 @@ void main() {
     }
 #endif
 
+#ifdef PJV_BASIC_GBUFFER
+    vec3 normal = vec3(0.0);
+    vec4 face = vec4(0.0), rotation = vec4(0.0, 0.0, 0.0, 1.0);
+    if (hit(sceneHit)) {
+        // The voxel's minimum LOCAL corner plus the turned half-diagonal is its centre.
+        float edge = sceneHit.foundBox.size;
+        normal = normalize(sceneHit.normal);
+        rotation = pjvHeader(int(sceneHit.headerIndex)).rotation;
+        vec3 centre = sceneHit.foundBox.position + pjvRotationFromQuat(rotation) * vec3(edge * 0.5);
+        face = vec4(centre + normal * (edge * 0.5), edge);
+    }
+    pjv_FragData[0] = vec4(colour, 1.0);
+    pjv_FragData[1] = vec4(normal, 0.0);
+    pjv_FragData[2] = face;
+    pjv_FragData[3] = rotation;
+#else
     colour = pjvDisplay(colour, 1.0, gl_FragCoord.xy);   // linear light out to the screen
 
     pjv_FragColor = vec4(colour, 1.0);
+#endif
 }

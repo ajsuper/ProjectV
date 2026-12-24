@@ -58,12 +58,18 @@ namespace projv::graphics {
         bool refraction = true;
         /// With transparency: the farthest the ray goes through a body (world units); past it, all body.
         float transparentDistance = 24.0f;
+        /// Rays traced per window pixel, per axis: 1 traces every pixel in one pass; below 1 (0.5: a
+        /// quarter of the pixels) traces at that scale and rebuilds the window voxel by voxel, the
+        /// gallery's reconstruction (shaders/engine/basic_reconstruct.frag): faces crisp, edges
+        /// antialiased. Read when the renderer is built (createBasicRenderer, installBasicRenderer);
+        /// changing it afterwards does nothing. With transparency every pixel is traced, whatever this says.
+        float renderScale = 1.0f;
         // No crosshair: a crosshair is UI, drawn by the program (examples/shared/ui/crosshair.rml).
     };
 
     /**
      * The world.ctx() resource installBasicRenderer keeps: the renderer and the look it draws with.
-     * Change `options` at any time; the next frame uses them.
+     * Change `options` at any time (but renderScale) and the next frame uses them.
      */
     struct BasicRenderer {
         std::shared_ptr<ConstructedRenderer> renderer;
@@ -73,10 +79,14 @@ namespace projv::graphics {
 
     /**
      * Builds the basic renderer from the library's embedded shaders. The GPU device must be up.
+     * @param transparency BasicRendererOptions::transparency: the renderer that sees through transparent
+     *        voxels. It traces every pixel: renderScale is not read.
+     * @param renderScale BasicRendererOptions::renderScale: 1 is one pass to the window; below 1 a
+     *        G-buffer at that scale and the reconstruction to the window.
      * @return The renderer, or nullptr (logged) when the library has no basic renderer for the
      *         running renderer type.
      */
-    std::shared_ptr<ConstructedRenderer> createBasicRenderer(bool transparency = false);
+    std::shared_ptr<ConstructedRenderer> createBasicRenderer(bool transparency = false, float renderScale = 1.0f);
 
     /**
      * Sets the basic renderer's look (its uniforms) from `options`, for the next frame it draws.
@@ -93,8 +103,8 @@ namespace projv::graphics {
                            GPUData& gpuData, const CameraView& camera, const BasicRendererOptions& options = {});
 
     /**
-     * Creates the basic renderer, makes it the active renderer, and adds the "basic renderer" Render
-     * system: each frame it flushes the Scene into the GPUData and draws from the CameraView, all
+     * Creates the basic renderer (at options.renderScale), makes it the active renderer, and adds the
+     * "basic renderer" Render system: each frame it flushes the Scene into the GPUData and draws from the CameraView, all
      * three from world.ctx(). Emplaces a BasicRenderer, and a CameraView if there is none. Call it
      * once the GPU device is up (in Startup, after RenderInstance::initialize). A Render system of the
      * program's own that must run after the frame is drawn orders itself {.after = "basic renderer"}.
