@@ -1,8 +1,9 @@
 # Scene Composition — Booleans and Snapping Between Finished `.data`s
 
-**Stages 1–3 built. Stage 4 designed, not built.** See
+**Status: built (stages 1–3); stage 4 finishing proposed (2026-12-06).** See
 [What the build settled differently](#what-the-build-settled-differently) for the two places the
-build had to depart from this plan.
+build had to depart from this plan, and [Finishing (2026-12-06)](#finishing-2026-12-06) for stage 4
+restated against today's code, with hazard 8 (free placement lost on reload) folded in.
 
 The Place → arrange → merge → sculpt loop inside one asset works, and this plan changes none of it.
 What this plan is about is the step *after* that loop: you have two finished `.data`s and you want to
@@ -31,6 +32,7 @@ document in that line, and it changes one gate and one coordinate frame.
 - [Snapping is a property of the object, not of the editor](#snapping-is-a-property-of-the-object-not-of-the-editor)
 - [Staging](#staging)
 - [Hazards](#hazards)
+- [Finishing (2026-12-06)](#finishing-2026-12-06)
 
 ---
 
@@ -336,3 +338,79 @@ assets.
    straightens it. The pose itself is safe on disk (it is just a transform); what is lost is the
    exemption. This is the reason the optional `"snap": false` field is worth adding, and until it is,
    the hazard the whole per-object design exists to close is only closed within a session.
+
+---
+
+## Finishing (2026-12-06)
+
+Stage 4 as designed still makes sense: neither half exists (`wrapRootStack` is still load-time only,
+and no drag snaps to another object's face). Two things changed around it. **Attachments**
+([`utils/attachments.h`](../../include/utils/attachments.h)) are now where tool data about the voxel
+structure is saved — the op already moved there (`projv.editor.csg`) — so hazard 8's `"snap": false`
+compose.json field becomes an attachment instead. And the editor's handle-keyed sets
+(`freeComponents`) are what keeps it on `recycleSlots = false` ([slot-reuse.md](slot-reuse.md) step
+4); moving one into an attachment is one less to convert. Free placement is folded in as C1 because
+face snapping widens the funnel's reach the same way stage 2 did, and the exemption has to survive
+a reload before more of the scene comes under it.
+
+### Milestones
+
+**C1 — Free placement and the pinned grid survive a save (S).** Closes hazard 8.
+
+- `examples/60-scene-editor/main.cpp`: an attachment `projv.editor.snap` (`{"free": true}`,
+  `OnDuplicate::Copy`) replaces `EditorState::freeComponents`. `isFreePlacement` /
+  `setFreePlacement` read and write it the way `opOf` / `setOp` do; absent = follows the grid, so a
+  document with no free objects carries none.
+- `snapVoxelOverride` moves to a document-scope attachment `projv.editor.grid` (`{"voxel": 0.25}`),
+  so a pinned grid is pinned on reopen. Absent = derived, as today.
+- Undo is unchanged: the Alt-drag and the Inspector buttons already record the flag with the
+  transform; they now record the attachment.
+- Test: `ASSEMBLYTEST` 7i (new) — set a component free at 30°, save, reload, nudge one voxel: rotation
+  unchanged; a duplicate of it is free; the pinned size is back.
+- Docs: the README's snapping section; nothing in `docs/` names the editor's attachment keys.
+
+**C2 — Group into asset (S).** A verb on the pick (the Shift+click rows, which `contentsOf` already
+lists at the document root as well as inside an asset).
+
+- `groupIntoAsset(scene, editor, rows)`: rows must share a parent; creates an Asset node under that
+  parent at identity (`createAssetNode`, voxel scale `suggestedVoxelScale`), reparents each row with
+  `setComponentParent` (world transforms kept), keeps the rows' order and ops, opens the new asset.
+  One undo record, built from the reparent records `moveComponentInto` already makes.
+- `wrapRootStack` calls it, so the load-time path and the verb are one function.
+- Where: the row context menu (**Group into asset**, enabled with two or more picked) and `Ctrl+G`.
+- Test: `ASSEMBLYTEST` 7j (new) — two root-level boxes, group, set the second to Subtract: the fold gives
+  the expected cell count; one undo puts both back at the root, world transforms bit-identical.
+
+**C3 — Face snapping while dragging (M).**
+
+- In the gizmo's translate drag only (around `gizmoDragStartFree`), **not** in
+  `applyComponentTransform`. Face snapping depends on *other* objects' positions, so in the funnel it
+  would stop being idempotent on undo/redo (hazard 4's problem, worse). A drag records the snapped
+  value, and replay applies that value.
+- After the lattice snap: the moved component's world box (`componentContentBounds`, through
+  `ensurePart`'s cached box where there is one) against candidate boxes — siblings and document
+  roots, found with `utils::overlapLooseBVH` on the box grown by the threshold. Per axis, the nearest
+  facing pair within `faceSnapVoxels × documentSnapVoxel` (default 2) closes to flush.
+- Skipped for a component that is free, held with Alt, or not on a 90° rotation (its box is not its
+  faces).
+- Overlay: the matched face pair drawn for the frames it holds.
+- Settings bar: a **Faces** toggle beside the snap step, on by default.
+- Test: `ASSEMBLYTEST` 7k (new) — a box dragged (by the drag code path the harness already drives) to
+  within 2 voxels of another closes the gap to 0; at 5 voxels it stays; a free box never snaps; undo
+  and redo replay the recorded value with Faces turned off in between.
+
+### Dropped
+
+Nothing from stage 4. The plan's raw `"snap": false` compose.json field is replaced by C1's
+attachment: same meaning, the home AGENTS.md assigns to tool data, and no format change.
+
+### Open questions
+
+1. **Face snap targets.** Siblings and roots (proposed), or every component in view? Wider is more
+   useful in a big scene and more surprising.
+2. **Group into asset across parents.** Refuse (proposed), or group into the rows' lowest common
+   ancestor?
+3. **Hazard 4, a reparent between record and replay.** C2 makes reparenting a one-click verb. Accept
+   that replaying a transform record after a reparent snaps against the new parent's chain (proposed:
+   the value is in the parent's frame either way, and the record replays what it holds), or record
+   world transforms for snapped moves?

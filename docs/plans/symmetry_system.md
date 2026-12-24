@@ -1,9 +1,10 @@
 # Symmetry System — Mirrored Editing on a Lattice (SceneEditor)
 
-**Stage 1 implemented.** The live brush half — the frame, the mirror group, the sculpt and paint
+**Status: built (stage 1); stages 2–6 finishing proposed (2026-12-06)** — reordered and partly
+redesigned in [Finishing (2026-12-06)](#finishing-2026-12-06). The live brush half — the frame, the mirror group, the sculpt and paint
 hooks, the overlay and both self-tests — is built and documented in
 [`examples/60-scene-editor/README.md`](../../examples/60-scene-editor/README.md#symmetry) under *Symmetry*. Where
-the two differ, the README is what the code does. Stages 2 onward below are design only.
+the two differ, the README is what the code does. Stages 2 onward below are the original design; the finishing section says what is kept.
 
 The workflow this is built for, stated the way the user stated it:
 
@@ -267,3 +268,88 @@ keys, the Inspector and the undo of all three are unaffected.
 The position still rounds to the lattice *after* the compensation, so a rotation about a content
 centre can move the origin by up to half a voxel: the compensated position is not generally on the
 lattice, and landing on the lattice is the invariant that matters more.
+
+## Finishing (2026-12-06)
+
+Stage 1 is as built. Since this plan was written, a blob's voxels are a tile table read and written
+through [`utils/blob_voxels.h`](../../include/utils/blob_voxels.h) (hazard 1's "tree64 descent" is now a
+tile-table read, cheaper but still per coordinate), tool data saved with a component is an attachment
+([`utils/attachments.h`](../../include/utils/attachments.h)), and the editor keeps
+`recycleSlots = false` because of handle-keyed maps like `EditorState::symmetryFrames`
+([slot-reuse.md](slot-reuse.md) step 4).
+
+| Stage | Verdict | Why |
+|---|---|---|
+| 2 Flip / Rotate-90 verbs | **Keep Flip; drop Rotate-90 on a component** | A component's quarter turn is already exact: the rotate gizmo under `snapRotate90`. Only a mirror needs the voxels rewritten (`localScale` is a uniform float). Rotate-90 stays for a Region selection, where there is no transform to turn. |
+| 3 Cross-component routing | **Defer** | Stage 4 closes the pillar without it; it re-keys the stroke journal (hazard 5), the one structure whose correctness the undo test guards. Open question 1. |
+| 4 Part-level symmetry | **Keep, as Y3** | The stage that fixes the reported case. Needs persistence, which Part (an editor cache) does not have. |
+| 5 Free-N radial | **Redesign: part-level only** | The fold's pull already rasterises arbitrary rotations under `ASSEMBLY_MAX_BAKE_CELLS`, so radial N is a list of rotations on Y3's group. On the brush it would need a second, rounding replication path; not proposed. |
+| 6 Persistence | **Keep, first, as an attachment** | Small, closes the reopen trap, and removes `symmetryFrames` from the slot-reuse blockers. |
+
+### Milestones
+
+**Y1 — The frame is saved (S).** `examples/60-scene-editor/main.cpp`.
+
+- An attachment `projv.editor.symmetry` (v1: `enabled`, doubled `origin`, `mirror[3]`,
+  `diagonal[3]`; `OnDuplicate::Copy`). `symmetryFrameFor` reads and writes it; `symmetryFrames`
+  goes. A frame that is off and unplaced is not written.
+- **Grids re-anchor on save**: `saveComposeToDisk` moves a grid's origin to its index-zero cell, so a
+  component grown downward reloads with voxel coordinates shifted by `originCellCoord × resolution`.
+  The frame's origin is in those coordinates, so `saveDocumentTo`'s pre-save step shifts it by the
+  same amount (doubled) — or the frame is stored relative to content bounds; open question 2.
+- Test: `SYMMETRYTEST` grows a case that saves and reloads a frame on a chunk and on a grid extruded
+  below its origin, and checks the group's images of a probe cell are unchanged.
+- Docs: the README's *Symmetry* section; hazard 6 note.
+
+**Y2 — Flip (S–M).**
+
+- `flipComponentInEditor(scene, editor, component, axis)`: the map is an axis mirror about the
+  content centre (`centreSymmetryFrame`'s arithmetic, so it maps the content box onto itself). Each
+  chunk's voxels are read with `utils::blobTiles`, remapped, and installed with
+  `utils::replaceChunkTiles` (one undo record holding before/after tables, `edit_history.h`). A grid
+  remaps cells as well as voxels.
+- A procedural Part gains a recipe orientation (`LatticeMap`) applied by its rasteriser, so a resize
+  keeps the flip.
+- Region selection: Flip and Rotate-90 on the selected voxels, in place, through the same queued edit
+  path the Region tool already writes with.
+- Where: Inspector (**Flip X / Y / Z**), the row menu, and the Region panel.
+- Test: `ASSEMBLYTEST` 19 (new) — flipping a wedge twice is bit-identical to the original; once, the voxel
+  count is equal and the wedge's slope faces the other way; undo restores; on a grid, the same.
+
+**Y3 — Part-level symmetry in the fold (L).** The pillar.
+
+- `Part` gains a group (a `SymmetryFrame` in the part's own lattice, reusing `buildSymmetryGroup`).
+  `pullLeafIntoLattice` runs once per element, composing the element's `LatticeMap` with the part's
+  transform; with signed permutations `cachedPartCells` stays exact. The cache key includes the group.
+- The frame is saved as an attachment `projv.editor.instances` (same fields as Y1, separate key:
+  a brush frame and an instancing group are different decisions on one component).
+- **Like ops, the group is editor-side until baked.** Another loader draws the part once; Bake and
+  Merge to one Data emit every instance as real voxels. The Assets row shows `×8`.
+- Ghost outlines per instance in the viewport, the same dashed style as the planes.
+- Budget: the fold's bake-cell count is per instance, so an 8-fold part counts 8×.
+- Test: `ASSEMBLYTEST` 20 (new) — a part with D4 about its asset's axis folds to exactly 8× its cells (on
+  a placement whose images do not overlap); edit the part, settle, all eight follow; bake writes
+  8× the voxels; undo of the group toggle restores the single fold.
+- Docs: README *Symmetry* gains *Part symmetry*; this plan's status.
+
+**Y4 — Radial N on a part (M).** Y3's group, extended with N rotations about the frame's axis
+(N = 2, 4 stay exact signed permutations; others go through the pull's rasterising path and are
+labelled "resampled" as Snap 90's off-mode is). Test: `ASSEMBLYTEST` 21 (new) — N = 4 matches D4's
+rotation subgroup exactly; N = 6 folds 6 copies within the budget.
+
+### Dropped or deferred
+
+| Item | Why |
+|---|---|
+| Rotate-90 as a component verb | The snapped rotate gizmo is already exact. |
+| Stage 3, cross-component routing | Deferred: Y3 covers the case that motivated it; the journal re-key is a risk to undo. |
+| Brush-level radial | Would add a second, rounding replication path to the one hook every brush shares. |
+
+### Open questions
+
+1. **Stage 3.** Drop it, or keep it for after Y3? Proposal: deferred until someone sculpts across
+   parts and asks.
+2. **Frame coordinates on a grid.** Shift the saved origin by the re-anchor at save (proposed), or
+   store the origin relative to the content box, which also follows content that is moved?
+3. **Part symmetry and other loaders.** Accept that an unbaked symmetric part draws once outside the
+   editor (proposed, consistent with ops), or have save emit the instances?
