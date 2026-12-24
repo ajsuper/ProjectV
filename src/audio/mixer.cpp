@@ -311,7 +311,7 @@ namespace {
 
         void setPitch(VoiceHandle handle, float pitch) override {
             if (Voice* voice = find(handle); voice && std::isfinite(pitch))
-                ma_sound_set_pitch(&voice->sound, glm::clamp(pitch, 1.0f / 16.0f, 16.0f));
+                ma_sound_set_pitch(&voice->sound, pitchOf(pitch));
         }
 
         bool playing(VoiceHandle handle) const override {
@@ -379,6 +379,7 @@ namespace {
             uint32_t generation = 0;
         };
 
+        static float pitchOf(float pitch) { return std::isfinite(pitch) ? glm::clamp(pitch, 1.0f / 16.0f, 16.0f) : 1.0f; }
         // Not a number: nothing heard.
         static core::vec3 bandsOf(core::vec3 bands) {
             for (int i = 0; i < 3; i++) bands[i] = bands[i] > 0.0f ? std::min(bands[i], 1.0f) : 0.0f;
@@ -472,6 +473,7 @@ namespace {
             }
             if (ma_sound_init_ex(&engine, &soundConfig, &voice.sound) != MA_SUCCESS) return false;
             voice.hasSound = true;
+            if (params.pitched) ma_sound_set_pitch(&voice.sound, pitchOf(params.pitch));
             if (params.delay > 0.0f && std::isfinite(params.delay))
                 ma_sound_set_start_time_in_pcm_frames(&voice.sound,
                     ma_engine_get_time_in_pcm_frames(&engine) + ma_uint64(double(params.delay) * config.sampleRate + 0.5));

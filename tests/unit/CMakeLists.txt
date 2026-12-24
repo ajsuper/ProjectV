@@ -77,7 +77,7 @@ if(PROJV_BUILD_UI)
     target_sources(projv_unit_tests PRIVATE test_ui.cpp test_ui_user.cpp)
 endif()
 if(PROJV_BUILD_AUDIO)
-    target_sources(projv_unit_tests PRIVATE test_audio.cpp test_runtime_audio.cpp)
+    target_sources(projv_unit_tests PRIVATE test_audio.cpp test_runtime_audio.cpp test_impact_sounds.cpp)
     projv_stage_steam_audio(projv_unit_tests)
     target_compile_definitions(projv_unit_tests PRIVATE $<$<BOOL:${PROJV_STEAM_AUDIO}>:PROJV_TEST_STEAM_AUDIO>
         PROJV_AUDIO_ASSETS="${PROJECT_SOURCE_DIR}/examples/74-audio/assets")

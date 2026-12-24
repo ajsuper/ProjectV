@@ -7,12 +7,15 @@
 //                               plays it from wherever the entity is; nothing here moves a sound.
 //   You are the camera.         With no AudioListener entity, the CameraView in world.ctx() hears.
 //   Walls muffle.               Rays from you to about the speaker go through the voxels between; what each
-//                               material takes a metre, low, middle and high, is this program's (startup).
+//                               material takes a metre, low, middle and high, is in assets/materials.json.
 //                               Break a hole and the song comes through it.
+//   Things sound.               What lands or breaks plays a clip of what it is made of, from the same file
+//                               (installImpactSounds). No line here plays a knock.
 //
 // Controls:
 //   W/S/A/D, Space, mouse — walk, jump, look (Esc releases the cursor, left click takes it back)
-//   Left click — break the wall across the house; B builds it again
+//   Left click — break the wall across the house; B builds it again and clears up
+//   Right click — throw a crate
 //   O        — occlusion on or off: with it off, walls are not there for sound
 //   F1, R    — the dev layer shows the rays; R leaves them where they are, to look at from the side
 //   E        — pick the speaker up, or set it down
@@ -30,7 +33,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/application.h"
@@ -45,6 +50,7 @@
 #include "graphics/render_instance.h"
 #include "graphics/scene_gpu.h"
 #include "runtime/audio.h"
+#include "runtime/impact_sounds.h"
 #include "runtime/physics.h"
 #include "runtime/scene_bridge.h"
 #include "ui/dev.h"
@@ -86,6 +92,8 @@ namespace {
         vec3 flat() const { return {std::cos(yaw), 0.0f, std::sin(yaw)}; }
         vec3 right() const { return {-std::sin(yaw), 0.0f, std::cos(yaw)}; }
     };
+
+    struct Crate {};   // thrown by the player
 
     struct House {
         Entity walls = projv::NullEntity, speaker = projv::NullEntity;
@@ -137,16 +145,22 @@ namespace {
         auto& scene = world.ctx().get<projv::Scene>();
         auto& house = world.ctx().get<House>();
         const auto voxels = shape(scene, "house", HOUSE, vec3(0.0f), houseVoxel);
-        // What its colours are made of, for physics and for sound: the thin half of the wall across it and the
-        // floor are wood.
+        // What its colours are made of (assets/materials.json), for physics and for sound. Only the wall across it
+        // has a strength, so only that breaks.
+        const std::pair<uint32_t, const char*> made[] = {
+            {houseVoxel(WALL_X, 5, 6), "wood"}, {houseVoxel(WALL_X, 5, 7), "wood"},
+            {houseVoxel(WALL_X, 5, 40), "brick"}, {houseVoxel(WALL_X, 3, 40), "brick"},
+            {houseVoxel(8, 0, 8), "floorboards"}, {houseVoxel(16, 0, 8), "floorboards"}};
         for (size_t slot = 0; slot < scene.components[voxels].materialPalette.size(); slot++) {
-            const uint32_t colour = scene.components[voxels].materialPalette[slot].packedColor;
-            const bool wood = colour == houseVoxel(WALL_X, 5, 6) || colour == houseVoxel(WALL_X, 5, 7) ||
-                              colour == houseVoxel(8, 0, 8) || colour == houseVoxel(16, 0, 8);
-            utils::setMaterialPhysics(scene, voxels, uint8_t(slot), wood ? "wood" : "brick");
+            const char* name = "plaster";
+            for (const auto& [colour, material] : made)
+                if (scene.components[voxels].materialPalette[slot].packedColor == colour) name = material;
+            utils::setMaterialPhysics(scene, voxels, uint8_t(slot), name);
         }
         house.walls = runtime::spawnComponent(world, voxels);
-        world.emplace<projv::StaticCollider>(house.walls);
+        projv::StaticCollider solid;
+        solid.splits = solid.anchorBase = true;   // what nothing holds up falls
+        world.emplace<projv::StaticCollider>(house.walls, solid);
 
         house.speaker = runtime::spawnComponent(world, shape(scene, "speaker", BOX, SPEAKER_AT, speakerVoxel));
         projv::AudioSource song;
@@ -201,19 +215,29 @@ namespace {
         ImGui::TextUnformatted("R: leave these rays here, and walk round them");
     }
 
-    // The wall across the house, and only that: `ops` without the floor, the ceiling and the walls round it.
-    std::vector<projv::PendingVoxelOp> acrossOnly(std::vector<projv::PendingVoxelOp> ops) {
-        std::erase_if(ops, [](const projv::PendingVoxelOp& op) {
-            const ivec3 v = op.position;
-            return v.x < WALL_X || v.x >= WALL_X + 3 || v.y < 2 || v.y >= HOUSE.y - 1 || v.z < 2 || v.z >= HOUSE.z - 2;
+    void breakAt(World& world, vec3 at, float radius, vec3 push = vec3(0.0f)) {
+        runtime::Strike strike;
+        strike.at = at;
+        strike.reach = radius;
+        strike.push = push;
+        runtime::fracture(world, world.ctx().get<House>().walls, strike);
+    }
+
+    void throwCrate(World& world, vec3 from, vec3 velocity) {
+        auto& scene = world.ctx().get<projv::Scene>();
+        constexpr int SIDE = 3;
+        const auto voxels = shape(scene, "crate", ivec3(SIDE), from - vec3(0.5f * SIDE * VOXEL), [](int x, int y, int z) {
+            const int edges = (x % 2 == 0) + (y % 2 == 0) + (z % 2 == 0);
+            return edges >= 2 ? projv::packRGB10(0.45f, 0.28f, 0.12f) : projv::packRGB10(0.78f, 0.56f, 0.30f);
         });
-        return ops;
+        for (size_t slot = 0; slot < scene.components[voxels].materialPalette.size(); slot++)
+            utils::setMaterialPhysics(scene, voxels, uint8_t(slot), "wood");
+        const Entity crate = runtime::spawnComponent(world, voxels, projv::LinkMode::Root, projv::OnUnlink::Destroy);
+        world.emplace<projv::RigidBody>(crate);
+        world.emplace<Crate>(crate);
+        runtime::setVelocity(world, crate, velocity);
     }
-    void breakAt(World& world, vec3 at, float radius) {
-        const Entity walls = world.ctx().get<House>().walls;
-        const auto ops = acrossOnly(runtime::voxelsInSphere(world, walls, at, radius));
-        if (!ops.empty()) runtime::editVoxels(world, walls, ops);
-    }
+
     void rebuild(World& world) {
         const Entity walls = world.ctx().get<House>().walls;
         const auto& palette = world.ctx().get<projv::Scene>().components[world.get<projv::VoxelComponent>(walls).handle].materialPalette;
@@ -229,6 +253,8 @@ namespace {
                 for (int x = WALL_X; x < WALL_X + 3; x++)
                     if (const uint32_t colour = houseVoxel(x, y, z)) ops.push_back({true, ivec3(x, y, z), colour, slotOf(colour)});
         runtime::editVoxels(world, walls, ops);
+        for (const Entity piece : world.view<projv::Piece>()) world.destroy(piece);
+        for (const Entity crate : world.view<Crate>()) world.destroy(crate);
     }
 
     void startup(Application& app) {
@@ -238,26 +264,28 @@ namespace {
         world.ctx().emplace<projv::CameraView>();
         world.ctx().emplace<Walker>();
         runtime::installSceneBridge(app);
-        runtime::installPhysics(app);
-        runtime::PhysicsMaterial wood, brick;
-        wood.density = 600.0f;
-        brick.density = 1900.0f;
-        runtime::definePhysicsMaterial(world, "wood", wood);
-        runtime::definePhysicsMaterial(world, "brick", brick);
+        runtime::PhysicsConfig physics;
+        physics.dustVoxels = 12;   // the crumbs go, or the bricks stay wedged in their hole
+        runtime::installPhysics(app, physics);
+        const std::filesystem::path assets = projv::core::executableDirectory() / "assets";
+        const std::string materials = (assets / "materials.json").string();
+        runtime::loadPhysicsMaterials(world, materials);
         build(world);
 
         runtime::AudioConfig audio;
-        audio.folder = (projv::core::executableDirectory() / "assets").string();
+        audio.folder = assets.string();
         audio.mixer.device = !house.headless;
         audio.occlusion.on = true;
         audio.occlusion.threaded = !house.headless;   // the check is the same every time
-        audio.occlusion.materials["wood"] = {vec3(35.0f, 80.0f, 160.0f)};   // the partition is 12.5 cm of it
-        audio.occlusion.materials["brick"] = {vec3(50.0f, 90.0f, 140.0f)};   // 37.5 cm
+        runtime::ImpactSoundConfig impacts;
+        impacts.recordedMass = 8.0f;
+        runtime::loadMaterialSounds(materials, &audio.occlusion, &impacts);
         if (!runtime::installAudio(app, audio)) {
             app.closeRequested = true;
             return;
         }
         runtime::audioMixer(world)->setWidth(2.0f);
+        runtime::installImpactSounds(app, impacts);
 
         if (house.headless) return;
         auto& window = world.ctx().emplace<graphics::RenderInstance>();
@@ -286,7 +314,11 @@ namespace {
         else if (input->pressed(projv::MouseButton::Left)) {
             const auto& view = world.ctx().get<projv::CameraView>();
             const auto pick = utils::pickVoxel(world.ctx().get<projv::Scene>(), view.position, view.forward, 12.0f);
-            if (pick.hit) breakAt(world, pick.worldPosition, 0.45f);
+            if (pick.hit) breakAt(world, pick.worldPosition, 0.45f, view.forward * 4.0f);
+        }
+        if (input->cursorCaptured && input->pressed(projv::MouseButton::Right)) {
+            const auto& view = world.ctx().get<projv::CameraView>();
+            throwCrate(world, view.position + view.forward * 0.7f, view.forward * 9.0f);
         }
         if (input->pressed(Key::B)) rebuild(world);
         if (input->pressed(Key::R)) house.pinned = runtime::soundRays(world);
@@ -466,12 +498,35 @@ namespace {
         check(wood.first < 0.8 && wood.second < 0.8 * wood.first, "wood muffles: quieter, the treble most");
         check(brick.first < 0.5 * wood.first, "brick muffles more");
         const double walled = hearSong();
-        breakAt(world, vec3((float(WALL_X) + 1.5f) * VOXEL, 1.7f, 4.35f), 0.8f);
-        run(20);
+        breakAt(world, vec3((float(WALL_X) + 1.5f) * VOXEL, 1.7f, 4.35f), 0.8f, vec3(4.0f, 0.0f, 0.0f));
+        run(90);   // the bricks out of it
         check(hearSong() > 3.0 * walled, "a hole in the brick lets it through");
         rebuild(world);
         run(20);
         check(std::abs(hearSong() - walled) < 0.05 * walled, "built again, it does not");
+
+        // Sounds of its own: the song off, so only they are heard.
+        auto played = [&] { return runtime::impactSoundStats(world).played; };
+        auto& song = world.get<projv::AudioSource>(world.ctx().get<House>().speaker);
+        song.playing = false;
+        run(30);
+        const auto quiet = played();
+        run(30);
+        check(played() == quiet && left + right == 0.0, "nothing moving, nothing heard");
+        throwCrate(world, at() + vec3(0.0f, EYES, 0.0f) + vec3(-0.7f, 0.0f, 0.0f), vec3(-6.0f, 1.0f, 0.0f));
+        run(60);
+        check(played() > quiet && left + right > 0.0, "a crate thrown lands, and is heard");
+        run(240);
+        const auto thrown = played();
+        breakAt(world, vec3((float(WALL_X) + 1.5f) * VOXEL, 1.5f, 5.5f), 0.45f, vec3(4.0f, 0.0f, 0.0f));
+        run(10);
+        check(played() > thrown && left + right > 0.0, "bricks broken out are heard");
+        run(120);
+        check(played() < thrown + 200, "and their fall is not a sound for every brick");
+        std::printf("      %d hits and breaks, %d sounds\n", int(runtime::impactSoundStats(world).heard), int(played()));
+        rebuild(world);
+        run(60);
+        song.playing = true;
 
         check(!walkTo(12.0f, 5.0f), "the wall is solid");
         check(walkTo(7.5f, 8.0f) && walkTo(11.0f, 8.0f) && walkTo(11.5f, 4.0f), "through the doorway to the speaker");

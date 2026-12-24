@@ -30,6 +30,7 @@ Below are the sources used in this project:
 - [miniaudio](https://github.com/mackron/miniaudio) 0.11.26 by David Reid, public domain or MIT-0 — Note: `external/miniaudio`; with its copy of [stb_vorbis](https://github.com/nothings/stb) by Sean Barrett.
 - [Steam Audio](https://github.com/ValveSoftware/steam-audio) 4.8.1 by Valve, Apache 2.0 — Note: the HRTF; a prebuilt library fetched at configure time, not in the repository.
 - ["Chill lofi inspired"](https://opengameart.org/content/chill-lofi-inspired) by omfgdude, CC0 1.0 (public domain) - Accessed on 23/12/2026 — Note: the audio example's song, mixed to one channel with the silence at its ends cut, `examples/74-audio/assets/chill_lofi.ogg`.
+- ["75 CC0 breaking / falling / hit sfx"](https://opengameart.org/content/75-cc0-breaking-falling-hit-sfx) by rubberduck, CC0 1.0 (public domain) - Accessed on 23/12/2026 — Note: the audio example's knocks and breaks, thirteen of them renamed, `examples/74-audio/assets/{wood,brick}_{hit,break}_*.ogg`.
 
 ### More
 

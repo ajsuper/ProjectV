@@ -1,0 +1,65 @@
+#ifndef PROJECTV_IMPACT_SOUNDS_H
+#define PROJECTV_IMPACT_SOUNDS_H
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "core/application.h"
+#include "runtime/audio.h"
+
+// What physics does, heard: a hit (runtime::impacts) and a break (BodyBroken) play a clip of the material struck.
+//
+//     runtime::ImpactSoundConfig sounds;
+//     sounds.materials["wood"] = {.hits = {"knock1.ogg", "knock2.ogg"}, .breaks = {"snap.ogg"}};
+//     runtime::installImpactSounds(app, sounds);   // after installPhysics and installAudio
+//
+// A system over both modules, not part of either: a program that wants other rules leaves it out and writes its own
+// from the same calls. It reads the simulation and never feeds it.
+//
+// A collapse is hundreds of hits a second. Hits of one material near one another in a frame are one, as loud as all of
+// them; the same place is not heard again at once; and only the loudest few of a frame are played.
+namespace projv::runtime {
+    struct MaterialSound {
+        std::vector<std::string> hits, breaks;   // files, as AudioSource::clip; one of them is played, not the last again
+        float gain = 1.0f;
+    };
+
+    struct ImpactSoundConfig {
+        // By physics material: the struck voxel's (Material::physics), or else its body's. Both sides of a hit sound.
+        std::map<std::string, MaterialSound> materials;
+        MaterialSound otherwise;         // any other; silent as it is
+        // Joules. Loudness goes as the square root of the energy: full at `loudEnergy`, nothing under `quietEnergy`.
+        // A break's energy is what breaking that much of its material takes (its strength), when it has one.
+        float quietEnergy = 0.05f, loudEnergy = 500.0f;
+        // Kilograms: what weighs this sounds as recorded, lighter higher and heavier lower, as things of one shape do (an octave
+        // either way at most). 0: all as recorded.
+        float recordedMass = 0.0f;
+        float pitchVariation = 0.06f;    // each a little different, either way
+        float mergeDistance = 0.75f;     // metres
+        float interval = 0.08f;          // seconds before the same place sounds again, unless much louder
+        int   perFrame = 8;
+        std::string bus;                 // audioBus
+        int   priority = -1;             // below what a program plays itself
+        float referenceDistance = 2.0f;
+    };
+
+    // False (logged) without audio. Physics may come later. The clips are read now. The module "impact sounds";
+    // uninstallAudio takes it out too. Idempotent.
+    bool installImpactSounds(Application& app, const ImpactSoundConfig& config = {});
+    void uninstallImpactSounds(Application& app);
+    // Its settings, to change while it runs (a material taken out of the map only between frames); null when not installed.
+    ImpactSoundConfig* impactSounds(World& world);
+    // How many it has played, and how many hits and breaks they were.
+    struct ImpactSoundStats { uint64_t played = 0, heard = 0; };
+    ImpactSoundStats impactSoundStats(const World& world);
+
+    // The sound of materials, from the file that has the rest of what they are (loadPhysicsMaterials): an entry's
+    //     "sound": { "lossPerMetre": [35, 80, 160], "hits": ["knock.ogg"], "breaks": ["snap.ogg"], "gain": 1.0 }
+    // goes into `occlusion` and `impacts`, either of which may be null. Entries without one are left alone. False
+    // (logged) if the file cannot be read or an entry is wrong; those before it stay.
+    bool loadMaterialSounds(const std::string& path, OcclusionConfig* occlusion, ImpactSoundConfig* impacts);
+}
+
+#endif

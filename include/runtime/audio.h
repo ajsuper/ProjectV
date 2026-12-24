@@ -102,6 +102,9 @@ namespace projv::runtime {
     // installed.
     audio::Mixer* audioMixer(World& world);
 
+    // Where it is heard from, as of the last frame.
+    core::vec3 listenerPosition(const World& world);
+
     // A clip by its file, read the first time it is asked for and kept: ask at a load, not at the first shot. None
     // (logged once) if it cannot be read.
     audio::ClipHandle audioClip(World& world, const std::string& file, const audio::ClipParams& params = {});

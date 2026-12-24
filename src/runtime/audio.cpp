@@ -243,6 +243,7 @@ namespace projv::runtime {
 
         app.addSystem(Stage::PostUpdate, "audio", hear, {.before = "", .after = "scene bridge", .group = "audio"});
         app.addModule("audio", [](Application& a) {
+            a.removeModule("impact sounds");
             a.removeSystems("audio");
             a.world.clear<AudioPlaying>();
             a.world.on_destroy<AudioPlaying>().disconnect<&onSilenced>();
@@ -273,6 +274,11 @@ namespace projv::runtime {
         auto [found, isNew] = state->buses.try_emplace(name);
         if (isNew) found->second = state->mixer->addBus();
         return found->second;
+    }
+
+    core::vec3 listenerPosition(const World& world) {
+        const AudioState* state = world.ctx().find<AudioState>();
+        return state ? state->ears : core::vec3(0.0f);
     }
 
     OcclusionConfig* audioOcclusion(World& world) {

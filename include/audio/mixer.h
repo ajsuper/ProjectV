@@ -62,6 +62,7 @@ namespace projv::audio {
         int        priority = 0;   // higher keeps its voice when there are too many
         // setPitch works on it: Doppler, an engine's revs. Costs the voice a resampler, so it is asked for.
         bool       pitched = false;
+        float      pitch = 1.0f;   // what it starts at, when `pitched`
         core::vec3 bands{1.0f};    // setBands
     };
 

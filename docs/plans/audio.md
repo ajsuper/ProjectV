@@ -1,6 +1,6 @@
 # Audio: miniaudio, Steam Audio and voxel rays
 
-Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1, S2 and S3 built. S0 to S3 are the first
+Status: **in progress**: approved 2026-12-23; S0 (judged by ear on headphones), S1 to S4 built. S0 to S3 are the first
 delivery. [direction.md](direction.md)'s G1.
 
 ## The first example: `74-audio`
@@ -69,3 +69,12 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
   - A ray running exactly along the seam of two chunks was charged by both; a table's low faces are its own, its high ones not.
   - **What is missing is heard:** beside a doorway, out of sight of the speaker, the song is as muffled as behind solid wall. That is S6
     (sound bending round corners), and S5 (reflections) fills some of it.
+- **S4** (2026-12-23). `runtime/impact_sounds.h`, a module over physics and audio as `installImpactFracture` is over physics.
+  Loudness from energy, pitch from mass, hits merged by material and place, the loudest few of a frame played. What a
+  material sounds like is beside what it weighs: a `"sound"` in the physics material library, which sets its occlusion too.
+  - **A break's material is read from a piece's voxel**, not its palette: a piece carries the whole palette of what it came
+    from. With only dust left, from the edge of the hole.
+  - **Strikes by reach have no energy**, so a break is as loud as what breaking that much of its material takes.
+  - `74-audio` breaks its wall with `runtime::fracture` now. Shards that fit exactly stay wedged in their hole, whatever the
+    push: small ones go as dust (`dustVoxels`), which lets the rest fall.
+  - Not yet judged by ear. Rolling and sliding make no sound, nor does cheap debris landing.
