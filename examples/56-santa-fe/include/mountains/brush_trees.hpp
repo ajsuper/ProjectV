@@ -48,9 +48,11 @@ inline std::vector<BrushDesign> santaFeDesigns() {
     auto with = [](J base, J extra) { for (auto it = extra.begin(); it != extra.end(); ++it) base[it.key()] = it.value(); return base; };
     // One-seed and Rocky Mountain juniper: the canyonlands' Utah junipers, near enough.
     add(TreeKind::Juniper, "juniper_a", 3.6 * s, 45, with(pj, {{"juniper", true}, {"canopy", 22}, {"curve", 0.5}, {"dieback", 0.3}, {"seed", 11}}));
-    add(TreeKind::Juniper, "juniper_c", 3.9 * s, 52, with(pj, {{"juniper", true}, {"canopy", 24}, {"curve", 0.4}, {"twist", 1.0}, {"dieback", 0.25}, {"seed", 37}}));
     add(TreeKind::Juniper, "juniper_d", 3.2 * s, 36, with(pj, {{"juniper", true}, {"canopy", 18}, {"curve", 0.9}, {"dieback", 0.2}, {"seed", 41}}));
-    add(TreeKind::Juniper, "juniper_e", 3.7 * s, 48, with(pj, {{"juniper", true}, {"canopy", 25}, {"curve", 0.3}, {"dieback", 0.0}, {"seed", 53}}));
+    // The big ones in tree form (the user: the tall junipers need a bare trunk, the leaves starting further
+    // up, and to be taller): an old Rocky Mountain juniper's clear trunk under a crown narrower for its height.
+    add(TreeKind::Juniper, "juniper_c", 6.0 * s, 80, with(pj, {{"juniper", true}, {"canopy", 24}, {"curve", 0.4}, {"twist", 1.0}, {"dieback", 0.25}, {"bole", 0.35}, {"seed", 37}}));
+    add(TreeKind::Juniper, "juniper_e", 7.0 * s, 95, with(pj, {{"juniper", true}, {"canopy", 25}, {"curve", 0.3}, {"dieback", 0.1}, {"bole", 0.42}, {"seed", 53}}));
     add(TreeKind::Pinyon, "pinyon_a", 5.2 * s, 62, with(pj, {{"pinyon", true}, {"canopy", 28}, {"curve", 0.3}, {"seed", 17}}));
     add(TreeKind::Pinyon, "pinyon_b", 4.6 * s, 52, with(pj, {{"pinyon", true}, {"canopy", 24}, {"curve", 0.4}, {"seed", 29}}));
     add(TreeKind::Pinyon, "pinyon_c", 5.8 * s, 72, with(pj, {{"pinyon", true}, {"canopy", 32}, {"curve", 0.5}, {"seed", 31}}));

@@ -255,7 +255,8 @@ inline void collectTrees(double x0, double z0, double x1, double z1, uint32_t se
                                 break;
                             }
                             t.kind = juniper ? TreeKind::Juniper : TreeKind::Pinyon;
-                            t.height = (juniper ? 3.6 : 5.2) * size;
+                            // Junipers grow taller up the foothills, into tree form (brush_trees.hpp juniper_c, _e).
+                            t.height = (juniper ? 3.6 * (1.0 + 0.8 * smoothstep(2000.0, 2250.0, s.height)) : 5.2) * size;
                             t.foliage = species;
                             t.foliage2 = juniper ? (u(6) < 0.3 ? Material::Pinyon : Material::Juniper) : Material::Ponderosa;
                             t.wood = Material::Bark;

@@ -1432,6 +1432,10 @@ return {
           tooltip = "Juniper: the chance each main limb is dead, bare silver wood among the living ones." },
         { name = "twist", label = "Twist", type = "float", default = 0.6, min = 0.0, max = 1.0,
           tooltip = "Juniper and dead juniper: how hard the limbs spiral as they grow." },
+        { name = "bole", label = "Clear trunk", type = "float", default = 0.0, min = 0.0, max = 0.6,
+          tooltip = "Juniper, pinyon and dead juniper: the share of the tree's height below the crown,\n"
+                 .. "a bare trunk under the foliage -- the tree form an old mountain juniper grows\n"
+                 .. "into. 0 keeps each kind's own: bushy almost to the ground." },
         { name = "blossom", label = "Blossom", type = "bool", default = false,
           tooltip = "Scatters petals through a broadleaf crown. Costs one more palette entry and\n"
                  .. "nothing else." },
@@ -1766,8 +1770,11 @@ return {
                             boleFraction = 0.08, crownFraction = 0.90 },
             }
             local look = looks[kind]
-            local crownH = trunkHeight * look.crownFraction
-            local bole = max(2, floor(trunkHeight * look.boleFraction))
+            -- A clear trunk asked for (`bole`) lifts the crown's base and keeps its top where it was.
+            local boleFraction, crownFraction = look.boleFraction, look.crownFraction
+            if (p.bole or 0) > 0 then boleFraction, crownFraction = p.bole, 1.0 - p.bole end
+            local crownH = trunkHeight * crownFraction
+            local bole = max(2, floor(trunkHeight * boleFraction))
             local path = trunkPath(ctx, trunkHeight, p.curve, dirX, dirZ, arc * 0.5, p.seed)
             return growBroadleaf(tree, ctx, p, kind, path, trunkHeight, bole, crownH, crownRadius,
                                  trunkRadius, rootCount, phase, look)

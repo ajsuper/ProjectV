@@ -17,6 +17,7 @@
 #include "mountains/landform.hpp"
 #include "mountains/placement.hpp"
 #include "mountains/props.hpp"
+#include "mountains/faces.hpp"
 #include "mountains/surface.hpp"
 #include "mountains/trees.hpp"
 #include "utils/material.h"
@@ -123,7 +124,7 @@ inline ColumnResult generateFarColumn(const Landform& land, int ring, int64_t ix
             const double x = x0 + (i + 0.5) * v, z = z0 + (j + 0.5) * v;
             const SurfaceMix m = surfaceMix(s, x, z, v);
             // The ground alone: the renderer stands the trees on it (santa-fe-reference R7).
-            out.farHeights[k] = float(s.height + rockBlocks(x, z, rockWeight(s), v).height);   // the blocks' mean, at this footprint
+            out.farHeights[k] = float(s.height + rockBlocks(x, z, s, v).height);   // the blocks' mean, at this footprint
             SurfaceMix ground = m;
             ground.cover = 0.0;
             // The voxels' shades average 0.84 of their class colours: the same here, so the two meet.
@@ -258,7 +259,7 @@ inline ColumnResult generateColumn(const Landform& land, const Palette& palette,
             if (!nearRing) mine = trees;
             for (Tree& t : mine) {   // on the relief (surface.hpp rockBlocks), not the smooth landform
                 Sample ts;
-                if (groundAt(t.x, t.z, ts)) t.base += rockBlocks(t.x, t.z, rockWeight(ts), kLattice).height;
+                if (groundAt(t.x, t.z, ts)) t.base += rockBlocks(t.x, t.z, ts, kLattice).height;
             }
             treePlacements(*library, v, mine, placements, unplaced);
             propPlacements(land.settings().seed, *library, v, x0, z0, c, 16.0 * kGameScale, nearRing, propGround, trees, placements);
@@ -272,10 +273,12 @@ inline ColumnResult generateColumn(const Landform& land, const Palette& palette,
 
     // Exposed rock raised into blocks (surface.hpp rockBlocks): the heights first, the tones for the fill.
     std::vector<RockBlock> blocks(samples.size());
+    std::vector<double> smooth(samples.size());   // the landform before the blocks: what the face carve measures from
+    for (size_t k = 0; k < samples.size(); ++k) smooth[k] = samples[k].height;
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
             const size_t k = size_t(j) * size_t(n) + size_t(i);
-            blocks[k] = rockBlocks(x0 + (i - 0.5) * v, z0 + (j - 0.5) * v, rockWeight(samples[k]), v);
+            blocks[k] = rockBlocks(x0 + (i - 0.5) * v, z0 + (j - 0.5) * v, samples[k], v);
             samples[k].height += blocks[k].height;
         }
     // The top solid voxel of each column: a voxel is solid when its centre is under the ground.
@@ -285,6 +288,9 @@ inline ColumnResult generateColumn(const Landform& land, const Palette& palette,
 
     struct ColumnFill { int64_t top, bottom; uint8_t surface, under; bool canopy; uint8_t ground; int blades = 0; uint8_t blade[3] = {0, 0, 0}; };
     std::vector<ColumnFill> fills(size_t(kChunkRes) * size_t(kChunkRes));
+    // Rock faces carved in 3D (faces.hpp): the column's part, and its rock.
+    struct FaceFill { FaceColumn fc; Material rockA = Material::Granite, rockB = Material::Granite; double rockMix = 0; };
+    std::vector<FaceFill> faces(fills.size());
     int64_t lo = INT64_MAX, hi = INT64_MIN;
     for (int j = 0; j < kChunkRes; ++j) {
         for (int i = 0; i < kChunkRes; ++i) {
@@ -367,12 +373,22 @@ inline ColumnResult generateColumn(const Landform& land, const Palette& palette,
                 if (unit(hf) < 0.1 * mixAt.flowers) f.surface = palette.at(mixAt.flower, 2);
             }
             f.under = palette.at(subsurface(mixAt), std::clamp(int(mixAt.shade * kShades), 0, kShades - 1));
+            // A rock face: filled deep enough for the carve to reach, no blades on it.
+            FaceFill& ff = faces[size_t(j) * kChunkRes + size_t(i)];
+            ff.fc = faceColumn(x, z, s, smooth[size_t(j + 1) * size_t(n) + size_t(i + 1)], v);
+            if (ff.fc.w > 0.0) {
+                // The carve reaches from the smooth surface; the column's top stands a block's height above it.
+                ff.fc.carveVoxels += int(std::max<int64_t>(0, f.top - int64_t(std::floor(ff.fc.top / v))));
+                ff.rockA = mixAt.rockA; ff.rockB = mixAt.rockB; ff.rockMix = mixAt.rockMix;
+                f.bottom = std::min(f.bottom, f.top - ff.fc.carveVoxels - kSkirt);
+                if (ff.fc.w > 0.2) f.blades = 0;
+            }
             // A canopy voxel where trees are not drawn stands one voxel up off the ground, when its trees
             // are tall enough for this ring: woodland keeps a silhouette and a shadow out to where a
             // voxel is taller than a fir.
             f.canopy = false;
             // Up to the 4 m ring: beyond, a whole voxel of forest is a block, and it casts a square shadow.
-            if (v <= 4.0 && canopyHeight(m) >= 0.6 * v) {   // only a plant not drawn as voxels comes back as its class
+            if (v <= 4.0 && canopyHeight(m) >= 0.6 * v && ff.fc.w <= 0.0) {   // only a plant not drawn as voxels; never on a carved face (moss in a joint is not a wood)
                 f.canopy = true;
                 f.ground = palette.at(mixAt.groundMix > 0.5 ? mixAt.groundB : mixAt.groundA, shade);
                 f.top += 1;
@@ -415,8 +431,31 @@ inline ColumnResult generateColumn(const Landform& land, const Palette& palette,
             for (int i = 0; i < kChunkRes; ++i) {
                 const ColumnFill& f = fills[size_t(j) * kChunkRes + size_t(i)];
                 const int64_t y0 = std::max(f.bottom, base), y1 = std::min(f.top, base + kChunkRes - 1);
+                const FaceFill& ff = faces[size_t(j) * kChunkRes + size_t(i)];
+                const bool face = ff.fc.w > 0.0 && !f.canopy;
                 for (int64_t y = y0; y <= y1; ++y) {
-                    const uint8_t slot = y == f.top ? f.surface : (f.canopy && y == f.top - 1 ? f.ground : f.under);
+                    uint8_t slot = y == f.top ? f.surface : (f.canopy && y == f.top - 1 ? f.ground : f.under);
+                    if (face && y >= f.top - ff.fc.carveVoxels) {
+                        const FaceVoxel fv = faceVoxel(ff.fc, (double(y) + 0.5) * v);
+                        if (!fv.solid) continue;
+                        // The rock by region (granite here, gneiss there, where the mix has both), its tone --
+                        // fresh scars pale, varnish dark, cracks darker -- and lichen in patches. The top keeps its
+                        // surface on gentle rock.
+                        if (y < f.top || ff.fc.w > 0.5) {
+                            const Material rm = unit(hash32(fv.region + 6U)) < ff.rockMix ? ff.rockB : ff.rockA;
+                            const uint32_t vh = hash2(int64_t(i) * 4099 + y, int64_t(j) + ix * 977 + iz * 131, 963U);
+                            const bool crystalline = rm == Material::Granite || rm == Material::Gneiss;
+                            static const bool plain = std::getenv("SANTA_FE_FACE_PLAIN") != nullptr;   // shape alone, for judging it
+                            if (plain) {
+                                slot = palette.at(Material::Gneiss, 3);
+                            } else if (crystalline && fv.lichen >= 0) {
+                                slot = palette.at(Material::Lichen, fv.lichen);
+                            } else {   // a little grain, not speckle: colour changes in patches and streaks
+                                const double tone = fv.tone + 0.05 * (unit(hash32(vh + 1U)) - 0.5) - 0.5 * fv.crack;
+                                slot = palette.at(rm, std::clamp(int(tone * kShades), 0, kShades - 1));
+                            }
+                        }
+                    }
                     projv::utils::brickMapSetVoxel(*map, i, int(y - base), j, slot);
                     any = true;
                 }
