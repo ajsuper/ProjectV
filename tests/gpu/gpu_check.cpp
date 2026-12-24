@@ -8,7 +8,7 @@
 // Run from the folder the renderer is staged in (its resources.json names its shaders relative to it):
 // the renderer gallery's build folder for fast and pt-reference, Voxel Mayhem's for voxel, tests/gpu for
 // basic-compute and compaction (basic as compute passes, drawn with basic's uniforms and matched against its reference); basic
-// is the library's own, and basic-scaled the same at half the render scale, rebuilt. It draws FRAMES frames: the first ones at RESIZE_FROM, the rest at SIZE, so the renderer's
+// is the library's own, and basic-scaled the same at half the render scale, rebuilt. It draws FRAMES frames: the first ones at RESIZE_FROM, the rest at FRAME_SIZE, so the renderer's
 // relative targets are made, then resized (the camera counts as moved on the frame after, as a resize
 // in a program restarts the histories). Exit 0: matches (or written); 1: differs; 2: could not draw.
 //
@@ -41,6 +41,7 @@
 #include "graphics/perform_renderer.h"
 #include "graphics/render_instance.h"
 #include "imgdiff.h"
+#include "set_environment.h"
 #include "utils/blob_voxels.h"
 #include "utils/material.h"
 #include "utils/scene_query.h"
@@ -53,7 +54,7 @@ namespace {
     using projv::core::vec3;
     using projv::core::vec4;
 
-    constexpr ivec2 SIZE{256, 144};
+    constexpr ivec2 FRAME_SIZE{256, 144};
     constexpr ivec2 RESIZE_FROM{320, 180};
     constexpr int FRAMES = 12;
     constexpr int RESIZE_AT = 3;   // frames before it are drawn at RESIZE_FROM
@@ -227,11 +228,11 @@ int main(int argc, char** argv) {
         else return usage();
     }
     if (name != "basic" && name != "basic-scaled" && name != "basic-compute" && name != "compaction" && name != "fast" && name != "pt-reference" && name != "voxel") return usage();
-    if (pool) setenv("PROJV_POOL_TEST_PAGE_TEXELS", std::to_string(POOL_PAGE_TEXELS).c_str(), 1);
+    if (pool) setEnvironment("PROJV_POOL_TEST_PAGE_TEXELS", std::to_string(POOL_PAGE_TEXELS).c_str());
     const int frames = pool ? POOL_FRAMES : FRAMES;
 
     projv::graphics::RenderInstance ri;
-    if (!ri.initializeHeadless(SIZE.x, SIZE.y)) return 2;
+    if (!ri.initializeHeadless(FRAME_SIZE.x, FRAME_SIZE.y)) return 2;
     int result = 2;
     {
         projv::World world;
@@ -272,7 +273,7 @@ int main(int argc, char** argv) {
                     filled = projv::graphics::voxelMemoryStats(gpuData);
                     for (projv::ComponentHandle h : extras) projv::utils::deleteComponent(scene, h);
                 }
-                const ivec2 want = frame < RESIZE_AT ? RESIZE_FROM : SIZE;
+                const ivec2 want = frame < RESIZE_AT ? RESIZE_FROM : FRAME_SIZE;
                 const bool resized = want != size;
                 if (resized) {
                     projv::gpu::destroy(target);
@@ -304,7 +305,7 @@ int main(int argc, char** argv) {
                 projv::graphics::endFrame(ri, size);
             }
 
-            readback = projv::gpu::createTexture({.width = SIZE.x, .height = SIZE.y, .format = projv::gpu::Format::RGBA8,
+            readback = projv::gpu::createTexture({.width = FRAME_SIZE.x, .height = FRAME_SIZE.y, .format = projv::gpu::Format::RGBA8,
                                                   .flags = projv::gpu::ReadBack | projv::gpu::CopyDst});
             projv::gpu::copyTexture(READ_VIEW, readback, 0, 0, 0, colour);
             projv::gpu::touch(READ_VIEW);
@@ -315,7 +316,7 @@ int main(int argc, char** argv) {
                 projv::gpu::frame();
                 framesToRead++;
             }
-            std::vector<uint8_t> pixels(size_t(SIZE.x) * SIZE.y * 4, 0);
+            std::vector<uint8_t> pixels(size_t(FRAME_SIZE.x) * FRAME_SIZE.y * 4, 0);
             bool readOk = read.ready() && read.get()->texels.size() == pixels.size();
             if (readOk) pixels = read.get()->texels;
             else std::printf("FAIL readback: %s after %d frames\n", read.failed() ? "failed" : "not ready", framesToRead);
@@ -338,16 +339,16 @@ int main(int argc, char** argv) {
             }
 
             result = poolOk && readOk ? 0 : 1;
-            if (!out.empty() && !writeTga(out, pixels, SIZE)) projv::core::error("gpu_check: cannot write {}", out);
+            if (!out.empty() && !writeTga(out, pixels, FRAME_SIZE)) projv::core::error("gpu_check: cannot write {}", out);
             if (!write.empty()) {
-                if (writeTga(write, pixels, SIZE)) projv::core::info("gpu_check: wrote {} ({})", write, projv::gpu::caps().rendererName);
+                if (writeTga(write, pixels, FRAME_SIZE)) projv::core::info("gpu_check: wrote {} ({})", write, projv::gpu::caps().rendererName);
                 else result = 2;
             }
             if (!compare.empty()) {
                 int w = 0, h = 0, channels = 0;
                 uint8_t* ref = stbi_load(compare.c_str(), &w, &h, &channels, 4);
-                if (ref == nullptr || w != SIZE.x || h != SIZE.y) {
-                    projv::core::error("gpu_check: no {}x{} reference at {}", SIZE.x, SIZE.y, compare);
+                if (ref == nullptr || w != FRAME_SIZE.x || h != FRAME_SIZE.y) {
+                    projv::core::error("gpu_check: no {}x{} reference at {}", FRAME_SIZE.x, FRAME_SIZE.y, compare);
                     result = 2;
                 } else {
                     const projv::imgdiff::Result r =

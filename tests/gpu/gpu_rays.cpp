@@ -15,12 +15,13 @@
 #include "core/log.h"
 #include "graphics/gpu/gpu.h"
 #include "graphics/render_instance.h"
+#include "set_environment.h"
 
 namespace {
     namespace gpu = projv::gpu;
     using projv::core::vec3;
 
-    constexpr int SIZE = 64;
+    constexpr int GRID_SIZE = 64;
     constexpr gpu::ViewId VIEW = 10;
     constexpr int SKIP = 77;
 
@@ -74,10 +75,10 @@ namespace {
 }
 
 int main(int argc, char** argv) {
-    setenv("PROJV_RAY_QUERY", "1", 0);
+    if (!std::getenv("PROJV_RAY_QUERY")) setEnvironment("PROJV_RAY_QUERY", "1");
     const char* shaderPath = argc > 1 ? argv[1] : "rays.spv";
     projv::graphics::RenderInstance ri;
-    if (!ri.initializeHeadless(SIZE, SIZE)) return 2;
+    if (!ri.initializeHeadless(GRID_SIZE, GRID_SIZE)) return 2;
     if (!gpu::caps().rayQuery) {
         std::printf("SKIP: this device has no ray queries\n");
         return SKIP;
@@ -108,8 +109,8 @@ int main(int argc, char** argv) {
         }
         return out;
     };
-    const gpu::Texture hits = gpu::createTexture({.width = SIZE, .height = SIZE, .format = gpu::Format::RGBA32U, .flags = gpu::Storage});
-    const gpu::Texture copy = gpu::createTexture({.width = SIZE, .height = SIZE, .format = gpu::Format::RGBA32U,
+    const gpu::Texture hits = gpu::createTexture({.width = GRID_SIZE, .height = GRID_SIZE, .format = gpu::Format::RGBA32U, .flags = gpu::Storage});
+    const gpu::Texture copy = gpu::createTexture({.width = GRID_SIZE, .height = GRID_SIZE, .format = gpu::Format::RGBA32U,
                                                   .flags = gpu::ReadBack | gpu::CopyDst});
 
     int failures = 0;
@@ -120,23 +121,23 @@ int main(int argc, char** argv) {
         for (int frame = 0; frame < 3; frame++) {
             gpu::setRayScene(scene);
             gpu::setImage(0, hits);
-            gpu::dispatch(VIEW, program, SIZE / 8, SIZE / 8);
+            gpu::dispatch(VIEW, program, GRID_SIZE / 8, GRID_SIZE / 8);
             if (frame == 2) gpu::copyTexture(VIEW, copy, 0, 0, 0, hits);
             gpu::touch(VIEW);
             gpu::frame();
         }
         const gpu::Pending<gpu::Image> read = gpu::readback(copy);
         for (int i = 0; i < 8 && !read.ready() && !read.failed(); i++) gpu::frame();
-        if (!read.ready() || read.get()->texels.size() != size_t(SIZE) * SIZE * 16) {
+        if (!read.ready() || read.get()->texels.size() != size_t(GRID_SIZE) * GRID_SIZE * 16) {
             std::printf("FAIL: the hits were not read back\n");
             return 1;
         }
         const std::vector<uint8_t>& texels = read.get()->texels;
         int hitCount = 0, wrong = 0;
-        for (int y = 0; y < SIZE; y++)
-            for (int x = 0; x < SIZE; x++) {
+        for (int y = 0; y < GRID_SIZE; y++)
+            for (int x = 0; x < GRID_SIZE; x++) {
                 uint32_t got[4];
-                std::memcpy(got, texels.data() + (size_t(y) * SIZE + x) * 16, 16);
+                std::memcpy(got, texels.data() + (size_t(y) * GRID_SIZE + x) * 16, 16);
                 float t;
                 std::memcpy(&t, &got[2], 4);
                 const Hit want = expected(x, y, live);
@@ -147,7 +148,7 @@ int main(int argc, char** argv) {
                                 want.instance, want.box, want.t);
             }
         std::printf("%s: %d of %d texels hit, %d wrong\n", live == all ? "three instances" : "the second taken out", hitCount,
-                    SIZE * SIZE, wrong);
+                    GRID_SIZE * GRID_SIZE, wrong);
         failures += wrong;
     }
 

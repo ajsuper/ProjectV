@@ -120,7 +120,7 @@ namespace falling_sand {
         bool drawn = true;                           // its materials match what was last taken for drawing
         uint8_t awake = kAwakeTicks;                 // ticks of life left (D5: put away, pressure's bodies): 0 is asleep
         // D23: which cells run. A cell runs in a tick when something it reads changed: the 26 round it, for every
-        // cell; and for a liquid that last looked sideways for a drop (`far`: it had an open side), any cell within 8
+        // cell; and for a liquid that last looked sideways for a drop (`farReaders`: it had an open side), any cell within 8
         // sideways and 1 up or down whose material (or gas amount) changed. Otherwise it would do what it did last
         // time -- nothing -- unless it moves by itself (a velocity, a gas) or rolled dice: those run again. Rows of 16
         // cells (x), by y then z. `due` is two ticks' (by tick parity): a change marks the next tick's and, in a
@@ -129,7 +129,7 @@ namespace falling_sand {
         std::array<std::atomic<uint16_t>, kBlock * kBlock> due[2];
         std::atomic<bool> anyDue[2] = {false, false};
         std::array<std::atomic<uint16_t>, kBlock * kBlock> swept;
-        std::array<std::atomic<uint16_t>, kBlock * kBlock> far;
+        std::array<std::atomic<uint16_t>, kBlock * kBlock> farReaders;
         std::array<std::atomic<uint16_t>, kBlock> farRows;   // by y: the rows (bit z) with a far reader in them
         std::atomic<bool> anyFar{false};
         std::atomic<bool> anySwept{false};

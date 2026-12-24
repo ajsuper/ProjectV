@@ -116,8 +116,8 @@ TEST_CASE("a grid's space is one lattice across its blocks, after growing down a
     ChunkHandle unused;
     ivec3 local;
     CHECK_FALSE(utils::componentVoxelToChunk(scene, space, {500, 500, 500}, unused, local));
-    vec3 far = utils::componentVoxelToWorld(space, {500, 500, 500});
-    CHECK(utils::worldToComponentVoxel(space, far) == ivec3(500, 500, 500));
+    vec3 distant = utils::componentVoxelToWorld(space, {500, 500, 500});
+    CHECK(utils::worldToComponentVoxel(space, distant) == ivec3(500, 500, 500));
 }
 
 TEST_CASE("a pick lands on the component voxel the edit queue would write") {

@@ -118,13 +118,13 @@ namespace falling_sand {
                     if (open) bits = uint16_t(bits | (1u << x));
                 }
             }
-            w.far[row].store(bits, std::memory_order_relaxed);
+            w.farReaders[row].store(bits, std::memory_order_relaxed);
             any = any || bits;
         }
         for (int y = 0; y < kBlock; ++y) {
             uint16_t rows = 0;
             for (int z = 0; z < kBlock; ++z)
-                if (w.far[size_t(y) * kBlock + size_t(z)].load(std::memory_order_relaxed)) rows = uint16_t(rows | (1u << z));
+                if (w.farReaders[size_t(y) * kBlock + size_t(z)].load(std::memory_order_relaxed)) rows = uint16_t(rows | (1u << z));
             w.farRows[size_t(y)].store(rows, std::memory_order_relaxed);
         }
         w.anyFar.store(any, std::memory_order_relaxed);
@@ -386,7 +386,7 @@ namespace falling_sand {
                             const int z = std::countr_zero(zMask);
                             zMask &= zMask - 1;
                             const size_t row = size_t(y) * kBlock + size_t(z);
-                            const uint16_t bits = uint16_t(b.far[row].load(std::memory_order_relaxed) & xs);
+                            const uint16_t bits = uint16_t(b.farReaders[row].load(std::memory_order_relaxed) & xs);
                             if (!bits) continue;
                             b.due[next][row].fetch_or(bits, std::memory_order_relaxed);
                             if (!b.anyDue[next].load(std::memory_order_relaxed)) b.anyDue[next].store(true, std::memory_order_relaxed);
@@ -443,7 +443,7 @@ namespace falling_sand {
 
     void Automaton::setFar(core::ivec3 p, bool on) {
         WorkingBlock& w = *working_[blockIndex(p)];
-        auto& row = w.far[size_t(p.y & (kBlock - 1)) * kBlock + size_t(p.z & (kBlock - 1))];
+        auto& row = w.farReaders[size_t(p.y & (kBlock - 1)) * kBlock + size_t(p.z & (kBlock - 1))];
         const uint16_t bit = uint16_t(1u << (p.x & (kBlock - 1)));
         // Set only by the block's own sweep; cleared by moves in its neighbours' too, but never while it sets (D7).
         auto& rows = w.farRows[size_t(p.y & (kBlock - 1))];

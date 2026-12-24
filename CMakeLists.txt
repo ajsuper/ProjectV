@@ -450,9 +450,10 @@ if(PROJV_USE_X11)
     target_compile_definitions(projectV PUBLIC PROJV_USE_X11)
 endif()
 
+# /bigobj: the runtime's EnTT-heavy files (physics.cpp) hold more sections than a plain COFF object can.
 target_compile_options(projectV PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra>
-    $<$<CXX_COMPILER_ID:MSVC>:/W4>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4;/bigobj>
     ${PROJV_OPTIMISED_BUILD_FLAGS}
 )
 

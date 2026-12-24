@@ -10,7 +10,7 @@ namespace projv::audio {
         constexpr uint32_t ALLPASS_FRAMES[3] = {113, 241, 379};
         constexpr float    ALLPASS = 0.6f;
         // What comes in and goes out of each line; the two ears' have nothing in common, nor with a row of the mixing.
-        constexpr float IN[16]    = {1, -1, 1, 1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, -1, -1};
+        constexpr float INTO[16]  = {1, -1, 1, 1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, -1, -1};
         constexpr float LEFT[16]  = {1, 1, -1, 1, -1, -1, 1, -1, 1, -1, 1, 1, -1, 1, -1, -1};
         constexpr float RIGHT[16] = {1, -1, -1, -1, -1, 1, 1, 1, 1, 1, 1, -1, 1, 1, 1, -1};
         constexpr float LONGEST_DELAY = 0.25f;
@@ -137,7 +137,7 @@ namespace projv::audio {
             }
             mix(back);
             for (int i = 0; i < LINES; i++) {
-                line[i].samples[line[i].at] = back[i] + 0.25f * IN[i] * x + 1e-18f;   // never so near nothing that it is slow
+                line[i].samples[line[i].at] = back[i] + 0.25f * INTO[i] * x + 1e-18f;   // never so near nothing that it is slow
                 if (++line[i].at == line[i].samples.size()) line[i].at = 0;
             }
             out[2 * f] += left;

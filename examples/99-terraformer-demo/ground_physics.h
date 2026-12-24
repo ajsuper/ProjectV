@@ -491,7 +491,7 @@ namespace terra {
                 gHi = glm::min(gHi, ivec3(t_.nx - 1, HEIGHT - 1, t_.nz - 1));
                 if (glm::any(glm::greaterThan(gLo, gHi))) return;
                 const ivec3 bLo = gLo / 16, bDims = gHi / 16 - bLo + 1;
-                std::vector<std::unique_ptr<std::array<uint16_t, 4096>>> near(size_t(bDims.x) * size_t(bDims.y) * size_t(bDims.z));
+                std::vector<std::unique_ptr<std::array<uint16_t, 4096>>> nearBlocks(size_t(bDims.x) * size_t(bDims.y) * size_t(bDims.z));
                 const int colsX = gHi.x - gLo.x + 1;
                 std::vector<int> colTop(size_t(colsX) * size_t(gHi.z - gLo.z + 1), 0);
                 projv::utils::forEachTileVoxelIn(*job.tiles, ivec3(0), ivec3(res - 1), [&](ivec3 v, uint8_t s) {
@@ -499,7 +499,7 @@ namespace terra {
                     const ivec3 g(int(std::floor(w.x)), int(std::floor(w.y)), int(std::floor(w.z)));
                     if (glm::any(glm::lessThan(g, gLo)) || glm::any(glm::greaterThan(g, gHi))) return;
                     const ivec3 b = g / 16 - bLo;
-                    auto& cells = near[size_t(b.x + bDims.x * (b.y + bDims.y * b.z))];
+                    auto& cells = nearBlocks[size_t(b.x + bDims.x * (b.y + bDims.y * b.z))];
                     if (!cells) cells = std::make_unique<std::array<uint16_t, 4096>>();
                     const ivec3 l = g % 16;
                     (*cells)[size_t(l.x + 16 * (l.y + 16 * l.z))] = uint16_t(job.slotOf[s] + 1);
@@ -510,7 +510,7 @@ namespace terra {
                 for (int z = 0; z < bDims.z; z++)
                     for (int y = 0; y < bDims.y; y++)
                         for (int x = 0; x < bDims.x; x++)
-                            if (auto& cells = near[size_t(x + bDims.x * (y + bDims.y * z))])
+                            if (auto& cells = nearBlocks[size_t(x + bDims.x * (y + bDims.y * z))])
                                 job.blocks.push_back({blockKey(bLo + ivec3(x, y, z)), std::move(cells)});
                 for (int z = gLo.z; z <= gHi.z; z++)
                     for (int x = gLo.x; x <= gHi.x; x++)
