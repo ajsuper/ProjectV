@@ -34,7 +34,7 @@ only a renderer folder uses them, and it shows:
 | **C1** | `COMPUTE_BEFORE`/`COMPUTE_AFTER`, shader-set workgroups, `readback(StorageBuffer)`, `graphics::ComputeJob` | A GPU test: a 64x1x1 job sums a buffer, the sum read back (llvmpipe and NVIDIA) |
 | **C2** | GPU-written chunks (G5) and a new feature example, `35-gpu-compute` (`gpu_compute`): a voxel animation written by a job every frame, drawn by the basic renderer | No renderer folder; no voxel upload while it runs; the job's ms in the log |
 | **C3** | The folder path: a compute pass's groups from its shader's size (G3), its storage buffers sized in `resources.json` | Film's probe update as a compute pass in its folder |
-| C4 | A real user moves onto it, if it fits: the falling-sand automaton | -- |
+| C4 | A real user moves onto it, if it fits: the falling-sand automaton ([proposal](falling-sand-gpu.md)) | -- |
 
 ## C1 as built (2026-12-19)
 
