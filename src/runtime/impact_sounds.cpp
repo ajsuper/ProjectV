@@ -13,19 +13,29 @@
 
 namespace projv::runtime {
     namespace {
+        enum class Kind : uint8_t { Hit, Break, Step };
+        const std::vector<std::string>& clipsOf(const MaterialSound& sound, Kind kind) {
+            return kind == Kind::Hit ? sound.hits : kind == Kind::Break ? sound.breaks : sound.steps;
+        }
+
         struct Heard {
             const MaterialSound* sound = nullptr;
-            bool       broke = false;
+            Kind       kind = Kind::Hit;
             core::vec3 at{0.0f};
             float      energy = 0.0f, strongest = 0.0f, mass = 0.0f;   // of all merged; of the one it is played as
-            uint32_t   count = 1;
+            float      gain = 0.0f;   // a step's, which has no energy
         };
         struct Recent {
             const MaterialSound* sound;
-            bool       broke;
+            Kind       kind;
             core::vec3 at;
             float      energy;
             double     until;
+        };
+        // On an entity with Footsteps: how far it has come since the last.
+        struct Walked {
+            float metres = 0.0f, inAir = 0.0f;   // seconds, the second
+            core::vec3 from{0.0f};               // its feet, a step ago
         };
         // In world.ctx().
         struct ImpactSounds {
@@ -104,21 +114,21 @@ namespace projv::runtime {
             return {};
         }
 
-        const MaterialSound* soundOf(const ImpactSoundConfig& config, const std::string& material, bool broke) {
+        const MaterialSound* soundOf(const ImpactSoundConfig& config, const std::string& material, Kind kind) {
             auto found = config.materials.find(material);
             const MaterialSound& sound = found != config.materials.end() ? found->second : config.otherwise;
-            return (broke ? sound.breaks : sound.hits).empty() ? nullptr : &sound;
+            return clipsOf(sound, kind).empty() ? nullptr : &sound;
         }
 
         void add(ImpactSounds& state, const Heard& heard) {
-            if (!heard.sound || !(heard.energy >= state.config.quietEnergy)) return;
+            if (!heard.sound || (heard.kind != Kind::Step && !(heard.energy >= state.config.quietEnergy))) return;
             state.stats.heard++;
             for (Heard& other : state.pending) {
-                if (other.sound != heard.sound || other.broke != heard.broke ||
+                if (other.sound != heard.sound || other.kind != heard.kind ||
                     glm::distance(other.at, heard.at) > state.config.mergeDistance)
                     continue;
                 other.energy += heard.energy;
-                other.count++;
+                other.gain = std::max(other.gain, heard.gain);
                 if (heard.strongest > other.strongest) {
                     other.at = heard.at;
                     other.strongest = heard.strongest;
@@ -127,6 +137,49 @@ namespace projv::runtime {
                 return;
             }
             state.pending.push_back(heard);
+        }
+
+        void walk(World& world, ImpactSounds& state, float dt) {
+            for (auto [entity, steps] : world.view<Footsteps>().each()) {
+                if (!world.all_of<PhysicsCharacter>(entity)) continue;
+                const CharacterState character = characterState(world, entity);
+                if (!world.all_of<Walked>(entity)) world.emplace<Walked>(entity).from = character.position;
+                Walked& walked = world.get<Walked>(entity);
+                // Where it got to: its velocity is what it was asked for, at a wall too.
+                core::vec3 went = character.position - walked.from;
+                walked.from = character.position;
+                if (!character.onGround) {
+                    walked.inAir += dt;
+                    continue;
+                }
+                const auto ground = castRay(world, character.position + core::vec3(0.0f, 0.3f, 0.0f), {0.0f, -1.0f, 0.0f}, 0.8f, 0xffffffffu, entity);
+                if (ground) went -= bodyPose(world, ground->entity).linearVelocity * dt;
+                went.y = 0.0f;
+                const bool landed = walked.inAir > 0.15f;   // longer than a step down a stair
+                walked.inAir = 0.0f;
+                const float metres = glm::length(went);
+                const bool walking = metres > 0.1f * dt && metres < 1.0f;   // further in a step is a teleport
+                walked.metres = walking && !landed ? walked.metres + metres : 0.0f;   // stood still: from the start
+                const float half = 0.5f * std::max(steps.stride, 0.05f);
+                if (!landed && walked.metres < half) continue;
+                if (!landed) walked.metres -= 2.0f * half;
+
+                const float gain = landed ? steps.landing : steps.gain;
+                if (!ground || !(gain > 0.0f)) continue;
+                std::string material;
+                const Scene* scene = world.ctx().find<Scene>();
+                if (scene && ground->onVoxel && size_t(ground->component) < scene->components.size()) {
+                    const auto& palette = scene->components[ground->component].materialPalette;
+                    if (ground->materialSlot < palette.size()) material = palette[ground->materialSlot].physics;
+                }
+                if (material.empty()) material = bodyMaterial(world, ground->entity);
+                Heard heard;
+                heard.kind = Kind::Step;
+                heard.sound = soundOf(state.config, material, Kind::Step);
+                heard.at = character.position + core::vec3(0.0f, 0.1f, 0.0f);   // clear of the floor, which would muffle it
+                heard.gain = gain;
+                add(state, heard);
+            }
         }
 
         // After each step, while what was struck is still whole: a break the hit makes is the next step's.
@@ -143,12 +196,13 @@ namespace projv::runtime {
                 for (Entity side : {hit.a, hit.b}) {
                     if (!world.valid(side)) continue;
                     const Material* voxel = struckVoxel(world, side, hit.point);
-                    heard.sound = soundOf(state.config, voxel && !voxel->physics.empty() ? voxel->physics : bodyMaterial(world, side), false);
+                    heard.sound = soundOf(state.config, voxel && !voxel->physics.empty() ? voxel->physics : bodyMaterial(world, side), Kind::Hit);
                     if (heard.sound == first) continue;   // wood on wood is one knock
                     first = heard.sound;
                     add(state, heard);
                 }
             }
+            walk(world, state, app.time().fixedDelta);
         }
 
         // Inside the step that broke it, and only read.
@@ -178,8 +232,8 @@ namespace projv::runtime {
             const float volume = float(voxels) * space.voxelSize * space.voxelSize * space.voxelSize;
 
             Heard heard;
-            heard.sound = soundOf(state.config, material, true);
-            heard.broke = true;
+            heard.sound = soundOf(state.config, material, Kind::Break);
+            heard.kind = Kind::Break;
             // Replicated breaks do not say where: the first piece is there.
             const Transform* place = piece != NullEntity ? world.try_get<Transform>(piece) : nullptr;
             heard.at = event.cause == BreakCause::Replicated && place ? place->position : event.at;
@@ -200,12 +254,13 @@ namespace projv::runtime {
             std::erase_if(state.recent, [&](const Recent& r) { return r.until <= now; });
             std::erase_if(state.pending, [&](const Heard& heard) {
                 return std::any_of(state.recent.begin(), state.recent.end(), [&](const Recent& r) {
-                    return r.sound == heard.sound && r.broke == heard.broke && heard.energy < 4.0f * r.energy &&
+                    return r.sound == heard.sound && r.kind == heard.kind && heard.energy <= 4.0f * r.energy &&
                            glm::distance(r.at, heard.at) <= config.mergeDistance;
                 });
             });
             const core::vec3 ears = listenerPosition(world);
             auto gainOf = [&](const Heard& heard) {
+                if (heard.kind == Kind::Step) return heard.sound->gain * heard.gain;
                 return heard.sound->gain * std::min(std::sqrt(heard.energy / std::max(config.loudEnergy, 1e-6f)), 1.0f);
             };
             auto loudness = [&](const Heard& heard) {
@@ -217,7 +272,7 @@ namespace projv::runtime {
 
             std::uniform_real_distribution<float> either(-1.0f, 1.0f);
             for (const Heard& heard : state.pending) {
-                const std::vector<std::string>& clips = heard.broke ? heard.sound->breaks : heard.sound->hits;
+                const std::vector<std::string>& clips = clipsOf(*heard.sound, heard.kind);
                 size_t pick = state.random() % clips.size();
                 auto [last, isFirst] = state.last.try_emplace(&clips, pick);
                 if (!isFirst && pick == last->second) pick = (pick + 1) % clips.size();
@@ -235,7 +290,7 @@ namespace projv::runtime {
                     params.pitch = std::clamp(std::cbrt(config.recordedMass / heard.mass), 0.5f, 2.0f);
                 params.pitch *= 1.0f + config.pitchVariation * either(state.random);
                 if (playSound(world, clips[pick], params)) state.stats.played++;
-                state.recent.push_back({heard.sound, heard.broke, heard.at, heard.energy, now + config.interval});
+                state.recent.push_back({heard.sound, heard.kind, heard.at, heard.energy, now + config.interval});
             }
             state.pending.clear();
         }
@@ -248,10 +303,11 @@ namespace projv::runtime {
             core::error("impact sounds: installAudio first");
             return false;
         }
+        registerComponent<Footsteps>(world);
         ImpactSounds& state = world.ctx().emplace<ImpactSounds>();
         state.config = config;
         auto read = [&](const MaterialSound& sound) {
-            for (const auto* clips : {&sound.hits, &sound.breaks})
+            for (const auto* clips : {&sound.hits, &sound.breaks, &sound.steps})
                 for (const std::string& clip : *clips) audioClip(world, clip);
         };
         read(state.config.otherwise);
@@ -262,6 +318,7 @@ namespace projv::runtime {
         app.addModule("impact sounds", [](Application& a) {
             a.removeSystems("impact sounds");
             a.events().disconnect(stateOf(a.world)->onBroken);
+            a.world.clear<Walked>();
             a.world.ctx().erase<ImpactSounds>();
         });
         return true;
@@ -299,9 +356,10 @@ namespace projv::runtime {
                 MaterialSound clips;
                 clips.hits = sound.value("hits", clips.hits);
                 clips.breaks = sound.value("breaks", clips.breaks);
+                clips.steps = sound.value("steps", clips.steps);
                 clips.gain = sound.value("gain", clips.gain);
                 if (occlusion && acoustic) occlusion->materials[name] = *acoustic;
-                if (impacts && !(clips.hits.empty() && clips.breaks.empty())) impacts->materials[name] = std::move(clips);
+                if (impacts && !(clips.hits.empty() && clips.breaks.empty() && clips.steps.empty())) impacts->materials[name] = std::move(clips);
             } catch (const nlohmann::json::exception& e) {
                 core::error("audio: '{}': a material's sound is wrong ({}); the rest are not loaded", path, e.what());
                 return false;

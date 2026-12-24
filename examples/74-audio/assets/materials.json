@@ -2,13 +2,16 @@
   { "name": "wood", "density": 600, "friction": 0.6, "restitution": 0.2, "strength": 15000, "fracture": "splinter", "shardSize": 0.25,
     "sound": { "lossPerMetre": [35, 80, 160],
                "hits": ["wood_hit_01.ogg", "wood_hit_02.ogg", "wood_hit_03.ogg"],
-               "breaks": ["wood_break_01.ogg", "wood_break_02.ogg", "wood_break_03.ogg", "wood_break_04.ogg"] } },
+               "breaks": ["wood_break_01.ogg", "wood_break_02.ogg", "wood_break_03.ogg", "wood_break_04.ogg"],
+               "steps": ["wood_step_01.ogg", "wood_step_02.ogg", "wood_step_03.ogg"] } },
   { "name": "brick", "density": 1900, "friction": 0.7, "restitution": 0.05, "strength": 20000, "fracture": "seams", "shardSize": 0.25,
     "sound": { "lossPerMetre": [50, 90, 140],
                "hits": ["brick_hit_01.ogg", "brick_hit_02.ogg", "brick_hit_03.ogg"],
-               "breaks": ["brick_break_01.ogg", "brick_break_02.ogg", "brick_break_03.ogg"] } },
+               "breaks": ["brick_break_01.ogg", "brick_break_02.ogg", "brick_break_03.ogg"],
+               "steps": ["stone_step_01.ogg"] } },
   { "name": "floorboards", "density": 600, "friction": 0.7,
-    "sound": { "lossPerMetre": [35, 80, 160], "hits": ["wood_hit_01.ogg", "wood_hit_02.ogg", "wood_hit_03.ogg"], "gain": 0.7 } },
+    "sound": { "lossPerMetre": [35, 80, 160], "hits": ["wood_hit_01.ogg", "wood_hit_02.ogg", "wood_hit_03.ogg"],
+               "steps": ["wood_step_01.ogg", "wood_step_02.ogg", "wood_step_03.ogg"], "gain": 0.7 } },
   { "name": "plaster", "density": 1200, "friction": 0.6,
-    "sound": { "lossPerMetre": [60, 100, 160], "hits": ["brick_hit_01.ogg"], "gain": 0.5 } }
+    "sound": { "lossPerMetre": [60, 100, 160], "hits": ["brick_hit_01.ogg"], "steps": ["stone_step_01.ogg"], "gain": 0.5 } }
 ] }

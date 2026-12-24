@@ -3,13 +3,15 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "core/application.h"
 #include "runtime/audio.h"
 
-// What physics does, heard: a hit (runtime::impacts) and a break (BodyBroken) play a clip of the material struck.
+// What physics does, heard: a hit (runtime::impacts), a break (BodyBroken) and a step (Footsteps) play a clip of the
+// material struck.
 //
 //     runtime::ImpactSoundConfig sounds;
 //     sounds.materials["wood"] = {.hits = {"knock1.ogg", "knock2.ogg"}, .breaks = {"snap.ogg"}};
@@ -22,8 +24,16 @@
 // them; the same place is not heard again at once; and only the loudest few of a frame are played.
 namespace projv::runtime {
     struct MaterialSound {
-        std::vector<std::string> hits, breaks;   // files, as AudioSource::clip; one of them is played, not the last again
+        std::vector<std::string> hits, breaks, steps;   // files, as AudioSource::clip; one of them is played, not the last again
         float gain = 1.0f;
+    };
+
+    // On an entity with a CharacterController: each stride it walks is heard, of the ground under it, and each landing.
+    // Only what it walks itself: not what a platform carries it, nor pushing at a wall. Volumes are of the clip as recorded.
+    struct Footsteps {
+        float stride = 1.5f;     // metres from one step to the next; the first comes after half
+        float gain = 0.5f;
+        float landing = 1.0f;    // after a moment in the air; 0: silent
     };
 
     struct ImpactSoundConfig {
@@ -51,15 +61,28 @@ namespace projv::runtime {
     void uninstallImpactSounds(Application& app);
     // Its settings, to change while it runs (a material taken out of the map only between frames); null when not installed.
     ImpactSoundConfig* impactSounds(World& world);
-    // How many it has played, and how many hits and breaks they were.
+    // How many it has played, and how many hits, breaks and steps they were.
     struct ImpactSoundStats { uint64_t played = 0, heard = 0; };
     ImpactSoundStats impactSoundStats(const World& world);
 
     // The sound of materials, from the file that has the rest of what they are (loadPhysicsMaterials): an entry's
-    //     "sound": { "lossPerMetre": [35, 80, 160], "hits": ["knock.ogg"], "breaks": ["snap.ogg"], "gain": 1.0 }
+    //     "sound": { "lossPerMetre": [35, 80, 160], "hits": ["knock.ogg"], "breaks": ["snap.ogg"],
+    //                "steps": ["creak.ogg"], "gain": 1.0 }
     // goes into `occlusion` and `impacts`, either of which may be null. Entries without one are left alone. False
     // (logged) if the file cannot be read or an entry is wrong; those before it stay.
     bool loadMaterialSounds(const std::string& path, OcclusionConfig* occlusion, ImpactSoundConfig* impacts);
+
+    template<> struct ComponentTraits<Footsteps> {
+        static constexpr const char* key = "audio.footsteps";
+        static constexpr uint32_t version = 1;
+        static nlohmann::json save(const Footsteps& steps) {
+            return nlohmann::json{{"stride", steps.stride}, {"gain", steps.gain}, {"landing", steps.landing}};
+        }
+        static std::optional<Footsteps> load(const nlohmann::json& json, uint32_t) {
+            const Footsteps d;
+            return Footsteps{json.value("stride", d.stride), json.value("gain", d.gain), json.value("landing", d.landing)};
+        }
+    };
 }
 
 #endif

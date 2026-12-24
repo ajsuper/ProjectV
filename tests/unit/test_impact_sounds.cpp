@@ -156,6 +156,53 @@ TEST_CASE("impact sounds: a break is of what broke, not of what else its body is
     }
 }
 
+TEST_CASE("impact sounds: a walker's steps, one a stride, of the ground under it") {
+    runtime::ImpactSoundConfig config;
+    config.materials["stone"].steps = {CLIP};
+    config.materials["wood"].hits = {CLIP};
+    Yard yard(true, config);
+    World& world = yard.app.world;
+    const Entity walker = world.create();
+    world.emplace<Transform>(walker, Transform{{-3.0f, 0.01f, 0.0f}});
+    world.emplace<CharacterController>(walker);
+    world.emplace<runtime::Footsteps>(walker);
+    auto walk = [&](float speed, int frames) {
+        const auto before = yard.stats().played;
+        for (int i = 0; i < frames; i++) {
+            runtime::setCharacterInput(world, walker, {speed, 0.0f, 0.0f});
+            yard.run(1);
+        }
+        return yard.stats().played - before;
+    };
+    walk(0.0f, 30);
+    CHECK(walk(0.0f, 60) == 0);
+    const auto steps = walk(3.0f, 90);   // 4.5 m: at 0.75, 2.25 and 3.75
+    CHECK(steps == 3);
+    CHECK(walk(0.0f, 60) == 0);
+
+    runtime::setCharacterInput(world, walker, core::vec3(0.0f), true, 4.0f);
+    const auto before = yard.stats().played;
+    yard.run(20);
+    CHECK(yard.stats().played == before);   // in the air
+    yard.run(60);
+    CHECK(yard.stats().played == before + 1);
+
+    // At a wall: it gets nowhere, so nothing. And on wood, which has no steps here.
+    const Entity wall = yard.block({2, 8, 16}, {2.2f, 0.0f, -2.0f}, "wood");
+    world.emplace<StaticCollider>(wall);
+    walk(3.0f, 60);
+    CHECK(walk(3.0f, 90) == 0);
+    runtime::teleport(world, walker, {2.45f, 2.05f, 0.0f}, core::quat(1, 0, 0, 0));
+    walk(0.0f, 30);
+    const auto onWood = yard.stats().played;
+    for (int i = 0; i < 40; i++) {
+        runtime::setCharacterInput(world, walker, {0.0f, 0.0f, 1.0f});
+        yard.run(1);
+    }
+    CHECK(runtime::characterState(world, walker).onGround);
+    CHECK(yard.stats().played == onWood);
+}
+
 TEST_CASE("impact sounds: a crowd landing at once is a few sounds, not one each") {
     runtime::ImpactSoundConfig config = only("wood", true, false);
     config.perFrame = 4;
@@ -208,7 +255,7 @@ TEST_CASE("impact sounds: a material's sound is read from beside the rest of it"
     auto write = [&](const char* text) { std::ofstream(path) << text; };
     write(R"({ "v": 1, "materials": [
         { "name": "oak", "density": 700, "sound": { "lossPerMetre": [1, 2, 3], "hits": ["a.ogg", "b.ogg"], "gain": 0.5 } },
-        { "name": "air brick", "sound": { "breaks": ["c.ogg"] } },
+        { "name": "air brick", "sound": { "breaks": ["c.ogg"], "steps": ["d.ogg"] } },
         { "name": "plain", "density": 5 } ] })");
     runtime::OcclusionConfig occlusion;
     runtime::ImpactSoundConfig impacts;
@@ -219,6 +266,7 @@ TEST_CASE("impact sounds: a material's sound is read from beside the rest of it"
     CHECK(impacts.materials["oak"].hits.size() == 2);
     CHECK(impacts.materials["oak"].gain == 0.5f);
     CHECK(impacts.materials["air brick"].breaks == std::vector<std::string>{"c.ogg"});
+    CHECK(impacts.materials["air brick"].steps == std::vector<std::string>{"d.ogg"});
     CHECK(runtime::loadMaterialSounds(path.string(), nullptr, nullptr));
     Application app;   // the physics reader takes the same file
     app.world.ctx().emplace<Scene>();

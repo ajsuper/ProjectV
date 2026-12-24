@@ -10,7 +10,8 @@
 //                               material takes a metre, low, middle and high, is in assets/materials.json.
 //                               Break a hole and the song comes through it.
 //   Things sound.               What lands or breaks plays a clip of what it is made of, from the same file
-//                               (installImpactSounds). No line here plays a knock.
+//                               (installImpactSounds). So does each step the walker takes (Footsteps).
+//                               No line here plays a knock.
 //
 // Controls:
 //   W/S/A/D, Space, mouse — walk, jump, look (Esc releases the cursor, left click takes it back)
@@ -175,6 +176,7 @@ namespace {
         walker.entity = world.create();
         world.emplace<projv::Transform>(walker.entity, projv::Transform{START});
         world.emplace<projv::CharacterController>(walker.entity);
+        world.emplace<runtime::Footsteps>(walker.entity);
     }
 
     // The dev layer's panel: each ray's end about the speaker, and the pinned rays whole; green for what gets through,
@@ -513,9 +515,16 @@ namespace {
         const auto quiet = played();
         run(30);
         check(played() == quiet && left + right == 0.0, "nothing moving, nothing heard");
+        walker.velocity = vec3(-WALK, 0.0f, 0.0f);
+        run(40);   // two metres
+        walker.velocity = vec3(0.0f);
+        check(played() > quiet && played() < quiet + 3 && left + right > 0.001, "its own steps are heard");
+        walkTo(7.5f, 5.0f);
+        run(60);
+        const auto walkedBack = played();
         throwCrate(world, at() + vec3(0.0f, EYES, 0.0f) + vec3(-0.7f, 0.0f, 0.0f), vec3(-6.0f, 1.0f, 0.0f));
         run(60);
-        check(played() > quiet && left + right > 0.0, "a crate thrown lands, and is heard");
+        check(played() > walkedBack && left + right > 0.0, "a crate thrown lands, and is heard");
         run(240);
         const auto thrown = played();
         breakAt(world, vec3((float(WALL_X) + 1.5f) * VOXEL, 1.5f, 5.5f), 0.45f, vec3(4.0f, 0.0f, 0.0f));
@@ -523,7 +532,7 @@ namespace {
         check(played() > thrown && left + right > 0.0, "bricks broken out are heard");
         run(120);
         check(played() < thrown + 200, "and their fall is not a sound for every brick");
-        std::printf("      %d hits and breaks, %d sounds\n", int(runtime::impactSoundStats(world).heard), int(played()));
+        std::printf("      %d hits, breaks and steps, %d sounds\n", int(runtime::impactSoundStats(world).heard), int(played()));
         rebuild(world);
         run(60);
         song.playing = true;

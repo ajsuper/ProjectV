@@ -77,4 +77,6 @@ A voxel room with inner walls and a speaker playing a song, walked in first pers
   - **Strikes by reach have no energy**, so a break is as loud as what breaking that much of its material takes.
   - `74-audio` breaks its wall with `runtime::fracture` now. Shards that fit exactly stay wedged in their hole, whatever the
     push: small ones go as dust (`dustVoxels`), which lets the rest fall.
-  - Not yet judged by ear. Rolling and sliding make no sound, nor does cheap debris landing.
+  - **Footsteps** are in it too (asked for by the user): a component on a character, one step a stride, of the ground under
+    it. Measured from where the feet got to: a character's velocity is what it was asked for, even against a wall.
+  - Heard by the user: "It definitely works". Loudness not yet tuned by ear. Rolling and sliding make no sound, nor does cheap debris landing.

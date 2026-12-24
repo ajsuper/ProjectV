@@ -109,19 +109,21 @@ audio.occlusion.materials["wood"] = {vec3(35.0f, 80.0f, 160.0f)};   // dB a metr
 
 ## `runtime/impact_sounds.h`
 
-[`include/runtime/impact_sounds.h`](../../include/runtime/impact_sounds.h): hits (`runtime::impacts`) and breaks
-(`BodyBroken`) heard as what they are made of. With `PROJV_BUILD_AUDIO`; needs `installAudio`. No sounds are shipped.
+[`include/runtime/impact_sounds.h`](../../include/runtime/impact_sounds.h): hits (`runtime::impacts`), breaks
+(`BodyBroken`) and footsteps heard as what they are made of. With `PROJV_BUILD_AUDIO`; needs `installAudio`. No sounds are shipped.
 
 | Name | What |
 |---|---|
 | `installImpactSounds(app, ImpactSoundConfig)`, `uninstallImpactSounds(app)` | `"impact sounds: listen"` in FixedUpdate after physics, `"impact sounds"` in PostUpdate before audio |
 | `ImpactSoundConfig` | `materials` (physics material name → `MaterialSound`), `otherwise`; `quietEnergy`, `loudEnergy`; `recordedMass`, `pitchVariation`; `mergeDistance`, `interval`, `perFrame`; `bus`, `priority`, `referenceDistance` |
-| `MaterialSound` | `hits`, `breaks` (clip files, one picked each time), `gain` |
+| `Footsteps` | Component (`audio.footsteps`) on a `CharacterController`: `stride`, `gain`, `landing`. Steps by distance walked, of the ground's material |
+| `MaterialSound` | `hits`, `breaks`, `steps` (clip files, one picked each time), `gain` |
 | `impactSounds(world)`, `impactSoundStats(world)` | Its settings while it runs; how many heard and played |
 | `loadMaterialSounds(path, occlusion, impacts)` | Both from the `"sound"` entries of a [material library](formats/physics-materials-json.md#sound) |
 
 - Both sides of a hit sound, each its own material; wood on wood is one knock.
 - An edit, and what falls for want of support, make no sound until something lands.
+- A character this program does not simulate (a networked player on a client) makes no steps.
 - Only what physics reports is heard: hits above `minImpactSpeed`, and no cheap debris landing.
 
 ## `runtime/replication.h`
