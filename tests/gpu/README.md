@@ -48,4 +48,5 @@ is meant to change a renderer's image makes them again, from the folder in the t
 
 On Mesa (the Intel iGPU, lavapipe) `pt-reference` differs in its clouds (a float hash that rounds
 differently: [known-latent-issues](../../docs/plans/known-latent-issues.md) #48), and `voxel` sits at the edge
-of the tolerance on lavapipe; `basic` and `fast` match.
+of the tolerance on lavapipe and just past it on an AMD iGPU (RADV); `basic` and `fast` match.
+`basic-scaled`'s reference was made on that AMD iGPU.
