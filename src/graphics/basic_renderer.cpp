@@ -1,6 +1,8 @@
 #include "graphics/basic_renderer.h"
 
+#include <algorithm>
 #include <span>
+#include <utility>
 
 #include "core/application.h"
 #include "core/log.h"
@@ -19,14 +21,15 @@ namespace projv::graphics {
                                                  "pjvBasicAmbientBelow", "pjvBasicSkyAbove",  "pjvBasicSkyBelow"};
     }
 
-    std::shared_ptr<ConstructedRenderer> createBasicRenderer() {
-        std::span<const uint8_t> fragment = engineShader("basic");
-        if (fragment.empty()) {
+    std::shared_ptr<ConstructedRenderer> createBasicRenderer(float renderScale) {
+        const bool reconstructed = renderScale < 1.0f;
+        std::span<const uint8_t> fragment = engineShader(reconstructed ? "basic_gbuffer" : "basic");
+        std::span<const uint8_t> reconstruct = reconstructed ? engineShader("basic_reconstruct") : std::span<const uint8_t>{};
+        if (fragment.empty() || (reconstructed && reconstruct.empty())) {
             core::error("No basic renderer for renderer {}", bgfx::getRendererName(bgfx::getRendererType()));
             return nullptr;
         }
-        // What a renderer folder's resources.json and render.json would say: one shader, one pass to
-        // the back buffer, no textures or framebuffers.
+        // What a renderer folder's resources.json and render.json would say.
         RendererSpecification specification;
         for (const char* name : basicUniformNames) {
             specification.resources.uniforms.push_back(Uniform{0, UniformType::Vec4, name});
@@ -35,9 +38,46 @@ namespace projv::graphics {
         shader.shaderID = 1;
         shader.shaderFileContents.assign(fragment.begin(), fragment.end());
         specification.resources.shaders.push_back(std::move(shader));
-        specification.dependencyGraph.renderPasses.push_back(RenderPass{1, {}, {}, -1, 0, 0});
+        if (!reconstructed) {
+            // One shader, one pass to the back buffer, no textures or framebuffers.
+            specification.dependencyGraph.renderPasses.push_back(RenderPass{1, {}, {}, -1, 0, 0});
+        } else {
+            // The G-buffer at the render scale (framebuffer 1; its targets in basic_gbuffer.frag's
+            // output order, which is the order basic_reconstruct.frag's samplers bind in), then the
+            // reconstruction from it to the back buffer.
+            const std::pair<const char*, bgfx::TextureFormat::Enum> targets[] = {
+                {"basicColour", bgfx::TextureFormat::RGBA16F},
+                {"basicNormal", bgfx::TextureFormat::RGBA16F},
+                {"basicFace", bgfx::TextureFormat::RGBA32F},   // world positions: half floats lose voxels far out
+                {"basicRot", bgfx::TextureFormat::RGBA16F},
+            };
+            FrameBuffer gbuffer;
+            gbuffer.frameBufferID = 1;
+            uint32_t textureID = 1;
+            for (const auto& [name, format] : targets) {
+                Texture texture{};
+                texture.textureID = textureID;
+                texture.name = name;
+                texture.format = format;
+                texture.sizeMode = TextureSizeMode::Relative;
+                texture.scale = std::max(renderScale, 0.05f);
+                texture.origin = CreateNew;
+                specification.resources.textures.push_back(texture);
+                gbuffer.TextureIDs.push_back(textureID++);
+            }
+            specification.resources.FrameBuffers.push_back(gbuffer);
+            Shader second;
+            second.shaderID = 2;
+            second.shaderFileContents.assign(reconstruct.begin(), reconstruct.end());
+            specification.resources.shaders.push_back(std::move(second));
+            specification.dependencyGraph.renderPasses.push_back(RenderPass{1, {}, {}, 1, 0, 0});
+            specification.dependencyGraph.renderPasses.push_back(RenderPass{2, {1}, {}, -1, 0, 0});
+        }
         std::shared_ptr<ConstructedRenderer> renderer = constructRendererSpecification(specification, loadEngineShader("vs_quad"));
-        if (renderer && !renderer->dependencyGraph.empty()) renderer->dependencyGraph[0].name = "basic";
+        if (renderer && !renderer->dependencyGraph.empty()) {
+            renderer->dependencyGraph[0].name = reconstructed ? "basic gbuffer" : "basic";
+            if (reconstructed && renderer->dependencyGraph.size() > 1) renderer->dependencyGraph[1].name = "basic reconstruct";
+        }
         return renderer;
     }
 
@@ -64,7 +104,7 @@ namespace projv::graphics {
 
     bool installBasicRenderer(Application& app, RenderInstance& renderInstance, BasicRendererOptions options) {
         if (app.hasModule("basic renderer")) return true;
-        std::shared_ptr<ConstructedRenderer> renderer = createBasicRenderer();
+        std::shared_ptr<ConstructedRenderer> renderer = createBasicRenderer(options.renderScale);
         if (!renderer) return false;
         renderInstance.setActiveRenderer(renderer);
         app.world.ctx().insert_or_assign(BasicRenderer{renderer, options});

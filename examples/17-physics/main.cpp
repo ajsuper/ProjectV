@@ -87,6 +87,7 @@
 #include "graphics/manage_resources.h"
 #include "graphics/perform_renderer.h"
 #include "graphics/basic_renderer.h"
+#include <bgfx/bgfx.h>
 #include "graphics/render_instance.h"
 #include "ui/ui.h"
 #include "ui/user.h"
@@ -2729,7 +2730,7 @@ void selfTest(projv::Application& app) {
 struct Profile {
     struct Series { std::vector<double> v; void add(double x) { v.push_back(x); } };
     struct PerDemo {
-        Series frame, step, fixedPerFrame;
+        Series frame, step, fixedPerFrame, gpu;
         std::map<std::string, Series> systems;   // "<stage>/<name>", ms per frame
         uint32_t maxBodies = 0, maxAwake = 0;
         uint64_t steps = 0, dropped = 0;
@@ -2771,6 +2772,9 @@ void profileFrame(projv::Application& app) {
             for (size_t i = 0; i < names.size() && i < secs.size(); i++)
                 d.systems[std::string(projv::stageName(stage)) + "/" + names[i]].add(secs[i] * 1000.0);
         }
+        // The GPU's time for the last frame bgfx finished (bgfx's timer queries; absent headless).
+        if (const bgfx::Stats* gs = headless ? nullptr : bgfx::getStats(); gs && gs->gpuTimerFreq > 0 && gs->gpuTimeEnd > gs->gpuTimeBegin)
+            d.gpu.add(double(gs->gpuTimeEnd - gs->gpuTimeBegin) * 1000.0 / double(gs->gpuTimerFreq));
         const auto& st = runtime::physicsWorld(app.world).stats();
         d.maxBodies = std::max(d.maxBodies, st.bodies);
         d.maxAwake = std::max(d.maxAwake, st.awakeBodies);
@@ -2797,6 +2801,9 @@ void profileReport(projv::Application& app) {
                           demo, d.frame.v.size(), mean(d.frame.v), pct(d.frame.v, 0.5), pct(d.frame.v, 0.95), pct(d.frame.v, 1.0),
                           d.steps, mean(d.fixedPerFrame.v), d.dropped, mean(d.step.v), pct(d.step.v, 0.95), pct(d.step.v, 1.0),
                           d.maxBodies, d.maxAwake);
+        if (!d.gpu.v.empty())
+            projv::core::info("PROFILE demo {}: gpu ms mean {:.2f} p50 {:.2f} p95 {:.2f} ({} frames)", demo, mean(d.gpu.v),
+                              pct(d.gpu.v, 0.5), pct(d.gpu.v, 0.95), d.gpu.v.size());
         std::vector<std::pair<double, std::string>> rows;
         for (auto& [name, s] : d.systems) rows.push_back({mean(s.v), name});
         std::sort(rows.rbegin(), rows.rend());
@@ -2965,7 +2972,11 @@ void startup(projv::Application& app) {
     });
 
     if (!headless) {
-        projv::graphics::installBasicRenderer(app, world.ctx().get<projv::graphics::RenderInstance>());
+        // Half the window's resolution each way (a quarter of the rays), rebuilt voxel by voxel at the
+        // window's: DEMOS_RENDER_SCALE=1 traces every pixel.
+        projv::graphics::BasicRendererOptions look;
+        look.renderScale = std::getenv("DEMOS_RENDER_SCALE") ? float(std::atof(std::getenv("DEMOS_RENDER_SCALE"))) : 0.5f;
+        projv::graphics::installBasicRenderer(app, world.ctx().get<projv::graphics::RenderInstance>(), look);
         // The crosshair is UI: the demos' shared document (docs/plans/ui.md, D24).
         projv::ui::user::open(app, "crosshair", (projv::core::executableDirectory() / "shared_ui/crosshair.rml").string());
         projv::graphics::installSceneGpu(app);   // the scene's GPU data: built, flushed each frame, released at the end
