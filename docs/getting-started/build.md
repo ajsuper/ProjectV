@@ -96,6 +96,8 @@ cmake --preset release && cmake --build --preset release -j$(nproc)
 | `PROJV_USE_X11` | `OFF` | X11 instead of Wayland for GLFW |
 | `PROJV_VK_VALIDATION_DEFAULT` | `ON` (`OFF` in `release`) | The Vulkan validation layer is on unless `PROJV_VK_VALIDATION=0` (when the layer is installed) |
 | `PROJV_XR` | `OFF` (`ON` in `xr`) | The [xr](../reference/xr.md) module: VR through OpenXR. Defines `PROJV_XR` for consumers; builds `73-vr` |
+| `PROJV_BUILD_AUDIO` | `ON` | The [audio](../reference/audio.md) module. Defines `PROJV_AUDIO` for consumers |
+| `PROJV_STEAM_AUDIO` | `OFF` (`ON` in `dev`) | HRTF through Steam Audio, a shared library fetched at configure time (181 MB, once a checkout; `PROJV_STEAM_AUDIO_DIR` for a copy of your own). Off: panning |
 | `PROJV_LOG_MINIMAL` | `OFF` | Compile out every log category except `WARN` and `ERROR` |
 | `PROJV_LOG_TRACE` `PERF` `EDIT` `RENDER` `INFO` `WARN` `ERROR` | `ON` | One switch per [log category](../guides/logging.md) |
 

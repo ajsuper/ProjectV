@@ -810,3 +810,12 @@ every terrace. The same with the old peel and the new (`PJV_PEEL_CLASSIC`), so i
 peel; flat water (the island's sea) never shows it. Seen with `transparency_lab --map ocean --renderer
 film-fast`. Film's water also cannot start a camera ray inside water: underwater the view is the water's
 colour and nothing else.
+
+---
+
+## 53. The `edit_demo` manual test does not compile
+
+Found 2026-12-23, building with `PROJV_BUILD_MANUAL_TESTS=ON`. [`tests/manual/edit_demo/main.cpp`](../../tests/manual/edit_demo/main.cpp)
+still calls `bgfx::`, which left with 05d26cb (Vulkan is the only backend). Nothing builds it by default, so nothing
+noticed; the other manual targets build when named (`--target audio_circle`). Fix: draw through `gpu::`, or drop it
+if the scene editor covers what it showed.

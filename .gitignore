@@ -35,6 +35,9 @@ examples/10-scene-previewer/scenes/SanMiguel-8192/
 examples/10-scene-previewer/scenes/SanMiguel-16384/
 examples/10-scene-previewer/scenes/SanMiguel-32768/
 
+# Steam Audio's release, fetched at configure time (cmake/ProjectVSteamAudio.cmake)
+/external/steamaudio/
+
 # Ignore RenderDoc captures
 *.rdc
 

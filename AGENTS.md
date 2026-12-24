@@ -44,6 +44,7 @@ cd build/examples/santa_fe          && ./santa_fe           # the same mountains
 cd build/examples/scene_editor      && ./scene_editor
 cd build/examples/mp_server         && ./mp_server          # then ./mp_client in build/examples/mp_client (selftest.sh: all headless)
 cd build/examples/user_interface    && ./user_interface     # the player's UI (RmlUi); UI_CAPTURE=/tmp/ui saves a frame
+cd build/examples/audio             && ./audio              # sound in space: walk round a speaker, on headphones; --headless-check: no window, no sound device
 cd build-xr/examples/vr             && ./vr                 # VR sculptor (xr preset; a headset through OpenXR); PROJV_XR_SIMULATE=1 VR_SELFTEST=1: no headset
 # Demos (_demo: many features at once, the full renderers)
 cd build/examples/voxel_mayhem_demo && ./voxel_mayhem_demo  # MAYHEM_SELFTEST=1 checks it; MAYHEM_BENCH=cannon times a break
@@ -57,7 +58,7 @@ cd build/examples/ultra_res_demo    && ./ultra_res_demo     # a 1 mm diorama, al
 ```
 
 Examples live in `examples/`, numbered in reading order (`00-hello-voxel` .. `98-ultra-res-demo`).
-Two kinds: **feature examples** (`00`-`73`) teach one part of the framework and draw with
+Two kinds: **feature examples** (`00`-`74`) teach one part of the framework and draw with
 the framework's basic renderer (one pass: albedo under a fixed sun; `graphics::installBasicRenderer`, `graphics/basic_renderer.h`), unless
 rendering is what they teach (`30-renderers`, `40-advanced-renderer`, the scene editor's viewport), or the
 look is the point (`50-terrain-generator` draws with the gallery's restir-pt, its uniforms in
@@ -108,7 +109,7 @@ Shaders are GLSL 4.50 with `pjv_compat.glsl`, compiled to `.spv` by `projv_glslc
 
 Options: `PROJV_VK_VALIDATION_DEFAULT` (Vulkan's validation layer on unless
 `PROJV_VK_VALIDATION=0`; off in `release`), `PROJV_PHYSICS_ASSERTS` (Jolt's asserts; off in `release`), `PROJV_BUILD_EXAMPLES`, `PROJV_BUILD_TESTS`, `PROJV_BUILD_MANUAL_TESTS`,
-`PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
+`PROJV_BUILD_AUDIO` (the `audio/` module and `runtime/audio.h`; gates `74-audio`), `PROJV_STEAM_AUDIO` (HRTF; fetched, 181 MB once a checkout; on in `dev`), `PROJV_BUILD_UI` (the `ui/` module; gates `72-user-interface`, `92-falling-sand-demo` and `97-island-demo`), `PROJV_XR` (the `xr/` module, VR
 through OpenXR on Vulkan; off by default, on in the `xr` preset; gates `73-vr`), `PROJV_DEV_UI_DEFAULT`
 (the dev layer on unless a program says otherwise; off: only `--dev-ui`), `PROJV_INSTALL` (install and
 export rules), `PROJV_USE_X11`, `PROJV_LOG_MINIMAL`, and the seven `PROJV_LOG_<CATEGORY>` switches.
@@ -177,6 +178,8 @@ cd tests/manual && make && ./exit_path a && ./exit_path b
   utils rule: no EnTT, no runtime. Only `src/net/transport_enet.cpp` includes ENet (`layering`).
   Tests use `net::LoopbackNetwork` (one process, a clock the test owns); real sockets only in
   `ctest --preset net`. Anything read off the wire is checked (`BitReader::failed`), never asserted.
+- **Audio** (plan: `docs/plans/audio.md`). `audio/` follows the utils rule: no EnTT, no runtime. Only `src/audio/` includes
+  miniaudio or Steam Audio (`layering`). It only reads the simulation. Tests pull the mix with `Mixer::render`, no device.
 - **What crosses machines is a `NetId`** (`runtime/net.h`), never an Entity, handle, ref or body
   id. Physics makes a step's new bodies in NetId order and applies commands in
   (tick, issuer, sequence) order, so nothing that feeds a step may depend on registry or arrival
@@ -258,7 +261,7 @@ Full version: `CONTRIBUTING.md`.
 | `include/` `src/` | The framework. `core/`, `graphics/`, `utils/`, `data_structures/`, `runtime/`, `net/`, `ui/`, `xr/` (`PROJV_XR`; only `src/xr/xr.cpp` includes OpenXR and Vulkan). |
 | `shaders/` | The framework's shaders. `include/`: the shader library, on every shader's include path (`pjv_engine.sc` declares the engine-owned uniforms). `engine/`: shaders compiled into the library (`graphics::loadEngineShader("vs_quad")`). Plan: `docs/plans/shader-library.md`. |
 | `cmake/` | `ProjectVConfig.cmake.in`, plus the `projv_compile_shaders()` and `projv_add_example()` helpers. |
-| `examples/` | Twenty feature examples and nine `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
+| `examples/` | Twenty-one feature examples and nine `_demo`s, numbered in reading order; `shared/` holds their renderers. See `examples/README.md`. |
 | `tests/unit/` | The automated suite (doctest, ctest). CPU only. |
 | `tests/manual/` | Harnesses that need a display. Not examples. See `tests/README.md`. |
 | `docs/` | The documentation, plain Markdown. `getting-started/`, `concepts/` (how it works), `guides/` (one task each), `reference/` (a page per module, plus `reference/formats/`: `.data`, compose.json, entities.json, physics materials, renderer folders, tile table, tree64), `contributing/`. |

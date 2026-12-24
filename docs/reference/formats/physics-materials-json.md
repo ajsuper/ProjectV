@@ -35,6 +35,23 @@ it: [Physics](../../concepts/physics.md).
 | `shardSize` | m, > 0 | 0.5 | About how big a shard is |
 | `grain` | `[x, y, z]`, non-zero | `[0, 1, 0]` | The direction `splinter` runs along, in the component's local axes (normalised) |
 | `anchor` | boolean | false | Holds up what it is part of: in a `splits` static collider, a piece with a voxel of an anchor material stands whatever is cut away under it (bedrock, a foundation) |
+| `sound` | object | none | What it sounds like, below. Read by `loadMaterialSounds`, not by physics |
+
+## Sound
+
+`runtime::loadMaterialSounds(path, &occlusion, &impacts)`
+([`runtime/impact_sounds.h`](../../../include/runtime/impact_sounds.h)) reads each entry's `"sound"`; every key is optional.
+
+```json
+{ "name": "brick", "density": 1900,
+  "sound": { "lossPerMetre": [50, 90, 140], "hits": ["knock.ogg"], "breaks": ["crack.ogg"], "steps": ["step.ogg"], "gain": 1.0 } }
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `lossPerMetre` | `[low, middle, high]`, dB/m | What a wall of it takes from a sound (`AcousticMaterial`) |
+| `hits`, `breaks`, `steps` | arrays of strings | Clips, from `AudioConfig::folder` when relative |
+| `gain` | number, 1 | Of those clips |
 
 ## Rules
 

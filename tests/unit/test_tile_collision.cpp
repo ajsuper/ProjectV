@@ -176,6 +176,44 @@ TEST_CASE("a ray through a tile table stops at the voxel a voxel-by-voxel walk d
     }
 }
 
+TEST_CASE("the solid stretches along a ray are the voxels it passes through, by slot") {
+    for (int res : {16, 64, 256}) {
+        CAPTURE(res);
+        const World w = makeWorld(res, uint32_t(res) + 2);
+        const utils::TileLayout L = utils::tileTableLayout(w.table);
+        std::mt19937 rng(13);
+        std::uniform_real_distribution<float> unit(-1.0f, 1.0f);
+        int wrong = 0, solid = 0, unordered = 0;
+        for (int i = 0; i < 400; i++) {
+            const vec3 o = vec3(0.5f * float(res)) + vec3(unit(rng), unit(rng), unit(rng)) * (0.9f * float(res));
+            vec3 d = i % 5 == 0 ? vec3(0, -1, 0) : vec3(unit(rng), unit(rng), unit(rng));
+            if (glm::length(d) < 0.1f) continue;
+            d = glm::normalize(d) * float(2 * res);
+            struct Span { int slot; float t0, t1; };
+            std::vector<Span> spans;
+            utils::tileRaySpans(w.table, L, o, d, 1.0f, [&](uint8_t slot, float t0, float t1) {
+                if (!(t1 > t0) || (!spans.empty() && t0 < spans.back().t1)) unordered++;
+                spans.push_back({slot, t0, t1});
+            });
+            for (int k = 0; k < 1500; k++) {
+                const float t = (float(k) + 0.5f) / 1500.0f;
+                const vec3 at = o + d * t, off = glm::abs(at - glm::round(at));
+                if (std::min({off.x, off.y, off.z}) < 0.01f) continue;   // too near a face to say which side
+                int slot = -1;
+                for (const Span& s : spans) if (t >= s.t0 && t <= s.t1) slot = s.slot;
+                const ivec3 v(glm::floor(at));
+                const bool inside = glm::all(glm::greaterThanEqual(v, ivec3(0))) && glm::all(glm::lessThan(v, ivec3(res)));
+                const int real = inside ? w.at(v) : -1;
+                solid += real >= 0;
+                wrong += slot != real;
+            }
+        }
+        CHECK(solid > 1000);
+        CHECK(wrong == 0);
+        CHECK(unordered == 0);
+    }
+}
+
 TEST_CASE("the surface normal at a point on a voxel's open face is that face's") {
     const World w = makeWorld(64, 3);
     int checked = 0, wrong = 0;

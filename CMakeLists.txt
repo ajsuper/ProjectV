@@ -715,6 +715,48 @@ if(PROJV_BUILD_UI)
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/projv/third_party/imgui>)
 endif()
 
+# Audio (audio/, docs/plans/audio.md): miniaudio plays, mixes and decodes; Steam Audio (PROJV_STEAM_AUDIO)
+# spatializes. Compiled apart, so neither library's headers reach any other file.
+option(PROJV_BUILD_AUDIO "Build the audio module (audio/): clips, voices and a listener, through miniaudio" ON)
+option(PROJV_STEAM_AUDIO "Spatialize audio with Steam Audio (HRTF): a shared library, fetched pinned; off: panning" OFF)
+if(PROJV_BUILD_AUDIO)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio/miniaudio.h")
+        message(FATAL_ERROR "external/miniaudio is missing: run `git submodule update --init external/miniaudio`, "
+                            "or configure with -DPROJV_BUILD_AUDIO=OFF.")
+    endif()
+    include(ProjectVStageSteamAudio)
+    add_library(projv_audio OBJECT src/audio/mixer.cpp src/audio/nodes.cpp src/audio/miniaudio_impl.c)
+    target_include_directories(projv_audio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_include_directories(projv_audio SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
+    target_compile_features(projv_audio PRIVATE cxx_std_20)
+    target_compile_definitions(projv_audio PRIVATE ${PROJV_LOG_DEFS})
+    if(WIN32)
+        target_compile_definitions(projv_audio PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
+    target_compile_options(projv_audio PRIVATE
+        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-Wall;-Wextra>
+        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/W4>
+        ${PROJV_OPTIMISED_BUILD_FLAGS}
+    )
+    # Third-party: not our warnings to fix.
+    set_source_files_properties(src/audio/miniaudio_impl.c PROPERTIES COMPILE_OPTIONS "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
+    target_link_libraries(projv_audio PRIVATE ${PROJV_GLM_TARGET} ${PROJV_SPDLOG_TARGET})
+    if(PROJV_STEAM_AUDIO)
+        include(ProjectVSteamAudio)
+        target_sources(projv_audio PRIVATE src/audio/steam_audio.cpp)
+        target_include_directories(projv_audio SYSTEM PRIVATE "${PROJV_PHONON_INCLUDE_DIR}")
+        target_compile_definitions(projv_audio PRIVATE PROJV_STEAM_AUDIO)
+    endif()
+    # miniaudio finds the system's sound libraries at run time; it needs threads, and dlopen to look.
+    find_package(Threads REQUIRED)
+    target_link_libraries(projectV PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(projectV PRIVATE m)
+    endif()
+    target_sources(projectV PRIVATE $<TARGET_OBJECTS:projv_audio> src/runtime/audio.cpp src/runtime/sound_rays.cpp src/runtime/impact_sounds.cpp)
+    target_compile_definitions(projectV PUBLIC PROJV_AUDIO)
+endif()
+
 # ENet, likewise reached from one file only.
 target_sources(projectV PRIVATE src/net/transport_enet.cpp)
 projv_link_only(projectV ${PROJV_ENET_TARGET})
@@ -852,6 +894,12 @@ if(PROJV_INSTALL)
         )
     endif()
 
+    # Steam Audio's shared library, for projv_stage_steam_audio to put beside a consumer's program, and its notices.
+    if(PROJV_BUILD_AUDIO AND PROJV_STEAM_AUDIO)
+        install(FILES "${PROJV_STEAM_AUDIO_LIBRARY}" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(FILES "${PROJV_PHONON_NOTICES}" DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/ProjectV RENAME SteamAudio-THIRDPARTY.md)
+    endif()
+
     install(EXPORT ProjectVTargets
         FILE ProjectVTargets.cmake
         NAMESPACE ProjectV::
@@ -872,6 +920,7 @@ if(PROJV_INSTALL)
         "${CMAKE_CURRENT_BINARY_DIR}/ProjectVConfig.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/ProjectVConfigVersion.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ProjectVShaders.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ProjectVStageSteamAudio.cmake"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ProjectV
     )
 endif()

@@ -34,6 +34,18 @@ if(PROJV_XR_BUILT)
     find_dependency(OpenXR CONFIG)
 endif()
 
+# The audio module, when it was built in (PROJV_BUILD_AUDIO), needs threads. With Steam Audio (PROJV_STEAM_AUDIO),
+# projv_stage_steam_audio(<target>) puts its shared library beside a program.
+set(PROJV_AUDIO_BUILT @PROJV_BUILD_AUDIO@)
+set(PROJV_STEAM_AUDIO_BUILT @PROJV_STEAM_AUDIO@)
+if(PROJV_AUDIO_BUILT)
+    find_dependency(Threads)
+    if(PROJV_STEAM_AUDIO_BUILT)
+        set(PROJV_STEAM_AUDIO_LIBRARY "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/@PROJV_PHONON_LIBRARY@")
+    endif()
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/ProjectVStageSteamAudio.cmake")
+
 include("${CMAKE_CURRENT_LIST_DIR}/ProjectVTargets.cmake")
 
 # projv_compile_shaders(), so a consumer can build .sc/.frag shaders against the engine's

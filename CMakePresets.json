@@ -10,7 +10,8 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
                 "PROJV_BUILD_EXAMPLES": "ON",
-                "PROJV_BUILD_TESTS": "ON"
+                "PROJV_BUILD_TESTS": "ON",
+                "PROJV_STEAM_AUDIO": "ON"
             }
         },
         {

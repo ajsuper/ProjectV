@@ -1,0 +1,20 @@
+{ "v": 1, "materials": [
+  { "name": "wood", "density": 600, "friction": 0.6, "restitution": 0.2, "strength": 15000, "fracture": "splinter", "shardSize": 0.25,
+    "sound": { "lossPerMetre": [35, 80, 160],
+               "hits": ["wood_hit_01.ogg", "wood_hit_02.ogg", "wood_hit_03.ogg", "wood_hit_04.ogg", "wood_hit_05.ogg", "wood_hit_06.ogg"],
+               "breaks": ["wood_break_01.ogg", "wood_break_02.ogg", "wood_break_03.ogg", "wood_break_04.ogg", "wood_break_05.ogg"],
+               "steps": ["wood_step_01.ogg", "wood_step_02.ogg", "wood_step_03.ogg", "wood_step_04.ogg", "wood_step_05.ogg", "wood_step_06.ogg", "wood_step_07.ogg", "wood_step_08.ogg"] } },
+  { "name": "brick", "density": 1900, "friction": 0.7, "restitution": 0.05, "strength": 20000, "fracture": "seams", "shardSize": 0.25,
+    "sound": { "lossPerMetre": [50, 90, 140],
+               "hits": ["brick_hit_01.ogg", "brick_hit_02.ogg", "brick_hit_03.ogg", "brick_hit_04.ogg", "brick_hit_05.ogg", "brick_hit_06.ogg"],
+               "breaks": ["brick_break_01.ogg", "brick_break_02.ogg", "brick_break_03.ogg", "brick_break_04.ogg", "brick_break_05.ogg"],
+               "steps": ["stone_step_01.ogg", "stone_step_02.ogg", "stone_step_03.ogg", "stone_step_04.ogg", "stone_step_05.ogg", "stone_step_06.ogg", "stone_step_07.ogg", "stone_step_08.ogg"] } },
+  { "name": "floorboards", "density": 600, "friction": 0.7,
+    "sound": { "lossPerMetre": [35, 80, 160],
+               "hits": ["wood_hit_01.ogg", "wood_hit_02.ogg", "wood_hit_03.ogg", "wood_hit_04.ogg", "wood_hit_05.ogg", "wood_hit_06.ogg"],
+               "steps": ["wood_step_01.ogg", "wood_step_02.ogg", "wood_step_03.ogg", "wood_step_04.ogg", "wood_step_05.ogg", "wood_step_06.ogg", "wood_step_07.ogg", "wood_step_08.ogg"] } },
+  { "name": "plaster", "density": 1200, "friction": 0.6,
+    "sound": { "lossPerMetre": [60, 100, 160],
+               "hits": ["brick_hit_01.ogg", "brick_hit_02.ogg", "brick_hit_03.ogg", "brick_hit_04.ogg", "brick_hit_05.ogg", "brick_hit_06.ogg"],
+               "steps": ["stone_step_01.ogg", "stone_step_02.ogg", "stone_step_03.ogg", "stone_step_04.ogg", "stone_step_05.ogg", "stone_step_06.ogg", "stone_step_07.ogg", "stone_step_08.ogg"] } }
+] }
